@@ -75,7 +75,7 @@ fn print_usage() {
     eprintln!("  farust units [FILE.scd] [--limit N] [--search TEXT]");
     eprintln!("  farust unit <ID> [FILE.scd]");
     eprintln!("  farust maps [GAME_DIR] [--limit N] [--check]      (stock + user maps, with source)");
-    eprintln!("  farust roster [GAME_DIR] [--faction F] [--json]   (data-driven unit roster & coverage)");
+    eprintln!("  farust roster [GAME_DIR] [--faction F] [--speeds|--abilities|--verify [MAP]] [--json] (data-driven unit roster & audits)");
     eprintln!("  farust loc [--check | <KEY> | --unit <ID>] [--lang CODE] [GAME_DIR] (localization tables)");
     eprintln!("  farust version                                    (build, rules & protocol versions)");
     eprintln!("  farust platform                                   (OS dirs + Forged Alliance install discovery)");

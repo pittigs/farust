@@ -1729,6 +1729,7 @@ mod tests {
             emp: false,
             kamikaze: false,
             stun: None,
+            forward_arc_mrad: 0,
             turret_yaw_bone: None,
             turret_pitch_bone: None,
         }];

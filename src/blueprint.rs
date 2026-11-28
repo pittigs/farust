@@ -402,6 +402,16 @@ pub fn summarize(id: &str, path: &str, root: &Value) -> UnitSummary {
     let defense = root.get("Defense");
     let economy = root.get("Economy");
     let physics = root.get("Physics");
+    let air = root.get("Air");
+    let motion_type = physics
+        .and_then(|p| p.get_str("MotionType"))
+        .map(str::to_string);
+    let max_speed = if motion_type.as_deref() == Some("RULEUMT_Air") {
+        air.and_then(|a| a.get_f64("MaxAirspeed"))
+            .or_else(|| physics.and_then(|p| p.get_f64("MaxSpeed")))
+    } else {
+        physics.and_then(|p| p.get_f64("MaxSpeed"))
+    };
     let weapons = root
         .get("Weapon")
         .map(|w| {
@@ -428,10 +438,8 @@ pub fn summarize(id: &str, path: &str, root: &Value) -> UnitSummary {
         build_cost_mass: economy.and_then(|e| e.get_f64("BuildCostMass")),
         build_cost_energy: economy.and_then(|e| e.get_f64("BuildCostEnergy")),
         build_time: economy.and_then(|e| e.get_f64("BuildTime")),
-        max_speed: physics.and_then(|p| p.get_f64("MaxSpeed")),
-        motion_type: physics
-            .and_then(|p| p.get_str("MotionType"))
-            .map(str::to_string),
+        max_speed,
+        motion_type,
         weapons,
     }
 }
@@ -652,6 +660,16 @@ EmitterBlueprint {
         assert_eq!(ctor.as_deref(), Some("EmitterBlueprint"));
         assert_eq!(val.get_str("Texture"), Some("/textures/particles/glow_02.dds"));
         assert_eq!(val.get_str("RampTexture"), Some("/textures/particles/ramp_white_01.dds"));
+    }
+
+    #[test]
+    fn summarizes_air_max_airspeed() {
+        let root = parse_blueprint(
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air' }, Air = { MaxAirspeed = 15 } }",
+        )
+        .unwrap();
+        let s = summarize("UEA0102", "units/UEA0102/UEA0102_unit.bp", &root);
+        assert_eq!(s.max_speed, Some(15.0));
     }
 
     #[test]
