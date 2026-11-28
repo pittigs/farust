@@ -90,7 +90,7 @@ fn print_usage() {
     eprintln!("  farust textures [FILE.scd] [--limit N] [--check]");
     eprintln!("  farust dds <PATH> [FILE.scd]");
     eprintln!("  farust effects [GAME_DIR] [--check] [--coverage]  (FA emitter/beam/trail blueprints & weapon coverage)");
-    eprintln!("  farust anim <list|UNIT_ID> [GAME_DIR] [--limit N] [--check]");
+    eprintln!("  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]");
     eprintln!("  farust audio <list|info|export> [TARGET] [GAME_DIR] [--check] [--all] [--out DIR]");
     eprintln!("  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b]");
     eprintln!("  farust view-unit <ID> [GAME_DIR] [--size WxH] [--snapshot OUT.png] [--anim walk|idle|NAME] [--anim-time SECS]");
@@ -693,8 +693,29 @@ fn cmd_dds(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_anim(args: &[String]) -> Result<(), String> {
+    if has_flag(args, "--coverage") || args.get(2).is_some_and(|a| a.eq_ignore_ascii_case("coverage")) {
+        return render_prep::cmd_anim_coverage(args);
+    }
+    if let Some(out_dir) = flag_str(args, "--snapshots") {
+        let (width, height) = parse_size_flag(args).unwrap_or((1280, 720));
+        let game_dir = args
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find(|&(i, a)| {
+                !a.starts_with("--")
+                    && !matches!(
+                        args.get(i.saturating_sub(1)).map(String::as_str),
+                        Some("--snapshots" | "--size" | "--map")
+                    )
+            })
+            .map(|(_, a)| PathBuf::from(a))
+            .unwrap_or_else(scd::default_game_dir);
+        let map_name = flag_str(args, "--map").unwrap_or("SCMP_001");
+        return render_prep::cmd_anim_snapshots(&game_dir, map_name, Path::new(out_dir), width, height);
+    }
     if args.len() < 3 {
-        return Err("usage: farust anim <list|UNIT_ID> [GAME_DIR] [--limit N] [--check]".to_string());
+        return Err("usage: farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]".to_string());
     }
     let target = args[2].as_str();
     let check = has_flag(args, "--check");

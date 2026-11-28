@@ -899,16 +899,48 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 - Exit: 4 storages placed flush around a mex with one gesture; overlapping boxes
   rejected, touching boxes accepted (tests); ghost follows the cursor every frame.
 
-### Phase 61 — Animation pass (planned)
-- Audit what plays today (`farust anim --coverage`): walk/idle/death/build/open are
-  wired; add what is missing: construction (structure rises with build progress +
-  engineer build beams), weapon fire (muzzle bones, recoil, `AnimationFire`),
-  aircraft bank / pitch, takeoff & landing at factories and air staging, landing
-  gear, transports load/unload, factory doors per produced unit, naval rocking,
-  wreck settle.
-- Render-only: every hash unchanged.
-- Exit: coverage report lists ≥ 90 % of roster units with a working move animation
-  or flight model; snapshot set of construction, firing and banking.
+### Phase 61 — Animation pass (done, landing gear mostly procedural)
+- `farust anim --coverage [--faction F] [--missing] [--json]` audits every playable
+  roster unit through the same rig builder `LivingBattlefield::load` uses
+  (`build_unit_rig_and_fx`): motion family (walk clip / flight / naval / hover /
+  tracked-wheeled), weapon, construction, air, transport and death coverage.
+- Blueprint parsing extended (`scene.rs`): `AnimationBuildRate`, `AnimationFinishBuildLand`,
+  `AnimationUpgrade/Activate/Land/TakeOff/PermOpen/Fire/Reload/Water`,
+  `General.BuildBones`, `Physics.MotionType`, tread/hover movement effects, per-weapon
+  `WeaponUnpackAnimation`, `AnimationFire/Reload`, `RackRecoilReturnSpeed`; unit folders'
+  `*_afire/_abuild/_aopen/_aplatform/_atakeoff/_apump/...` clips are used as fallbacks.
+  `farust view-unit --anim` accepts fire / unpack / reload / upgrade / activate / door /
+  land / takeoff / water.
+- Rig (`sca.rs`): muzzle, build-effect, build-attach and transport attach-point bones;
+  `bone_norm_pos` (bone position through the aim/recoil chain); `ProceduralPose` layers
+  for alternating multi-barrel recoil, wheels, radar/spinners, factory door bones
+  (name heuristic when no door clip), landing-gear bones and VTOL nacelles.
+- Render side (`render_prep.rs`, `play.rs`), all derived from sim state and frame-to-frame
+  diffs: construction beams leave the `BuildEffectBones` and sweep a seam rising with
+  build progress (assist / repair / reclaim beams too), factory builds sit on
+  `BuildAttachBone`; shots, flashes and tracers leave the muzzle bone with recoil and
+  `AnimationFire` / unpack / reload clips; aircraft bank from observed turn rate and
+  pitch from observed climb and acceleration (no new sim fields, so Phase 59's flight
+  model drops in), climb out of factories and air staging, descend onto pads, sit in pad
+  slots, touch down when idle (VTOL), deploy gear clips/bones; transports hover low and
+  open bays to load/unload, carry cargo on attach bones, dropped units settle; factory
+  doors / platforms cycle per produced unit; ships rock by size, heel in turns and rock
+  on broadsides; hover units bob and lean; tracked/wheeled chassis squat and sway;
+  upgrade, activate (mex pumps) and amphibious water clips play; wrecks keep the unit's
+  heading, settle with a tilt on land, tumble down from altitude for aircraft and list
+  as they sink at sea.
+- Render-only: `src/skirmish.rs` untouched, golden hashes, `RULES_VERSION` and
+  `PROTOCOL_VERSION` unchanged; 379 tests pass with `FA_PATH=/nonexistent`.
+- Exit: `anim --coverage` on the Steam install: 374 playable units, mobile move / flight
+  model 174/174 (100 %: walk clip 31, flight 54, naval 36, hover 18, tracked/wheeled 35);
+  muzzle bones 183/184 armed, build-effect bones 68/78 builders+factories, factory doors
+  45/51 (19 clip, 26 bone heuristic), transport attach bones 9/9. `farust anim
+  --snapshots DIR [--map M] [--size WxH]` renders `construction.png`, `firing.png` and
+  `banking.png` offscreen (verified visually). Done.
+- Limits: only 6/54 aircraft have gear clips or gear bones (the rest touch down by
+  altitude only); `AnimationFire` exists on 2 units, reload clips on 2; tracked units get
+  chassis motion but no tread-texture scroll; bone positions use the previous frame's
+  hull transform (one frame of lag on muzzle / nozzle origins).
 
 ### Phase 62 — Responsiveness & order feedback (planned)
 - Instant local feedback for every order: move/attack markers, queued-order paths,

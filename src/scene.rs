@@ -191,7 +191,7 @@ pub fn load_unit_scene(game_dir: &Path, unit_id: &str, aspect: f32) -> Result<Lo
     load_unit_scene_posed(game_dir, unit_id, aspect, None, 0.0)
 }
 
-/// Per-weapon render metadata (Phase 17): aim/recoil bones and the projectile blueprint.
+/// Per-weapon render metadata (Phase 17 + Phase 61): aim/recoil/muzzle bones, weapon clips and projectile blueprint.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WeaponDisplayInfo {
     pub label: String,
@@ -203,6 +203,8 @@ pub struct WeaponDisplayInfo {
     pub muzzle_bones: Vec<String>,
     /// `RackRecoilDistance` in raw mesh units along the rack bone's local Z (negative = backwards).
     pub recoil_distance: f32,
+    /// `RackRecoilReturnSpeed` (`0` when absent).
+    pub recoil_return_speed: f32,
     /// `TurretPitchRange` in degrees (`90` when absent).
     pub pitch_range_deg: f32,
     /// `TurretYawSpeed` / `TurretPitchSpeed` in degrees per second.
@@ -212,6 +214,13 @@ pub struct WeaponDisplayInfo {
     pub projectile_id: Option<String>,
     /// `DamageRadius > 0` (area weapons fire ballistic shells in the sim).
     pub splash: bool,
+    /// `WeaponUnpackAnimation` + rate (e.g. mobile artillery stabilizers, missile hatches).
+    pub unpack_anim: Option<String>,
+    pub unpack_rate: f32,
+    /// `AnimationFire` on the weapon entry (if specified by blueprint or mod).
+    pub fire_anim: Option<String>,
+    /// `AnimationReload` on the weapon entry (if specified).
+    pub reload_anim: Option<String>,
 }
 
 /// One `Display.AnimationDeath` entry: clip path and mid playback rate.
@@ -231,10 +240,42 @@ pub struct UnitDisplayInfo {
     pub lod0_cutoff: f32,
     /// `Display.AnimationDeath[]` clips (played before the wreck appears).
     pub death_anims: Vec<DeathAnimInfo>,
-    /// Looping `Display.AnimationBuild` (factory arms while producing).
+    /// `Display.AnimationBuild` (factory build arms / engineer open).
     pub build_anim: Option<String>,
-    /// One-shot `Display.AnimationOpen` (held open while working, reversed when idle).
+    /// `Display.AnimationBuildRate` (`1.0` when absent).
+    pub build_rate: f32,
+    /// One-shot `Display.AnimationOpen` (held open while working/loading, reversed when idle).
     pub open_anim: Option<String>,
+    /// `Display.AnimationPermOpen` (Aeon transports, silos, mass fabs).
+    pub perm_open_anim: Option<String>,
+    /// `Display.AnimationUpgrade` (in-place structure upgrades).
+    pub upgrade_anim: Option<String>,
+    /// `Display.AnimationActivate` (continuous active economy/intel loop, e.g. Aeon mex pump).
+    pub activate_anim: Option<String>,
+    /// `Display.AnimationFinishBuildLand` (air factory launch platform / doors per produced unit).
+    pub finish_build_anim: Option<String>,
+    /// `Display.AnimationLand` (aircraft landing gear deployment).
+    pub land_anim: Option<String>,
+    /// `Display.AnimationTakeOff` (aircraft takeoff gear retraction).
+    pub takeoff_anim: Option<String>,
+    /// `Display.AnimationFire` (unit-level weapon firing clip).
+    pub fire_anim: Option<String>,
+    /// `Display.AnimationReload` (reload clip, e.g. mobile missile launcher).
+    pub reload_anim: Option<String>,
+    /// `Display.AnimationWater` (amphibious water-mode clip, e.g. engineer treads folding).
+    pub water_anim: Option<String>,
+    /// `Display.AnimationSurface` (submersible surfacing clip).
+    pub surface_anim: Option<String>,
+    /// `General.BuildBones.BuildEffectBones` (exact build beam origins).
+    pub build_effect_bones: Vec<String>,
+    /// `General.BuildBones.BuildAttachBone` (factory build pad bone).
+    pub build_attach_bone: Option<String>,
+    /// `Physics.MotionType` (`RULEUMT_Land`, `RULEUMT_Air`, `RULEUMT_Hover`, etc.).
+    pub motion_type: String,
+    /// `Display.MovementEffects.Land.Treads` present or `ScrollTreads = true`.
+    pub has_treads: bool,
+    /// `RULEUMT_Hover` or `Display.MovementEffects.Land.Hover` present.
+    pub has_hover_fx: bool,
     pub weapons: Vec<WeaponDisplayInfo>,
     /// `Defense.Shield.PersonalShield`.
     pub personal_shield: bool,
@@ -249,7 +290,7 @@ fn norm_asset_path(s: &str) -> Option<String> {
     (!p.is_empty()).then_some(p)
 }
 
-/// Extracts the weapon aim/recoil bones and projectile ids from `Weapon = { ... }`.
+/// Extracts the weapon aim/recoil/muzzle bones, animations and projectile ids from `Weapon = { ... }`.
 pub fn parse_weapon_display_info(bp: &Value) -> Vec<WeaponDisplayInfo> {
     let Some(list) = bp.get("Weapon") else {
         return Vec::new();
@@ -283,17 +324,22 @@ pub fn parse_weapon_display_info(bp: &Value) -> Vec<WeaponDisplayInfo> {
                 rack_bones,
                 muzzle_bones,
                 recoil_distance: f("RackRecoilDistance", 0.0),
+                recoil_return_speed: f("RackRecoilReturnSpeed", 0.0).abs(),
                 pitch_range_deg: f("TurretPitchRange", 90.0).abs(),
                 yaw_speed_deg: f("TurretYawSpeed", 90.0).abs(),
                 pitch_speed_deg: f("TurretPitchSpeed", 60.0).abs(),
                 projectile_id: s("ProjectileId").and_then(|p| norm_asset_path(&p)).map(|p| p.to_ascii_lowercase()),
                 splash: f("DamageRadius", 0.0) > 0.0,
+                unpack_anim: s("WeaponUnpackAnimation").and_then(|p| norm_asset_path(&p)),
+                unpack_rate: f("WeaponUnpackAnimationRate", 1.0).abs().clamp(0.1, 10.0),
+                fire_anim: s("AnimationFire").and_then(|p| norm_asset_path(&p)),
+                reload_anim: s("AnimationReload").and_then(|p| norm_asset_path(&p)),
             }
         })
         .collect()
 }
 
-/// Wires every weapon's yaw/pitch/rack bones (and `RackRecoilDistance`) into `rig`.
+/// Wires every weapon's yaw/pitch/rack/muzzle bones (and `RackRecoilDistance`) into `rig`.
 pub fn apply_weapon_bones(rig: &mut crate::sca::UnitRig, weapons: &[WeaponDisplayInfo], span_raw: f32) {
     let yaw: Vec<&str> = weapons.iter().filter_map(|w| w.yaw_bone.as_deref()).collect();
     let pitch: Vec<&str> = weapons.iter().filter_map(|w| w.pitch_bone.as_deref()).collect();
@@ -301,11 +347,15 @@ pub fn apply_weapon_bones(rig: &mut crate::sca::UnitRig, weapons: &[WeaponDispla
         .iter()
         .flat_map(|w| w.rack_bones.iter().map(move |b| (b.as_str(), w.recoil_distance)))
         .collect();
-    rig.set_weapon_bones(&yaw, &pitch, &recoil, span_raw);
+    let muzzles: Vec<&str> = weapons
+        .iter()
+        .flat_map(|w| w.muzzle_bones.iter().map(String::as_str))
+        .collect();
+    rig.set_weapon_bones_ex(&yaw, &pitch, &recoil, &muzzles, span_raw);
 }
 
-/// Extracts `Display.AnimationWalk/AnimationIdle/AnimationWalkRate`, `Physics.MaxSpeed` and
-/// the first `Display.Mesh.LODs[].LODCutoff` from a parsed unit blueprint.
+/// Extracts `Display.Animation*`, `General.BuildBones`, `Physics.MotionType`, `Physics.MaxSpeed`
+/// and the first `Display.Mesh.LODs[].LODCutoff` from a parsed unit blueprint.
 pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
     let display = bp.get("Display");
     let anim_str = |key: &str| display.and_then(|d| d.get_str(key)).and_then(norm_asset_path);
@@ -334,11 +384,48 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         .and_then(|d| d.get_f64("AnimationWalkRate"))
         .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(1.0) as f32;
-    let max_speed = bp
-        .get("Physics")
+    let build_rate = display
+        .and_then(|d| d.get_f64("AnimationBuildRate"))
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(1.0) as f32;
+    let physics = bp.get("Physics");
+    let max_speed = physics
         .and_then(|p| p.get_f64("MaxSpeed"))
         .filter(|v| v.is_finite() && *v >= 0.0)
         .unwrap_or(1.0) as f32;
+    let motion_type = physics
+        .and_then(|p| p.get_str("MotionType"))
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let move_land = display
+        .and_then(|d| d.get("MovementEffects"))
+        .and_then(|m| m.get("Land"));
+    let has_treads = move_land
+        .and_then(|l| l.get("Treads"))
+        .is_some();
+    let has_hover_fx = motion_type.eq_ignore_ascii_case("RULEUMT_Hover")
+        || move_land.and_then(|l| l.get("Hover")).is_some()
+        || move_land
+            .and_then(|l| l.get("Effects"))
+            .is_some_and(|e| {
+                e.table_list().iter().any(|ef| {
+                    ef.get_str("Type").is_some_and(|t| {
+                        let tl = t.to_ascii_lowercase();
+                        tl.contains("hover") || tl.contains("groundfx")
+                    })
+                })
+            });
+    let build_bones = bp.get("General").and_then(|g| g.get("BuildBones"));
+    let build_effect_bones = build_bones
+        .and_then(|b| b.get("BuildEffectBones"))
+        .map(Value::string_list)
+        .unwrap_or_default();
+    let build_attach_bone = build_bones
+        .and_then(|b| b.get_str("BuildAttachBone"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let lod0_cutoff = display
         .and_then(|d| d.get("Mesh"))
         .and_then(|m| m.get("LODs"))
@@ -354,7 +441,23 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         lod0_cutoff,
         death_anims,
         build_anim: anim_str("AnimationBuild"),
+        build_rate,
         open_anim: anim_str("AnimationOpen"),
+        perm_open_anim: anim_str("AnimationPermOpen"),
+        upgrade_anim: anim_str("AnimationUpgrade"),
+        activate_anim: anim_str("AnimationActivate"),
+        finish_build_anim: anim_str("AnimationFinishBuildLand"),
+        land_anim: anim_str("AnimationLand"),
+        takeoff_anim: anim_str("AnimationTakeOff"),
+        fire_anim: anim_str("AnimationFire"),
+        reload_anim: anim_str("AnimationReload"),
+        water_anim: anim_str("AnimationWater"),
+        surface_anim: anim_str("AnimationSurface"),
+        build_effect_bones,
+        build_attach_bone,
+        motion_type,
+        has_treads,
+        has_hover_fx,
         weapons: parse_weapon_display_info(bp),
         personal_shield,
         bank_factor: air_f("BankFactor").abs(),
@@ -2324,11 +2427,53 @@ fn resolve_unit_clip(
         "open" => info
             .open_anim
             .clone()
+            .or_else(|| info.perm_open_anim.clone())
             .ok_or_else(|| format!("{unit_id} has no Display.AnimationOpen"))?,
         "build" => info
             .build_anim
             .clone()
             .ok_or_else(|| format!("{unit_id} has no Display.AnimationBuild"))?,
+        "fire" => info
+            .fire_anim
+            .clone()
+            .or_else(|| info.weapons.iter().find_map(|w| w.fire_anim.clone()))
+            .ok_or_else(|| format!("{unit_id} has no AnimationFire"))?,
+        "unpack" => info
+            .weapons
+            .iter()
+            .find_map(|w| w.unpack_anim.clone())
+            .ok_or_else(|| format!("{unit_id} has no WeaponUnpackAnimation"))?,
+        "reload" => info
+            .reload_anim
+            .clone()
+            .or_else(|| info.weapons.iter().find_map(|w| w.reload_anim.clone()))
+            .ok_or_else(|| format!("{unit_id} has no AnimationReload"))?,
+        "upgrade" => info
+            .upgrade_anim
+            .clone()
+            .ok_or_else(|| format!("{unit_id} has no Display.AnimationUpgrade"))?,
+        "activate" => info
+            .activate_anim
+            .clone()
+            .ok_or_else(|| format!("{unit_id} has no Display.AnimationActivate"))?,
+        "finish" | "door" | "platform" => info
+            .finish_build_anim
+            .clone()
+            .or_else(|| info.open_anim.clone())
+            .ok_or_else(|| format!("{unit_id} has no factory door/platform clip"))?,
+        "land" => info
+            .land_anim
+            .clone()
+            .ok_or_else(|| format!("{unit_id} has no Display.AnimationLand"))?,
+        "takeoff" => info
+            .takeoff_anim
+            .clone()
+            .or_else(|| info.land_anim.clone())
+            .ok_or_else(|| format!("{unit_id} has no Display.AnimationTakeOff"))?,
+        "water" => info
+            .water_anim
+            .clone()
+            .ok_or_else(|| format!("{unit_id} has no Display.AnimationWater"))?,
         _ => {
             let dir = if bp_dir.is_empty() {
                 format!("units/{}", unit_id.to_ascii_lowercase())
@@ -2970,5 +3115,66 @@ mod tests {
         .unwrap();
         let p = parse_projectile_display_info(&proj);
         assert!(p.missile && (p.uniform_scale - 0.15).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parses_phase61_extended_anim_and_build_bone_fields() {
+        let bp = blueprint::parse_blueprint(
+            r#"UnitBlueprint {
+                Display = {
+                    AnimationBuild = '/units/ueb0101/ueb0101_abuild.sca',
+                    AnimationBuildRate = 4,
+                    AnimationFinishBuildLand = '/units/ueb0102/ueb0102_aplatform.sca',
+                    AnimationUpgrade = '/units/ueb0102/ueb0102_aupgrade.sca',
+                    AnimationActivate = '/units/uab1103/uab1103_apump.sca',
+                    AnimationLand = '/units/uea0104/uea0104_atakeoff01.sca',
+                    AnimationTakeOff = '/units/ura0104/ura0104_atakeoff.sca',
+                    AnimationPermOpen = '/units/uaa0104/uaa0104_aopen01.sca',
+                    AnimationFire = '/units/xeb2306/xeb2306_afire.sca',
+                    AnimationReload = '/units/xel0306/xel0306_aload.sca',
+                    AnimationWater = '/units/uel0105/uel0105_awheels.sca',
+                    MovementEffects = {
+                        Land = {
+                            Treads = { ScrollTreads = true },
+                            Effects = { { Type = 'SeraphimGroundFX02' } },
+                        },
+                    },
+                },
+                General = {
+                    BuildBones = {
+                        BuildAttachBone = 'Attachpoint',
+                        BuildEffectBones = { 'Muzzle01', 'Muzzle02' },
+                    },
+                },
+                Physics = { MotionType = 'RULEUMT_Land' },
+                Weapon = {
+                    {
+                        Label = 'HeavyGun',
+                        RackRecoilDistance = -4,
+                        RackRecoilReturnSpeed = 8,
+                        WeaponUnpackAnimation = '/units/uel0304/uel0304_aactivate.sca',
+                        WeaponUnpackAnimationRate = 2,
+                    },
+                },
+            }"#,
+        )
+        .unwrap();
+        let info = parse_unit_display_info(&bp);
+        assert_eq!(info.build_rate, 4.0);
+        assert_eq!(info.finish_build_anim.as_deref(), Some("units/ueb0102/ueb0102_aplatform.sca"));
+        assert_eq!(info.upgrade_anim.as_deref(), Some("units/ueb0102/ueb0102_aupgrade.sca"));
+        assert_eq!(info.activate_anim.as_deref(), Some("units/uab1103/uab1103_apump.sca"));
+        assert_eq!(info.land_anim.as_deref(), Some("units/uea0104/uea0104_atakeoff01.sca"));
+        assert_eq!(info.takeoff_anim.as_deref(), Some("units/ura0104/ura0104_atakeoff.sca"));
+        assert_eq!(info.perm_open_anim.as_deref(), Some("units/uaa0104/uaa0104_aopen01.sca"));
+        assert_eq!(info.fire_anim.as_deref(), Some("units/xeb2306/xeb2306_afire.sca"));
+        assert_eq!(info.reload_anim.as_deref(), Some("units/xel0306/xel0306_aload.sca"));
+        assert_eq!(info.water_anim.as_deref(), Some("units/uel0105/uel0105_awheels.sca"));
+        assert_eq!(info.build_attach_bone.as_deref(), Some("Attachpoint"));
+        assert_eq!(info.build_effect_bones, vec!["Muzzle01".to_string(), "Muzzle02".to_string()]);
+        assert!(info.has_treads && info.has_hover_fx);
+        assert_eq!(info.weapons[0].unpack_anim.as_deref(), Some("units/uel0304/uel0304_aactivate.sca"));
+        assert_eq!(info.weapons[0].unpack_rate, 2.0);
+        assert_eq!(info.weapons[0].recoil_return_speed, 8.0);
     }
 }

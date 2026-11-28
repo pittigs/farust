@@ -404,6 +404,17 @@ pub fn mat4_rot_x(rad: f32) -> [[f32; 4]; 4] {
 }
 
 #[inline]
+pub fn mat4_rot_z(rad: f32) -> [[f32; 4]; 4] {
+    let (s, c) = rad.sin_cos();
+    [
+        [c, s, 0.0, 0.0],
+        [-s, c, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
+#[inline]
 fn inv_bind_to_col_mat4(raw: &[f32; 16]) -> [[f32; 4]; 4] {
     // `.scm` stores inverse bind pose as 4 DX rows [r0, r1, r2, r3=(tx,ty,tz,1)].
     // Viewed as 4 WGSL columns, `v_col' = M_col * v_col` matches `v_row' = v_row * M_row`.
@@ -663,13 +674,61 @@ impl AimPose {
     }
 }
 
-/// Weapon bones resolved to rig bone indices once per unit type.
+/// Procedural pose layered over sampled clips (Phase 17 aim/recoil + Phase 61 wheels, spinners,
+/// factory doors, landing gear and VTOL engine nacelles).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ProceduralPose {
+    pub aim: AimPose,
+    /// Monotonic shot index used to alternate multi-barrel recoil racks.
+    pub shot_seq: u32,
+    /// Cumulative wheel rotation angle (radians, around local X).
+    pub wheel_angle: f32,
+    /// Cumulative radar/spinner/rotor rotation angle (radians, around local Y).
+    pub spinner_angle: f32,
+    /// Procedural factory/transport door opening fraction `0..=1`.
+    pub door_open: f32,
+    /// Procedural landing gear deployment fraction `0..=1` (`0` = retracted, `1` = extended).
+    pub gear_deploy: f32,
+    /// VTOL engine nacelle tilt (radians, around local X).
+    pub nacelle_tilt: f32,
+}
+
+impl ProceduralPose {
+    pub fn is_neutral(&self) -> bool {
+        self.aim.is_neutral()
+            && self.wheel_angle.abs() < 1e-3
+            && self.spinner_angle.abs() < 1e-3
+            && self.door_open.abs() < 1e-3
+            && self.gear_deploy.abs() < 1e-3
+            && self.nacelle_tilt.abs() < 1e-3
+    }
+}
+
+/// Weapon, construction, transport and procedural bones resolved to rig bone indices once per unit type.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RigBoneControls {
     pub yaw_bones: Vec<usize>,
     pub pitch_bones: Vec<usize>,
     /// `(rack bone, RackRecoilDistance)` in raw mesh units along the bone's local Z.
     pub recoil_bones: Vec<(usize, f32)>,
+    /// Resolved weapon muzzle bone indices (for exact world-space flashes, beams and tracers).
+    pub muzzle_bones: Vec<usize>,
+    /// Resolved `General.BuildBones.BuildEffectBones` indices (engineer / ACU / factory build nozzles).
+    pub build_effect_bones: Vec<usize>,
+    /// Resolved `General.BuildBones.BuildAttachBone` index (factory build pad anchor).
+    pub build_attach_bone: Option<usize>,
+    /// Resolved transport / air-staging attach-point bones `(bone_idx, size_class 1..=3)`.
+    pub transport_attach_bones: Vec<(usize, u8)>,
+    /// Procedural rotating wheel bones on ground vehicles (`Wheel*`).
+    pub wheel_bones: Vec<usize>,
+    /// Procedural rotating radar/dish/spinner/blade bones (`Spinner*`, `Radar*`, `Blade*`).
+    pub spinner_bones: Vec<usize>,
+    /// Procedural factory/hatch door bones `(bone_idx, side_sign: -1 left / +1 right / 0 lift)`.
+    pub door_bones: Vec<(usize, f32)>,
+    /// Procedural landing-gear / strut / leg bones on aircraft without dedicated takeoff/land clips.
+    pub gear_bones: Vec<usize>,
+    /// Procedural VTOL engine nacelle bones (`Jet_*`, `*Engine*` on non-winged aircraft).
+    pub nacelle_bones: Vec<usize>,
 }
 
 /// Smoothstep crossfade weight of the *new* clip `elapsed` seconds into a `duration` fade.
@@ -753,13 +812,34 @@ pub struct UnitRig {
     pub idle: Option<AnimClip>,
     /// Clip-seconds advanced per real second while walking (`MaxSpeed / AnimationWalkRate`).
     pub walk_rate: f32,
-    /// Turret yaw/pitch & rack recoil bones.
+    /// Turret yaw/pitch, rack recoil, muzzle, build, transport and procedural bones.
     pub controls: RigBoneControls,
     /// `Display.AnimationDeath[]` clips.
     pub death: Vec<OneShotClip>,
-    /// Structure work clip: `AnimationBuild` (looping) or `AnimationOpen` (`looping = false`: opens,
-    /// holds while working, closes in reverse).
+    /// Structure/engineer work clip: `AnimationBuild` (looping for factories, one-shot open/close for engineers)
+    /// or `AnimationOpen` (`looping = false`: opens, holds while working, closes in reverse).
     pub work: Option<(AnimClip, bool)>,
+    /// One-shot weapon firing clip (`Display.AnimationFire`, `Weapon[].AnimationFire`, `*_afire.sca`, `*_attack*.sca`).
+    pub fire: Option<OneShotClip>,
+    /// Weapon unpack clip (`Weapon[].WeaponUnpackAnimation`, plus rate) opened while engaging.
+    pub weapon_unpack: Option<(AnimClip, f32)>,
+    /// One-shot reload clip (`Display.AnimationReload`, `Weapon[].AnimationReload`, `*_aload.sca`, `*_areload.sca`).
+    pub reload: Option<AnimClip>,
+    /// Per-produced-unit factory launch platform / door clip (`Display.AnimationFinishBuildLand`, factory `*_aopen.sca`).
+    pub door: Option<AnimClip>,
+    /// In-place structure upgrade clip (`Display.AnimationUpgrade`).
+    pub upgrade: Option<AnimClip>,
+    /// Continuous active structure loop (`Display.AnimationActivate`, `*_apump.sca`).
+    pub activate: Option<AnimClip>,
+    /// Aircraft landing gear / landing clip `(clip, reverse_to_deploy)`.
+    /// When `reverse_to_deploy` is true (e.g. `UEA0104_atakeoff01.sca`), `t=0` is landed and `t=dur` is airborne.
+    pub land: Option<(AnimClip, bool)>,
+    /// Aircraft takeoff clip (`Display.AnimationTakeOff`, `*_atakeoff*.sca`): `t=0` landed -> `t=dur` stowed.
+    pub takeoff: Option<AnimClip>,
+    /// Air transport bay / clamp open clip (`Display.AnimationOpen` / `Display.AnimationPermOpen`).
+    pub transport_open: Option<AnimClip>,
+    /// Amphibious water-mode clip (`Display.AnimationWater`, e.g. `*_awheels.sca`).
+    pub water: Option<AnimClip>,
 }
 
 impl UnitRig {
@@ -775,11 +855,22 @@ impl UnitRig {
             controls: RigBoneControls::default(),
             death: Vec::new(),
             work: None,
+            fire: None,
+            weapon_unpack: None,
+            reload: None,
+            door: None,
+            upgrade: None,
+            activate: None,
+            land: None,
+            takeoff: None,
+            transport_open: None,
+            water: None,
         }
     }
 
     /// Resolves weapon bone names (case-insensitive, deduplicated) onto rig bone indices.
     /// Recoil distances are clamped to 15% of `span_raw` (the mesh footprint in raw units).
+    #[allow(dead_code)]
     pub fn set_weapon_bones(
         &mut self,
         yaw: &[&str],
@@ -787,8 +878,24 @@ impl UnitRig {
         recoil: &[(&str, f32)],
         span_raw: f32,
     ) {
+        self.set_weapon_bones_ex(yaw, pitch, recoil, &[], span_raw);
+    }
+
+    /// Resolves weapon yaw, pitch, rack recoil and muzzle bone names onto rig bone indices.
+    pub fn set_weapon_bones_ex(
+        &mut self,
+        yaw: &[&str],
+        pitch: &[&str],
+        recoil: &[(&str, f32)],
+        muzzles: &[&str],
+        span_raw: f32,
+    ) {
         let find = |n: &str| self.bones.iter().position(|b| b.name.eq_ignore_ascii_case(n));
-        let mut c = RigBoneControls::default();
+        let c = &mut self.controls;
+        c.yaw_bones.clear();
+        c.pitch_bones.clear();
+        c.recoil_bones.clear();
+        c.muzzle_bones.clear();
         for n in yaw {
             if let Some(i) = find(n)
                 && !c.yaw_bones.contains(&i)
@@ -813,7 +920,150 @@ impl UnitRig {
                 c.recoil_bones.push((i, d.clamp(-lim, lim)));
             }
         }
-        self.controls = c;
+        for n in muzzles {
+            if let Some(i) = find(n)
+                && !c.muzzle_bones.contains(&i)
+            {
+                c.muzzle_bones.push(i);
+            }
+        }
+        if c.muzzle_bones.is_empty() {
+            for (i, b) in self.bones.iter().enumerate() {
+                if b.name.to_ascii_lowercase().contains("muzzle") {
+                    c.muzzle_bones.push(i);
+                }
+            }
+        }
+    }
+
+    /// Resolves `General.BuildBones.BuildEffectBones` and `BuildAttachBone` onto rig bone indices.
+    pub fn set_build_bones(&mut self, effect_bones: &[&str], attach_bone: Option<&str>) {
+        let find = |n: &str| self.bones.iter().position(|b| b.name.eq_ignore_ascii_case(n));
+        let c = &mut self.controls;
+        c.build_effect_bones.clear();
+        for n in effect_bones {
+            if let Some(i) = find(n)
+                && !c.build_effect_bones.contains(&i)
+            {
+                c.build_effect_bones.push(i);
+            }
+        }
+        c.build_attach_bone = attach_bone
+            .and_then(find)
+            .or_else(|| {
+                self.bones.iter().position(|b| {
+                    let l = b.name.to_ascii_lowercase();
+                    l == "attachpoint" || l == "build_point" || l == "buildpoint"
+                })
+            });
+    }
+
+    /// Scans skeleton bone names once at load time to populate procedural wheel, radar/spinner,
+    /// factory door, landing-gear, VTOL nacelle and transport attach-point bone controls.
+    pub fn detect_procedural_bones(
+        &mut self,
+        is_air: bool,
+        is_winged: bool,
+        is_factory: bool,
+        is_transport_or_staging: bool,
+        is_land_vehicle: bool,
+    ) {
+        let c = &mut self.controls;
+        c.transport_attach_bones.clear();
+        c.wheel_bones.clear();
+        c.spinner_bones.clear();
+        c.door_bones.clear();
+        c.gear_bones.clear();
+        c.nacelle_bones.clear();
+
+        let has_air_gear_clip = self.land.is_some() || self.takeoff.is_some();
+        for (i, b) in self.bones.iter().enumerate() {
+            if i == 0 {
+                continue;
+            }
+            let l = b.name.to_ascii_lowercase();
+            // Transport / air-staging attach slots.
+            if is_transport_or_staging
+                && (l.contains("attachpoint") || l.contains("attach_point") || l.starts_with("attach"))
+                && !l.contains("special")
+            {
+                let class = if l.contains("lrg") || l.contains("large") {
+                    3
+                } else if l.contains("med") || l.contains("medium") {
+                    2
+                } else {
+                    1
+                };
+                c.transport_attach_bones.push((i, class));
+            }
+            // Ground vehicle rotating wheels.
+            if is_land_vehicle && (l.contains("wheel") || l.contains("tire")) {
+                c.wheel_bones.push(i);
+            }
+            // Radar dishes, spinners, turbine blades (never hijack weapon yaw/pitch/recoil bones).
+            if (l.contains("spinner") || l.contains("radar") || l.contains("blade") || l.contains("rotor"))
+                && !c.yaw_bones.contains(&i)
+                && !c.pitch_bones.contains(&i)
+            {
+                c.spinner_bones.push(i);
+            }
+            // Procedural factory door / slider / pad / hatch / pod / ring / arm bones when no dedicated door clip exists.
+            if is_factory
+                && self.door.is_none()
+                && (l.contains("door")
+                    || l.contains("hatch")
+                    || l.contains("slider")
+                    || l.contains("pad_")
+                    || l.contains("platform")
+                    || l.contains("lifter")
+                    || l.contains("gate")
+                    || l.contains("ramp")
+                    || l.contains("bay_")
+                    || l.starts_with("pod")
+                    || l.contains("panel")
+                    || l.starts_with("ring0")
+                    || l == "dock"
+                    || l.ends_with("_arm")
+                    || l.contains("_arm0")
+                    || l.starts_with("arm0")
+                    || l.starts_with("arm_"))
+                && !l.contains("muzzle")
+                && !l.contains("refpoint")
+                && !l.contains("_fx")
+            {
+                let sign = if l.contains("left") || l.ends_with("_l") || l.ends_with("01") {
+                    -1.0
+                } else if l.contains("right") || l.ends_with("_r") || l.ends_with("02") {
+                    1.0
+                } else {
+                    0.0
+                };
+                c.door_bones.push((i, sign));
+            }
+            // Procedural landing gear / struts / legs on air units without dedicated takeoff/land clips.
+            if is_air
+                && !has_air_gear_clip
+                && (l.contains("gear")
+                    || l.contains("landing")
+                    || l.contains("strut")
+                    || l.contains("skid")
+                    || l.contains("_leg")
+                    || l.starts_with("leg"))
+            {
+                c.gear_bones.push(i);
+            }
+            // Procedural VTOL engine nacelles on non-winged aircraft (gunships / transports).
+            if is_air
+                && !is_winged
+                && (l.contains("jet_") || l.ends_with("_jet") || l.contains("engine") || l.contains("thruster"))
+                && !l.contains("exhaust")
+                && !c.yaw_bones.contains(&i)
+            {
+                c.nacelle_bones.push(i);
+            }
+        }
+        // Sort transport attach points stably: small first, then medium, then large.
+        c.transport_attach_bones.sort_by_key(|&(idx, cls)| (cls, idx));
     }
 
     pub fn has_turret(&self) -> bool {
@@ -827,6 +1077,72 @@ impl UnitRig {
             || !self.controls.recoil_bones.is_empty()
             || !self.death.is_empty()
             || self.work.is_some()
+            || self.fire.is_some()
+            || self.weapon_unpack.is_some()
+            || self.reload.is_some()
+            || self.door.is_some()
+            || self.upgrade.is_some()
+            || self.activate.is_some()
+            || self.land.is_some()
+            || self.takeoff.is_some()
+            || self.transport_open.is_some()
+            || self.water.is_some()
+            || !self.controls.wheel_bones.is_empty()
+            || !self.controls.spinner_bones.is_empty()
+            || !self.controls.door_bones.is_empty()
+            || !self.controls.gear_bones.is_empty()
+            || !self.controls.nacelle_bones.is_empty()
+    }
+
+    /// Computes a bone's normalized template-space position with `aim` applied along its ancestor
+    /// chain. Zero heap allocations (walks at most 24 ancestors on the stack).
+    pub fn bone_norm_pos(&self, bone_idx: usize, aim: AimPose) -> [f32; 3] {
+        if bone_idx >= self.bones.len() {
+            return [0.0; 3];
+        }
+        let mut chain = [0usize; 24];
+        let mut depth = 0usize;
+        let mut cur = bone_idx;
+        while depth < chain.len() {
+            chain[depth] = cur;
+            depth += 1;
+            let p = self.bones[cur].parent_index;
+            if p < 0 || (p as usize) >= self.bones.len() || (p as usize) == cur {
+                break;
+            }
+            let pi = p as usize;
+            if chain[..depth].contains(&pi) {
+                break;
+            }
+            cur = pi;
+        }
+        let yaw = wrap_angle_pi(aim.yaw);
+        let mut global = mat4_identity();
+        for k in (0..depth).rev() {
+            let bi = chain[k];
+            let b = &self.bones[bi];
+            let mut m = mat4_from_trs_wxyz(b.position, b.rotation);
+            if yaw.abs() > 1e-4 && self.controls.yaw_bones.contains(&bi) {
+                m = mat4_mul(&m, &mat4_rot_y(yaw));
+            }
+            if aim.pitch.abs() > 1e-4 && self.controls.pitch_bones.contains(&bi) {
+                m = mat4_mul(&m, &mat4_rot_x(-aim.pitch));
+            }
+            if aim.recoil.abs() > 1e-4
+                && let Some((_, d)) = self.controls.recoil_bones.iter().find(|(rb, _)| *rb == bi)
+            {
+                let mut t = mat4_identity();
+                t[3][2] = d * aim.recoil;
+                m = mat4_mul(&m, &t);
+            }
+            global = mat4_mul(&global, &m);
+        }
+        let raw = [global[3][0], global[3][1], global[3][2]];
+        [
+            (raw[0] - self.norm_offset[0]) * self.norm_scale,
+            (raw[1] - self.norm_offset[1]) * self.norm_scale,
+            (raw[2] - self.norm_offset[2]) * self.norm_scale,
+        ]
     }
 
     pub fn mode_for(&self, moving: bool) -> AnimMode {
@@ -869,6 +1185,18 @@ impl UnitRig {
     /// Skinning palette for a local `pose` with weapon `aim` layered on top: yaw about the yaw
     /// bones' local Y, elevation about the pitch bones' local X, recoil along the racks' local Z.
     pub fn palette_from_pose(&self, pose: &[ScaBonePose], aim: AimPose) -> Vec<[[f32; 4]; 4]> {
+        self.palette_from_pose_ex(
+            pose,
+            ProceduralPose {
+                aim,
+                ..ProceduralPose::default()
+            },
+        )
+    }
+
+    /// Extended skinning palette with procedural layers (alternating multi-barrel recoil, wheels,
+    /// rotating radar/spinners, procedural factory doors, landing gear, and VTOL nacelles).
+    pub fn palette_from_pose_ex(&self, pose: &[ScaBonePose], pp: ProceduralPose) -> Vec<[[f32; 4]; 4]> {
         let refs: Vec<SkinBoneRef<'_>> = self
             .bones
             .iter()
@@ -880,7 +1208,14 @@ impl UnitRig {
                 inv_bind_pose: b.inv_bind_pose,
             })
             .collect();
+        let aim = pp.aim;
         let yaw = wrap_angle_pi(aim.yaw);
+        let recoil_n = self.controls.recoil_bones.len();
+        let active_recoil_slot = if recoil_n > 1 {
+            Some((pp.shot_seq as usize) % recoil_n)
+        } else {
+            None
+        };
         let locals: Vec<[[f32; 4]; 4]> = (0..self.bones.len())
             .map(|i| {
                 let p = pose.get(i).copied().unwrap_or(ScaBonePose {
@@ -896,11 +1231,48 @@ impl UnitRig {
                     m = mat4_mul(&m, &mat4_rot_x(-aim.pitch));
                 }
                 if aim.recoil.abs() > 1e-4
-                    && let Some((_, d)) = self.controls.recoil_bones.iter().find(|(b, _)| *b == i)
+                    && let Some((slot, (_, d))) = self
+                        .controls
+                        .recoil_bones
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (b, _))| *b == i)
                 {
+                    let scale = match active_recoil_slot {
+                        Some(act) if act != slot => 0.15,
+                        _ => 1.0,
+                    };
                     let mut t = mat4_identity();
-                    t[3][2] = d * aim.recoil;
+                    t[3][2] = d * aim.recoil * scale;
                     m = mat4_mul(&m, &t);
+                }
+                if pp.wheel_angle.abs() > 1e-4 && self.controls.wheel_bones.contains(&i) {
+                    m = mat4_mul(&m, &mat4_rot_x(pp.wheel_angle));
+                }
+                if pp.spinner_angle.abs() > 1e-4 && self.controls.spinner_bones.contains(&i) {
+                    m = mat4_mul(&m, &mat4_rot_y(pp.spinner_angle));
+                }
+                if pp.door_open > 1e-3
+                    && let Some(&(_, sign)) = self.controls.door_bones.iter().find(|(b, _)| *b == i)
+                {
+                    let k = pp.door_open.clamp(0.0, 1.0);
+                    if sign.abs() > 0.5 {
+                        // Left/right factory pads/doors swing outward cleanly.
+                        m = mat4_mul(&m, &mat4_rot_z(sign * k * 0.45));
+                    } else {
+                        // Center platform / ramp dips/raises slightly along local Y.
+                        let mut t = mat4_identity();
+                        t[3][1] = -0.18 * k;
+                        m = mat4_mul(&m, &t);
+                    }
+                }
+                if pp.gear_deploy < 0.999 && self.controls.gear_bones.contains(&i) {
+                    // Retract landing gear/struts backward as gear_deploy goes 1 -> 0.
+                    let stow = (1.0 - pp.gear_deploy.clamp(0.0, 1.0)) * 1.15;
+                    m = mat4_mul(&m, &mat4_rot_x(stow));
+                }
+                if pp.nacelle_tilt.abs() > 1e-4 && self.controls.nacelle_bones.contains(&i) {
+                    m = mat4_mul(&m, &mat4_rot_x(pp.nacelle_tilt));
                 }
                 m
             })
@@ -1329,5 +1701,102 @@ mod tests {
         assert!((held[0].position[0] - 2.0).abs() < 1e-4);
         let wrapped = rig.sample_pose(Some(&clip), 5.0, true);
         assert!(wrapped[0].position[0].abs() < 1e-4);
+    }
+
+    #[test]
+    fn bone_norm_pos_tracks_muzzle_through_yaw_pitch_and_recoil() {
+        let mk = |name: &str, parent: i32, pos: [f32; 3], g: [f32; 3]| crate::scm::ScmBone {
+            inv_bind_pose: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -g[0], -g[1], -g[2], 1.0,
+            ],
+            name: name.to_string(),
+            parent_index: parent,
+            position: pos,
+            rotation: [1.0, 0.0, 0.0, 0.0],
+        };
+        let bones = vec![
+            mk("Hull", -1, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+            mk("Turret", 0, [0.0, 2.0, 0.0], [0.0, 2.0, 0.0]),
+            mk("Turret_Barrel", 1, [0.0, 0.0, 1.0], [0.0, 2.0, 1.0]),
+            mk("Turret_Muzzle", 2, [0.0, 0.0, 2.0], [0.0, 2.0, 3.0]),
+        ];
+        let mut rig = UnitRig::new(bones, [0.0, 0.0, 0.0], 0.5);
+        rig.set_weapon_bones_ex(&["Turret"], &["Turret_Barrel"], &[("Turret_Barrel", -1.0)], &["Turret_Muzzle"], 10.0);
+        assert_eq!(rig.controls.muzzle_bones, vec![3]);
+
+        // Rest: raw (0, 2, 3) * 0.5 = (0, 1, 1.5).
+        let p0 = rig.bone_norm_pos(3, AimPose::default());
+        assert!(p0[0].abs() < 1e-4 && (p0[1] - 1.0).abs() < 1e-4 && (p0[2] - 1.5).abs() < 1e-4);
+
+        // +90 deg yaw rotates muzzle to raw (3, 2, 0) * 0.5 = (1.5, 1.0, 0.0).
+        let py = rig.bone_norm_pos(3, AimPose { yaw: std::f32::consts::FRAC_PI_2, ..AimPose::default() });
+        assert!((py[0] - 1.5).abs() < 1e-3 && (py[1] - 1.0).abs() < 1e-3 && py[2].abs() < 1e-3);
+
+        // Full recoil slides barrel -1.0 along Z: raw (0, 2, 2) * 0.5 = (0, 1, 1).
+        let pr = rig.bone_norm_pos(3, AimPose { recoil: 1.0, ..AimPose::default() });
+        assert!(pr[0].abs() < 1e-4 && (pr[1] - 1.0).abs() < 1e-4 && (pr[2] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn procedural_bones_and_alternating_recoil_work() {
+        let mk = |name: &str, parent: i32, pos: [f32; 3], g: [f32; 3]| crate::scm::ScmBone {
+            inv_bind_pose: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -g[0], -g[1], -g[2], 1.0,
+            ],
+            name: name.to_string(),
+            parent_index: parent,
+            position: pos,
+            rotation: [1.0, 0.0, 0.0, 0.0],
+        };
+        let bones = vec![
+            mk("Root", -1, [0.0; 3], [0.0; 3]),
+            mk("Barrel_L", 0, [-1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]),
+            mk("Barrel_R", 0, [1.0, 1.0, 0.0], [1.0, 1.0, 0.0]),
+            mk("Wheel01", 0, [0.0, 0.5, 1.0], [0.0, 0.5, 1.0]),
+            mk("Radar_Dish", 0, [0.0, 3.0, 0.0], [0.0, 3.0, 0.0]),
+            mk("Pad_Left", 0, [-2.0, 0.0, 0.0], [-2.0, 0.0, 0.0]),
+            mk("Attachpoint_Med_01", 0, [0.0, -1.0, 0.0], [0.0, -1.0, 0.0]),
+            mk("Build_Muzzle", 0, [0.0, 2.0, 1.0], [0.0, 2.0, 1.0]),
+        ];
+        let mut rig = UnitRig::new(bones, [0.0; 3], 1.0);
+        rig.set_weapon_bones_ex(&[], &[], &[("Barrel_L", -1.0), ("Barrel_R", -1.0)], &[], 10.0);
+        rig.set_build_bones(&["Build_Muzzle"], Some("Attachpoint_Med_01"));
+        rig.detect_procedural_bones(false, false, true, true, true);
+        assert_eq!(rig.controls.wheel_bones, vec![3]);
+        assert_eq!(rig.controls.spinner_bones, vec![4]);
+        assert_eq!(rig.controls.door_bones, vec![(5, -1.0)]);
+        assert_eq!(rig.controls.transport_attach_bones, vec![(6, 2)]);
+        assert_eq!(rig.controls.build_effect_bones, vec![7]);
+        assert_eq!(rig.controls.build_attach_bone, Some(6));
+
+        // Alternating recoil: shot_seq=0 kicks Barrel_L fully and Barrel_R lightly; shot_seq=1 swaps.
+        let p0 = rig.palette_from_pose_ex(
+            &rig.bind_pose(),
+            ProceduralPose {
+                aim: AimPose { recoil: 1.0, ..AimPose::default() },
+                shot_seq: 0,
+                door_open: 1.0,
+                ..ProceduralPose::default()
+            },
+        );
+        let p1 = rig.palette_from_pose_ex(
+            &rig.bind_pose(),
+            ProceduralPose {
+                aim: AimPose { recoil: 1.0, ..AimPose::default() },
+                shot_seq: 1,
+                door_open: 0.0,
+                ..ProceduralPose::default()
+            },
+        );
+        let l0 = skin_point(&p0[1], [-1.0, 1.0, 2.0]);
+        let r0 = skin_point(&p0[2], [1.0, 1.0, 2.0]);
+        let l1 = skin_point(&p1[1], [-1.0, 1.0, 2.0]);
+        let r1 = skin_point(&p1[2], [1.0, 1.0, 2.0]);
+        assert!(l0[2] < r0[2] - 0.5, "shot 0 kicks left barrel harder: {l0:?} vs {r0:?}");
+        assert!(r1[2] < l1[2] - 0.5, "shot 1 kicks right barrel harder: {l1:?} vs {r1:?}");
+        // Procedural door swings Pad_Left when door_open=1.
+        let d_open = skin_point(&p0[5], [-2.0, 1.0, 0.0]);
+        let d_closed = skin_point(&p1[5], [-2.0, 1.0, 0.0]);
+        assert!((d_open[0] - d_closed[0]).abs() > 0.2);
     }
 }

@@ -1393,12 +1393,12 @@ pub(crate) fn build_skirmish_render_frame(
 
     // 2. Reclaimable wrecks (charred real unit .scm meshes; box fallback in strategic zoom or missing type)
     for w in world.wrecks() {
-        let Some((sink_dy, sink_tilt)) = meshes.living.wreck_pose(w, scmap) else {
+        let Some(wt) = meshes.living.wreck_pose(w, scmap) else {
             continue;
         };
         let wx = w.pos.x as f32 / scale;
         let wz = w.pos.y as f32 / scale;
-        let wy = sample_terrain_y(scmap, wx, wz) + sink_dy;
+        let wy = sample_terrain_y(scmap, wx, wz) + wt.dy;
         if strategic_zoom || w.type_id.is_empty() {
             let sz = 0.48 * zoom_boost.sqrt();
             append_box_world(&mut verts, &mut indices, [wx, wy, wz], sz, sz * 0.35, [0.05, 0.045, 0.042, 0.25]);
@@ -1408,18 +1408,21 @@ pub(crate) fn build_skirmish_render_frame(
             } else {
                 0.0
             };
-            let yaw = ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU;
-            let tilt = (((w.id % 5) as f32) - 2.0) * 0.07 + sink_tilt;
+            let yaw = wt
+                .yaw
+                .unwrap_or_else(|| ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU);
             let render_scale = zoom_boost * 1.10;
             if !frustum.sphere_visible([wx, wy, wz], 6.0 * render_scale + 4.0) {
                 continue;
             }
+            let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch, wt.roll);
             batches.entry(w.type_id.clone()).or_default().push(
-                GpuUnitInstance::from_pos_yaw_scale(
+                GpuUnitInstance::from_basis(
                     [wx, wy - 0.12 * render_scale, wz],
-                    yaw,
-                    tilt,
-                    render_scale,
+                    l,
+                    up,
+                    fw,
+                    [render_scale; 3],
                     [0.45, 0.42, 0.40, 0.12],
                     [use_tex, 0.0, 1.0, 0.10],
                 ),
@@ -1458,22 +1461,37 @@ pub(crate) fn build_skirmish_render_frame(
     let units_span = crate::profiler::scope("render.units");
     for u in world.units() {
         let vis = if session.fog_of_war {
-            world.intel_visibility(session.human_army, u)
+            if let Some(cid) = u.carried_by
+                && let Some(carrier) = world.unit(cid)
+            {
+                world.intel_visibility(session.human_army, carrier)
+            } else {
+                world.intel_visibility(session.human_army, u)
+            }
         } else {
             IntelVisibility::Visible
         };
         if vis == IntelVisibility::Hidden {
             continue;
         }
-        let wx = u.pos.x as f32 / scale;
-        let wz = u.pos.y as f32 / scale;
-        let wy = sample_terrain_y(scmap, wx, wz) + crate::render_prep::LivingBattlefield::unit_lift_with_time(u, frame_time);
+        let (lift, pos_ovr, yaw_ovr) = meshes.living.unit_render_pose_override(u, frame_time);
+        let (wx, wy, wz) = match pos_ovr {
+            Some(p) => (p[0], p[1], p[2]),
+            None => {
+                let wx = u.pos.x as f32 / scale;
+                let wz = u.pos.y as f32 / scale;
+                (wx, sample_terrain_y(scmap, wx, wz) + lift, wz)
+            }
+        };
         let color = army_colors
             .get(usize::from(u.army))
             .copied()
             .unwrap_or_else(|| army_color(world, u.army));
 
         if vis == IntelVisibility::RadarBlip {
+            if u.carried_by.is_some() {
+                continue;
+            }
             let r = 1.8 * zoom_boost.sqrt();
             append_box_world(&mut verts, &mut indices, [wx, wy + 0.6, wz], r, r * 1.4, [1.0, 0.3, 0.25, 0.2]);
             continue;
@@ -1488,19 +1506,22 @@ pub(crate) fn build_skirmish_render_frame(
         let on_screen = frustum.sphere_visible([wx, wy, wz], cull_r);
         let is_sel = is_unit_selected(u.id);
 
-        if strategic_zoom
-            && !meshes.living.push_strategic_icon(
+        if strategic_zoom {
+            if u.carried_by.is_some() {
+                continue;
+            }
+            if !meshes.living.push_strategic_icon(
                 u,
                 [wx, wy + 0.5, wz],
                 [color[0], color[1], color[2]],
                 is_sel,
-            )
-        {
-            let s = (u.radius as f32 / scale).max(1.2) * (zoom_boost * 0.75);
-            let h = if u.role == Role::Commander { s * 1.6 } else if u.role.is_structure() { s * 0.9 } else { s * 1.1 };
-            append_box_world(&mut verts, &mut indices, [wx, wy + 0.3, wz], s, h, color);
-        } else if !strategic_zoom {
-            let yaw = if u.role.is_structure() { 0.0 } else { unit_yaw(world, u) };
+            ) {
+                let s = (u.radius as f32 / scale).max(1.2) * (zoom_boost * 0.75);
+                let h = if u.role == Role::Commander { s * 1.6 } else if u.role.is_structure() { s * 0.9 } else { s * 1.1 };
+                append_box_world(&mut verts, &mut indices, [wx, wy + 0.3, wz], s, h, color);
+            }
+        } else {
+            let yaw = yaw_ovr.unwrap_or_else(|| if u.role.is_structure() { 0.0 } else { unit_yaw(world, u) });
             if on_screen {
                 let (use_tex, lod_cutoff_sq, lod0_idx, lod1_idx) = if let Some(c) = type_cache.get(u.type_id.as_str()) {
                     (c.use_tex, c.lod_cutoff_sq, c.lod0_idx, c.lod1_idx)
@@ -1558,7 +1579,7 @@ pub(crate) fn build_skirmish_render_frame(
 
         let radius_m = (u.radius as f32 / scale) * render_scale;
 
-        if is_sel {
+        if is_sel && u.carried_by.is_none() {
             append_ring(
                 &mut verts,
                 &mut indices,
@@ -1570,7 +1591,7 @@ pub(crate) fn build_skirmish_render_frame(
             );
         }
 
-        if on_screen && (is_sel || u.hp < u.max_hp || u.role == Role::Commander) {
+        if on_screen && u.carried_by.is_none() && (is_sel || u.hp < u.max_hp || u.role == Role::Commander) {
             let bar_y = wy + (radius_m * 1.25).max(2.4) + 1.2;
             let bar_w = (radius_m * 1.6).clamp(2.2, 8.0);
             let bar_h = 0.45 * zoom_boost.sqrt();
@@ -1598,18 +1619,32 @@ pub(crate) fn build_skirmish_render_frame(
                 prog,
                 [0.20, 0.85, 1.0, 0.15],
             );
-            if u.role.is_builder() && !meshes.living.has_effect_library() {
+            if (u.role.is_builder() || u.role.is_factory()) && !meshes.living.has_effect_library() {
                 let bx = job.x as f32 / scale;
                 let bz = job.y as f32 / scale;
                 let by = sample_terrain_y(scmap, bx, bz) + 1.2;
-                append_beam(
-                    &mut verts,
-                    &mut indices,
-                    [wx, wy + 1.6 * render_scale, wz],
-                    [bx, by, bz],
-                    0.22 * zoom_boost.sqrt(),
-                    [1.0, 0.85, 0.25, 0.80],
-                );
+                let origins = meshes.living.builder_beam_origins(u.id);
+                if origins.is_empty() {
+                    append_beam(
+                        &mut verts,
+                        &mut indices,
+                        [wx, wy + 1.6 * render_scale, wz],
+                        [bx, by, bz],
+                        0.22 * zoom_boost.sqrt(),
+                        [1.0, 0.85, 0.25, 0.80],
+                    );
+                } else {
+                    for orig in origins {
+                        append_beam(
+                            &mut verts,
+                            &mut indices,
+                            orig,
+                            [bx, by, bz],
+                            0.22 * zoom_boost.sqrt(),
+                            [1.0, 0.85, 0.25, 0.80],
+                        );
+                    }
+                }
             }
         }
 
@@ -1627,10 +1662,14 @@ pub(crate) fn build_skirmish_render_frame(
             } else {
                 [0.45, 0.88, 1.0, 0.95]
             };
+            let muzzle = meshes
+                .living
+                .unit_muzzle_pos(u.id)
+                .unwrap_or([wx, wy + 1.3 * render_scale, wz]);
             append_beam(
                 &mut verts,
                 &mut indices,
-                [wx, wy + 1.3 * render_scale, wz],
+                muzzle,
                 [tx, ty, tz],
                 0.28 * zoom_boost.sqrt(),
                 tracer_col,
