@@ -4,6 +4,7 @@ mod ai_threat;
 mod audio_play;
 mod blueprint;
 mod camera;
+mod campaign;
 mod chat;
 mod combat;
 mod command_card;
@@ -70,6 +71,12 @@ fn print_usage() {
     eprintln!("usage:");
     eprintln!("  farust [GAME_DIR]                              (launch graphical front-end menu)");
     eprintln!("  farust menu [GAME_DIR] [--screen NAME] [--map MAP] [--seed S] [--size WxH] [--snapshot OUT.png]");
+    eprintln!(
+        "  farust campaign [GAME_DIR] [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE] [--snapshots DIR]"
+    );
+    eprintln!(
+        "                                                 (drive CAMPAIGN -> briefing -> play -> debrief headless)"
+    );
     eprintln!("  farust inventory [GAME_DIR]");
     eprintln!("  farust list <FILE.scd> [--limit N]");
     eprintln!("  farust cat <FILE.scd> <INNER_PATH>");
@@ -338,6 +345,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "crash-test" => crash::cmd_crash_test(),
         "map" => cmd_map(args),
         "mission" => mission::cmd_mission(args),
+        "campaign" => menu::cmd_campaign(args),
         "map-roundtrip" => map_author::cmd_map_roundtrip(args),
         "map-edit" => map_author::cmd_map_edit(args),
         "map-editor" => map_author::cmd_map_editor(args),

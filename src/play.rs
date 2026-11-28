@@ -2629,6 +2629,11 @@ impl PlayApp {
         self.exit.take()
     }
 
+    /// Phase 67: the running session (the shell builds the campaign debrief from it).
+    pub(crate) fn session(&self) -> &PlaySession {
+        &self.session
+    }
+
     pub(crate) fn take_init_err(&mut self) -> Option<String> {
         self.init_err.take()
     }
@@ -3037,6 +3042,38 @@ impl ApplicationHandler for PlayApp {
                 st.smooth_cam.pan_smooth(&st.camera, dx * speed, dy * speed, bounds);
             }
         }
+        // Phase 67: scripted camera track (`camera … over m:ss`) and NIS letterbox redraws.
+        let mut nis_anim = self.session.nis_letterbox();
+        if let Some(rt) = self.session.world.mission() {
+            let ui = &mut self.session.ui;
+            if ui.mission_track_done > rt.camera_track.len() {
+                // Replay seek back to before some keys were queued.
+                ui.mission_track_done = rt.camera_track.len();
+                ui.mission_track = None;
+            }
+            if let Some((i, f)) = crate::mission::camera_track_at(&rt.camera_track, self.session.world.tick())
+                && i >= ui.mission_track_done
+            {
+                let k = rt.camera_track[i];
+                if ui.mission_track.map(|t| t.0) != Some(i) {
+                    ui.mission_track = Some((i, (st.camera.target[0], st.camera.target[2]), st.camera.distance));
+                }
+                let (_, from, from_d) = ui.mission_track.expect("just set");
+                let to = (k.at.0 as f32 / 1000.0, k.at.1 as f32 / 1000.0);
+                let (x, z) = (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+                let d = k.zoom.map(|zm| from_d + (zm as f32 - from_d) * f);
+                st.smooth_cam.glide_to(&st.camera, [x, sample_terrain_y(&self.map.scmap, x, z), z], d, None, bounds);
+                if f >= 1.0 {
+                    ui.mission_track_done = i + 1;
+                    ui.mission_track = None;
+                }
+                nis_anim = true;
+            }
+        }
+        if nis_anim {
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
         // Phase 62: step smooth camera pan / zoom / orbit interpolation.
         let cam_anim =
             st.smooth_cam.step(&mut st.camera, dt as f32, bounds, |x, z| sample_terrain_y(&self.map.scmap, x, z));
@@ -3263,6 +3300,10 @@ impl ApplicationHandler for PlayApp {
                     b => b,
                 };
                 let pressed = state == ElementState::Pressed;
+                // Phase 67: scripted cinematics lock player input (releases still pass).
+                if pressed && self.session.nis_letterbox() {
+                    return;
+                }
                 let cur = st.cursor_px.unwrap_or((st.config.width as f64 * 0.5, st.config.height as f64 * 0.5));
                 let shift = st.modifiers.shift_key();
                 let hud_layout = HudLayout::compute(&self.session, st.config.width, st.config.height);
@@ -3613,7 +3654,7 @@ impl ApplicationHandler for PlayApp {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
                 };
-                if steps.abs() > 0.0 {
+                if steps.abs() > 0.0 && !self.session.nis_letterbox() {
                     self.session
                         .latency_probe
                         .begin_input(crate::pending_orders::ProbeKind::CameraZoom, st.frame_index);
@@ -3674,6 +3715,23 @@ impl ApplicationHandler for PlayApp {
                                 self.session.chat.type_text(text.as_str());
                             }
                         }
+                    }
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                    return;
+                }
+                // Phase 67: during a NIS only Esc / Space (skip) are handled.
+                if self.session.nis_letterbox() {
+                    if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape | KeyCode::Space))
+                        && let Some((at, zoom)) = self.session.skip_nis()
+                    {
+                        let (wx, wz) = (at.0 as f32 / 1000.0, at.1 as f32 / 1000.0);
+                        st.camera.target = [wx, sample_terrain_y(&self.map.scmap, wx, wz), wz];
+                        if let Some(z) = zoom {
+                            st.camera.distance = z as f32;
+                        }
+                        st.smooth_cam.sync_from(&st.camera);
+                        st.resources.update_camera(&st.queue, &st.camera);
                     }
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
@@ -4057,6 +4115,12 @@ impl ApplicationHandler for PlayApp {
                             banner = Some(format!("Objective {:?}: {}", states[i], o.text));
                         }
                     }
+                    if rt.phase_log.len() > self.session.ui.mission_phases.max(1)
+                        && let Some(p) = rt.phase_log.last().and_then(|(_, p)| rt.mission.phases.get(*p))
+                    {
+                        banner = Some(format!("New phase: {}", p.title));
+                    }
+                    self.session.ui.mission_phases = rt.phase_log.len();
                     let cam = rt.camera;
                     self.session.ui.mission_said = rt.log.len();
                     self.session.ui.mission_objectives = states;

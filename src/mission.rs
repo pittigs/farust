@@ -23,6 +23,23 @@
 //!   every primary objective is `Complete`
 //! - Stage army cleanup: `defeat A`
 //! - Render-side voice cues: `say "TEXT" [voice CUE]` (voiced by `GameAudio`, never affects sim)
+//!
+//! Phase 67 — DSL v2 (every v1 script parses and simulates exactly as before):
+//! - Named phases: `phase ID "TITLE" [area AREA|X0,Z0,X1,Z1|full]` declares one (the first is
+//!   active at tick 0); `during ID` scopes the following `when` / `objective` lines to it
+//!   (`during all` ends the scope). Scoped triggers only run while their phase is current and
+//!   their `at` / `every` times count from the phase start; scoped objectives are revealed when
+//!   the phase begins. Action `phase ID` switches phase (effective from the next tick); condition
+//!   `phase ID` tests the current one.
+//! - Map expansion: a phase's `area` (or action `area AREA|X0,Z0,X1,Z1|full`) sets the playable
+//!   area. Player / AI orders are clamped into it, builds and attacks outside it are refused;
+//!   script actions are not restricted.
+//! - Timed reinforcements: `reinforce A TYPE xN at P [attack|move|patrol P] in m:ss`.
+//! - Scripted camera ("NIS"): `nis m:ss` (letterboxed cinematic, render-side input lock) and
+//!   `camera P [zoom D] [over m:ss]` (timed moves queue after each other).
+//! - Objective markers: `objective ID primary|secondary "TEXT" [at P | area AREA]` (minimap/HUD).
+//! - Campaign shell data: `difficulty easy|normal|hard` (condition `difficulty [OP] D`),
+//!   `briefing "TEXT" [voice CUE]`, `debrief victory|defeat "TEXT"`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -128,6 +145,142 @@ pub enum Region {
     Rect((i64, i64, i64, i64)),
 }
 
+/// Phase 67: per-operation campaign difficulty (a `difficulty` line in the mission source, so
+/// it travels with replays and saves like the rest of the script).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
+pub enum MissionDifficulty {
+    Easy,
+    #[default]
+    Normal,
+    Hard,
+}
+
+impl MissionDifficulty {
+    pub fn key(self) -> &'static str {
+        match self {
+            MissionDifficulty::Easy => "easy",
+            MissionDifficulty::Normal => "normal",
+            MissionDifficulty::Hard => "hard",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MissionDifficulty::Easy => "Easy",
+            MissionDifficulty::Normal => "Normal",
+            MissionDifficulty::Hard => "Hard",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "easy" => Some(MissionDifficulty::Easy),
+            "normal" | "medium" => Some(MissionDifficulty::Normal),
+            "hard" => Some(MissionDifficulty::Hard),
+            _ => None,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            MissionDifficulty::Easy => MissionDifficulty::Normal,
+            MissionDifficulty::Normal => MissionDifficulty::Hard,
+            MissionDifficulty::Hard => MissionDifficulty::Easy,
+        }
+    }
+}
+
+/// Phase 67: the mission source with a trailing `difficulty D` line (the last one wins).
+pub fn source_with_difficulty(source: &str, d: MissionDifficulty) -> String {
+    let mut out = source.trim_end().to_string();
+    out.push_str(&format!("\n# campaign difficulty\ndifficulty {}\n", d.key()));
+    out
+}
+
+/// Phase 67: a playable-area spec (`full`, a named `_save.lua` area or a world rectangle).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayArea {
+    Full,
+    Area(String),
+    Rect((i64, i64, i64, i64)),
+}
+
+impl PlayArea {
+    fn parse(s: &str) -> Result<Self, String> {
+        if s.eq_ignore_ascii_case("full") {
+            return Ok(PlayArea::Full);
+        }
+        let parts: Vec<&str> = s.split(',').collect();
+        if parts.len() == 4 {
+            let (x0, z0) = parse_pos(&format!("{},{}", parts[0], parts[1]))?;
+            let (x1, z1) = parse_pos(&format!("{},{}", parts[2], parts[3]))?;
+            return Ok(PlayArea::Rect((x0.min(x1), z0.min(z1), x0.max(x1), z0.max(z1))));
+        }
+        match parse_place(s)? {
+            Place::Marker(name) => Ok(PlayArea::Area(name)),
+            Place::Pos(_) => Err(format!("area '{s}' must be full, an area name or X0,Z0,X1,Z1")),
+        }
+    }
+
+    fn resolve(&self, map: &MapContext) -> Result<Self, String> {
+        match self {
+            PlayArea::Area(name) => {
+                map.area(name).map(PlayArea::Rect).ok_or_else(|| format!("map '{}' has no area '{name}'", map.map_id))
+            }
+            other => Ok(other.clone()),
+        }
+    }
+
+    /// The resolved rectangle (`None` = whole map).
+    pub fn rect(&self) -> Option<(i64, i64, i64, i64)> {
+        match self {
+            PlayArea::Rect(r) => Some(*r),
+            _ => None,
+        }
+    }
+}
+
+/// Phase 67: a named mission phase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhaseDecl {
+    pub id: String,
+    pub title: String,
+    pub area: Option<PlayArea>,
+}
+
+/// Phase 67: a briefing caption (optionally voiced).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BriefingLine {
+    pub text: String,
+    pub voice: Option<String>,
+}
+
+/// Phase 67: where an objective's minimap / HUD marker sits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObjectiveMarker {
+    At(Place),
+    Area(PlayArea),
+}
+
+impl ObjectiveMarker {
+    /// Centre of the marker in milli-units (resolved missions only).
+    pub fn center(&self) -> Option<(i64, i64)> {
+        match self {
+            ObjectiveMarker::At(Place::Pos(p)) => Some(*p),
+            ObjectiveMarker::Area(PlayArea::Rect((x0, z0, x1, z1))) => Some(((x0 + x1) / 2, (z0 + z1) / 2)),
+            _ => None,
+        }
+    }
+
+    /// The marked rectangle for area markers (resolved missions only).
+    pub fn rect(&self) -> Option<(i64, i64, i64, i64)> {
+        match self {
+            ObjectiveMarker::Area(a) => a.rect(),
+            ObjectiveMarker::At(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cond {
     At(u64),
@@ -152,6 +305,10 @@ pub enum Cond {
     AllPrimaryComplete,
     /// Phase 39: every part holds (`COND and COND ...`).
     All(Vec<Cond>),
+    /// Phase 67: the current mission phase is `ID`.
+    Phase(String),
+    /// Phase 67: `difficulty [OP] D` (default `==`).
+    Difficulty(Cmp, MissionDifficulty),
 }
 
 /// Phase 39: the built-in tutorial mission.
@@ -179,19 +336,53 @@ impl UnitGoal {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Say { text: String, voice: Option<String> },
-    Spawn { army: ArmyId, unit_type: String, count: u32, at: Place, goal: Option<UnitGoal> },
-    Objective { id: String, failed: bool },
+    Say {
+        text: String,
+        voice: Option<String>,
+    },
+    Spawn {
+        army: ArmyId,
+        unit_type: String,
+        count: u32,
+        at: Place,
+        goal: Option<UnitGoal>,
+    },
+    Objective {
+        id: String,
+        failed: bool,
+    },
     Defeat(ArmyId),
     Win(ArmyId),
     Lose(ArmyId),
-    Camera { at: Place, zoom: Option<i64> },
+    /// `camera P [zoom D] [over m:ss]` (`over` = Phase 67 timed NIS move).
+    Camera {
+        at: Place,
+        zoom: Option<i64>,
+        over: Option<u64>,
+    },
+    /// Phase 67: switch to phase `ID` (from the next tick).
+    Phase(String),
+    /// Phase 67: change the playable area.
+    Area(PlayArea),
+    /// Phase 67: `reinforce ... in m:ss` — a spawn that arrives after `delay` ticks.
+    Reinforce {
+        army: ArmyId,
+        unit_type: String,
+        count: u32,
+        at: Place,
+        goal: Option<UnitGoal>,
+        delay: u64,
+    },
+    /// Phase 67: letterboxed cinematic for `ticks` (render-side only).
+    Nis(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trigger {
     pub cond: Cond,
     pub actions: Vec<Action>,
+    /// Phase 67: `during ID` scope (runs only in that phase, times relative to its start).
+    pub phase: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +397,10 @@ pub struct ObjectiveDecl {
     pub id: String,
     pub primary: bool,
     pub text: String,
+    /// Phase 67: revealed when this phase begins (`during ID` scope); `None` = from the start.
+    pub phase: Option<String>,
+    /// Phase 67: minimap / HUD marker.
+    pub marker: Option<ObjectiveMarker>,
 }
 
 /// A parsed mission script.
@@ -218,6 +413,15 @@ pub struct Mission {
     pub starts: Vec<StartUnit>,
     pub objectives: Vec<ObjectiveDecl>,
     pub triggers: Vec<Trigger>,
+    /// Phase 67: named phases (the first is active at tick 0).
+    pub phases: Vec<PhaseDecl>,
+    /// Phase 67: campaign difficulty (`difficulty` line; default normal).
+    pub difficulty: MissionDifficulty,
+    /// Phase 67: briefing-screen captions.
+    pub briefing: Vec<BriefingLine>,
+    /// Phase 67: debrief texts for victory / defeat.
+    pub debrief_win: Option<String>,
+    pub debrief_lose: Option<String>,
     /// The exact source text (stored in replays).
     pub source: String,
 }
@@ -373,8 +577,49 @@ fn parse_cond(t: &[String]) -> Result<Cond, String> {
                 o => return Err(format!("objective state '{o}'")),
             },
         }),
+        "phase" => {
+            if t.len() != 2 {
+                return Err("phase: expected 'phase ID'".into());
+            }
+            Ok(Cond::Phase(w(1)?.to_string()))
+        }
+        "difficulty" => {
+            let (cmp, d) = match t.len() {
+                2 => (Cmp::Eq, w(1)?),
+                3 => (parse_cmp(w(1)?)?, w(2)?),
+                _ => return Err("difficulty: expected 'difficulty [OP] easy|normal|hard'".into()),
+            };
+            let d = MissionDifficulty::parse(d).ok_or_else(|| format!("unknown difficulty '{d}'"))?;
+            Ok(Cond::Difficulty(cmp, d))
+        }
         o => Err(format!("unknown condition '{o}'")),
     }
+}
+
+/// `TYPE xN at P [attack|move|patrol P]` starting at `t[i]` (shared by `spawn` / `reinforce`).
+fn parse_spawn_body(t: &[String], what: &str) -> Result<(ArmyId, String, u32, Place, Option<UnitGoal>), String> {
+    let w = |i: usize| t.get(i).map(String::as_str).ok_or_else(|| format!("incomplete {what}"));
+    let army = parse_army(w(1)?)?;
+    let unit_type = w(2)?.to_ascii_uppercase();
+    let count = w(3)?
+        .strip_prefix('x')
+        .and_then(|n| n.parse().ok())
+        .filter(|n| (1..=200).contains(n))
+        .ok_or_else(|| format!("{what}: count must be x1..x200"))?;
+    if w(4)? != "at" {
+        return Err(format!("{what}: expected 'at'"));
+    }
+    let at = parse_place(w(5)?)?;
+    let goal = match t.get(6).map(String::as_str) {
+        None => None,
+        Some(g) => {
+            if t.len() != 8 {
+                return Err(format!("{what}: goal needs a target location"));
+            }
+            Some(parse_goal(g, w(7)?)?)
+        }
+    };
+    Ok((army, unit_type, count, at, goal))
 }
 
 fn parse_action(t: &[String]) -> Result<Action, String> {
@@ -396,27 +641,36 @@ fn parse_action(t: &[String]) -> Result<Action, String> {
             Ok(Action::Say { text, voice })
         }
         "spawn" => {
-            let army = parse_army(w(1)?)?;
-            let unit_type = w(2)?.to_ascii_uppercase();
-            let count = w(3)?
-                .strip_prefix('x')
-                .and_then(|n| n.parse().ok())
-                .filter(|n| (1..=200).contains(n))
-                .ok_or("spawn: count must be x1..x200")?;
-            if w(4)? != "at" {
-                return Err("spawn: expected 'at'".into());
-            }
-            let at = parse_place(w(5)?)?;
-            let goal = match t.get(6).map(String::as_str) {
-                None => None,
-                Some(g) => {
-                    if t.len() != 8 {
-                        return Err("spawn: goal needs a target location".into());
-                    }
-                    Some(parse_goal(g, w(7)?)?)
-                }
-            };
+            let (army, unit_type, count, at, goal) = parse_spawn_body(t, "spawn")?;
             Ok(Action::Spawn { army, unit_type, count, at, goal })
+        }
+        "reinforce" => {
+            // reinforce A TYPE xN at P [GOAL P] in m:ss
+            let n = t.len();
+            if n < 8 || t[n - 2] != "in" {
+                return Err("reinforce: expected '... in m:ss' at the end".into());
+            }
+            let delay = parse_time(&t[n - 1])?;
+            let (army, unit_type, count, at, goal) = parse_spawn_body(&t[..n - 2], "reinforce")?;
+            Ok(Action::Reinforce { army, unit_type, count, at, goal, delay })
+        }
+        "phase" => {
+            if t.len() != 2 {
+                return Err("phase: expected 'phase ID'".into());
+            }
+            Ok(Action::Phase(w(1)?.to_string()))
+        }
+        "area" => {
+            if t.len() != 2 {
+                return Err("area: expected 'area AREA|X0,Z0,X1,Z1|full'".into());
+            }
+            Ok(Action::Area(PlayArea::parse(w(1)?)?))
+        }
+        "nis" => {
+            if t.len() != 2 {
+                return Err("nis: expected 'nis m:ss'".into());
+            }
+            Ok(Action::Nis(parse_time(w(1)?)?.max(1)))
         }
         "objective" => Ok(Action::Objective {
             id: w(1)?.to_string(),
@@ -431,12 +685,17 @@ fn parse_action(t: &[String]) -> Result<Action, String> {
         "lose" => Ok(Action::Lose(parse_army(w(1)?)?)),
         "camera" => {
             let at = parse_place(w(1)?)?;
-            let zoom = match t.get(2).map(String::as_str) {
-                None => None,
-                Some("zoom") => Some(w(3)?.parse::<i64>().map_err(|_| "camera: bad zoom")?),
-                Some(o) => return Err(format!("camera: unknown option '{o}'")),
-            };
-            Ok(Action::Camera { at, zoom })
+            let (mut zoom, mut over) = (None, None);
+            let mut i = 2;
+            while i < t.len() {
+                match t[i].as_str() {
+                    "zoom" => zoom = Some(w(i + 1)?.parse::<i64>().map_err(|_| "camera: bad zoom")?),
+                    "over" => over = Some(parse_time(w(i + 1)?)?.max(1)),
+                    o => return Err(format!("camera: unknown option '{o}'")),
+                }
+                i += 2;
+            }
+            Ok(Action::Camera { at, zoom, over })
         }
         o => Err(format!("unknown action '{o}'")),
     }
@@ -531,8 +790,14 @@ impl Mission {
             starts: Vec::new(),
             objectives: Vec::new(),
             triggers: Vec::new(),
+            phases: Vec::new(),
+            difficulty: MissionDifficulty::Normal,
+            briefing: Vec::new(),
+            debrief_win: None,
+            debrief_lose: None,
             source: source.to_string(),
         };
+        let mut during: Option<String> = None;
         for (ln, raw) in source.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -617,7 +882,60 @@ impl Mission {
                         _ => return Err(err("objective must be primary or secondary".into())),
                     };
                     let text = t.get(3).cloned().unwrap_or_else(|| id.clone());
-                    m.objectives.push(ObjectiveDecl { id, primary, text });
+                    let marker = match (t.get(4).map(String::as_str), t.get(5)) {
+                        (None, _) => None,
+                        (Some("at"), Some(p)) if t.len() == 6 => {
+                            Some(ObjectiveMarker::At(parse_place(p).map_err(err)?))
+                        }
+                        (Some("area"), Some(a)) if t.len() == 6 => {
+                            Some(ObjectiveMarker::Area(PlayArea::parse(a).map_err(err)?))
+                        }
+                        _ => return Err(err("objective marker must be 'at PLACE' or 'area AREA'".into())),
+                    };
+                    if m.objectives.iter().any(|o| o.id == id) {
+                        return Err(err(format!("duplicate objective '{id}'")));
+                    }
+                    m.objectives.push(ObjectiveDecl { id, primary, text, phase: during.clone(), marker });
+                }
+                "difficulty" => {
+                    m.difficulty = t
+                        .get(1)
+                        .and_then(|d| MissionDifficulty::parse(d))
+                        .ok_or_else(|| err("difficulty must be easy, normal or hard".into()))?;
+                }
+                "briefing" => {
+                    let text = t.get(1).cloned().ok_or_else(|| err("briefing needs a text".into()))?;
+                    let voice = match (t.get(2).map(String::as_str), t.get(3)) {
+                        (None, _) => None,
+                        (Some("voice"), Some(cue)) if t.len() == 4 => Some(cue.clone()),
+                        _ => return Err(err("briefing: expected 'voice CUE'".into())),
+                    };
+                    m.briefing.push(BriefingLine { text, voice });
+                }
+                "debrief" => {
+                    let text = t.get(2).cloned().ok_or_else(|| err("debrief needs victory|defeat \"TEXT\"".into()))?;
+                    match t.get(1).map(String::as_str) {
+                        Some("victory" | "win") => m.debrief_win = Some(text),
+                        Some("defeat" | "lose") => m.debrief_lose = Some(text),
+                        _ => return Err(err("debrief must be victory or defeat".into())),
+                    }
+                }
+                "phase" => {
+                    let id = t.get(1).cloned().ok_or_else(|| err("phase needs an id".into()))?;
+                    if id == "all" || m.phases.iter().any(|p| p.id == id) {
+                        return Err(err(format!("bad or duplicate phase id '{id}'")));
+                    }
+                    let title = t.get(2).cloned().unwrap_or_else(|| id.clone());
+                    let area = match (t.get(3).map(String::as_str), t.get(4)) {
+                        (None, _) => None,
+                        (Some("area"), Some(a)) if t.len() == 5 => Some(PlayArea::parse(a).map_err(err)?),
+                        _ => return Err(err("phase: expected 'area AREA|X0,Z0,X1,Z1|full'".into())),
+                    };
+                    m.phases.push(PhaseDecl { id, title, area });
+                }
+                "during" => {
+                    let id = t.get(1).cloned().ok_or_else(|| err("during needs a phase id or 'all'".into()))?;
+                    during = (id != "all").then_some(id);
                 }
                 "when" => {
                     let do_at = t.iter().position(|x| x == "do").ok_or_else(|| err("trigger needs 'do'".into()))?;
@@ -645,7 +963,7 @@ impl Mission {
                     if actions.is_empty() {
                         return Err(err("trigger has no actions".into()));
                     }
-                    m.triggers.push(Trigger { cond, actions });
+                    m.triggers.push(Trigger { cond, actions, phase: during.clone() });
                 }
                 o => return Err(err(format!("unknown statement '{o}'"))),
             }
@@ -666,6 +984,32 @@ impl Mission {
         for st in &m.starts {
             if usize::from(st.army) >= num_armies {
                 return Err(format!("start references undeclared army {}", st.army));
+            }
+        }
+        let has_phase = |id: &String| m.phases.iter().any(|p| &p.id == id);
+        for o in &m.objectives {
+            if let Some(p) = &o.phase
+                && !has_phase(p)
+            {
+                return Err(format!("objective '{}' is scoped to unknown phase '{p}'", o.id));
+            }
+        }
+        for t in &m.triggers {
+            fn cond_phases<'a>(c: &'a Cond, out: &mut Vec<&'a String>) {
+                match c {
+                    Cond::Phase(id) => out.push(id),
+                    Cond::All(parts) => parts.iter().for_each(|p| cond_phases(p, out)),
+                    _ => {}
+                }
+            }
+            let mut refs: Vec<&String> = t.phase.iter().collect();
+            cond_phases(&t.cond, &mut refs);
+            refs.extend(t.actions.iter().filter_map(|a| match a {
+                Action::Phase(id) => Some(id),
+                _ => None,
+            }));
+            if let Some(bad) = refs.into_iter().find(|id| !has_phase(id)) {
+                return Err(format!("trigger references unknown phase '{bad}'"));
             }
         }
         let ids: Vec<&String> = m.objectives.iter().map(|o| &o.id).collect();
@@ -715,7 +1059,7 @@ impl Mission {
         for t in &self.triggers {
             collect_cond(&t.cond, &mut set);
             for a in &t.actions {
-                if let Action::Spawn { unit_type, .. } = a {
+                if let Action::Spawn { unit_type, .. } | Action::Reinforce { unit_type, .. } = a {
                     set.insert(unit_type.clone());
                 }
             }
@@ -776,12 +1120,31 @@ impl Mission {
                             *goal = Some(g.resolve(map)?);
                         }
                     }
+                    Action::Reinforce { at, goal, .. } => {
+                        *at = at.resolved_place(map)?;
+                        if let Some(g) = goal {
+                            *goal = Some(g.resolve(map)?);
+                        }
+                    }
                     Action::Camera { at, .. } => {
                         *at = at.resolved_place(map)?;
                     }
+                    Action::Area(a) => *a = a.resolve(map)?,
                     _ => {}
                 }
             }
+        }
+        for p in &mut out.phases {
+            if let Some(a) = &p.area {
+                p.area = Some(a.resolve(map)?);
+            }
+        }
+        for o in &mut out.objectives {
+            o.marker = match &o.marker {
+                Some(ObjectiveMarker::At(p)) => Some(ObjectiveMarker::At(p.resolved_place(map)?)),
+                Some(ObjectiveMarker::Area(a)) => Some(ObjectiveMarker::Area(a.resolve(map)?)),
+                None => None,
+            };
         }
         Ok(out)
     }
@@ -869,51 +1232,61 @@ pub fn ai_armies(m: &Mission, human_as: Option<&str>) -> Result<Vec<crate::skirm
         .collect()
 }
 
-/// `farust mission FILE [GAME_DIR] [--seed S] [--max-ticks N] [--human-ai DIFF] [--record OUT] [--trace MIN]`:
-/// runs a mission headless (the human army is idle unless `--human-ai` is given) and prints
-/// its messages, objectives, result and final hash.
-pub fn cmd_mission(args: &[String]) -> Result<(), String> {
-    let file = args
-        .get(2)
-        .filter(|a| !a.starts_with("--"))
-        .ok_or("usage: farust mission FILE [GAME_DIR] [--seed S] [--max-ticks N] [--human-ai DIFF] [--record OUT]")?;
-    let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
-    let game_dir = args
-        .get(3)
-        .filter(|a| !a.starts_with("--"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(crate::scd::default_game_dir);
-    let seed = flag("--seed")
-        .map(|s| s.parse::<u64>().map_err(|_| "bad --seed"))
-        .transpose()?
-        .unwrap_or(crate::sim::DEFAULT_SEED);
-    let max_ticks =
-        flag("--max-ticks").map(|s| s.parse::<u64>().map_err(|_| "bad --max-ticks")).transpose()?.unwrap_or(36_000);
-    let m = load_file(Path::new(file))?;
-    let mut catalog = Catalog::load(&game_dir)?;
-    m.ensure_catalog_types(&mut catalog, &game_dir)?;
-    let map = MapContext::load(&game_dir, &m.map)?;
-    let mut w = build_world(&m, catalog, &map, seed)?;
-    let mut ais: Vec<crate::skirmish_ai::ScriptedAi> = ai_armies(&m, flag("--human-ai").as_deref())?;
-    let mut rec = flag("--record").map(|_| {
-        let mut r = crate::replay::ReplayRecorder::new(&map.map_id, seed, crate::savegame::setups_of(&w));
+/// Phase 67: settings of one headless mission run (`farust mission`, `farust campaign`).
+pub struct HeadlessOpts<'a> {
+    pub seed: u64,
+    pub max_ticks: u64,
+    /// AI difficulty that plays the human army (idle when `None`).
+    pub human_ai: Option<&'a str>,
+    pub record: bool,
+    /// Per-army trace every N ticks.
+    pub trace: Option<u64>,
+}
+
+/// Phase 67: the finished headless run.
+pub struct HeadlessRun {
+    pub mission: Mission,
+    pub world: Skirmish,
+    pub human: ArmyId,
+    /// Score-screen rows (economy totals) for the debrief.
+    pub rows: Vec<crate::stats::ScoreRow>,
+    pub replay: Option<crate::replay::Replay>,
+}
+
+/// Runs mission `source` headless until it ends or `max_ticks`, sending the header, traces
+/// and script messages to `out`.
+pub fn run_headless(
+    source: &str,
+    game_dir: &Path,
+    o: &HeadlessOpts,
+    out: &mut dyn FnMut(String),
+) -> Result<HeadlessRun, String> {
+    let m = Mission::parse(source)?;
+    let mut catalog = Catalog::load(game_dir)?;
+    m.ensure_catalog_types(&mut catalog, game_dir)?;
+    let map = MapContext::load(game_dir, &m.map)?;
+    let mut w = build_world(&m, catalog, &map, o.seed)?;
+    let mut ais: Vec<crate::skirmish_ai::ScriptedAi> = ai_armies(&m, o.human_ai)?;
+    let mut rec = o.record.then(|| {
+        let mut r = crate::replay::ReplayRecorder::new(&map.map_id, o.seed, crate::savegame::setups_of(&w));
         r.set_options(w.options());
         r.set_mission(w.mission_source());
         r
     });
-    println!(
+    out(format!(
         "mission:  {} on {} ({} trigger(s), {} objective(s))",
         m.name,
         map.map_name,
         m.triggers.len(),
         m.objectives.len()
-    );
-    // `--trace MIN`: per-army status every MIN minutes (mission tuning).
-    let trace = flag("--trace").and_then(|s| s.parse::<u64>().ok()).filter(|m| *m > 0).map(|m| m * 60 * TICK_HZ);
+    ));
+    let mut sampler = crate::stats::ScoreSampler::default();
+    sampler.prime(&w);
     let mut said = 0;
+    let mut phases_said = 1;
     let mut issued: BTreeMap<ArmyId, u64> = BTreeMap::new();
-    while w.result().is_none() && w.tick() < max_ticks {
-        if let Some(every) = trace
+    while w.result().is_none() && w.tick() < o.max_ticks {
+        if let Some(every) = o.trace
             && w.tick() % every == 0
         {
             let mut line = format!("[{:02}:00] trace", w.tick() / TICK_HZ / 60);
@@ -929,36 +1302,84 @@ pub fn cmd_mission(args: &[String]) -> Result<(), String> {
                     if a.defeated { " DEAD" } else { "" }
                 ));
             }
-            println!("{line}");
+            out(line);
             let cmds: Vec<String> = issued.iter().map(|(a, n)| format!("A{a}:{n}")).collect();
-            println!("          AI commands issued since the last trace: {}", cmds.join(" "));
+            out(format!("          AI commands issued since the last trace: {}", cmds.join(" ")));
             issued.clear();
         }
         let tick = w.tick();
+        let mut counts: Vec<(ArmyId, u32)> = Vec::new();
         for ai in &mut ais {
-            for cmd in ai.decide(&w) {
+            let cmds = ai.decide(&w);
+            if !cmds.is_empty() {
+                counts.push((ai.army, cmds.len() as u32));
+            }
+            for cmd in cmds {
                 if let Some(r) = rec.as_mut() {
                     r.record(tick, ai.army, &cmd);
                 }
-                if trace.is_some() {
+                if o.trace.is_some() {
                     *issued.entry(ai.army).or_default() += 1;
                 }
                 w.issue(ai.army, cmd);
             }
         }
         w.step();
+        sampler.observe(&w, &counts);
         if let Some(r) = rec.as_mut() {
             r.maybe_checkpoint(w.tick(), w.state_hash());
         }
         if let Some(rt) = w.mission() {
             for (t, text) in &rt.log[said..] {
-                println!("[{:02}:{:02}] {text}", t / TICK_HZ / 60, t / TICK_HZ % 60);
+                out(format!("[{:02}:{:02}] {text}", t / TICK_HZ / 60, t / TICK_HZ % 60));
             }
             said = rt.log.len();
+            for (t, p) in &rt.phase_log[phases_said.min(rt.phase_log.len())..] {
+                let title = &rt.mission.phases[*p].title;
+                out(format!("[{:02}:{:02}] -- phase: {title} --", t / TICK_HZ / 60, t / TICK_HZ % 60));
+            }
+            phases_said = rt.phase_log.len();
         }
     }
+    let rows = sampler.rows(&w);
+    let replay = rec.map(|r| r.finish(w.tick(), w.state_hash()));
+    let human = m.human_army().unwrap_or(0) as ArmyId;
+    Ok(HeadlessRun { mission: m, world: w, human, rows, replay })
+}
+
+/// `farust mission FILE [GAME_DIR] [--seed S] [--max-ticks N] [--human-ai DIFF] [--difficulty D]
+/// [--record OUT] [--trace MIN]`: runs a mission headless (the human army is idle unless
+/// `--human-ai` is given) and prints its messages, objectives, result and final hash.
+pub fn cmd_mission(args: &[String]) -> Result<(), String> {
+    let file = args.get(2).filter(|a| !a.starts_with("--")).ok_or(
+        "usage: farust mission FILE [GAME_DIR] [--seed S] [--max-ticks N] [--human-ai DIFF] [--difficulty D] [--record OUT]",
+    )?;
+    let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let game_dir = args
+        .get(3)
+        .filter(|a| !a.starts_with("--"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::scd::default_game_dir);
+    let seed = flag("--seed")
+        .map(|s| s.parse::<u64>().map_err(|_| "bad --seed"))
+        .transpose()?
+        .unwrap_or(crate::sim::DEFAULT_SEED);
+    let max_ticks =
+        flag("--max-ticks").map(|s| s.parse::<u64>().map_err(|_| "bad --max-ticks")).transpose()?.unwrap_or(36_000);
+    let mut source = load_file(Path::new(file))?.source;
+    if let Some(d) = flag("--difficulty") {
+        let d = MissionDifficulty::parse(&d).ok_or("bad --difficulty (easy, normal, hard)")?;
+        source = source_with_difficulty(&source, d);
+    }
+    // `--trace MIN`: per-army status every MIN minutes (mission tuning).
+    let trace = flag("--trace").and_then(|s| s.parse::<u64>().ok()).filter(|m| *m > 0).map(|m| m * 60 * TICK_HZ);
+    let human_ai = flag("--human-ai");
+    let opts =
+        HeadlessOpts { seed, max_ticks, human_ai: human_ai.as_deref(), record: flag("--record").is_some(), trace };
+    let run = run_headless(&source, &game_dir, &opts, &mut |l| println!("{l}")).map_err(|e| format!("{file}: {e}"))?;
+    let w = &run.world;
     if let Some(rt) = w.mission() {
-        for o in &m.objectives {
+        for o in &run.mission.objectives {
             println!(
                 "objective {:<10} {:<9} {:?}  {}",
                 o.id,
@@ -970,12 +1391,40 @@ pub fn cmd_mission(args: &[String]) -> Result<(), String> {
     }
     println!("result:   {:?} after {} ticks", w.result(), w.tick());
     println!("hash:     {:016x}", w.state_hash());
-    if let (Some(r), Some(out)) = (rec, flag("--record")) {
-        let rep = r.finish(w.tick(), w.state_hash());
+    if let (Some(rep), Some(out)) = (run.replay, flag("--record")) {
         rep.save(Path::new(&out))?;
         println!("replay:   {out}");
     }
     Ok(())
+}
+
+/// Phase 67: a reinforcement wave waiting for its arrival tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingReinforcement {
+    pub due: u64,
+    pub army: ArmyId,
+    pub unit_type: String,
+    pub count: u32,
+    pub at: (i64, i64),
+    pub goal: Option<UnitGoal>,
+}
+
+/// Phase 67: one timed scripted camera move (render-side; never hashed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CameraKey {
+    pub start: u64,
+    pub ticks: u64,
+    pub at: (i64, i64),
+    pub zoom: Option<i64>,
+}
+
+/// Phase 67 (render side): the timed camera key that drives the camera at `tick` and its eased
+/// progress `0..=1` (the latest key that has started; `None` before the first one).
+pub fn camera_track_at(track: &[CameraKey], tick: u64) -> Option<(usize, f32)> {
+    let i = track.iter().rposition(|k| k.start <= tick)?;
+    let k = &track[i];
+    let f = ((tick - k.start) as f32 / k.ticks.max(1) as f32).clamp(0.0, 1.0);
+    Some((i, f * f * (3.0 - 2.0 * f)))
 }
 
 /// Per-world mission state (cloned with the world; part of its deterministic state).
@@ -991,23 +1440,58 @@ pub struct MissionRuntime {
     /// Latest `camera` request: `(tick, position, zoom)`.
     pub camera: Option<(u64, (i64, i64), Option<i64>)>,
     pub outcome: Option<GameResult>,
+    /// Phase 67: current phase index into `mission.phases`.
+    pub phase: Option<usize>,
+    /// Phase 67: first evaluated tick of the current phase (set lazily on its first tick).
+    phase_start: Option<u64>,
+    /// Phase 67: phase switch requested this tick (applied after the trigger pass).
+    next_phase: Option<usize>,
+    /// Phase 67: phases entered so far (reveals their objectives).
+    pub entered: Vec<bool>,
+    /// Phase 67: `(tick, phase)` of every phase change (tick 0 = the opening phase).
+    pub phase_log: Vec<(u64, usize)>,
+    /// Phase 67: reinforcements still on their way.
+    pub reinforcements: Vec<PendingReinforcement>,
+    /// Phase 67: timed camera moves, in start order.
+    pub camera_track: Vec<CameraKey>,
+    /// Phase 67: latest `nis` window `[start, end)` in ticks.
+    pub nis: Option<(u64, u64)>,
+    /// Trigger index → phase index (`during` scope).
+    trigger_phase: Vec<Option<usize>>,
 }
 
 impl MissionRuntime {
     pub fn new(mission: Mission) -> Self {
         let objectives = mission.objectives.iter().map(|o| (o.id.clone(), ObjectiveState::Active)).collect();
+        let phase_idx = |id: &String| mission.phases.iter().position(|p| &p.id == id);
+        let trigger_phase = mission.triggers.iter().map(|t| t.phase.as_ref().and_then(phase_idx)).collect();
+        let mut entered = vec![false; mission.phases.len()];
+        let phase = (!mission.phases.is_empty()).then_some(0);
+        if let Some(e) = entered.first_mut() {
+            *e = true;
+        }
         Self {
             fired: vec![false; mission.triggers.len()],
-            mission: Arc::new(mission),
             objectives,
             log: Vec::new(),
             voices: Vec::new(),
             camera: None,
             outcome: None,
+            phase,
+            phase_start: None,
+            next_phase: None,
+            entered,
+            phase_log: phase.map(|p| vec![(0, p)]).unwrap_or_default(),
+            reinforcements: Vec::new(),
+            camera_track: Vec::new(),
+            nis: None,
+            trigger_phase,
+            mission: Arc::new(mission),
         }
     }
 
-    /// Small digest of the script state for the world hash.
+    /// Small digest of the script state for the world hash. Phase 67 state is only mixed in
+    /// when a mission uses it, so v1 scripts keep their hashes.
     pub fn digest(&self) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
         let mut mix = |b: u8| {
@@ -1023,6 +1507,20 @@ impl MissionRuntime {
         for b in (self.log.len() as u32).to_le_bytes() {
             mix(b);
         }
+        if let Some(p) = self.phase {
+            mix(p as u8);
+            for b in self.phase_start.unwrap_or(u64::MAX).to_le_bytes() {
+                mix(b);
+            }
+            for e in &self.entered {
+                mix(u8::from(*e));
+            }
+        }
+        for r in &self.reinforcements {
+            for b in r.due.to_le_bytes().into_iter().chain(r.count.to_le_bytes()) {
+                mix(b);
+            }
+        }
         h
     }
 
@@ -1033,6 +1531,28 @@ impl MissionRuntime {
             .iter()
             .filter(|o| o.primary)
             .all(|o| self.objectives.get(&o.id) == Some(&ObjectiveState::Complete))
+    }
+
+    /// Phase 67: the current phase declaration.
+    pub fn current_phase(&self) -> Option<&PhaseDecl> {
+        self.phase.and_then(|p| self.mission.phases.get(p))
+    }
+
+    /// Phase 67: objectives shown to the player (unscoped ones, plus those of entered phases).
+    pub fn visible_objectives(&self) -> impl Iterator<Item = (&ObjectiveDecl, ObjectiveState)> {
+        self.mission.objectives.iter().filter(|o| self.objective_visible(o)).map(|o| (o, self.objectives[&o.id]))
+    }
+
+    fn objective_visible(&self, o: &ObjectiveDecl) -> bool {
+        match &o.phase {
+            None => true,
+            Some(id) => self.mission.phases.iter().position(|p| &p.id == id).is_some_and(|i| self.entered[i]),
+        }
+    }
+
+    /// Phase 67: true while a `nis` cinematic covers `tick`.
+    pub fn nis_active(&self, tick: u64) -> bool {
+        self.nis.is_some_and(|(a, b)| tick >= a && tick < b)
     }
 
     fn cond_true(&self, c: &Cond, w: &Skirmish, tick: u64) -> bool {
@@ -1081,6 +1601,8 @@ impl MissionRuntime {
                 .is_some_and(|s| *s == if *failed { ObjectiveState::Failed } else { ObjectiveState::Complete }),
             Cond::AllPrimaryComplete => self.all_primary_complete(),
             Cond::All(parts) => parts.iter().all(|p| self.cond_true(p, w, tick)),
+            Cond::Phase(id) => self.current_phase().is_some_and(|p| &p.id == id),
+            Cond::Difficulty(cmp, d) => cmp.test(self.mission.difficulty as i64, *d as i64),
         }
     }
 
@@ -1094,18 +1616,45 @@ impl MissionRuntime {
             }
         }
         let tick = w.tick();
+        if self.phase.is_some() && self.phase_start.is_none() {
+            self.phase_start = Some(tick);
+        }
+        // Phase 67: reinforcements that arrive this tick (in scheduling order).
+        if self.reinforcements.iter().any(|r| r.due <= tick) {
+            let (due, later): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut self.reinforcements).into_iter().partition(|r| r.due <= tick);
+            self.reinforcements = later;
+            for r in due {
+                spawn_batch(w, r.army, &r.unit_type, r.count, r.at, None, r.goal.as_ref());
+            }
+        }
+        let phase_tick = tick.saturating_sub(self.phase_start.unwrap_or(0));
         for i in 0..self.mission.triggers.len() {
             let repeating = is_repeating(&self.mission.triggers[i].cond);
             if (!repeating && self.fired[i]) || self.outcome.is_some() {
                 continue;
             }
-            if !self.cond_true(&self.mission.triggers[i].cond.clone(), w, tick) {
+            let local = match self.trigger_phase[i] {
+                Some(p) if self.phase != Some(p) => continue,
+                Some(_) => phase_tick,
+                None => tick,
+            };
+            if !self.cond_true(&self.mission.triggers[i].cond.clone(), w, local) {
                 continue;
             }
             self.fired[i] = true;
             let actions = self.mission.triggers[i].actions.clone();
             for a in actions {
                 self.apply(a, w, tick);
+            }
+        }
+        if let Some(p) = self.next_phase.take() {
+            self.phase = Some(p);
+            self.phase_start = None;
+            self.entered[p] = true;
+            self.phase_log.push((tick, p));
+            if let Some(area) = &self.mission.phases[p].area {
+                w.set_playable_area(area.rect());
             }
         }
     }
@@ -1118,7 +1667,30 @@ impl MissionRuntime {
                     self.voices.push((tick, cue));
                 }
             }
-            Action::Camera { at, zoom } => self.camera = Some((tick, at.as_pos(), zoom)),
+            Action::Camera { at, zoom, over: None } => self.camera = Some((tick, at.as_pos(), zoom)),
+            Action::Camera { at, zoom, over: Some(ticks) } => {
+                let start = self.camera_track.last().map_or(tick, |k| (k.start + k.ticks).max(tick));
+                self.camera_track.push(CameraKey { start, ticks, at: at.as_pos(), zoom });
+            }
+            Action::Nis(ticks) => self.nis = Some((tick, tick + ticks)),
+            Action::Phase(id) => {
+                if let Some(p) = self.mission.phases.iter().position(|ph| ph.id == id)
+                    && self.phase != Some(p)
+                {
+                    self.next_phase = Some(p);
+                }
+            }
+            Action::Area(area) => w.set_playable_area(area.rect()),
+            Action::Reinforce { army, unit_type, count, at, goal, delay } => {
+                self.reinforcements.push(PendingReinforcement {
+                    due: tick + delay,
+                    army,
+                    unit_type,
+                    count,
+                    at: at.as_pos(),
+                    goal,
+                });
+            }
             Action::Objective { id, failed } => {
                 if let Some(s) = self.objectives.get_mut(&id)
                     && *s == ObjectiveState::Active
@@ -1186,6 +1758,151 @@ when dead commander 0 do objective hold fail; lose 0
         assert_eq!(run(), a, "mission runs are deterministic");
     }
 
+    const V2: &str = r#"
+mission "DSL v2"
+map TESTMAP
+victory sandbox
+army 0 faction red human
+army 1 faction blue ai none
+briefing "[HQ]: Go." voice X01_HQ
+debrief victory "Well done"
+phase a "Alpha" area 0,0,100,100
+phase b "Bravo" area full
+objective o1 primary "First" at 50,50
+during b
+objective o2 primary "Second" area 0,0,256,256
+during a
+when at 0:00 do nis 0:05; camera 80,80 zoom 90 over 0:02; camera 20,20 over 0:03
+when at 0:02 do reinforce 0 BT x2 at 30,30 move 60,60 in 0:03
+when at 0:03 do spawn 1 BT x1 at 200,200 attack 150,150
+when at 0:10 do objective o1 complete; phase b
+during b
+when at 0:01 do spawn 1 BT x1 at 210,210
+when at 0:02 do objective o2 complete
+during all
+when phase b and difficulty >= normal do say "in b"
+when difficulty easy do say "easy only"
+when all primary complete do win 0
+"#;
+
+    #[test]
+    fn dsl_v2_parses_phases_markers_reinforcements_camera_and_campaign_data() {
+        let m = Mission::parse(V2).unwrap();
+        assert_eq!(m.phases.len(), 2);
+        assert_eq!(m.phases[0].area, Some(PlayArea::Rect((0, 0, 100_000, 100_000))));
+        assert_eq!(m.phases[1].area, Some(PlayArea::Full));
+        assert_eq!(m.objectives[0].phase, None);
+        assert_eq!(m.objectives[1].phase.as_deref(), Some("b"));
+        assert_eq!(m.objectives[0].marker, Some(ObjectiveMarker::At(Place::Pos((50_000, 50_000)))));
+        assert_eq!(m.objectives[1].marker.as_ref().and_then(|mk| mk.rect()), Some((0, 0, 256_000, 256_000)));
+        assert_eq!(m.triggers[0].phase.as_deref(), Some("a"));
+        assert_eq!(m.triggers[4].phase.as_deref(), Some("b"));
+        assert_eq!(m.triggers[6].phase, None);
+        assert_eq!(
+            m.triggers[0].actions[1],
+            Action::Camera { at: Place::Pos((80_000, 80_000)), zoom: Some(90), over: Some(20) }
+        );
+        assert_eq!(m.triggers[0].actions[0], Action::Nis(50));
+        assert!(matches!(m.triggers[1].actions[0], Action::Reinforce { count: 2, delay: 30, goal: Some(_), .. }));
+        assert_eq!(m.difficulty, MissionDifficulty::Normal);
+        assert_eq!(m.briefing, vec![BriefingLine { text: "[HQ]: Go.".into(), voice: Some("X01_HQ".into()) }]);
+        assert_eq!(m.debrief_win.as_deref(), Some("Well done"));
+        let hard = Mission::parse(&source_with_difficulty(V2, MissionDifficulty::Hard)).unwrap();
+        assert_eq!(hard.difficulty, MissionDifficulty::Hard);
+        for bad in [
+            "map X\narmy 0\narmy 1\nduring nope\nwhen at 0:01 do win 0",
+            "map X\narmy 0\narmy 1\nduring nope\nobjective o primary \"T\"",
+            "map X\narmy 0\narmy 1\nphase a\nwhen at 0:01 do phase zz",
+            "map X\narmy 0\narmy 1\nphase a\nwhen phase zz do win 0",
+            "map X\narmy 0\narmy 1\nphase all",
+            "map X\narmy 0\narmy 1\nphase a\nphase a",
+            "map X\narmy 0\narmy 1\nphase a \"A\" area 1,2,3",
+            "map X\narmy 0\narmy 1\nwhen at 0:01 do reinforce 0 BT x1 at 1,1",
+            "map X\narmy 0\narmy 1\nwhen at 0:01 do camera 1,1 over",
+            "map X\narmy 0\narmy 1\nwhen at 0:01 do nis",
+            "map X\narmy 0\narmy 1\nobjective o primary \"T\" near 1,1",
+            "map X\narmy 0\narmy 1\nobjective o primary \"T\"\nobjective o secondary \"U\"",
+            "map X\narmy 0\narmy 1\ndifficulty brutal",
+            "map X\narmy 0\narmy 1\nwhen difficulty > insane do win 0",
+            "map X\narmy 0\narmy 1\ndebrief maybe \"x\"",
+        ] {
+            assert!(Mission::parse(bad).is_err(), "{bad}");
+        }
+        // DSL v1 scripts carry no v2 state.
+        let v1 = Mission::parse(HOLD).unwrap();
+        assert!(v1.phases.is_empty() && v1.briefing.is_empty() && v1.triggers.iter().all(|t| t.phase.is_none()));
+    }
+
+    #[test]
+    fn dsl_v2_runtime_phases_playable_area_reinforcements_nis_and_camera_track() {
+        let run = || {
+            let mut w = crate::skirmish::tests::test_world(5);
+            w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..Default::default() });
+            let m = Mission::parse(V2).unwrap();
+            w.set_mission(m);
+            let acu = w.commander_of(0).unwrap().id;
+            // Player orders are clamped into / refused outside the playable area.
+            w.issue(0, Command::Move { units: vec![acu], x: 200 * SCALE, y: 200 * SCALE, queue: false });
+            w.issue(
+                0,
+                Command::Build { builder: acu, unit_type: "RF".into(), x: 150 * SCALE, y: 150 * SCALE, queue: true },
+            );
+            w.run(1);
+            let order = w.unit(acu).unwrap().orders.front().cloned();
+            assert!(
+                matches!(order, Some(crate::skirmish::UnitOrder::Move { x, y }) if x <= 100 * SCALE && y <= 100 * SCALE),
+                "{order:?}"
+            );
+            assert!(
+                !w.unit(acu).unwrap().orders.iter().any(|o| matches!(o, crate::skirmish::UnitOrder::Build { .. })),
+                "build outside the playable area refused"
+            );
+            let rt = w.mission().unwrap();
+            assert_eq!(rt.nis, Some((1, 51)));
+            assert!(rt.nis_active(1) && rt.nis_active(50) && !rt.nis_active(51));
+            assert_eq!(
+                rt.camera_track,
+                vec![
+                    CameraKey { start: 1, ticks: 20, at: (80_000, 80_000), zoom: Some(90) },
+                    CameraKey { start: 21, ticks: 30, at: (20_000, 20_000), zoom: None },
+                ]
+            );
+            assert_eq!(camera_track_at(&rt.camera_track, 0), None);
+            assert_eq!(camera_track_at(&rt.camera_track, 11), Some((0, 0.5)));
+            assert_eq!(camera_track_at(&rt.camera_track, 60), Some((1, 1.0)));
+            assert_eq!(rt.visible_objectives().count(), 1, "phase-b objective hidden in phase a");
+            let blue_bt = |w: &Skirmish, army| w.units().filter(|u| u.army == army && u.type_id == "BT").count();
+            w.run(49);
+            assert_eq!(blue_bt(&w, 0), 0, "reinforcements still on their way at tick 50");
+            w.run(1);
+            assert_eq!(blue_bt(&w, 0), 2, "reinforcements (scheduled at 0:02 + 0:03) arrive at tick 51");
+            // Script spawns ignore the playable area (target outside it is kept).
+            let raider = w.units().find(|u| u.army == 1 && u.type_id == "BT").expect("scripted raider");
+            assert!(matches!(
+                raider.orders.front(),
+                Some(crate::skirmish::UnitOrder::AttackMove { x, y }) if *x == 150 * SCALE && *y == 150 * SCALE
+            ));
+            assert_eq!(w.playable_area(), Some((0, 0, 100 * SCALE, 100 * SCALE)));
+            let mid = w.clone();
+            w.run(51);
+            let rt = w.mission().unwrap();
+            assert_eq!(rt.current_phase().map(|p| p.id.as_str()), Some("b"));
+            assert_eq!(rt.phase_log, vec![(0, 0), (101, 1)]);
+            assert_eq!(w.playable_area(), None, "phase b opens the whole map");
+            assert_eq!(rt.visible_objectives().count(), 2);
+            assert!(rt.log.contains(&(102, "in b".to_string())), "{:?}", rt.log);
+            assert!(!rt.log.iter().any(|(_, t)| t == "easy only"));
+            w.run(30);
+            assert_eq!(w.result(), Some(GameResult::Victory(0)));
+            assert_eq!(w.tick(), 122, "phase-b times count from its start (tick 102 + 0:02)");
+            let mut again = mid;
+            again.run(w.tick() - again.tick());
+            assert_eq!(again.state_hash(), w.state_hash(), "cloned mid-mission world stays in lockstep");
+            w.state_hash()
+        };
+        assert_eq!(run(), run(), "v2 missions are deterministic");
+    }
+
     #[test]
     fn and_conditions_and_builtin_missions_parse() {
         let m = Mission::parse(TUTORIAL).unwrap();
@@ -1205,7 +1922,10 @@ when dead commander 0 do objective hold fail; lose 0
         assert_eq!(m.armies[1].control, Control::None);
         assert_eq!(m.triggers.len(), 4);
         assert_eq!(m.triggers[1].cond, Cond::Every { period: 100, from: 50, until: Some(250) });
-        assert_eq!(m.triggers[0].actions[1], Action::Camera { at: Place::Pos((60_000, 60_000)), zoom: Some(80) });
+        assert_eq!(
+            m.triggers[0].actions[1],
+            Action::Camera { at: Place::Pos((60_000, 60_000)), zoom: Some(80), over: None }
+        );
         for bad in [
             "map X\narmy 0\narmy 1\nwhen at 1:99 do win 0",
             "map X\narmy 0\narmy 1\nwhen at 0:10 do objective nope complete",

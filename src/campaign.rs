@@ -1,0 +1,731 @@
+//! Phase 67: campaign shell — the operation list, per-operation difficulty, persistent
+//! progress in the data dir and the select → briefing → play → debrief state machine shared
+//! by the main menu and `farust campaign`.
+//!
+//! Progress lives in `<data dir>/farust/campaign/progress.ini` (override with
+//! `FARUST_CAMPAIGN_PROGRESS` or `farust campaign --progress FILE`):
+//!
+//! ```text
+//! # farust campaign progress
+//! version = 1
+//!
+//! [X1CA_001]
+//! difficulty = hard      # last selected
+//! completed = normal     # best difficulty won (absent = not completed)
+//! best_time = 10951      # fastest victory, ticks
+//! attempts = 2
+//! victories = 1
+//! last_result = victory
+//! ```
+//!
+//! An operation is unlocked when it is the first one or the previous one is completed.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::mission::{Mission, MissionDifficulty, ObjectiveState};
+use crate::sim::TICK_HZ;
+use crate::skirmish::{ArmyId, GameResult, Skirmish};
+
+/// One campaign operation (a mission script plus its parsed form).
+#[derive(Debug, Clone)]
+pub struct Operation {
+    /// Progress key (the map id, e.g. `X1CA_001`).
+    pub id: String,
+    pub source: String,
+    pub mission: Mission,
+}
+
+impl Operation {
+    pub fn from_source(source: &str) -> Result<Self, String> {
+        let mission = Mission::parse(source)?;
+        Ok(Self { id: mission.map.clone(), source: source.to_string(), mission })
+    }
+
+    pub fn title(&self) -> &str {
+        &self.mission.name
+    }
+}
+
+/// The built-in operations, in campaign order.
+pub fn builtin_operations() -> Vec<Operation> {
+    [crate::mission::CAMPAIGN]
+        .into_iter()
+        .map(|src| Operation::from_source(src).expect("built-in operation parses"))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Progress file
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpProgress {
+    /// Last difficulty selected for this operation.
+    pub difficulty: MissionDifficulty,
+    /// Best difficulty this operation was won on.
+    pub completed: Option<MissionDifficulty>,
+    /// Fastest victory in ticks.
+    pub best_ticks: Option<u64>,
+    pub attempts: u32,
+    pub victories: u32,
+    pub last_result: Option<Outcome>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub ops: BTreeMap<String, OpProgress>,
+}
+
+impl Progress {
+    /// Tolerant parser: unknown keys / sections and bad values are skipped.
+    pub fn parse(text: &str) -> Self {
+        let mut out = Progress::default();
+        let mut cur: Option<String> = None;
+        for raw in text.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(sec) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                let id = sec.trim().to_string();
+                out.ops.entry(id.clone()).or_default();
+                cur = Some(id);
+                continue;
+            }
+            let (Some(id), Some((k, v))) = (cur.as_ref(), line.split_once('=')) else {
+                continue;
+            };
+            let (k, v) = (k.trim(), v.trim());
+            let op = out.ops.entry(id.clone()).or_default();
+            match k {
+                "difficulty" => {
+                    if let Some(d) = MissionDifficulty::parse(v) {
+                        op.difficulty = d;
+                    }
+                }
+                "completed" => op.completed = MissionDifficulty::parse(v),
+                "best_time" => op.best_ticks = v.parse().ok(),
+                "attempts" => op.attempts = v.parse().unwrap_or(0),
+                "victories" => op.victories = v.parse().unwrap_or(0),
+                "last_result" => op.last_result = Outcome::parse(v),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut s = String::from("# farust campaign progress\nversion = 1\n");
+        for (id, op) in &self.ops {
+            s.push_str(&format!("\n[{id}]\ndifficulty = {}\n", op.difficulty.key()));
+            if let Some(c) = op.completed {
+                s.push_str(&format!("completed = {}\n", c.key()));
+            }
+            if let Some(t) = op.best_ticks {
+                s.push_str(&format!("best_time = {t}\n"));
+            }
+            s.push_str(&format!("attempts = {}\nvictories = {}\n", op.attempts, op.victories));
+            if let Some(r) = op.last_result {
+                s.push_str(&format!("last_result = {}\n", r.key()));
+            }
+        }
+        s
+    }
+
+    /// Missing or unreadable file = empty progress.
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path).map(|t| Self::parse(&t)).unwrap_or_default()
+    }
+
+    /// Writes atomically (temp file + rename), creating the directory.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let tmp = path.with_extension("ini.tmp");
+        std::fs::write(&tmp, self.to_text()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn op(&self, id: &str) -> OpProgress {
+        self.ops.get(id).cloned().unwrap_or_default()
+    }
+
+    /// Records a finished (or abandoned) attempt. Returns true when this was the first win.
+    pub fn record(&mut self, id: &str, report: &MatchReport) -> bool {
+        let op = self.ops.entry(id.to_string()).or_default();
+        op.attempts += 1;
+        op.last_result = Some(report.outcome);
+        if report.outcome != Outcome::Victory {
+            return false;
+        }
+        let first = op.completed.is_none();
+        op.victories += 1;
+        op.completed = Some(op.completed.map_or(report.difficulty, |c| c.max(report.difficulty)));
+        op.best_ticks = Some(op.best_ticks.map_or(report.ticks, |b| b.min(report.ticks)));
+        first
+    }
+}
+
+/// `$FARUST_CAMPAIGN_PROGRESS`, else `<data dir>/farust/campaign/progress.ini`.
+pub fn default_progress_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("FARUST_CAMPAIGN_PROGRESS").filter(|v| !v.is_empty()) {
+        return PathBuf::from(p);
+    }
+    crate::settings::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("campaign").join("progress.ini")
+}
+
+// ---------------------------------------------------------------------------
+// Debrief report
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Victory,
+    Defeat,
+    /// Left before the operation ended.
+    Aborted,
+}
+
+impl Outcome {
+    pub fn key(self) -> &'static str {
+        match self {
+            Outcome::Victory => "victory",
+            Outcome::Defeat => "defeat",
+            Outcome::Aborted => "aborted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "victory" => Some(Outcome::Victory),
+            "defeat" => Some(Outcome::Defeat),
+            "aborted" => Some(Outcome::Aborted),
+            _ => None,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Outcome::Victory => "OPERATION SUCCESSFUL",
+            Outcome::Defeat => "OPERATION FAILED",
+            Outcome::Aborted => "OPERATION ABORTED",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectiveLine {
+    pub text: String,
+    pub primary: bool,
+    pub state: ObjectiveState,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebriefStats {
+    pub built: u32,
+    pub lost: u32,
+    pub kills: u32,
+    pub damage: i64,
+    /// Whole mass / energy units.
+    pub mass_collected: i64,
+    pub energy_collected: i64,
+    /// Units the enemy lost (all hostile armies).
+    pub enemy_lost: u32,
+}
+
+/// Everything the debrief screen shows about one attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchReport {
+    pub outcome: Outcome,
+    pub ticks: u64,
+    pub difficulty: MissionDifficulty,
+    pub objectives: Vec<ObjectiveLine>,
+    pub stats: DebriefStats,
+    /// Title of the phase the attempt ended in.
+    pub phase: Option<String>,
+    /// The mission's `debrief victory|defeat` text.
+    pub text: Option<String>,
+}
+
+impl MatchReport {
+    /// Builds the report from a finished (or abandoned) mission world; `rows` are the score
+    /// screen rows when a sampler ran (economy totals), else army counters are used.
+    pub fn from_world(world: &Skirmish, human: ArmyId, rows: &[crate::stats::ScoreRow]) -> Self {
+        let outcome = match world.result() {
+            Some(GameResult::Victory(a)) if a == human || world.are_allies(a, human) => Outcome::Victory,
+            Some(_) => Outcome::Defeat,
+            None if world.army(human).is_some_and(|a| a.defeated) => Outcome::Defeat,
+            None => Outcome::Aborted,
+        };
+        let rt = world.mission();
+        let objectives = rt
+            .map(|rt| {
+                rt.visible_objectives()
+                    .map(|(o, state)| ObjectiveLine { text: o.text.clone(), primary: o.primary, state })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut stats = DebriefStats::default();
+        if let Some(a) = world.army(human) {
+            stats.built = a.units_built;
+            stats.lost = a.units_lost;
+            stats.kills = a.kills;
+            stats.damage = a.damage_dealt / crate::sim::SCALE;
+        }
+        if let Some(r) = rows.iter().find(|r| r.army == human) {
+            stats.mass_collected = r.mass_collected;
+            stats.energy_collected = r.energy_collected;
+        }
+        stats.enemy_lost = world
+            .armies()
+            .iter()
+            .filter(|a| a.id != human && !world.are_allies(a.id, human))
+            .map(|a| a.units_lost)
+            .sum();
+        let mission = rt.map(|rt| rt.mission.as_ref());
+        let text = mission.and_then(|m| match outcome {
+            Outcome::Victory => m.debrief_win.clone(),
+            Outcome::Defeat => m.debrief_lose.clone(),
+            Outcome::Aborted => None,
+        });
+        Self {
+            outcome,
+            ticks: world.tick(),
+            difficulty: mission.map(|m| m.difficulty).unwrap_or_default(),
+            objectives,
+            stats,
+            phase: rt.and_then(|rt| rt.current_phase().map(|p| p.title.clone())),
+            text,
+        }
+    }
+
+    pub fn time_label(&self) -> String {
+        fmt_ticks(self.ticks)
+    }
+}
+
+/// `m:ss` / `h:mm:ss`.
+pub fn fmt_ticks(ticks: u64) -> String {
+    let s = ticks / TICK_HZ;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Briefing map markers
+// ---------------------------------------------------------------------------
+
+/// Phase 67: an objective marker on the briefing map (normalized `0..1` map coordinates).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BriefMarker {
+    /// 1-based number shown on the map and next to the objective.
+    pub number: usize,
+    pub text: String,
+    pub primary: bool,
+    pub pos: (f32, f32),
+    pub rect: Option<[f32; 4]>,
+}
+
+/// Phase 67: what the briefing map shows for `m` — objectives known at the start (unscoped and
+/// first-phase ones) with their markers, the opening playable area, and how many objectives
+/// are still classified (later phases).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BriefingView {
+    pub objectives: Vec<(usize, String, bool, bool)>,
+    pub markers: Vec<BriefMarker>,
+    pub area: Option<[f32; 4]>,
+    pub classified: usize,
+}
+
+type Rect4 = (i64, i64, i64, i64);
+
+pub fn briefing_view(
+    m: &Mission,
+    markers: &BTreeMap<String, (i64, i64)>,
+    areas: &BTreeMap<String, Rect4>,
+    size: (i64, i64),
+) -> BriefingView {
+    use crate::mission::{ObjectiveMarker, Place, PlayArea};
+    let (sw, sh) = (size.0.max(1) as f32, size.1.max(1) as f32);
+    let norm = |p: (i64, i64)| ((p.0 as f32 / sw).clamp(0.0, 1.0), (p.1 as f32 / sh).clamp(0.0, 1.0));
+    let norm_rect = |r: Rect4| {
+        let (a, b) = (norm((r.0, r.1)), norm((r.2, r.3)));
+        [a.0, a.1, b.0 - a.0, b.1 - a.1]
+    };
+    let area_rect = |a: &PlayArea| match a {
+        PlayArea::Full => None,
+        PlayArea::Area(n) => areas.get(n).copied(),
+        PlayArea::Rect(r) => Some(*r),
+    };
+    let first = m.phases.first().map(|p| p.id.as_str());
+    let mut v = BriefingView {
+        area: m.phases.first().and_then(|p| p.area.as_ref()).and_then(area_rect).map(norm_rect),
+        ..Default::default()
+    };
+    for o in &m.objectives {
+        if o.phase.as_deref().is_some_and(|p| Some(p) != first) {
+            v.classified += 1;
+            continue;
+        }
+        let number = v.objectives.len() + 1;
+        let (pos, rect) = match &o.marker {
+            Some(ObjectiveMarker::At(Place::Pos(p))) => (Some(norm(*p)), None),
+            Some(ObjectiveMarker::At(Place::Marker(n))) => (markers.get(n).map(|p| norm(*p)), None),
+            Some(ObjectiveMarker::Area(a)) => match area_rect(a) {
+                Some(r) => (Some(norm(((r.0 + r.2) / 2, (r.1 + r.3) / 2))), Some(norm_rect(r))),
+                None => (None, None),
+            },
+            None => (None, None),
+        };
+        if let Some(pos) = pos {
+            v.markers.push(BriefMarker { number, text: o.text.clone(), primary: o.primary, pos, rect });
+        }
+        v.objectives.push((number, o.text.clone(), o.primary, pos.is_some()));
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Flow state machine
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Select,
+    Briefing,
+    Playing,
+    Debrief,
+}
+
+/// What the shell needs to start the selected operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub op_id: String,
+    pub difficulty: MissionDifficulty,
+    /// Mission source with the `difficulty` line appended (travels with replays / saves).
+    pub source: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Debrief {
+    pub op_id: String,
+    pub op_title: String,
+    pub report: MatchReport,
+    pub first_completion: bool,
+    /// Where progress was written, or why it could not be.
+    pub saved: Result<PathBuf, String>,
+}
+
+pub struct CampaignFlow {
+    pub ops: Vec<Operation>,
+    pub selected: usize,
+    pub stage: Stage,
+    pub progress: Progress,
+    /// `None` = keep progress in memory only.
+    pub path: Option<PathBuf>,
+    pub debrief: Option<Debrief>,
+}
+
+impl CampaignFlow {
+    pub fn new(ops: Vec<Operation>, path: Option<PathBuf>) -> Self {
+        let progress = path.as_deref().map(Progress::load).unwrap_or_default();
+        let mut f = Self { ops, selected: 0, stage: Stage::Select, progress, path, debrief: None };
+        f.selected = f.first_open();
+        f
+    }
+
+    /// Re-targets the progress file (and reloads it).
+    pub fn set_path(&mut self, path: Option<PathBuf>) {
+        self.progress = path.as_deref().map(Progress::load).unwrap_or_default();
+        self.path = path;
+        self.selected = self.first_open();
+    }
+
+    /// The first unlocked, not yet completed operation (else the last unlocked).
+    fn first_open(&self) -> usize {
+        (0..self.ops.len())
+            .find(|&i| self.unlocked(i) && self.progress.op(&self.ops[i].id).completed.is_none())
+            .unwrap_or_else(|| (0..self.ops.len()).rev().find(|&i| self.unlocked(i)).unwrap_or(0))
+    }
+
+    pub fn unlocked(&self, i: usize) -> bool {
+        i < self.ops.len() && (i == 0 || self.progress.op(&self.ops[i - 1].id).completed.is_some())
+    }
+
+    pub fn op(&self) -> Option<&Operation> {
+        self.ops.get(self.selected)
+    }
+
+    pub fn op_progress(&self, i: usize) -> OpProgress {
+        self.ops.get(i).map(|o| self.progress.op(&o.id)).unwrap_or_default()
+    }
+
+    pub fn difficulty(&self) -> MissionDifficulty {
+        self.op_progress(self.selected).difficulty
+    }
+
+    fn save(&self) -> Result<PathBuf, String> {
+        match &self.path {
+            Some(p) => self.progress.save(p).map(|_| p.clone()),
+            None => Err("progress kept in memory only".into()),
+        }
+    }
+
+    pub fn select(&mut self, i: usize) -> Result<(), String> {
+        if self.stage != Stage::Select {
+            return Err("operation select is not open".into());
+        }
+        if !self.unlocked(i) {
+            return Err(match self.ops.get(i) {
+                Some(o) => format!("{} is locked - complete the previous operation first", o.title()),
+                None => format!("no operation {i}"),
+            });
+        }
+        self.selected = i;
+        Ok(())
+    }
+
+    /// Sets the selected operation's difficulty (remembered in the progress file).
+    pub fn set_difficulty(&mut self, d: MissionDifficulty) {
+        let Some(id) = self.op().map(|o| o.id.clone()) else {
+            return;
+        };
+        self.progress.ops.entry(id).or_default().difficulty = d;
+        let _ = self.save();
+    }
+
+    pub fn cycle_difficulty(&mut self) {
+        self.set_difficulty(self.difficulty().next());
+    }
+
+    pub fn open_briefing(&mut self) -> Result<(), String> {
+        if self.stage != Stage::Select {
+            return Err("operation select is not open".into());
+        }
+        if !self.unlocked(self.selected) {
+            return Err("operation is locked".into());
+        }
+        self.stage = Stage::Briefing;
+        Ok(())
+    }
+
+    /// Briefing → playing: the source to run.
+    pub fn launch(&mut self) -> Result<Launch, String> {
+        if self.stage != Stage::Briefing {
+            return Err("no briefing open".into());
+        }
+        let op = self.op().ok_or("no operation selected")?;
+        let difficulty = self.difficulty();
+        let launch = Launch {
+            op_id: op.id.clone(),
+            difficulty,
+            source: crate::mission::source_with_difficulty(&op.source, difficulty),
+        };
+        self.stage = Stage::Playing;
+        Ok(launch)
+    }
+
+    /// The match could not be started: back to the briefing.
+    pub fn launch_failed(&mut self) {
+        if self.stage == Stage::Playing {
+            self.stage = Stage::Briefing;
+        }
+    }
+
+    /// Playing → debrief: records the attempt and writes the progress file.
+    pub fn finish(&mut self, report: MatchReport) -> Result<&Debrief, String> {
+        if self.stage != Stage::Playing {
+            return Err("no operation in progress".into());
+        }
+        let op = self.op().ok_or("no operation selected")?;
+        let (op_id, op_title) = (op.id.clone(), op.title().to_string());
+        let first_completion = self.progress.record(&op_id, &report);
+        let saved = self.save();
+        self.stage = Stage::Debrief;
+        self.debrief = Some(Debrief { op_id, op_title, report, first_completion, saved });
+        Ok(self.debrief.as_ref().expect("just set"))
+    }
+
+    /// Briefing / debrief → operation select (a fresh win moves the cursor to the next op).
+    pub fn back(&mut self) {
+        match self.stage {
+            Stage::Debrief => {
+                self.debrief = None;
+                self.selected = self.first_open();
+            }
+            Stage::Briefing => {}
+            Stage::Select | Stage::Playing => return,
+        }
+        self.stage = Stage::Select;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn op(map: &str, name: &str) -> Operation {
+        Operation::from_source(&format!(
+            "mission \"{name}\"\nmap {map}\narmy 0 faction uef human\narmy 1 faction aeon ai none\n\
+             objective win primary \"Win\"\nbriefing \"[HQ]: Go.\" voice X01_HQ\n"
+        ))
+        .unwrap()
+    }
+
+    fn report(outcome: Outcome, d: MissionDifficulty, ticks: u64) -> MatchReport {
+        MatchReport {
+            outcome,
+            ticks,
+            difficulty: d,
+            objectives: vec![],
+            stats: DebriefStats::default(),
+            phase: None,
+            text: None,
+        }
+    }
+
+    fn tmp_file(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("farust-campaign-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("campaign").join("progress.ini")
+    }
+
+    #[test]
+    fn progress_file_round_trips_and_tolerates_junk() {
+        let mut p = Progress::default();
+        p.record("X1CA_001", &report(Outcome::Defeat, MissionDifficulty::Hard, 900));
+        assert!(p.record("X1CA_001", &report(Outcome::Victory, MissionDifficulty::Normal, 12_000)));
+        assert!(!p.record("X1CA_001", &report(Outcome::Victory, MissionDifficulty::Easy, 9_000)));
+        let op = p.op("X1CA_001");
+        assert_eq!(op.attempts, 3);
+        assert_eq!(op.victories, 2);
+        assert_eq!(op.completed, Some(MissionDifficulty::Normal), "best difficulty kept");
+        assert_eq!(op.best_ticks, Some(9_000), "fastest win kept");
+        assert_eq!(op.last_result, Some(Outcome::Victory));
+        assert_eq!(Progress::parse(&p.to_text()), p);
+
+        let junk = "garbage\n[X1CA_002]\ndifficulty = brutal\nattempts = x\ncompleted = hard # note\nfoo = 1\n";
+        let q = Progress::parse(junk);
+        let o = q.op("X1CA_002");
+        assert_eq!(
+            (o.difficulty, o.completed, o.attempts),
+            (MissionDifficulty::Normal, Some(MissionDifficulty::Hard), 0)
+        );
+
+        let path = tmp_file("roundtrip");
+        p.save(&path).unwrap();
+        assert_eq!(Progress::load(&path), p);
+        assert_eq!(Progress::load(&path.with_file_name("missing.ini")), Progress::default());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn flow_select_briefing_play_debrief_saves_progress_and_unlocks_the_next_operation() {
+        let path = tmp_file("flow");
+        let ops = vec![op("OP_A", "Alpha"), op("OP_B", "Bravo")];
+        let mut f = CampaignFlow::new(ops.clone(), Some(path.clone()));
+        assert_eq!((f.stage, f.selected), (Stage::Select, 0));
+        assert!(f.unlocked(0) && !f.unlocked(1));
+        assert!(f.select(1).is_err(), "second operation locked");
+        assert!(f.launch().is_err(), "no launch without a briefing");
+        assert!(f.finish(report(Outcome::Victory, MissionDifficulty::Hard, 1)).is_err());
+
+        f.set_difficulty(MissionDifficulty::Easy);
+        f.cycle_difficulty();
+        f.cycle_difficulty();
+        assert_eq!(f.difficulty(), MissionDifficulty::Hard);
+        f.open_briefing().unwrap();
+        assert_eq!(f.stage, Stage::Briefing);
+        f.back();
+        assert_eq!(f.stage, Stage::Select);
+        f.open_briefing().unwrap();
+
+        let l = f.launch().unwrap();
+        assert_eq!((l.op_id.as_str(), l.difficulty), ("OP_A", MissionDifficulty::Hard));
+        assert_eq!(Mission::parse(&l.source).unwrap().difficulty, MissionDifficulty::Hard);
+        assert_eq!(f.stage, Stage::Playing);
+        f.launch_failed();
+        assert_eq!(f.stage, Stage::Briefing, "failed start returns to the briefing");
+        f.launch().unwrap();
+
+        let d = f.finish(report(Outcome::Victory, MissionDifficulty::Hard, 6000)).unwrap();
+        assert!(d.first_completion);
+        assert_eq!(d.saved.as_ref().unwrap(), &path);
+        assert_eq!(f.stage, Stage::Debrief);
+        f.back();
+        assert_eq!((f.stage, f.selected), (Stage::Select, 1), "cursor moves to the unlocked next op");
+
+        // A fresh flow (next session) reads the saved progress.
+        let g = CampaignFlow::new(ops, Some(path.clone()));
+        assert!(g.unlocked(1));
+        assert_eq!(g.selected, 1);
+        let a = g.progress.op("OP_A");
+        assert_eq!(
+            (a.completed, a.best_ticks, a.difficulty),
+            (Some(MissionDifficulty::Hard), Some(6000), MissionDifficulty::Hard)
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn builtin_campaign_has_x1ca_001_with_briefing_and_phases() {
+        let ops = builtin_operations();
+        assert_eq!(ops[0].id, "X1CA_001");
+        let m = &ops[0].mission;
+        assert!(!m.briefing.is_empty() && m.briefing.iter().any(|b| b.voice.is_some()));
+        assert!(m.phases.len() >= 3);
+        assert!(m.debrief_win.is_some() && m.debrief_lose.is_some());
+        assert!(m.objectives.iter().filter(|o| o.marker.is_some()).count() >= 4);
+    }
+
+    #[test]
+    fn briefing_view_hides_later_phase_objectives_and_places_markers() {
+        let m = Mission::parse(
+            "map M\narmy 0 human\narmy 1 ai none\nphase a \"A\" area Start\nphase b \"B\" area full\n\
+             objective o1 primary \"Take the hill\" at Hill\nobjective o2 secondary \"Clear\" area Zone\n\
+             objective o3 primary \"Unmarked\"\nduring b\nobjective o4 primary \"Later\" at 10,10\n",
+        )
+        .unwrap();
+        let markers = BTreeMap::from([("Hill".to_string(), (250_000, 750_000))]);
+        let areas = BTreeMap::from([
+            ("Start".to_string(), (0, 500_000, 500_000, 1_000_000)),
+            ("Zone".to_string(), (500_000, 0, 1_000_000, 500_000)),
+        ]);
+        let v = briefing_view(&m, &markers, &areas, (1_000_000, 1_000_000));
+        assert_eq!(v.classified, 1);
+        assert_eq!(v.objectives.len(), 3);
+        assert_eq!(v.area, Some([0.0, 0.5, 0.5, 0.5]));
+        assert_eq!(v.markers.len(), 2);
+        assert_eq!((v.markers[0].number, v.markers[0].pos), (1, (0.25, 0.75)));
+        assert_eq!((v.markers[1].pos, v.markers[1].rect), ((0.75, 0.25), Some([0.5, 0.0, 0.5, 0.5])));
+        assert!(!v.objectives[2].3, "unmarked objective has no map marker");
+    }
+
+    #[test]
+    fn report_from_a_scripted_world_reads_outcome_objectives_and_stats() {
+        let src = "mission \"R\"\nmap TESTMAP\narmy 0 faction red human\narmy 1 faction blue ai none\n\
+                   phase a \"Act A\"\nphase b \"Act B\"\nobjective o1 primary \"First\"\nduring b\n\
+                   objective o2 primary \"Second\"\nduring all\ndebrief victory \"Well done\"\n\
+                   when at 0:01 do objective o1 complete; phase b\nduring b\nwhen at 0:01 do objective o2 complete\n\
+                   during all\nwhen all primary complete do win 0\n";
+        let mut w = crate::skirmish::tests::test_world(3);
+        w.set_mission(Mission::parse(&crate::mission::source_with_difficulty(src, MissionDifficulty::Easy)).unwrap());
+        let early = MatchReport::from_world(&w, 0, &[]);
+        assert_eq!(early.outcome, Outcome::Aborted);
+        assert_eq!(early.objectives.len(), 1, "phase-b objective hidden before phase b");
+        w.run(60);
+        let r = MatchReport::from_world(&w, 0, &[]);
+        assert_eq!(r.outcome, Outcome::Victory);
+        assert_eq!(r.difficulty, MissionDifficulty::Easy);
+        assert_eq!(r.objectives.len(), 2);
+        assert!(r.objectives.iter().all(|o| o.state == ObjectiveState::Complete));
+        assert_eq!(r.phase.as_deref(), Some("Act B"));
+        assert_eq!(r.text.as_deref(), Some("Well done"));
+        assert_eq!(fmt_ticks(r.ticks), format!("0:{:02}", r.ticks / 10));
+    }
+}

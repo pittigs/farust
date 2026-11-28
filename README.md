@@ -368,6 +368,20 @@ cargo run --release -- version
 bash packaging/package.sh            # -> dist/farust-<version>-<os>-<arch>.tar.gz
 ```
 
+## Step 67 — campaign shell & mission DSL v2
+
+- Main menu → CAMPAIGN: operation select with per-operation difficulty, briefing (map
+  preview with the opening playable area and objective markers, voice-line captions),
+  debrief (result, objectives, statistics); progress in `<data dir>/campaign/progress.ini`.
+- Mission DSL v2 (`src/mission.rs` header): `phase` / `during` with playable areas,
+  `reinforce … in m:ss`, `nis m:ss`, `camera … over m:ss`, objective markers,
+  `difficulty`, `briefing`, `debrief`. DSL v1 scripts run unchanged.
+
+```sh
+cargo run --release -- campaign --op X1CA_001 --difficulty hard --human-ai hard --snapshots /tmp/camp
+cargo run --release -- mission missions/x1ca_001.farust-mission --human-ai hard --difficulty hard
+```
+
 ## License
 
 FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).
