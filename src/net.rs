@@ -31,7 +31,8 @@
 //! - **Disconnects** — when the host loses a client (EOF, socket error or read timeout) it
 //!   stops waiting for it and adds `Dropped(army)` to that turn's bundle; every remaining peer
 //!   hands the army to a deterministic [`ScriptedAi`] at that turn, so the match continues
-//!   with identical state everywhere. Losing the host (the relay) ends the match.
+//!   with identical state everywhere. Phase 65: losing the host (the relay) migrates the
+//!   relay to the lowest remaining player ([`MigratingClient`], `net_migrate.rs`).
 //! - **Desync dumps** — on a hash mismatch peers stop simulating, exchange their state
 //!   summaries for a few null turns and write `desyncs/<timestamp>-army<N>/` (replay of every
 //!   executed command + per-peer summaries), see [`write_desync_dump`].
@@ -51,6 +52,11 @@ use crate::replay::{decode_command, encode_command, read_i64, read_str, read_u8,
 use crate::skirmish::{ArmyId, ArmySetup, Command, Skirmish};
 use crate::skirmish_ai::ScriptedAi;
 use crate::udp_transport::{NetemConfig, NetemStats, ROLE_HOST, UdpChannel, UdpMux};
+
+/// Phase 65 host migration (child module so it can reuse the private framing and codecs).
+#[path = "net_migrate.rs"]
+mod migrate;
+pub use migrate::{MigratingClient, MigrationConfig};
 
 pub const TURN_TICKS: u64 = 3;
 /// Turns between collecting a command and executing it (latency hiding).
@@ -80,7 +86,8 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// v16 (Phase 51): automatic lobby/handshake mod sync with hash verification.
 /// v17: both of the above (Phase 45 rejoin + Phase 51 mod sync).
 /// v18 (Phase 59): sim rules v11 (air speeds, acceleration, turn rates & flight model).
-pub const PROTOCOL_VERSION: u32 = 18;
+/// v19 (Phase 65): host migration (`NetControl::MigrateAddr`, migration hello / resume frames).
+pub const PROTOCOL_VERSION: u32 = 19;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -184,6 +191,9 @@ pub enum NetControl {
     /// Phase 45, host-generated ([`SYSTEM_SENDER`]): the dropped `army`'s player rejoined; the
     /// takeover AI hands control back at the start of `turn` (its packets count from then).
     Rejoined { army: ArmyId, turn: u64 },
+    /// Phase 65: the sender's host-migration listener (UI-only for the sim; every peer keeps
+    /// the latest address per army so it can reach the next host if the relay drops).
+    MigrateAddr(SocketAddr),
 }
 
 impl NetControl {
@@ -228,6 +238,10 @@ fn encode_control(out: &mut Vec<u8>, c: &NetControl) {
             out.push(*army);
             out.extend_from_slice(&turn.to_le_bytes());
         }
+        NetControl::MigrateAddr(addr) => {
+            out.push(8);
+            crate::rendezvous::write_addr(out, *addr);
+        }
     }
 }
 
@@ -252,6 +266,7 @@ fn decode_control(data: &[u8], pos: &mut usize) -> Result<NetControl, String> {
         }),
         6 => Ok(NetControl::InputDelay(read_u8(data, pos)?)),
         7 => Ok(NetControl::Rejoined { army: read_u8(data, pos)?, turn: read_u64(data, pos)? }),
+        8 => Ok(NetControl::MigrateAddr(crate::rendezvous::read_addr(data, pos)?)),
         t => Err(format!("unknown net control tag {t}")),
     }
 }

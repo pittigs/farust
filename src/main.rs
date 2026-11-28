@@ -139,7 +139,7 @@ fn print_usage() {
         "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--observers K] [--rejoin-grace SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]"
     );
     eprintln!(
-        "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--play] [--mute] [--size WxH] [--headless-ticks N]"
+        "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--play] [--mute] [--size WxH] [--headless-ticks N]"
     );
     eprintln!("  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N]");
     eprintln!("  global: +connect_lobby <CODE|ADDR:PORT>           (Steam-compatible lobby auto-join arg)");
@@ -2262,7 +2262,10 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     let mut i = 2usize;
     while i < args.len() {
         let a = args[i].as_str();
-        if matches!(a, "--code" | "--rendezvous" | "--headless-ticks" | "--size" | "--netem" | "--rejoin") {
+        if matches!(
+            a,
+            "--code" | "--rendezvous" | "--headless-ticks" | "--size" | "--netem" | "--rejoin" | "--migrate-port"
+        ) {
             i += 2;
             continue;
         }
@@ -2278,7 +2281,7 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         Some(c) => (c, 0usize),
         None => {
             let first = pos.first().copied().ok_or_else(|| {
-                "usage: farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--play] [--headless-ticks N]".to_string()
+                "usage: farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--play] [--headless-ticks N] [--no-migrate] [--migrate-port P]".to_string()
             })?;
             (first.to_string(), 1usize)
         }
@@ -2327,6 +2330,19 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     } else {
         net::LockstepClient::connect_retry(&target, std::time::Duration::from_secs(30))?
     };
+    // Phase 65: if the host drops, the lowest remaining player takes over the relay.
+    let migrate_port = match flag_str(args, "--migrate-port") {
+        Some(p) => p.parse::<u16>().map_err(|_| format!("invalid --migrate-port '{p}'"))?,
+        None => 0,
+    };
+    let migrate = net::MigrationConfig {
+        enabled: !has_flag(args, "--no-migrate"),
+        port: migrate_port,
+        rendezvous: rendezvous::looks_like_code(&target).then(|| (rv_addr.clone(), target.clone())),
+        force_relay,
+        ..net::MigrationConfig::default()
+    };
+    let client = net::MigratingClient::new(client, &hs, migrate);
     println!(
         "Joined {target} as {} {} of {} players ({} armies) on {} seed {}",
         if net::is_observer(hs.assigned_army) { "observer" } else { "army" },
@@ -2373,6 +2389,15 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     }
     let mut client = client;
     let res = run_headless_peer("client", &mut client, world, &hs, ticks);
+    for m in client.migrations() {
+        println!(
+            "host migration: turn {} army {} -> army {}{}",
+            m.resume_turn,
+            m.old_host,
+            m.new_host,
+            if m.caught_up { " (caught up one bundle)" } else { "" }
+        );
+    }
     if let Some(st) = client.netem_stats()
         && (st.dropped > 0 || st.duplicated > 0 || st.reordered > 0)
     {

@@ -1060,11 +1060,47 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 - Exit: kill a client of a `--code --udp` match, rejoin via the code → same final hash
   as an uninterrupted run.
 
-### Phase 65 — Host migration (planned)
-- When the host (relay) drops, the lowest remaining army becomes host: peers already
-  hold every bundle up to their last turn; the new host re-binds (direct or via the
-  rendezvous) and resumes from the agreed turn.
-- Exit: kill the host mid-match → remaining peers continue and agree on the final hash.
+### Phase 65 — Host migration (done)
+- `net::MigratingClient` (`src/net_migrate.rs`) wraps every `join` / menu client: each
+  player binds a TCP migration listener (`--migrate-port P`, default any; `--no-migrate`
+  = old behaviour) and announces it once in its first packet (`NetControl::MigrateAddr`,
+  sim-inert), so every peer holds the same address directory from the bundles.
+- On losing the relay every survivor elects the lowest remaining player army (hash in its
+  last bundle, address announced) and connects to it — directly, or for invite-code
+  matches via the rendezvous under a code derived from the match code + new host army
+  (`HostRegistration::register_with_code`, TCP relay fallback). Followers send a hello
+  (army, lost host, next turn, last bundle); peers differ by at most one bundle, so the new
+  host takes the newest one, the **resume turn** is the turn after it, and a follower (or
+  the new host) one turn behind gets that bundle in the resume reply.
+- Survivors may notice the loss up to `NET_TIMEOUT` (60 s) apart (closed socket / UDP close
+  vs. silent link), so the new host gathers for 60 s + 20 s (done as soon as all expected
+  survivors arrived), followers wait correspondingly long, a hello reaching a peer still
+  served by that host is held until it notices the loss, and a too-late hello gets a
+  `Closed` reply (the sender ends instead of hosting alone). Found as a split brain in 3 of 16
+  parallel UDP test runs (lost UDP close) before the fix.
+- Drop rule: the new host's first bundle (resume turn) announces `Dropped(lost host)` (+
+  any survivor that never arrived in time), so the lost army goes to the takeover AI
+  everywhere at that turn — bit-identical to an uninterrupted relay where that player
+  disconnects at the resume turn. Repeats for later migrations; observers follow but never
+  host. After a migration the relay is TCP, keeps the current input delay, accepts no
+  rejoins, and game speed is fixed once army 0 is gone. Protocol v19; rules v12 and golden
+  hashes unchanged.
+- Tests (loopback, port 0, kill by tick predicate): 4 players + AI slot + observer over
+  TCP, 3 over UDP and 3 via invite code + rendezvous relay all end on one hash equal to an
+  in-memory never-failing relay dropping army 0 at the agreed turn (TCP case: dropping 10
+  turns later or never changes it); a migrated host dying mid-broadcast (bundle sent to
+  army 3 only) migrates again to army 2, which catches up from army 3's hello; survivors noticing the
+  loss far apart (hooked: follower first / new host first, `wait = 0`) end in one match.
+  The 7 migration tests pass 16× and 32× in parallel.
+- Exit met with the real binary (SCMP_001, seed 6565, headless, `kill -9` of the host):
+  3 players killed at turns 478 / 2037 / 3197 → both survivors migrate to army 1 and end on
+  one hash each time (`2f74b9c2826e31c2`, `ebe822928abe60fc`, `0c010f33f44c320d`; the
+  uninterrupted run ends on `0c010f33f44c320d` too: the takeover AI is the same
+  `ScriptedAi` the headless host ran for its army, so a late takeover need not change the
+  outcome, the earlier kills do); 4 players + 1 observer over TCP (turn 1422) and via `--code` + a local
+  rendezvous (turn 1410): all four survivors reach tick 36000 on one hash.
+- Limits: a peer that never received bundle 0 cannot migrate; a rejoiner still
+  re-simulating its history is refused by the new host; menu clients migrate direct-only.
 
 ### Phase 66 — 1.0 release (planned; closes 57)
 - License chosen, app id/homepage set, version 1.0.0, release notes from PLAN arcs,
