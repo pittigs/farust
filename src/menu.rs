@@ -2934,7 +2934,7 @@ impl ShellApp {
                 HostPoll::Idle => {}
                 HostPoll::Changed => dirty = true,
                 HostPoll::Launch(l) => {
-                    host_launch = Some(l);
+                    host_launch = Some(*l);
                     dirty = true;
                 }
                 HostPoll::Failed(e) => {
@@ -2946,7 +2946,9 @@ impl ShellApp {
                 ClientPoll::Idle => {}
                 ClientPoll::Changed => dirty = true,
                 ClientPoll::Launch(hs, transport) => {
-                    client_launch = Some((hs, *transport));
+                    // Phase 64: the match client reconnects by itself the way it joined.
+                    let resilient = crate::net::RejoiningClient::new(*transport, client.reconnect.clone());
+                    client_launch = Some((hs, resilient));
                     dirty = true;
                 }
                 ClientPoll::Closed(e) => {
@@ -3323,7 +3325,9 @@ fn start_net_host_match(
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let catalog = Catalog::load(game_dir)?;
     let map = MapContext::load(game_dir, &launch.state.map_id)?;
-    let (hs, host) = launch.into_transport(&map.starts)?;
+    let (hs, mut host) = launch.into_transport(&map.starts)?;
+    // Phase 64: the lobby listener / invite code keep accepting rejoins during the match.
+    host.enable_rejoin(None, &hs, std::time::Duration::from_secs(20))?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let world = world_from_handshake(catalog, &map, &hs)?;
     let mut session = PlaySession::new(world, 0, false, 1);
@@ -3335,7 +3339,7 @@ fn start_net_host_match(
 fn start_net_client_match(
     game_dir: &Path,
     hs: crate::net::Handshake,
-    client: crate::net::LockstepClient,
+    client: crate::net::RejoiningClient,
     settings: &Settings,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let catalog = Catalog::load(game_dir)?;

@@ -519,9 +519,36 @@ enum ReadFrameErr {
     Other(String),
 }
 
+/// `read_exact` for the long-lived control streams (Phase 64): a read timeout before any byte
+/// of the frame arrived is reported as `TimedOut` (the callers' idle signal — the io error's
+/// `Display` text, e.g. "Resource temporarily unavailable", names no kind), and a frame that
+/// already started is read to its end instead of being torn apart by the timeout.
+fn rv_read_exact(stream: &mut TcpStream, buf: &mut [u8], frame_started: bool, what: &str) -> Result<(), String> {
+    let mut filled = 0;
+    let mut stalled_since: Option<Instant> = None;
+    while filled < buf.len() {
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => return Err(format!("net read {what}: connection closed")),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                if !frame_started && filled == 0 {
+                    return Err(format!("net read {what}: TimedOut ({e})"));
+                }
+                // A started frame gets a few more seconds (short control-stream timeouts).
+                if stalled_since.get_or_insert_with(Instant::now).elapsed() >= RELAY_HANDSHAKE_TIMEOUT {
+                    return Err(format!("net read {what}: frame stalled ({e})"));
+                }
+            }
+            Err(e) => return Err(format!("net read {what}: {e}")),
+        }
+    }
+    Ok(())
+}
+
 fn rv_read_frame_checked(stream: &mut TcpStream) -> Result<Vec<u8>, ReadFrameErr> {
     let mut len_buf = [0u8; 4];
-    stream.read_exact(&mut len_buf).map_err(|e| ReadFrameErr::Other(format!("net read len: {e}")))?;
+    rv_read_exact(stream, &mut len_buf, false, "len").map_err(ReadFrameErr::Other)?;
     let len = u32::from_le_bytes(len_buf) as usize;
     if len == 0 {
         return Err(ReadFrameErr::Other("invalid empty rendezvous frame".into()));
@@ -530,7 +557,7 @@ fn rv_read_frame_checked(stream: &mut TcpStream) -> Result<Vec<u8>, ReadFrameErr
         return Err(ReadFrameErr::TooLarge(len));
     }
     let mut buf = vec![0u8; len];
-    stream.read_exact(&mut buf).map_err(|e| ReadFrameErr::Other(format!("net read payload: {e}")))?;
+    rv_read_exact(stream, &mut buf, true, "payload").map_err(ReadFrameErr::Other)?;
     Ok(buf)
 }
 
@@ -1781,6 +1808,55 @@ mod tests {
         reg.close();
         let gone = connect_via_code(&rv_addr, &code, true, Duration::from_millis(200)).unwrap_err();
         assert!(gone.contains("unknown or expired"), "{gone}");
+    }
+
+    /// Phase 64: the host's control stream (400 ms read timeout) must survive idle periods for
+    /// the whole match — an idle timeout is reported as `TimedOut` and a frame split across
+    /// timeouts is read whole — so relay tunnels still reach the host long after registration.
+    #[test]
+    fn control_stream_idle_timeouts_keep_the_registration_alive() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut w = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (mut r, _) = l.accept().unwrap();
+        r.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let idle = recv_msg(&mut r).unwrap_err();
+        assert!(idle.contains("TimedOut"), "{idle}");
+        let mut frame = Vec::new();
+        let payload = encode_msg(&RvMsg::Lookup { code: "ABCD-2345".into() });
+        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&payload);
+        w.write_all(&frame[..3]).unwrap();
+        let writer = std::thread::spawn(move || {
+            // Network delay mid-frame: the reader times out several times meanwhile.
+            std::thread::sleep(Duration::from_millis(100));
+            w.write_all(&frame[3..]).unwrap();
+            w
+        });
+        assert!(matches!(recv_msg(&mut r).unwrap(), RvMsg::Lookup { code } if code == "ABCD-2345"));
+        drop(writer.join().unwrap());
+        assert!(recv_msg(&mut r).unwrap_err().contains("connection closed"));
+
+        let rv = RendezvousServer::bind("127.0.0.1:0").unwrap();
+        let rv_addr = rv.local_addr().to_string();
+        let (tunnel_tx, tunnel_rx) = mpsc::channel();
+        let reg = HostRegistration::register(
+            &rv_addr,
+            "127.0.0.1:9".parse().unwrap(),
+            "IdleHost",
+            "SCMP_001",
+            Duration::from_secs(2),
+            Box::new(move |s, a| {
+                let _ = tunnel_tx.send((s, a));
+            }),
+        )
+        .unwrap();
+        // The condition under test: the control stream idles past its 400 ms read timeout.
+        std::thread::sleep(Duration::from_millis(1200));
+        let (mut cs, via) = connect_via_code(&rv_addr, &reg.code, true, Duration::from_millis(200)).unwrap();
+        assert!(via.is_relayed());
+        let (mut hs, _) = tunnel_rx.recv_timeout(Duration::from_secs(5)).expect("tunnel after an idle period");
+        lobby_write_frame(&mut cs, b"still-here").unwrap();
+        assert_eq!(lobby_read_frame(&mut hs).unwrap(), b"still-here");
     }
 
     #[test]

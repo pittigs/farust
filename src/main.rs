@@ -2216,12 +2216,12 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         })?
     };
     println!("All players connected on {bound}");
-    // Phase 45: direct TCP hosts accept reconnects, AI hand-backs and late observers.
-    if !use_code && !use_udp {
-        let grace = flag_usize(args, "--rejoin-grace").unwrap_or(if interactive { 20 } else { 0 }) as u64;
-        host.enable_rejoin(None, &hs, std::time::Duration::from_secs(grace))?;
-        println!("Rejoin enabled on {bound} (a dropped player is waited for {grace}s before the AI takes over)");
-    }
+    // Phase 45/64: every host (TCP, UDP, invite code) accepts reconnects, AI hand-backs and
+    // late observers; an invite code stays registered on the rendezvous for the whole match.
+    let grace = flag_usize(args, "--rejoin-grace").unwrap_or(if interactive { 20 } else { 0 }) as u64;
+    host.enable_rejoin(None, &hs, std::time::Duration::from_secs(grace))?;
+    let via = host.rejoin_code().map(|c| format!("code {c}")).unwrap_or_else(|| bound.to_string());
+    println!("Rejoin enabled via {via} (a dropped player is waited for {grace}s before the AI takes over)");
     let meshes = interactive.then(|| play::UnitMeshCache::load(Some(&game_dir), &catalog));
     let world = net::world_from_handshake(catalog, &map, &hs)?;
     if let Some(meshes) = meshes {
@@ -2286,19 +2286,31 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     let game_dir = pos.get(dir_idx).map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
     let interactive = has_flag(args, "--play");
 
-    // Phase 45: `--rejoin ARMY|observer` reconnects to a running match (direct TCP).
+    // Phase 45/64: `--rejoin ARMY|observer` reconnects to a running match (TCP, UDP or code).
     let rejoin = flag_str(args, "--rejoin")
         .map(|v| match v {
             "observer" | "obs" => Ok(net::REJOIN_OBSERVER),
             n => n.parse::<u8>().map_err(|_| format!("invalid --rejoin '{n}' (army number or 'observer')")),
         })
         .transpose()?;
-    let (client, hs) = if let Some(army) = rejoin {
-        if rendezvous::looks_like_code(&target) || use_udp {
-            return Err("--rejoin needs a direct TCP host address (ADDR:PORT)".to_string());
+    // Phase 64: how this client reaches the host again (`--rejoin` and automatic retries).
+    let reconnect = if rendezvous::looks_like_code(&target) {
+        net::Reconnect::Code {
+            rendezvous: rv_addr.clone(),
+            code: target.clone(),
+            relay: force_relay,
+            udp: use_udp,
+            netem: netem.clone(),
         }
-        let (c, hs) = net::LockstepClient::connect_rejoin_retry(&target, army, std::time::Duration::from_secs(30))?;
-        println!("Rejoining at turn {} (re-simulating the match so far)", hs.join_turn);
+    } else if use_udp {
+        net::Reconnect::Udp { addr: target.clone(), netem: netem.clone() }
+    } else {
+        net::Reconnect::Tcp(target.clone())
+    };
+    let (client, hs) = if let Some(army) = rejoin {
+        let (c, hs) =
+            net::LockstepClient::connect_rejoin_via_retry(&reconnect, army, std::time::Duration::from_secs(30))?;
+        println!("Rejoining at turn {} over {} (re-simulating the match so far)", hs.join_turn, c.link_kind());
         (c, hs)
     } else if rendezvous::looks_like_code(&target) {
         if use_udp {
@@ -2350,6 +2362,8 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     let map = skirmish::MapContext::load(&game_dir, &hs.map_id)?;
     let meshes = interactive.then(|| play::UnitMeshCache::load(Some(&game_dir), &catalog));
     let world = net::world_from_handshake(catalog, &map, &hs)?;
+    // Phase 64: a broken link to the host is re-established automatically.
+    let client = net::RejoiningClient::new(client, reconnect);
     if let Some(meshes) = meshes {
         let (width, height) = parse_size_flag(args).unwrap_or((1280, 800));
         // Phase 38: live observers spectate with fog off and never run local AIs.
@@ -2364,7 +2378,7 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
             session.latency_probe.set_enabled(true);
         }
         let handle = if hs.join_turn > 0 {
-            net::NetHandle::start_rejoined(&mut session.world, &hs, Box::new(client))?
+            net::NetHandle::start_rejoined(&session.world, &hs, Box::new(client))?
         } else {
             net::NetHandle::start(&session.world, &hs, Box::new(client))?
         };

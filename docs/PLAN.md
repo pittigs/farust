@@ -1052,13 +1052,53 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 - Exercise WinMM / CoreAudio sinks on real machines; fix device-change handling.
 - Exit: Linux host + Windows client + macOS client end a headless match on one hash.
 
-### Phase 64 — Rejoin everywhere (planned; closes 45 limits)
-- Rejoin and late observers for UDP, invite-code/relay and menu-lobby hosts
-  (rendezvous remembers the session code for the match's lifetime).
-- Interactive "RECONNECTING… (re-simulating x %)" overlay; auto-retry on drop;
-  recording/replay of a rejoined client covers the whole match.
-- Exit: kill a client of a `--code --udp` match, rejoin via the code → same final hash
-  as an uninterrupted run.
+### Phase 64 — Rejoin everywhere (done; closes 45 limits)
+- Every host accepts rejoins, AI hand-backs and late observers (`src/net/rejoin.rs`):
+  direct TCP, `--udp`, `--code` (TCP or UDP) and menu-lobby hosts keep their connection
+  sources (`RejoinSources`: TCP listener, UDP mux, invite-code registration) open for the
+  whole match. Relay tunnels are switched from the lobby to the rejoin acceptor
+  (`ConnRoute`), and the code stays registered until the host ends the match. The wire
+  format is unchanged (Phase 45 `MSG_REJOIN` / `MSG_HISTORY` over any `PeerStream`),
+  so protocol v18 stays.
+- Stale links: while the host waits for a peer's packet it watches the rejoin queue. A
+  request for that army replaces the old link at that turn (UDP / relay drops are not
+  always visible), and a UDP peer whose datagrams and keepalives stop for 6 s counts as
+  lost (then the `--rejoin-grace` hold applies). A dropped observer gets its seat back.
+- Clients: `join CODE|ADDR [--udp] --rejoin ARMY|observer` works on every host kind
+  (`Reconnect::{Tcp, Udp, Code}`). `RejoiningClient` (CLI `join` and menu-lobby matches)
+  reconnects by itself the way it first connected (backoff up to 45 s; stops on a
+  mod/version mismatch or an unregistered code), skips the turns it already executed and
+  resends the packet in flight if the host still needs it.
+- Interactive: `NetHandle::start_rejoined` opens the window at once and re-simulates the
+  history in 14 ms bursts behind a "RECONNECTING... (RE-SIMULATING x %)" overlay
+  ("RECONNECTING... (ATTEMPT n)" while an auto-retry runs). Local input is dropped until
+  the join turn, and every re-simulated command and hash checkpoint is recorded, so a
+  rejoined client's save / auto replay covers the whole match from tick 0.
+- Rendezvous fix (the code really lives for the match): the control-stream reader reported
+  an idle read timeout as "Resource temporarily unavailable", so the host's control
+  thread exited after 400 ms without traffic. After that, no hole punches, relay tunnels
+  or heartbeats got through, and the server dropped the code 30 s later. Idle timeouts
+  are now `TimedOut`, and a frame that has started is read whole (5 s stall limit).
+- Exit met (SCMP_001, real data, `host --code --udp --players 2 --headless-ticks 12000
+  --rejoin-grace 20`, uninterrupted `baed3b517752112a`): client `kill -9`'d about 2 s in
+  and rejoined via the code over punched UDP. (a) Rejoining at once: the link is
+  replaced at turn 2614. (b) Rejoining after the host noticed the silence: held at turn
+  2507. (c) Rejoining 34 s after the code was registered (`--rejoin-grace 30`): held at
+  turn 2112. All end on `baed3b517752112a` on host and client, and a late
+  `--rejoin observer` via the code (turn 2319, UDP) ends on the same hash.
+  Loopback tests (no game data):
+  `killed_client_of_a_code_udp_match_rejoins_via_the_code_on_the_uninterrupted_hash`,
+  `client_reconnects_by_itself_after_its_link_breaks`,
+  `udp_host_replaces_a_stale_link_and_takes_a_late_observer`,
+  `interactive_rejoin_resimulates_behind_the_overlay_and_records_the_whole_match`,
+  `interactive_client_reconnects_by_itself_and_plays_on`,
+  `control_stream_idle_timeouts_keep_the_registration_alive`, and the menu-lobby
+  `invite_code_lobby_direct_and_relayed_lockstep_match` (army 2 drops and rejoins via the
+  code, direct and relayed).
+- Limits: when the host leaves (match over or host crash), clients show "RECONNECTING…"
+  until the code is gone or 45 s pass (host migration is Phase 65). A rejoin carries
+  no credentials, so anyone with the code or address can take over a seat (same as
+  Phase 45).
 
 ### Phase 65 — Host migration (planned)
 - When the host (relay) drops, the lowest remaining army becomes host: peers already
