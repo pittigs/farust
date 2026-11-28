@@ -5,6 +5,7 @@ mod audio_play;
 mod blueprint;
 mod camera;
 mod campaign;
+mod caster;
 mod chat;
 mod combat;
 mod command_card;
@@ -135,7 +136,7 @@ fn print_usage() {
         "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
     );
     eprintln!(
-        "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N]"
+        "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--caster graphs,pip,follow[=ID|acu:A],pov=A,series=value|mass|energy|units]"
     );
     eprintln!(
         "  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]"
@@ -1262,6 +1263,7 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--max-ticks"
             || a == "--speed"
             || a == "--snapshot-ticks"
+            || a == "--caster"
             || a == "--record"
             || a == "--load"
             || a == "--screen"
@@ -1836,7 +1838,16 @@ fn cmd_replay(args: &[String]) -> Result<(), String> {
                         warm_end,
                     );
                 }
-                let cam = play::battle_snapshot_camera(&session.world, &map.scmap, width as f32 / height as f32);
+                let mut cam = play::battle_snapshot_camera(&session.world, &map.scmap, width as f32 / height as f32);
+                // Phase 72: `--caster graphs,pip,follow[=ID|acu:A],pov=A,series=S` sets up the
+                // caster HUD; a follow target puts the camera on that unit.
+                if let Some(spec) = flag_str(args, "--caster") {
+                    caster::apply_spec(&mut session, spec)?;
+                    if let Some((x, z)) = caster::follow_point(&mut session) {
+                        cam.target = [x, play::sample_terrain_y(&map.scmap, x, z), z];
+                        cam.distance = 85.0;
+                    }
+                }
                 let gpu = play::render_skirmish_snapshot(
                     Some(&game_dir),
                     &session,
@@ -1856,7 +1867,7 @@ fn cmd_replay(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             println!(
-                "Replay: timeline click/drag seek | bookmark pips & <BM/BM> | Space pause | +/- speed 1x-16x | [ ] seek -/+30s | Home restart | V perspective (observer/army FoW)"
+                "Replay: timeline click/drag seek | bookmark pips & <BM/BM> | Space pause | +/- speed 1x-16x | [ ] seek -/+30s | Home restart | V perspective (observer/army FoW) | Alt+G graphs | Alt+M overview map | Ctrl+F follow unit | Ctrl+Shift+F next commander"
             );
             play::run_play_window(Some(&game_dir), session, map, meshes, width, height)
         }

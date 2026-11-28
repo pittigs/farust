@@ -596,6 +596,8 @@ pub struct HudLayout {
     pub enh: Option<EnhLayout>,
     /// Bounding box of the whole bottom command cluster.
     pub cluster: [f32; 4],
+    /// Phase 72 caster panels (spectate sessions only, hidden while a menu is open).
+    pub caster: Option<crate::caster::CasterLayout>,
 }
 
 fn faction_palette(session: &PlaySession) -> crate::ui_kit::ClassicPalette {
@@ -671,6 +673,18 @@ impl HudLayout {
             }
         });
 
+        let caster = (session.spectate && !session.menu.is_open()).then(|| {
+            let mut top = top_panels.first().map_or(48.0, |p| p[1] + p[3]);
+            if session.world.mission().is_some_and(|m| !m.mission.objectives.is_empty()) {
+                top += 110.0;
+            }
+            let mut bottom = top.max(cluster[1].min(minimap[1] - 24.0));
+            if let Some(t) = &timeline {
+                bottom = bottom.min(t.panel[1] - 8.0);
+            }
+            crate::caster::CasterLayout::compute(&session.caster, session.world.armies().len(), w, h, top, bottom)
+        });
+
         Self {
             width: w,
             height: h,
@@ -685,6 +699,7 @@ impl HudLayout {
             queue,
             enh,
             cluster,
+            caster,
         }
     }
 
@@ -703,6 +718,12 @@ impl HudLayout {
             || self.hit_test_button(px, py).is_some()
             || self.hit_test_minimap(px, py).is_some()
             || self.timeline.as_ref().is_some_and(|t| t.contains(px, py))
+            || self.caster.as_ref().is_some_and(|c| c.contains(px, py))
+    }
+
+    /// Phase 72: graph series tab under the cursor.
+    pub fn hit_test_caster_tab(&self, px: f32, py: f32) -> Option<Series> {
+        self.caster.as_ref().and_then(|c| c.hit_tab(px, py))
     }
 
     pub fn hit_test_button(&self, px: f32, py: f32) -> Option<HudAction> {
@@ -744,12 +765,13 @@ impl HudLayout {
     }
 
     /// If `(px, py)` lies inside the minimap, returns normalized map `[u, v]` in `[0, 1]^2`.
+    /// Also covers the Phase 72 PiP minimap.
     pub fn hit_test_minimap(&self, px: f32, py: f32) -> Option<(f32, f32)> {
         let [mx, my, mw, mh] = self.minimap;
         if px >= mx && px <= mx + mw && py >= my && py <= my + mh {
             Some(((px - mx) / mw, (py - my) / mh))
         } else {
-            None
+            self.caster.as_ref().and_then(|c| c.hit_pip(px, py))
         }
     }
 }
@@ -1270,36 +1292,7 @@ pub fn build_hud_geometry_ex(
     let map_w = (map.size.0 as f32 / SCALE as f32).max(1.0);
     let map_h = (map.size.1 as f32 / SCALE as f32).max(1.0);
 
-    for &(mpx, mpz) in session.world.mass_points() {
-        let ux = mx + ((mpx as f32 / SCALE as f32) / map_w) * mw;
-        let uy = my + ((mpz as f32 / SCALE as f32) / map_h) * mh;
-        push_rect(&mut fg_v, &mut fg_i, ux - 1.5, uy - 1.5, 3.0, 3.0, [0.22, 0.90, 0.42, 0.75], w, h);
-    }
-    for u in session.world.units() {
-        if session.fog_of_war && u.army != session.human_army {
-            match session.world.intel_visibility(session.human_army, u) {
-                IntelVisibility::Hidden => continue,
-                IntelVisibility::RadarBlip => {
-                    let ux = mx + ((u.pos.x as f32 / SCALE as f32) / map_w) * mw;
-                    let uy = my + ((u.pos.y as f32 / SCALE as f32) / map_h) * mh;
-                    push_rect(&mut fg_v, &mut fg_i, ux - 2.0, uy - 2.0, 4.0, 4.0, [0.96, 0.30, 0.25, 0.85], w, h);
-                    continue;
-                }
-                IntelVisibility::Visible => {}
-            }
-        }
-        let ux = mx + ((u.pos.x as f32 / SCALE as f32) / map_w) * mw;
-        let uy = my + ((u.pos.y as f32 / SCALE as f32) / map_h) * mh;
-        let dot = if u.role == Role::Commander {
-            5.0
-        } else if u.role.is_structure() {
-            3.5
-        } else {
-            2.5
-        };
-        let rgb = army_rgb(&session.world, u.army);
-        push_rect(&mut fg_v, &mut fg_i, ux - dot * 0.5, uy - dot * 0.5, dot, dot, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
-    }
+    push_minimap_units(session, layout.minimap, (map_w, map_h), 1.0, &mut fg_v, &mut fg_i, w, h);
     // Phase 23 map pings (allies) on the minimap
     for (p, age) in session.chat.active_pings(Instant::now()) {
         let ux = mx + ((p.x as f32 / SCALE as f32) / map_w).clamp(0.0, 1.0) * mw;
@@ -1393,22 +1386,7 @@ pub fn build_hud_geometry_ex(
         }
     }
     // Camera focus reticle on minimap
-    let cx = mx + (camera.target[0] / map_w).clamp(0.0, 1.0) * mw;
-    let cy = my + (camera.target[2] / map_h).clamp(0.0, 1.0) * mh;
-    let rw = (camera.distance / map_w * mw * 0.45).clamp(10.0, mw * 0.6);
-    let rh = rw / camera.aspect.max(0.5);
-    push_rect_outline(
-        &mut fg_v,
-        &mut fg_i,
-        (cx - rw * 0.5).clamp(mx, mx + mw - 4.0),
-        (cy - rh * 0.5).clamp(my, my + mh - 4.0),
-        rw.min(mw),
-        rh.min(mh),
-        1.2,
-        [1.0, 1.0, 1.0, 0.9],
-        w,
-        h,
-    );
+    push_camera_reticle(camera, layout.minimap, (map_w, map_h), &mut fg_v, &mut fg_i, w, h);
 
     // 5. Phase 21 in-game chat log + input bar (above bottom-left cluster / minimap)
     let chat_base_y = if layout.classic { layout.cluster[1].min(my - 22.0) - 10.0 } else { layout.cluster[1] - 12.0 };
@@ -1483,6 +1461,22 @@ pub fn build_hud_geometry_ex(
             };
             draw_observer_panel(&mut hb, &rows);
         }
+    }
+
+    // 6a'. Phase 72 caster tools: live graphs, PiP overview minimap, follow-camera label.
+    if let Some(cl) = &layout.caster {
+        let brd = pal.map(|p| p.border_outer);
+        let mut c = crate::caster::Canvas { v: &mut fg_v, i: &mut fg_i, w, h };
+        crate::caster::draw_graph_panel(&mut c, session, cl, brd);
+        if let Some(r) = cl.pip {
+            push_quad_uv(&mut mm_v, &mut mm_i, r[0], r[1], r[2], r[3], [1.0, 1.0, 1.0, 0.98], w, h);
+            crate::caster::draw_pip_frame(&mut c, session, r, brd);
+            push_minimap_units(session, r, (map_w, map_h), 1.35, &mut fg_v, &mut fg_i, w, h);
+            push_camera_reticle(camera, r, (map_w, map_h), &mut fg_v, &mut fg_i, w, h);
+        }
+    }
+    if !session.menu.is_open() && session.caster.follow.is_some() {
+        crate::caster::draw_follow_label(&mut crate::caster::Canvas { v: &mut fg_v, i: &mut fg_i, w, h }, session);
     }
 
     // 6b. Phase 23/37 tooltip and targeting-mode label at the cursor
@@ -1693,6 +1687,90 @@ pub fn build_hud_geometry_ex(
     }
 
     HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i }
+}
+
+/// Mass points and (fog-filtered) unit dots on a minimap rectangle; `dot_scale` enlarges the
+/// dots on the bigger Phase 72 PiP map. The followed unit gets a white ring.
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, map size, viewport size
+fn push_minimap_units(
+    session: &PlaySession,
+    rect: [f32; 4],
+    (map_w, map_h): (f32, f32),
+    dot_scale: f32,
+    fg_v: &mut Vec<HudVertex>,
+    fg_i: &mut Vec<u32>,
+    w: f32,
+    h: f32,
+) {
+    let [mx, my, mw, mh] = rect;
+    let at =
+        |x: i64, z: i64| (mx + ((x as f32 / SCALE as f32) / map_w) * mw, my + ((z as f32 / SCALE as f32) / map_h) * mh);
+    for &(mpx, mpz) in session.world.mass_points() {
+        let (ux, uy) = at(mpx, mpz);
+        let d = 3.0 * dot_scale;
+        push_rect(fg_v, fg_i, ux - d * 0.5, uy - d * 0.5, d, d, [0.22, 0.90, 0.42, 0.75], w, h);
+    }
+    let viewer = session.fog_viewer();
+    for u in session.world.units() {
+        if let Some(v) = viewer
+            && u.army != v
+        {
+            match session.world.intel_visibility(v, u) {
+                IntelVisibility::Hidden => continue,
+                IntelVisibility::RadarBlip => {
+                    let (ux, uy) = at(u.pos.x, u.pos.y);
+                    let d = 4.0 * dot_scale;
+                    push_rect(fg_v, fg_i, ux - d * 0.5, uy - d * 0.5, d, d, [0.96, 0.30, 0.25, 0.85], w, h);
+                    continue;
+                }
+                IntelVisibility::Visible => {}
+            }
+        }
+        let (ux, uy) = at(u.pos.x, u.pos.y);
+        let dot = dot_scale
+            * if u.role == Role::Commander {
+                5.0
+            } else if u.role.is_structure() {
+                3.5
+            } else {
+                2.5
+            };
+        let rgb = army_rgb(&session.world, u.army);
+        push_rect(fg_v, fg_i, ux - dot * 0.5, uy - dot * 0.5, dot, dot, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
+        if session.caster.follow == Some(u.id) {
+            let r = 5.0 * dot_scale;
+            push_rect_outline(fg_v, fg_i, ux - r, uy - r, 2.0 * r, 2.0 * r, 1.2, [1.0, 1.0, 1.0, 0.95], w, h);
+        }
+    }
+}
+
+/// Camera focus reticle on a minimap rectangle.
+fn push_camera_reticle(
+    camera: &OrbitCamera,
+    rect: [f32; 4],
+    (map_w, map_h): (f32, f32),
+    fg_v: &mut Vec<HudVertex>,
+    fg_i: &mut Vec<u32>,
+    w: f32,
+    h: f32,
+) {
+    let [mx, my, mw, mh] = rect;
+    let cx = mx + (camera.target[0] / map_w).clamp(0.0, 1.0) * mw;
+    let cy = my + (camera.target[2] / map_h).clamp(0.0, 1.0) * mh;
+    let rw = (camera.distance / map_w * mw * 0.45).clamp(10.0, mw * 0.6);
+    let rh = rw / camera.aspect.max(0.5);
+    push_rect_outline(
+        fg_v,
+        fg_i,
+        (cx - rw * 0.5).clamp(mx, mx + mw - 4.0),
+        (cy - rh * 0.5).clamp(my, my + mh - 4.0),
+        rw.min(mw),
+        rh.min(mh),
+        1.2,
+        [1.0, 1.0, 1.0, 0.9],
+        w,
+        h,
+    );
 }
 
 /// Geometry buffers of the 2D HUD pass (`bg` under icons, `ic` = unit icon atlas, `fg` on top).
@@ -2305,14 +2383,17 @@ pub(crate) struct ObserverRow {
     pub rgb: [f32; 3],
     pub text: String,
     /// The same values split per column (name left-aligned, numbers right-aligned).
-    pub cols: [String; 6],
+    pub cols: [String; OBSERVER_NCOLS],
     pub defeated: bool,
 }
 
-pub(crate) const OBSERVER_HEADER: &str = "ARMY           MASS  ENERGY  UNITS  VALUE  APM";
+pub(crate) const OBSERVER_HEADER: &str = "ARMY           MASS  ENERGY  UNITS  VALUE  APM  T1  T2  T3 EXP";
+const OBSERVER_NCOLS: usize = 10;
 /// Column titles and their right edges (in TTF ems of 7 px) for the proportional-font panel.
-const OBSERVER_COLS: [&str; 6] = ["ARMY", "MASS", "ENERGY", "UNITS", "VALUE", "APM"];
-const OBSERVER_COL_X: [f32; 6] = [0.0, 138.0, 196.0, 244.0, 294.0, 330.0];
+/// Phase 72 added the mobile unit breakdown per tech tier (T1..EXP, commander excluded).
+const OBSERVER_COLS: [&str; OBSERVER_NCOLS] =
+    ["ARMY", "MASS", "ENERGY", "UNITS", "VALUE", "APM", "T1", "T2", "T3", "EXP"];
+const OBSERVER_COL_X: [f32; OBSERVER_NCOLS] = [0.0, 138.0, 196.0, 244.0, 294.0, 330.0, 358.0, 384.0, 410.0, 442.0];
 
 /// Phase 38: rows of the observer panel, one per army, in army order.
 pub(crate) fn observer_rows(world: &crate::skirmish::Skirmish) -> Vec<ObserverRow> {
@@ -2329,9 +2410,12 @@ pub(crate) fn observer_rows(world: &crate::skirmish::Skirmish) -> Vec<ObserverRo
                 name = format!("{} X", name.chars().take(10).collect::<String>());
             }
             let apm = world.apm(a.id);
+            let [t1, t2, t3, t4] = crate::caster::tier_counts(world, a.id);
             ObserverRow {
                 rgb: crate::play::army_rgb(world, a.id),
-                text: format!("{name:<12} {m:>6.1} {e:>7.0} {mobile:>6} {value:>6} {apm:>4}"),
+                text: format!(
+                    "{name:<12} {m:>6.1} {e:>7.0} {mobile:>6} {value:>6} {apm:>4} {t1:>3} {t2:>3} {t3:>3} {t4:>3}"
+                ),
                 cols: [
                     name,
                     format!("{m:.1}"),
@@ -2339,6 +2423,10 @@ pub(crate) fn observer_rows(world: &crate::skirmish::Skirmish) -> Vec<ObserverRo
                     mobile.to_string(),
                     value.to_string(),
                     apm.to_string(),
+                    t1.to_string(),
+                    t2.to_string(),
+                    t3.to_string(),
+                    t4.to_string(),
                 ],
                 defeated: a.defeated,
             }
@@ -2366,7 +2454,7 @@ fn draw_observer_panel_ttf(
     let st = ttf_body(12.5);
     let hdr = ttf_bold(12.5);
     let lh = 16.5f32;
-    let [x, y, pw, ph] = observer_panel_rect(rows.len(), lh, OBSERVER_COL_X[5] + 34.0, w);
+    let [x, y, pw, ph] = observer_panel_rect(rows.len(), lh, OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0, w);
     let wuv = fonts.white_uv();
     let (bg, brd, hdr_col) = match pal {
         Some(p) => (p.panel_bot, p.border_outer, p.title_gold),
@@ -2455,7 +2543,7 @@ pub(crate) fn to_ndc(px: f32, py: f32, w: f32, h: f32) -> [f32; 2] {
 }
 
 #[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
-fn push_quad_uv(
+pub(crate) fn push_quad_uv(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
     x: f32,
@@ -2779,6 +2867,73 @@ mod tests {
         assert!(on > off, "observer panel adds foreground geometry ({on} vs {off})");
         let [x, y, pw, ph] = observer_panel_rect(rows.len(), 13.0, 300.0, 1280.0);
         assert!(x >= 0.0 && x + pw <= 1280.0 && y + ph < 800.0);
+    }
+
+    #[test]
+    fn caster_graphs_pip_and_follow_label_draw_for_observers_only() {
+        let map = dummy_map();
+        let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
+        let mut sess = PlaySession::new(test_world(72), 0, true, 1);
+        for _ in 0..600 {
+            sess.step_sim();
+        }
+        let theme = crate::settings::UiTheme::Modern;
+        let geo = |s: &PlaySession| build_hud_geometry_ex(s, &map, &cam, 1280, 800, theme);
+        let to_px = |v: &HudVertex| ((v.pos[0] + 1.0) * 640.0, (1.0 - v.pos[1]) * 400.0);
+
+        // Graphs (default on): every army has line geometry inside the plot rectangle.
+        let layout = HudLayout::compute_with_theme(&sess, 1280, 800, theme);
+        let cl = layout.caster.clone().expect("caster layout while spectating");
+        let (panel, plot) = cl.graph.expect("graph panel");
+        let base = geo(&sess);
+        for a in sess.world.armies() {
+            let rgb = army_rgb(&sess.world, a.id);
+            let inside = base.fg_v.iter().filter(|v| v.color == [rgb[0], rgb[1], rgb[2], 0.98]).any(|v| {
+                let (x, y) = to_px(v);
+                x >= plot[0] - 2.0 && x <= plot[0] + plot[2] + 2.0 && y >= plot[1] - 2.0 && y <= plot[1] + plot[3] + 2.0
+            });
+            assert!(inside, "army {} graph line inside the plot", a.id);
+        }
+        assert!(layout.over_hud(panel[0] + 5.0, panel[1] + 5.0));
+        let tab = cl.tabs[1].0;
+        assert_eq!(layout.hit_test_caster_tab(tab[0] + 3.0, tab[1] + 3.0), Some(Series::MassIncome));
+
+        // PiP: a second textured minimap quad plus its dots; clicks map onto the whole map.
+        sess.caster.pip = true;
+        let pip_geo = geo(&sess);
+        assert_eq!(pip_geo.mm_v.len(), base.mm_v.len() + 4);
+        assert!(pip_geo.fg_v.len() > base.fg_v.len());
+        let pl = HudLayout::compute_with_theme(&sess, 1280, 800, theme);
+        let r = pl.caster.as_ref().unwrap().pip.unwrap();
+        let q = &pip_geo.mm_v[4..8];
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        assert!(near(to_px(&q[0]), (r[0], r[1])) && near(to_px(&q[2]), (r[0] + r[2], r[1] + r[3])));
+        let (u, v) = pl.hit_test_minimap(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5).unwrap();
+        assert!((u - 0.5).abs() < 1e-4 && (v - 0.5).abs() < 1e-4);
+        assert!(r[0] + r[2] < panel[0] && r[1] + r[3] < pl.cluster[1]);
+
+        // Follow label + white ring on both minimaps.
+        sess.follow_next_commander();
+        let fol = geo(&sess);
+        let white = |g: &HudGeometry| g.fg_v.iter().filter(|v| v.color == [1.0, 1.0, 1.0, 0.95]).count();
+        assert!(white(&fol) >= white(&pip_geo) + 2 * 16, "follow ring on minimap and PiP");
+        assert!(fol.fg_v.len() > pip_geo.fg_v.len());
+
+        // POV fog hides enemy dots on the minimaps.
+        sess.caster.pov = Some(0);
+        assert!(geo(&sess).fg_v.len() < fol.fg_v.len(), "fog-filtered dots");
+        sess.caster.pov = None;
+
+        // Nothing of it for players or while a menu is open.
+        sess.menu = MatchMenu::Pause;
+        assert!(HudLayout::compute_with_theme(&sess, 1280, 800, theme).caster.is_none());
+        sess.menu = MatchMenu::None;
+        sess.spectate = false;
+        sess.caster.follow = None;
+        let player = geo(&sess);
+        assert!(HudLayout::compute_with_theme(&sess, 1280, 800, theme).caster.is_none());
+        assert_eq!(player.mm_v.len(), 4);
+        assert!(player.fg_v.len() < base.fg_v.len());
     }
 
     #[test]

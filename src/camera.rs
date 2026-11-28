@@ -280,6 +280,12 @@ impl SmoothCamera {
         self.desired_pitch = cam.pitch;
     }
 
+    /// Phase 72 follow camera: keeps gliding the target onto a (moving) world point every
+    /// frame; zoom and orbit stay under user control.
+    pub fn follow(&mut self, cam: &OrbitCamera, point: [f32; 3], bounds: (f32, f32)) {
+        self.glide_to(cam, point, None, None, bounds);
+    }
+
     /// Smoothly glides the camera to a world point (and optional distance / orientation).
     pub fn glide_to(
         &mut self,

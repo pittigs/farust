@@ -1259,6 +1259,9 @@ impl PlaySession {
             if let Some((_, ref mut cursor)) = self.replay {
                 *cursor = 0;
             }
+            // Phase 72: the graphs restart with the re-simulation.
+            self.stats = crate::stats::ScoreSampler::default();
+            self.stats.prime(&self.world);
         }
         if let Some(ref mut ui) = self.ui.replay {
             ui.seek_target = Some(target);
@@ -1278,12 +1281,15 @@ impl PlaySession {
         while *cursor < rep.commands.len() && rep.commands[*cursor].tick < t {
             *cursor += 1;
         }
+        let mut counts: Vec<(ArmyId, u32)> = Vec::new();
         while *cursor < rep.commands.len() && rep.commands[*cursor].tick == t {
             let rc = &rep.commands[*cursor];
             self.world.issue(rc.army, rc.command.clone());
+            crate::stats::count_action(&mut counts, rc.army);
             *cursor += 1;
         }
         self.world.step();
+        self.stats.observe(&self.world, &counts);
         true
     }
 
@@ -1609,12 +1615,11 @@ impl PlaySession {
     }
 
     pub fn update_hover_unit(&mut self, world_xz: Option<(i64, i64)>, pick_radius: i64) -> bool {
+        let viewer = self.fog_viewer();
         let new = world_xz.and_then(|p| self.world.unit_at(p, pick_radius, None, None)).filter(|&id| {
-            !self.fog_of_war
-                || self
-                    .world
-                    .unit(id)
-                    .is_some_and(|u| self.world.intel_visibility(self.human_army, u) == IntelVisibility::Visible)
+            viewer.is_none_or(|v| {
+                self.world.unit(id).is_some_and(|u| self.world.intel_visibility(v, u) == IntelVisibility::Visible)
+            })
         });
         let changed = new != self.ui.hover_unit;
         self.ui.hover_unit = new;
@@ -2034,6 +2039,9 @@ mod tests {
             sess.step_sim();
         }
         assert_eq!(sess.world.state_hash(), hashes[&300]);
+        // Phase 72: playback feeds the caster graphs (tick 0 + every 50 ticks) and APM.
+        assert!(sess.stats.series.iter().all(|s| s.len() == 7));
+        assert!(sess.stats.totals.iter().map(|t| t.actions).sum::<u64>() > 0);
         let pump = |s: &mut PlaySession| {
             while s.seeking() {
                 s.pump_replay_seek(Duration::from_secs(5));
@@ -2045,6 +2053,8 @@ mod tests {
         pump(&mut sess);
         assert_eq!(sess.world.tick(), 120);
         assert_eq!(sess.world.state_hash(), hashes[&120]);
+        // A seek back restarts the graphs with the re-simulation.
+        assert!(sess.stats.series.iter().all(|s| s.len() == 3 && s.last().unwrap().tick == 100));
         // Forward: fast-step.
         sess.request_seek_tick(350);
         pump(&mut sess);
