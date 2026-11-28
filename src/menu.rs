@@ -3570,6 +3570,8 @@ fn start_net_client_match(
     let world = world_from_handshake(catalog, &map, &hs)?;
     let mut session = PlaySession::new(world, hs.assigned_army, false, 1);
     session.muted = settings.master_volume == 0;
+    // Phase 65: survive the loss of the host (lowest remaining player takes over).
+    let client = crate::net::MigratingClient::new(client, &hs, crate::net::MigrationConfig::default());
     NetHandle::start(&session.world, &hs, Box::new(client))?.attach(&mut session);
     Ok((session, map, meshes))
 }

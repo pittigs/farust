@@ -481,8 +481,14 @@ impl RejoiningClient {
         Self { inner, target, status: LinkStatus::default(), window: RECONNECT_WINDOW }
     }
 
-    pub fn netem_stats(&self) -> Option<NetemStats> {
-        self.inner.netem_stats()
+    /// The wrapped client (Phase 65 reads its army, turn and socket).
+    pub(in crate::net) fn client(&self) -> &LockstepClient {
+        &self.inner
+    }
+
+    /// How long a lost link is retried before the loss is reported.
+    pub(in crate::net) fn set_window(&mut self, window: Duration) {
+        self.window = window;
     }
 
     #[allow(dead_code)]

@@ -249,7 +249,7 @@ fn read_u16(data: &[u8], pos: &mut usize) -> Result<u16, String> {
     Ok(v)
 }
 
-fn write_addr(out: &mut Vec<u8>, addr: SocketAddr) {
+pub(crate) fn write_addr(out: &mut Vec<u8>, addr: SocketAddr) {
     match addr {
         SocketAddr::V4(v4) => {
             out.push(4);
@@ -264,7 +264,7 @@ fn write_addr(out: &mut Vec<u8>, addr: SocketAddr) {
     }
 }
 
-fn read_addr(data: &[u8], pos: &mut usize) -> Result<SocketAddr, String> {
+pub(crate) fn read_addr(data: &[u8], pos: &mut usize) -> Result<SocketAddr, String> {
     let kind = read_u8(data, pos)?;
     match kind {
         4 => {
@@ -1303,7 +1303,40 @@ impl HostRegistration {
         connect_timeout: Duration,
         on_tunnel: Box<dyn Fn(TcpStream, SocketAddr) + Send + Sync + 'static>,
     ) -> Result<Self, String> {
-        Self::register_inner(rendezvous_addr, bound, host_name, map_id, connect_timeout, Arc::from(on_tunnel), None)
+        Self::register_inner(
+            rendezvous_addr,
+            bound,
+            None,
+            host_name,
+            map_id,
+            connect_timeout,
+            Arc::from(on_tunnel),
+            None,
+        )
+    }
+
+    /// Phase 65: like [`Self::register`] but under a caller-chosen `code` (a migrated host
+    /// registers the code every survivor derives from the match's invite code).
+    pub fn register_with_code(
+        rendezvous_addr: &str,
+        bound: SocketAddr,
+        code: &str,
+        host_name: &str,
+        map_id: &str,
+        connect_timeout: Duration,
+        on_tunnel: Box<dyn Fn(TcpStream, SocketAddr) + Send + Sync + 'static>,
+    ) -> Result<Self, String> {
+        let code = normalize_code(code).ok_or_else(|| format!("invalid invite code '{code}'"))?;
+        Self::register_inner(
+            rendezvous_addr,
+            bound,
+            Some(&code),
+            host_name,
+            map_id,
+            connect_timeout,
+            Arc::from(on_tunnel),
+            None,
+        )
     }
 
     /// Registers a host supporting both UDP NAT hole punching (`udp_mux` + `on_punch`) and
@@ -1322,6 +1355,7 @@ impl HostRegistration {
         Self::register_inner(
             rendezvous_addr,
             tcp_bound,
+            None,
             host_name,
             map_id,
             connect_timeout,
@@ -1334,6 +1368,7 @@ impl HostRegistration {
     fn register_inner(
         rendezvous_addr: &str,
         bound: SocketAddr,
+        fixed_code: Option<&str>,
         host_name: &str,
         map_id: &str,
         connect_timeout: Duration,
@@ -1345,7 +1380,7 @@ impl HostRegistration {
         let mut last_err = String::new();
 
         for _attempt in 0..3 {
-            let code = generate_code();
+            let code = fixed_code.map_or_else(generate_code, str::to_string);
             let (mut ctrl, rv_sa) = connect_with_timeout(rendezvous_addr, connect_timeout)?;
             let _ = ctrl.set_nodelay(true);
             let _ = ctrl.set_read_timeout(Some(Duration::from_secs(3)));
