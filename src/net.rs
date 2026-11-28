@@ -52,6 +52,10 @@ use crate::skirmish::{ArmyId, ArmySetup, Command, Skirmish};
 use crate::skirmish_ai::ScriptedAi;
 use crate::udp_transport::{NetemConfig, NetemStats, ROLE_HOST, UdpChannel, UdpMux};
 
+mod rejoin;
+pub(crate) use rejoin::ConnRoute;
+pub use rejoin::{LinkStatus, Reconnect, RejoinSources, RejoiningClient};
+
 pub const TURN_TICKS: u64 = 3;
 /// Turns between collecting a command and executing it (latency hiding).
 pub const DEFAULT_INPUT_DELAY: u64 = 2;
@@ -739,6 +743,11 @@ pub fn issue_bundle(world: &mut Skirmish, bundle: &TurnBundle) {
 /// Blocking per-turn exchange: submit the local packet, get the canonical bundle back.
 pub trait TurnTransport: Send {
     fn exchange(&mut self, pkt: TurnPacket) -> Result<TurnBundle, String>;
+
+    /// Phase 64: reconnect state for the UI (auto-retrying clients only).
+    fn link_status(&self) -> Option<LinkStatus> {
+        None
+    }
 }
 
 /// Transport abstraction so the lockstep core runs identically over TCP or reliable-ordered UDP.
@@ -880,13 +889,14 @@ pub struct LockstepHost {
 /// Phase 45: host-side reconnect & late-join bookkeeping.
 #[derive(Default)]
 struct RejoinState {
-    /// Spare clone of the accept listener (TCP direct hosts) until rejoin is enabled.
-    spare: Option<TcpListener>,
+    /// Phase 64: the match's connection sources (TCP listener, UDP mux, invite-code
+    /// registration) kept for rejoins until [`LockstepHost::enable_rejoin`].
+    spare: RejoinSources,
     hs: Option<Handshake>,
-    /// `(stream, requested army)` from the rejoin accept thread.
-    rx: Option<Receiver<(TcpStream, ArmyId)>>,
-    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
-    thread: Option<JoinHandle<()>>,
+    /// `(stream, requested army)` from the rejoin acceptor.
+    rx: Option<Receiver<(PeerStream, ArmyId)>>,
+    /// Phase 64: accept threads (TCP, UDP, relay tunnels) + the kept rendezvous registration.
+    acceptor: Option<rejoin::RejoinAcceptor>,
     /// How long a turn is held for a dropped player to reconnect before the AI takes over.
     grace: Duration,
     /// Every broadcast bundle (encoded), turn 0 onwards: the history a rejoiner re-simulates.
@@ -896,20 +906,9 @@ struct RejoinState {
     /// Dropped player armies currently run by the takeover AI.
     ai_armies: Vec<ArmyId>,
     next_observer: ArmyId,
-    deferred: Vec<(TcpStream, ArmyId)>,
+    deferred: Vec<(PeerStream, ArmyId)>,
     /// `(turn, army)` of peers that reconnected (in the grace window or later).
     rejoins: Vec<(u64, ArmyId)>,
-}
-
-impl Drop for RejoinState {
-    fn drop(&mut self) {
-        if let Some(stop) = &self.stop {
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
 }
 
 fn encode_rejoin(army: ArmyId) -> Vec<u8> {
@@ -970,68 +969,8 @@ impl LockstepHost {
         let local_addr = listener.local_addr().map_err(|e| format!("local_addr failed: {e}"))?;
         let spare = listener.try_clone().ok();
         let mut host = Self::accept_players(listener, hs, &mut on_join)?;
-        host.rejoin.spare = spare;
+        host.rejoin.spare.tcp = spare;
         Ok((host, local_addr))
-    }
-
-    /// Phase 45: keeps accepting on `listener` (or the listener [`Self::bind_players`] bound)
-    /// for the rest of the match. A peer sending `MSG_REJOIN` gets the handshake plus every
-    /// turn so far, re-simulates them and continues:
-    /// - a player that dropped reconnects within `grace` → the turn is held for it and the
-    ///   match continues exactly as if it never left (same hashes as an uninterrupted run);
-    /// - a player whose army the AI already took over → control is handed back at a
-    ///   synchronized turn ([`NetControl::Rejoined`]);
-    /// - `REJOIN_OBSERVER` → a new live observer joins the running match.
-    ///
-    /// Must be called before the first turn (the history starts at turn 0).
-    pub fn enable_rejoin(
-        &mut self,
-        listener: Option<TcpListener>,
-        hs: &Handshake,
-        grace: Duration,
-    ) -> Result<(), String> {
-        if self.next_turn != 0 {
-            return Err("rejoin must be enabled before the first turn".to_string());
-        }
-        let listener = listener
-            .or_else(|| self.rejoin.spare.take())
-            .ok_or_else(|| "rejoin needs a direct TCP host listener".to_string())?;
-        listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking failed: {e}"))?;
-        let (tx, rx) = mpsc::channel::<(TcpStream, ArmyId)>();
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let astop = stop.clone();
-        let thread = std::thread::spawn(move || {
-            while !astop.load(std::sync::atomic::Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((mut s, _)) => {
-                        let tx = tx.clone();
-                        // Read the request off-thread: a silent connection must not block others.
-                        std::thread::spawn(move || {
-                            let _ = s.set_nonblocking(false);
-                            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-                            match read_frame(&mut s).and_then(|raw| decode_rejoin(&raw)) {
-                                Ok(army) => {
-                                    let _ = tx.send((s, army));
-                                }
-                                Err(e) => eprintln!("lockstep host: ignored connection ({e})"),
-                            }
-                        });
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    Err(_) => return,
-                }
-            }
-        });
-        self.rejoin.hs = Some(hs.clone());
-        self.rejoin.rx = Some(rx);
-        self.rejoin.stop = Some(stop);
-        self.rejoin.thread = Some(thread);
-        // Other peers time out after NET_TIMEOUT while a turn is held.
-        self.rejoin.grace = grace.min(NET_TIMEOUT / 2);
-        self.rejoin.next_observer = OBSERVER_ARMY_BASE + hs.observers as ArmyId;
-        Ok(())
     }
 
     /// Phase 45: `(turn, army)` of every peer that reconnected so far.
@@ -1057,21 +996,23 @@ impl LockstepHost {
     }
 
     /// Sends a rejoining peer its handshake (`join_turn`) and the full turn history.
-    fn send_rejoin_state(&self, mut stream: TcpStream, army: ArmyId, join_turn: u64) -> Result<PeerStream, String> {
+    fn send_rejoin_state(&self, mut stream: PeerStream, army: ArmyId, join_turn: u64) -> Result<PeerStream, String> {
         let hs = self.rejoin.hs.as_ref().ok_or("rejoin disabled")?;
         let mut h = hs.clone();
         h.assigned_army = army;
         h.join_turn = join_turn;
-        let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
-        write_frame(&mut stream, &encode_handshake(&h))?;
+        if let PeerStream::Tcp(s) = &stream {
+            let _ = s.set_nodelay(true);
+        }
+        stream.set_read_timeout(Some(NET_TIMEOUT));
+        stream.write_frame(&encode_handshake(&h))?;
         let mut hdr = vec![MSG_HISTORY];
         hdr.extend_from_slice(&(self.rejoin.log.len() as u64).to_le_bytes());
-        write_frame(&mut stream, &hdr)?;
+        stream.write_frame(&hdr)?;
         for f in &self.rejoin.log {
-            write_frame(&mut stream, f)?;
+            stream.write_frame(f)?;
         }
-        Ok(PeerStream::Tcp(stream))
+        Ok(stream)
     }
 
     /// Phase 45: adopts queued late joiners at the start of `turn` (AI hand-back / observers).
@@ -1082,6 +1023,12 @@ impl LockstepHost {
         let mut reqs = std::mem::take(&mut self.rejoin.deferred);
         reqs.extend(rx.try_iter());
         for (stream, want) in reqs {
+            // Phase 64: a connected peer asking again lost its link (UDP / relay drops are
+            // not always visible to the host): swap the link at this very turn.
+            if self.clients.iter().any(|(a, _)| *a == want) {
+                self.replace_link(want, stream, turn);
+                continue;
+            }
             let join = turn + self.adaptive.current_delay + 1;
             let army = if want == REJOIN_OBSERVER {
                 if self.rejoin.next_observer >= REJOIN_OBSERVER - 1 {
@@ -1089,7 +1036,8 @@ impl LockstepHost {
                 }
                 self.rejoin.next_observer += 1;
                 self.rejoin.next_observer - 1
-            } else if self.rejoin.ai_armies.contains(&want) && !self.clients.iter().any(|(a, _)| *a == want) {
+            } else if self.rejoin.ai_armies.contains(&want) || (is_observer(want) && want < self.rejoin.next_observer) {
+                // A dropped player, or (Phase 64) a dropped observer getting its seat back.
                 want
             } else {
                 eprintln!("lockstep host: rejected rejoin request for army {want} (not a dropped player)");
@@ -1163,7 +1111,9 @@ impl LockstepHost {
     ) -> Result<(Self, SocketAddr), String> {
         let mux = UdpMux::bind(addr, netem)?;
         let local_addr = mux.local_addr();
-        Self::accept_players_udp(mux, hs, &mut on_join).map(|h| (h, local_addr))
+        let mut host = Self::accept_players_udp(mux.clone(), hs, &mut on_join)?;
+        host.rejoin.spare.udp = Some(mux);
+        Ok((host, local_addr))
     }
 
     /// Accepts `hs.player_count - 1` reliable-ordered UDP clients on an already-bound [`UdpMux`].
@@ -1212,6 +1162,19 @@ impl LockstepHost {
         rendezvous_addr: &str,
         hs: &Handshake,
         netem: NetemConfig,
+        on_join: impl FnMut(ArmyId, SocketAddr, crate::rendezvous::ConnectVia),
+    ) -> Result<(Self, SocketAddr, String), String> {
+        Self::bind_players_udp_with_code_notify(addr, rendezvous_addr, hs, netem, |_| {}, on_join)
+    }
+
+    /// [`Self::bind_players_udp_with_code`] that reports the invite code (`on_code`) as soon
+    /// as it is registered, before the players join.
+    pub fn bind_players_udp_with_code_notify(
+        addr: &str,
+        rendezvous_addr: &str,
+        hs: &Handshake,
+        netem: NetemConfig,
+        on_code: impl FnOnce(&str),
         mut on_join: impl FnMut(ArmyId, SocketAddr, crate::rendezvous::ConnectVia),
     ) -> Result<(Self, SocketAddr, String), String> {
         let n = hs.player_count;
@@ -1224,6 +1187,7 @@ impl LockstepHost {
         let listener = TcpListener::bind(addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
         let local_addr = listener.local_addr().map_err(|e| format!("local_addr failed: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking failed: {e}"))?;
+        let spare_tcp = listener.try_clone().ok();
 
         let udp_mux = match UdpMux::bind(&local_addr.to_string(), netem.clone()) {
             Ok(m) => m,
@@ -1274,6 +1238,11 @@ impl LockstepHost {
         });
 
         let rtx = tx.clone();
+        // Phase 64: relay tunnels opened during the match are re-routed to the rejoin acceptor.
+        let route = rejoin::ConnRoute::new(move |s, p| {
+            let _ = rtx.send((PeerStream::Tcp(s), p, crate::rendezvous::ConnectVia::Relayed(p)));
+        });
+        let relay = route.clone();
         let punch_mux = udp_mux.clone();
         let reg = crate::rendezvous::HostRegistration::register_with_udp(
             rendezvous_addr,
@@ -1282,14 +1251,12 @@ impl LockstepHost {
             "Host",
             &hs.map_id,
             Duration::from_secs(4),
-            Box::new(move |s, p| {
-                let _ = rtx.send((PeerStream::Tcp(s), p, crate::rendezvous::ConnectVia::Relayed(p)));
-            }),
+            Box::new(move |s, p| relay.deliver(s, p)),
             Box::new(move |token, targets| {
                 let _ = punch_mux.start_punch(token, ROLE_HOST, targets, Duration::from_secs(3));
             }),
         );
-        let mut reg = match reg {
+        let reg = match reg {
             Ok(r) => r,
             Err(e) => {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1301,6 +1268,7 @@ impl LockstepHost {
         };
         let code = reg.code.clone();
         println!("Invite code: {code} (rendezvous {rendezvous_addr}, UDP punch + TCP relay)");
+        on_code(&code);
 
         let host_mods = crate::mods::active()?;
         let mut clients = Vec::with_capacity(n - 1 + hs.observers);
@@ -1320,24 +1288,24 @@ impl LockstepHost {
             clients.push((army, stream));
         }
 
-        reg.close();
+        // Phase 64: the code stays registered (and the sockets open) for rejoins.
+        route.close();
         udp_mux.set_accepting(false);
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = tcp_thread.join();
         let _ = udp_thread.join();
 
         let has_udp = clients.iter().any(|(_, s)| s.is_udp());
-        Ok((
-            Self {
-                clients,
-                local_army: 0,
-                next_turn: 0,
-                adaptive: AdaptiveDelayController::new(has_udp, hs.input_delay, hs.turn_ticks),
-                rejoin: RejoinState::default(),
-            },
-            local_addr,
-            code,
-        ))
+        let mut host = Self {
+            clients,
+            local_army: 0,
+            next_turn: 0,
+            adaptive: AdaptiveDelayController::new(has_udp, hs.input_delay, hs.turn_ticks),
+            rejoin: RejoinState::default(),
+        };
+        host.rejoin.spare =
+            RejoinSources { tcp: spare_tcp, udp: Some(udp_mux), registration: Some(reg), route: Some(route) };
+        Ok((host, local_addr, code))
     }
 
     /// Binds `addr` AND registers an invite code on `rendezvous_addr`, accepting `hs.player_count - 1`
@@ -1358,6 +1326,7 @@ impl LockstepHost {
         let listener = TcpListener::bind(addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
         let local_addr = listener.local_addr().map_err(|e| format!("local_addr failed: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking failed: {e}"))?;
+        let spare_tcp = listener.try_clone().ok();
 
         let (tx, rx) = mpsc::channel::<(TcpStream, SocketAddr, bool)>();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1380,17 +1349,19 @@ impl LockstepHost {
         });
 
         let rtx = tx.clone();
+        let route = rejoin::ConnRoute::new(move |s, p| {
+            let _ = rtx.send((s, p, true));
+        });
+        let relay = route.clone();
         let reg = crate::rendezvous::HostRegistration::register(
             rendezvous_addr,
             local_addr,
             "Host",
             &hs.map_id,
             Duration::from_secs(4),
-            Box::new(move |s, p| {
-                let _ = rtx.send((s, p, true));
-            }),
+            Box::new(move |s, p| relay.deliver(s, p)),
         );
-        let mut reg = match reg {
+        let reg = match reg {
             Ok(r) => r,
             Err(e) => {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1418,21 +1389,20 @@ impl LockstepHost {
             clients.push((army, ps));
         }
 
-        reg.close();
+        // Phase 64: the code stays registered (and the listener open) for rejoins.
+        route.close();
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = accept_thread.join();
 
-        Ok((
-            Self {
-                clients,
-                local_army: 0,
-                next_turn: 0,
-                adaptive: AdaptiveDelayController::new(false, hs.input_delay, hs.turn_ticks),
-                rejoin: RejoinState::default(),
-            },
-            local_addr,
-            code,
-        ))
+        let mut host = Self {
+            clients,
+            local_army: 0,
+            next_turn: 0,
+            adaptive: AdaptiveDelayController::new(false, hs.input_delay, hs.turn_ticks),
+            rejoin: RejoinState::default(),
+        };
+        host.rejoin.spare = RejoinSources { tcp: spare_tcp, udp: None, registration: Some(reg), route: Some(route) };
+        Ok((host, local_addr, code))
     }
 
     pub fn accept_players(
@@ -1505,7 +1475,7 @@ impl TurnTransport for LockstepHost {
             if self.rejoin.listen_from.get(&army).is_some_and(|&j| turn < j) {
                 continue;
             }
-            let p = match self.clients[idx].1.read_frame().and_then(|raw| decode_turn(&raw)) {
+            let p = match self.read_client_turn(idx, turn) {
                 Ok(p) if p.turn == turn => p,
                 other => {
                     let why = match other {
@@ -1715,38 +1685,13 @@ impl LockstepClient {
     /// Phase 45: reconnects to a running match on `addr` as `army` (or [`REJOIN_OBSERVER`]).
     /// Receives the handshake and the turn history; the caller re-simulates the history by
     /// running its lockstep loop as usual (packets before `hs.join_turn` are not sent).
+    #[allow(dead_code)]
     pub fn connect_rejoin(addr: &str, army: ArmyId) -> Result<(Self, Handshake), String> {
-        let mut stream = TcpStream::connect(addr).map_err(|e| format!("failed to connect {addr}: {e}"))?;
-        let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
-        write_frame(&mut stream, &encode_rejoin(army))?;
-        let hs = decode_handshake(&read_frame(&mut stream).map_err(|e| format!("rejoin refused by host: {e}"))?)?;
-        // A rejoining peer must already have the host's mods (it played this match before).
-        crate::mods::check_match(&hs.mods, &crate::mods::active_identities(), "the host")?;
-        let raw = read_frame(&mut stream)?;
-        let mut pos = 0;
-        if read_u8(&raw, &mut pos)? != MSG_HISTORY {
-            return Err("expected turn history after the rejoin handshake".to_string());
-        }
-        let count = read_u64(&raw, &mut pos)?;
-        if count > hs.join_turn || count > MAX_HISTORY_TURNS {
-            return Err(format!("invalid turn history length {count} (join turn {})", hs.join_turn));
-        }
-        let mut backlog = VecDeque::with_capacity(count as usize);
-        for _ in 0..count {
-            backlog.push_back(read_frame(&mut stream)?);
-        }
-        let client = Self {
-            stream: PeerStream::Tcp(stream),
-            local_army: hs.assigned_army,
-            next_turn: 0,
-            silent_until: hs.join_turn,
-            backlog,
-        };
-        Ok((client, hs))
+        Self::connect_rejoin_via(&Reconnect::Tcp(addr.to_string()), army)
     }
 
     /// [`Self::connect_rejoin`] retried until `timeout` (the host may still be busy).
+    #[allow(dead_code)]
     pub fn connect_rejoin_retry(addr: &str, army: ArmyId, timeout: Duration) -> Result<(Self, Handshake), String> {
         let t0 = Instant::now();
         loop {
@@ -2583,36 +2528,6 @@ pub fn run_headless_with(
     Ok(world.state_hash())
 }
 
-/// Phase 45: re-simulates a rejoined peer's history up to `join_turn` without local input
-/// (every turn is verified against the recorded hashes). Returns the first packets that must
-/// go over the wire (turns `>= join_turn`).
-pub fn catch_up(
-    transport: &mut dyn TurnTransport,
-    core: &mut LockstepCore,
-    world: &mut Skirmish,
-    join_turn: u64,
-) -> Result<Vec<TurnPacket>, String> {
-    let mut live = Vec::new();
-    let mut pending: VecDeque<TurnPacket> = core.prime(world).into();
-    loop {
-        while let Some(pkt) = pending.pop_front() {
-            if pkt.turn >= join_turn {
-                live.push(pkt);
-                continue;
-            }
-            let b = transport.exchange(pkt)?;
-            receive_or_dump(transport, core, world, b, &mut pending)?;
-        }
-        if !live.is_empty() {
-            return Ok(live);
-        }
-        match core.tick(world) {
-            TickOutcome::Stalled => return Err(format!("rejoin catch-up stalled at tick {}", world.tick())),
-            TickOutcome::Stepped(p) | TickOutcome::Paused(p) => pending.extend(p),
-        }
-    }
-}
-
 /// Verifies `bundle`; on a desync exchanges summaries (after sending any still `unsent`
 /// primed packets, keeping turn order), writes the dump and returns the error.
 fn receive_or_dump(
@@ -2684,7 +2599,6 @@ impl AsyncLockstepBridge {
         self.rx.try_recv().ok()
     }
 
-    #[cfg(test)]
     pub fn recv_timeout(&self, timeout: Duration) -> Option<Result<(TurnBundle, Duration), String>> {
         self.rx.recv_timeout(timeout).ok()
     }
@@ -2728,6 +2642,10 @@ pub struct NetPlay {
     recorded_seen: usize,
     /// Sim tick the `F1` assist AI last decided on (once per tick, not per stalled call).
     assist_tick: Option<u64>,
+    /// Phase 64: reconnect state of an auto-retrying client transport.
+    link: Option<LinkStatus>,
+    /// Phase 64: turns before this are history being re-simulated behind the overlay.
+    catch_up_to: u64,
 }
 
 /// Shared handle stored on [`PlaySession::net`] (Clone + Debug like the session).
@@ -2748,6 +2666,7 @@ impl NetHandle {
     /// Primes the first `input_delay` turns and starts the worker.
     pub fn start(world: &Skirmish, hs: &Handshake, transport: Box<dyn TurnTransport>) -> Result<Self, String> {
         let mut core = LockstepCore::from_handshake(world, hs);
+        let link = transport.link_status();
         let bridge = AsyncLockstepBridge::spawn(transport);
         for pkt in core.prime(world) {
             bridge.submit(pkt)?;
@@ -2762,34 +2681,27 @@ impl NetHandle {
             desync: None,
             recorded_seen: 0,
             assist_tick: None,
+            link,
+            catch_up_to: 0,
         }))))
     }
 
-    /// Phase 45: like [`Self::start`] for a peer that rejoined a running match
-    /// ([`LockstepClient::connect_rejoin`]): re-simulates the turn history synchronously
-    /// (at full speed) before the window opens, then continues live from `hs.join_turn`.
-    pub fn start_rejoined(
-        world: &mut Skirmish,
-        hs: &Handshake,
-        mut transport: Box<dyn TurnTransport>,
-    ) -> Result<Self, String> {
-        let mut core = LockstepCore::from_handshake(world, hs);
-        let live = catch_up(transport.as_mut(), &mut core, world, hs.join_turn)?;
-        let bridge = AsyncLockstepBridge::spawn(transport);
-        for pkt in live {
-            bridge.submit(pkt)?;
+    /// Phase 45/64: like [`Self::start`] for a peer that rejoined a running match
+    /// ([`LockstepClient::connect_rejoin_via`]): the window opens at once and the turn
+    /// history is re-simulated in time-boxed bursts behind the "RECONNECTING…
+    /// (RE-SIMULATING x %)" overlay, then the match continues live from `hs.join_turn`.
+    pub fn start_rejoined(world: &Skirmish, hs: &Handshake, transport: Box<dyn TurnTransport>) -> Result<Self, String> {
+        let handle = Self::start(world, hs, transport)?;
+        if let Ok(mut n) = handle.0.lock() {
+            n.catch_up_to = hs.join_turn;
         }
-        Ok(Self(Arc::new(Mutex::new(NetPlay {
-            core,
-            bridge,
-            failure: None,
-            rtt_ms: 0.0,
-            stall_ticks: 0,
-            stalled_now: false,
-            desync: None,
-            recorded_seen: 0,
-            assist_tick: None,
-        }))))
+        Ok(handle)
+    }
+
+    /// Phase 64: "RECONNECTING…" overlay text while the link is re-established or the
+    /// history is re-simulated.
+    pub fn reconnect_banner(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|n| rejoin::overlay_text(&n))
     }
 
     /// Turns a fresh single-player session into a networked one for `hs.assigned_army`.
@@ -2829,6 +2741,12 @@ impl NetHandle {
             return;
         }
         if n.failure.is_some() {
+            return;
+        }
+        // Phase 64: re-simulate history (fresh rejoin or after a reconnect) at full speed.
+        let target = rejoin::catch_up_target(n);
+        if n.core.exec_turn() < target {
+            rejoin::catch_up_burst(n, s, target);
             return;
         }
         while let Some(msg) = n.bridge.try_recv() {

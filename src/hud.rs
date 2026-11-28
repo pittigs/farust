@@ -896,6 +896,11 @@ pub fn build_hud_geometry_ex(
                 push_rect(&mut v, &mut i, w * 0.5 - 260.0, 64.0, 520.0, 30.0, [0.55, 0.04, 0.04, 0.92], w, h);
                 draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 250.0, 72.0, 2.0, &fail, [1.0, 0.92, 0.85, 1.0], w, h);
             }
+            // Phase 64: reconnect / re-simulation overlay.
+            if let Some(text) = net.reconnect_banner() {
+                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 64.0, 520.0, 30.0, [0.05, 0.10, 0.22, 0.92], w, h);
+                draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 250.0, 72.0, 2.0, &text, [0.80, 0.92, 1.0, 1.0], w, h);
+            }
         }
     } else {
         push_rect(&mut v, &mut i, 0.0, 0.0, w, 46.0, [0.06, 0.08, 0.12, 0.84], w, h);
@@ -961,6 +966,10 @@ pub fn build_hud_geometry_ex(
                 let fail: String = fail.chars().take(60).collect();
                 push_rect(&mut v, &mut i, w * 0.5 - 260.0, 96.0, 520.0, 30.0, [0.55, 0.04, 0.04, 0.92], w, h);
                 draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 250.0, 104.0, 2.0, &fail, [1.0, 0.92, 0.85, 1.0], w, h);
+            }
+            if let Some(text) = net.reconnect_banner() {
+                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 96.0, 520.0, 30.0, [0.05, 0.10, 0.22, 0.92], w, h);
+                draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 250.0, 104.0, 2.0, &text, [0.80, 0.92, 1.0, 1.0], w, h);
             }
         }
     }

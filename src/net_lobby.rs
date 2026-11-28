@@ -523,15 +523,22 @@ pub enum HostPoll {
     Idle,
     Changed,
     /// Every peer acknowledged START: build the match with [`NetHostLaunch::into_transport`].
-    Launch(NetHostLaunch),
+    Launch(Box<NetHostLaunch>),
     /// The start barrier failed; the lobby is closed.
     Failed(String),
 }
 
-#[derive(Debug)]
 pub struct NetHostLaunch {
     pub state: NetLobbyState,
     peers: Vec<(u8, TcpStream)>,
+    /// Phase 64: the lobby listener + invite code, kept open for rejoins during the match.
+    sources: crate::net::RejoinSources,
+}
+
+impl std::fmt::Debug for NetHostLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetHostLaunch").field("state", &self.state).field("peers", &self.peers).finish()
+    }
 }
 
 impl NetHostLaunch {
@@ -547,7 +554,8 @@ impl NetHostLaunch {
             let i = peers.iter().position(|(p, _)| *p == id).ok_or_else(|| format!("peer {id} has no connection"))?;
             streams.push((army, peers.swap_remove(i).1));
         }
-        let host = LockstepHost::from_lobby(streams, &hs)?;
+        let mut host = LockstepHost::from_lobby(streams, &hs)?;
+        host.set_rejoin_sources(self.sources);
         Ok((hs, host))
     }
 }
@@ -563,6 +571,10 @@ pub struct NetLobbyHost {
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
     registration: Option<crate::rendezvous::HostRegistration>,
+    /// Phase 64: second handle on the lobby listener, handed to the match for rejoins.
+    spare: Option<TcpListener>,
+    /// Phase 64: where the invite code's relay tunnels go (lobby first, then the match).
+    route: crate::net::ConnRoute,
     next_id: u8,
     starting: Option<Instant>,
     closed: bool,
@@ -573,6 +585,7 @@ impl NetLobbyHost {
         let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
         let local_addr = listener.local_addr().map_err(|e| format!("local_addr: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking: {e}"))?;
+        let spare = listener.try_clone().ok();
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let (atx, astop) = (tx.clone(), stop.clone());
@@ -592,6 +605,10 @@ impl NetLobbyHost {
                 }
             }
         });
+        let rtx = tx.clone();
+        let route = crate::net::ConnRoute::new(move |stream, addr| {
+            let _ = rtx.send(HostEvent::Accepted { stream, addr, relayed: true });
+        });
         let mut chat = Vec::new();
         push_chat(&mut chat, ChatLine { from: String::new(), text: format!("Lobby open on {local_addr}") });
         Ok(Self {
@@ -605,6 +622,8 @@ impl NetLobbyHost {
             stop,
             accept: Some(accept),
             registration: None,
+            spare,
+            route,
             next_id: 1,
             starting: None,
             closed: false,
@@ -616,16 +635,14 @@ impl NetLobbyHost {
     pub fn register_invite(&mut self, rendezvous_addr: &str, timeout: Duration) -> Result<String, String> {
         let host_name = self.state.peer(HOST_ID).map(|p| p.name.clone()).unwrap_or_default();
         let map_id = self.state.map_id.clone();
-        let tx = self.tx.clone();
+        let route = self.route.clone();
         let reg = crate::rendezvous::HostRegistration::register(
             rendezvous_addr,
             self.local_addr,
             &host_name,
             &map_id,
             timeout,
-            Box::new(move |stream, addr| {
-                let _ = tx.send(HostEvent::Accepted { stream, addr, relayed: true });
-            }),
+            Box::new(move |stream, addr| route.deliver(stream, addr)),
         )?;
         let code = reg.code.clone();
         self.invite_code = Some(code.clone());
@@ -795,7 +812,7 @@ impl NetLobbyHost {
                 return HostPoll::Changed;
             }
             if joined.iter().all(|c| c.acked) {
-                return HostPoll::Launch(self.take_launch());
+                return HostPoll::Launch(Box::new(self.take_launch()));
             }
             if t0.elapsed() > START_TIMEOUT {
                 let slow: Vec<String> = joined
@@ -868,11 +885,13 @@ impl NetLobbyHost {
     fn take_launch(&mut self) -> NetHostLaunch {
         self.stop.store(true, Ordering::Relaxed);
         self.closed = true;
-        if let Some(mut r) = self.registration.take() {
-            r.close();
-        }
+        // Phase 64: the listener and the invite code live on for rejoins during the match.
+        self.route.close();
+        let registration = self.registration.take();
+        let route = registration.as_ref().map(|_| self.route.clone());
+        let sources = crate::net::RejoinSources { tcp: self.spare.take(), udp: None, registration, route };
         let peers = self.conns.drain(..).filter(|c| c.joined).map(|c| (c.id, c.stream)).collect();
-        NetHostLaunch { state: self.state.clone(), peers }
+        NetHostLaunch { state: self.state.clone(), peers, sources }
     }
 
     /// Closes the lobby, telling every peer why.
@@ -962,6 +981,8 @@ pub struct NetLobbyClient {
     writer: Arc<Mutex<Writer>>,
     rx: Receiver<ClientEvent>,
     done: bool,
+    /// Phase 64: how the match's lockstep client reaches the host again after a drop.
+    pub reconnect: crate::net::Reconnect,
 }
 
 fn connect_any(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
@@ -995,6 +1016,7 @@ impl NetLobbyClient {
             writer,
             rx,
             done: false,
+            reconnect: crate::net::Reconnect::Tcp(addr.to_string()),
         }
     }
 
@@ -1030,6 +1052,13 @@ impl NetLobbyClient {
             writer,
             rx,
             done: false,
+            reconnect: crate::net::Reconnect::Code {
+                rendezvous: rendezvous_addr.to_string(),
+                code: code.to_string(),
+                relay: force_relay,
+                udp: false,
+                netem: Default::default(),
+            },
         }
     }
 
@@ -1474,7 +1503,7 @@ mod tests {
 
     #[test]
     fn invite_code_lobby_direct_and_relayed_lockstep_match() {
-        use crate::net::{LockstepCore, NetHandle, run_headless};
+        use crate::net::{LockstepCore, NetHandle, Reconnect, run_headless, run_headless_with};
         use crate::pathfinding::PathGrid;
         use crate::sim::SCALE;
         use crate::skirmish::Skirmish;
@@ -1540,9 +1569,10 @@ mod tests {
                     }
                 }
             }
-            // Registration closes cleanly at match launch so late lookups cannot rejoin.
-            let lookup_after = crate::rendezvous::connect_via_code(&rv_addr, &code, true, Duration::from_millis(200));
-            assert!(lookup_after.is_err());
+            // Phase 64: the code stays registered for the match's lifetime (rejoins).
+            let lookup_after = crate::rendezvous::connect_via_code(&rv_addr, &code, false, Duration::from_millis(500));
+            assert!(lookup_after.is_ok(), "the invite code must resolve during the match");
+            drop(lookup_after);
 
             let make_world = |hs: &Handshake| {
                 let grid = PathGrid::new(64, 64, 4 * SCALE);
@@ -1550,10 +1580,30 @@ mod tests {
                 Skirmish::new(test_catalog(), grid, (256 * SCALE, 256 * SCALE), mass, &hs.setups, hs.seed).unwrap()
             };
 
+            // Phase 64: army 2 drops at tick 30 and rejoins through the invite code (direct /
+            // relayed like its first connection); the menu-lobby host held the turn for it.
+            t_host.enable_rejoin(None, &hs_host, Duration::from_secs(20)).unwrap();
             let workers: Vec<_> = clients
                 .into_iter()
                 .map(|(hs, mut t)| {
+                    let target = Reconnect::Code {
+                        rendezvous: rv_addr.clone(),
+                        code: code.clone(),
+                        relay: force_relay,
+                        udp: false,
+                        netem: Default::default(),
+                    };
                     std::thread::spawn(move || {
+                        let mut w = make_world(&hs);
+                        let mut core = LockstepCore::from_handshake(&w, &hs);
+                        if hs.assigned_army != 2 {
+                            return run_headless(&mut t, &mut core, &mut w, 60).unwrap();
+                        }
+                        run_headless_with(&mut t, &mut core, &mut w, 60, &mut |_, w| w.tick() < 30).unwrap();
+                        drop(t);
+                        let (mut t, hs) =
+                            LockstepClient::connect_rejoin_via_retry(&target, 2, Duration::from_secs(30)).unwrap();
+                        assert_eq!(hs.join_turn, 12, "turn 10 + input delay 2: the turn the host waits for");
                         let mut w = make_world(&hs);
                         let mut core = LockstepCore::from_handshake(&w, &hs);
                         run_headless(&mut t, &mut core, &mut w, 60).unwrap()

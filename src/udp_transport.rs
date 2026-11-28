@@ -477,6 +477,8 @@ pub struct ChannelStats {
     pub packets_sent: u64,
     pub retransmits: u64,
     pub dupes_dropped: u64,
+    /// Phase 64: when the last datagram (data, ack or keepalive) arrived from the peer.
+    pub last_recv: Option<Instant>,
 }
 
 // ---------------------------------------------------------------------------
@@ -796,6 +798,9 @@ impl PeerState {
 
     fn on_packet(&mut self, hdr: ChanHeader, payload: &[u8], src: SocketAddr, sock: &mut NetemSocket, now: Instant) {
         self.last_recv = now;
+        if let Ok(mut st) = self.stats.lock() {
+            st.last_recv = Some(now);
+        }
         self.remote = src;
         match hdr.kind {
             PKT_SYN_ACK => {
@@ -1324,6 +1329,22 @@ impl UdpChannel {
             Some(t) => rx.recv_timeout(t).map_err(|e| format!("udp read frame: {e}"))?,
             None => rx.recv().map_err(|_| "udp channel closed".to_string())?,
         }
+    }
+
+    /// Phase 64: waits up to `timeout` for the next frame without touching the idle timeout;
+    /// `Ok(None)` when nothing arrived in time.
+    pub fn poll_frame(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
+        let rx = self.in_rx.lock().map_err(|_| "udp recv lock poisoned".to_string())?;
+        match rx.recv_timeout(timeout) {
+            Ok(frame) => frame.map(Some),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("udp channel closed".to_string()),
+        }
+    }
+
+    /// Phase 64: how long the peer has been completely silent (its keepalives stopped too).
+    pub fn silent_for(&self) -> Duration {
+        self.stats().last_recv.map(|t| t.elapsed()).unwrap_or_default()
     }
 
     pub fn shutdown(&self) {
