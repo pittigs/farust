@@ -1073,13 +1073,56 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Arc J — Campaign (67–71)
 
-### Phase 67 — Campaign shell (planned)
-- Operation select, briefing screen (map preview, objectives, voice line captions),
-  debrief with stats, per-operation difficulty, persistent progress in the data dir.
-- Mission DSL v2: named mission phases, map expansion (playable-area changes),
-  timed reinforcements, scripted camera moves ("NIS"), objective markers on the
-  minimap/HUD.
-- Exit: CAMPAIGN → select X1CA_001 → briefing → play → debrief → progress saved.
+### Phase 67 — Campaign shell (done)
+- `src/campaign.rs`: operation list (built-in `X1CA_001`), `CampaignFlow` state machine
+  Select → Briefing → Playing → Debrief (locked operations, failed launch back to the
+  briefing), per-operation difficulty, `MatchReport` (outcome, time, visible objectives,
+  built/lost/kills/enemy losses/damage/mass/energy, phase reached, debrief text) and a
+  tolerant INI progress file `<data dir>/campaign/progress.ini` (`FARUST_CAMPAIGN_PROGRESS`
+  override; last difficulty, best difficulty won, best time, attempts, victories, last
+  result; atomic write). The next operation unlocks when the previous one is completed.
+- Menu (`src/menu/campaign_screens.rs`): main menu CAMPAIGN → operation select (status,
+  difficulty cycler, stats) → briefing (map preview with the opening playable area shaded,
+  numbered objective markers, later-phase objectives "classified", voice-line captions) →
+  START OPERATION → debrief (result, objectives, statistics, progress path) → CONTINUE.
+  Leaving or finishing a campaign match always builds the debrief and saves progress.
+- Mission DSL v2 (`src/mission.rs`): `phase ID "TITLE" [area AREA|X0,Z0,X1,Z1|full]`,
+  `during ID|all` scoping of triggers (times relative to the phase start) and objectives
+  (revealed when the phase begins), action/condition `phase ID`, action `area …`,
+  `reinforce A TYPE xN at P [GOAL P] in m:ss`, `nis m:ss`, `camera P [zoom D] over m:ss`
+  (queued keys), objective markers `at P | area AREA`, `difficulty easy|normal|hard`
+  (line + condition `difficulty [OP] D`; the shell appends it to the source, so it travels
+  with replays and saves), `briefing "TEXT" [voice CUE]`, `debrief victory|defeat "TEXT"`.
+- Sim: `Skirmish::playable` (hashed only when set; set from the first phase in
+  `set_mission`): player/AI orders are clamped into it, builds and attacks on targets
+  outside are refused, script actions are exempt. Phase/reinforcement state is only mixed
+  into the mission digest when used, so v1 scripts and all goldens are unchanged — no
+  `RULES_VERSION` bump.
+- Play (render side only): camera follows the timed track (eased), NIS letterbox with input
+  lock (Esc/Space skips to the last key), "New phase" banner, objective list with phase
+  title under the top bar, minimap shading outside the playable area plus objective
+  markers. `farust campaign [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE]
+  [--snapshots DIR]` drives the real menu widgets headless; `farust mission --difficulty D`.
+- `missions/x1ca_001.farust-mission` on DSL v2: briefing (X01_B01) and debrief texts, phases
+  m1–m4 on the map's `M1..M4_Playable_Area`, NIS camera moves on the `Cam_*` markers,
+  timed Percival/Titan/Fatboy reinforcements, objective markers, hard-only extra raids and
+  an easy-only Titan drop.
+- Exit: `farust campaign --op X1CA_001 --difficulty hard --human-ai hard` → select →
+  briefing (3 objectives marked, 5 classified, 6 captions) → `Victory(0)` after 11947 ticks
+  (19:54; phases m2 @9:53, m3 @12:17, m4 @15:09), all objectives complete → debrief →
+  `progress.ini` with `completed = hard`, `best_time = 11947` → back to select; snapshots of
+  all three screens rendered. Phase 49 check re-run: `mission … --human-ai hard` →
+  `Victory(0)` after 11424 ticks, hash `79f5b39c6f1dc29d`, recorded replay verifies; also
+  won on `--human-ai normal` (12584), seeds 7/99/1234 and with `--difficulty hard`; idle
+  player loses (`Victory(2)` at 4675). The v1 X1CA_001 script gives the same result and
+  hash (`ff4d7b613b115a9a`, 10951 ticks) on the pre-phase and new binaries; `sim-run
+  --ticks 10000` `35db8f2bd7a6faf2`, AI match `0x7f12_b2d3_2c96_8cc9` and
+  `hold_the_line` (`9d6d7d5e0d135125`) unchanged. 408/408 tests (state machine, progress
+  file, briefing view, debrief report, DSL v2 parser/runtime incl. clone determinism,
+  menu click-through of the whole flow).
+- Not done: `--human-ai easy` also wins X1CA_001 (already true for the v1 script after
+  Phases 58–60; easy tuning belongs to Phase 68); NIS has no voice-synced timing or
+  unit-level choreography; the 3D view does not draw the playable-area border.
 
 ### Phase 68 — Operations 2–3 (planned)
 - `X1CA_002`, `X1CA_003` on the DSL v2, same tuning loop (`--trace`) as Phase 49.

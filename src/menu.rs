@@ -1,6 +1,9 @@
 //! Phase 20 front-end shell: Main Menu, Skirmish, Multiplayer (Host/Join/Lobby), Replays,
 //! and Options on a single `winit` event loop that hands over cleanly to `play::PlayApp`.
 
+mod campaign_screens;
+
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -47,6 +50,12 @@ pub enum ScreenId {
     Options,
     /// Phase 23: Options -> Keys (key remapping).
     Keys,
+    /// Phase 67: campaign operation select.
+    Campaign,
+    /// Phase 67: operation briefing (map preview, objectives, captions).
+    Briefing,
+    /// Phase 67: operation debrief (result, objectives, statistics).
+    Debrief,
 }
 
 impl FromStr for ScreenId {
@@ -62,8 +71,11 @@ impl FromStr for ScreenId {
             "mods" | "mod" | "mod-manager" => Ok(ScreenId::Mods),
             "options" | "settings" => Ok(ScreenId::Options),
             "keys" | "keybinds" | "keybindings" | "controls" => Ok(ScreenId::Keys),
+            "campaign" | "operations" => Ok(ScreenId::Campaign),
+            "briefing" => Ok(ScreenId::Briefing),
+            "debrief" => Ok(ScreenId::Debrief),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys)"
+                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief)"
             )),
         }
     }
@@ -113,6 +125,7 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         hover: None,
         modifiers: ModifiersState::empty(),
         lmb_down: false,
+        campaign_match: false,
     };
     event_loop.run_app(&mut app).map_err(|e| format!("menu event loop error: {e}"))?;
     if let Some(err) = app.init_err {
@@ -168,8 +181,12 @@ enum Action {
     Quit,
     /// Phase 39: launch the built-in tutorial mission.
     StartTutorial,
-    /// Phase 49: launch the built-in Forged Alliance campaign operation.
-    StartCampaign,
+    /// Phase 67 campaign shell: operation row, difficulty, briefing, start, back.
+    CampaignSelect(usize),
+    CampaignDifficulty,
+    CampaignBriefing,
+    CampaignStart,
+    CampaignBack,
     /// Phase 39 accessibility toggles.
     ToggleColorblind,
     ToggleMouseSwap,
@@ -280,6 +297,10 @@ struct MenuState {
     status: String,
     status_err: bool,
     map_count: usize,
+    /// Phase 67: campaign shell state machine + progress file.
+    campaign: crate::campaign::CampaignFlow,
+    /// Phase 67: briefing map markers for `(operation id, view)`.
+    campaign_view: Option<(String, crate::campaign::BriefingView)>,
 }
 
 impl MenuState {
@@ -356,7 +377,17 @@ impl MenuState {
             status: "Ready".to_string(),
             status_err: false,
             map_count,
+            campaign: crate::campaign::CampaignFlow::new(
+                crate::campaign::builtin_operations(),
+                if cfg!(test) { None } else { Some(crate::campaign::default_progress_path()) },
+            ),
+            campaign_view: None,
         };
+        match st.screen {
+            ScreenId::Briefing => st.navigate(ScreenId::Briefing),
+            ScreenId::Campaign => st.navigate(ScreenId::Campaign),
+            _ => {}
+        }
         #[cfg(not(test))]
         {
             st.refresh_replays(opts.screen == ScreenId::Replays);
@@ -741,6 +772,28 @@ impl MenuState {
                 self.ensure_lobby_preview_image();
                 self.set_status("Configure map, teams, AI & rules", false);
             }
+            ScreenId::Campaign => {
+                self.campaign.back();
+                self.campaign.back();
+                self.set_status("Select an operation and difficulty", false);
+            }
+            ScreenId::Briefing => {
+                if self.campaign.stage == crate::campaign::Stage::Debrief {
+                    self.campaign.back();
+                }
+                if self.campaign.stage == crate::campaign::Stage::Select
+                    && let Err(e) = self.campaign.open_briefing()
+                {
+                    self.screen = ScreenId::Campaign;
+                    self.set_status(e, true);
+                    return;
+                }
+                self.ensure_briefing_view();
+                self.set_status(
+                    format!("Difficulty {} - START OPERATION when ready", self.campaign.difficulty().label()),
+                    false,
+                );
+            }
             ScreenId::Multiplayer => {
                 self.mp_join_addr = self.settings.last_host.clone();
                 self.mp_rendezvous = settings::effective_rendezvous(Some(&self.settings));
@@ -788,6 +841,9 @@ impl MenuState {
             ScreenId::Mods => self.draw_mods(c),
             ScreenId::Options => self.draw_options(c),
             ScreenId::Keys => self.draw_keys(c),
+            ScreenId::Campaign => self.draw_campaign(c),
+            ScreenId::Briefing => self.draw_briefing(c),
+            ScreenId::Debrief => self.draw_debrief(c),
         }
     }
 
@@ -801,6 +857,9 @@ impl MenuState {
             ScreenId::Mods => self.mods_widgets(w, h),
             ScreenId::Options => self.options_widgets(w, h),
             ScreenId::Keys => self.keys_widgets(w, h),
+            ScreenId::Campaign => self.campaign_widgets(w, h),
+            ScreenId::Briefing => self.briefing_widgets(w, h),
+            ScreenId::Debrief => self.debrief_widgets(w, h),
         }
     }
 
@@ -813,7 +872,7 @@ impl MenuState {
         let gap = 8.0;
         let by0 = (h * 0.30).max(185.0);
         let items = [
-            ("CAMPAIGN", Action::StartCampaign),
+            ("CAMPAIGN", Action::Go(ScreenId::Campaign)),
             ("SKIRMISH", Action::Go(ScreenId::Skirmish)),
             ("TUTORIAL", Action::StartTutorial),
             ("MULTIPLAYER", Action::Go(ScreenId::Multiplayer)),
@@ -2173,7 +2232,11 @@ impl MenuState {
         }
         match act {
             Action::Go(s) => self.navigate(s),
-            Action::StartCampaign => return MenuEvent::StartCampaign,
+            Action::CampaignSelect(_)
+            | Action::CampaignDifficulty
+            | Action::CampaignBriefing
+            | Action::CampaignStart
+            | Action::CampaignBack => return self.campaign_click(act),
             Action::StartTutorial => return MenuEvent::StartTutorial,
             Action::ToggleColorblind => self.draft.colorblind = !self.draft.colorblind,
             Action::ToggleMouseSwap => self.draft.mouse_swap = !self.draft.mouse_swap,
@@ -2811,7 +2874,8 @@ enum MenuEvent {
     SettingsChanged,
     StartSkirmish(crate::lobby::LobbyLaunch),
     StartReplay(Box<Replay>, Vec<Bookmark>, Option<usize>),
-    StartCampaign,
+    /// Phase 67: start the briefed campaign operation.
+    StartCampaign(crate::campaign::Launch),
     StartTutorial,
 }
 
@@ -2833,9 +2897,33 @@ struct ShellApp {
     hover: Option<(f32, f32)>,
     modifiers: ModifiersState,
     lmb_down: bool,
+    /// Phase 67: the running match is a campaign operation (debrief on exit).
+    campaign_match: bool,
 }
 
 impl ShellApp {
+    /// Leaves a finished / abandoned match: campaign operations go to the debrief.
+    fn handle_play_exit(&mut self, event_loop: &ActiveEventLoop, exit: PlayExit) {
+        if std::mem::take(&mut self.campaign_match)
+            && let ActiveMode::Match(ref play) = self.active
+        {
+            let s = play.session();
+            let report = crate::campaign::MatchReport::from_world(&s.world, s.human_army, &s.stats.rows(&s.world));
+            self.state.finish_campaign(report);
+        }
+        match exit {
+            PlayExit::ToMenu => {
+                self.state.close_mp_session();
+                self.state.navigate(self.state.screen);
+                if let Err(e) = self.open_menu_window(event_loop) {
+                    self.init_err = Some(e);
+                    event_loop.exit();
+                }
+            }
+            PlayExit::Quit => event_loop.exit(),
+        }
+    }
+
     fn open_menu_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let gpu = WindowGpu::create(event_loop, "FARust — Forged Alliance", self.size, &self.state.fonts)?;
         gpu.window.request_redraw();
@@ -2897,12 +2985,20 @@ impl ShellApp {
                     Err(e) => self.state.set_status(format!("Start failed: {e}"), true),
                 }
             }
-            MenuEvent::StartCampaign => match build_campaign_from_menu(&self.state.game_dir) {
+            MenuEvent::StartCampaign(launch) => match build_mission_from_source(&self.state.game_dir, &launch.source) {
                 Ok((mut sess, map, meshes)) => {
                     sess.muted = self.state.settings.master_volume == 0;
                     self.enter_match(event_loop, sess, map, meshes);
+                    if matches!(self.active, ActiveMode::Match(_)) {
+                        self.campaign_match = true;
+                    } else {
+                        self.state.campaign.launch_failed();
+                    }
                 }
-                Err(e) => self.state.set_status(format!("Campaign failed: {e}"), true),
+                Err(e) => {
+                    self.state.campaign.launch_failed();
+                    self.state.set_status(format!("Campaign failed: {e}"), true);
+                }
             },
             MenuEvent::StartTutorial => match build_tutorial_from_menu(&self.state.game_dir) {
                 Ok((mut sess, map, meshes)) => {
@@ -3005,17 +3101,7 @@ impl ApplicationHandler for ShellApp {
         if let ActiveMode::Match(ref mut play) = self.active {
             play.about_to_wait(event_loop);
             if let Some(exit) = play.take_exit() {
-                match exit {
-                    PlayExit::ToMenu => {
-                        self.state.close_mp_session();
-                        self.state.navigate(self.state.screen);
-                        if let Err(e) = self.open_menu_window(event_loop) {
-                            self.init_err = Some(e);
-                            event_loop.exit();
-                        }
-                    }
-                    PlayExit::Quit => event_loop.exit(),
-                }
+                self.handle_play_exit(event_loop, exit);
             }
             return;
         }
@@ -3034,17 +3120,7 @@ impl ApplicationHandler for ShellApp {
         if let ActiveMode::Match(ref mut play) = self.active {
             play.window_event(event_loop, window_id, event);
             if let Some(exit) = play.take_exit() {
-                match exit {
-                    PlayExit::ToMenu => {
-                        self.state.close_mp_session();
-                        self.state.navigate(self.state.screen);
-                        if let Err(e) = self.open_menu_window(event_loop) {
-                            self.init_err = Some(e);
-                            event_loop.exit();
-                        }
-                    }
-                    PlayExit::Quit => event_loop.exit(),
-                }
+                self.handle_play_exit(event_loop, exit);
             }
             return;
         }
@@ -3192,6 +3268,7 @@ impl ApplicationHandler for ShellApp {
                                     self.state.navigate(ScreenId::Multiplayer);
                                 }
                                 ScreenId::Keys => self.state.navigate(ScreenId::Options),
+                                ScreenId::Briefing | ScreenId::Debrief => self.state.navigate(ScreenId::Campaign),
                                 _ => self.state.navigate(ScreenId::Main),
                             }
                             redraw = true;
@@ -3237,6 +3314,156 @@ impl ApplicationHandler for ShellApp {
             g.window.request_redraw();
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 67: headless campaign driver
+// ---------------------------------------------------------------------------
+
+/// Clicks the first widget of the current screen matching `pred`.
+fn click_where(
+    st: &mut MenuState,
+    size: (f32, f32),
+    what: &str,
+    pred: impl Fn(&Action) -> bool,
+) -> Result<MenuEvent, String> {
+    let (x, y) = st
+        .widgets(size.0, size.1)
+        .into_iter()
+        .find(|(_, a)| pred(a))
+        .map(|(r, _)| r.center())
+        .ok_or_else(|| format!("no {what} control on the {:?} screen", st.screen))?;
+    Ok(st.click(size.0, size.1, x, y))
+}
+
+/// `farust campaign [GAME_DIR] [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE]
+/// [--seed S] [--max-ticks N] [--snapshots DIR] [--size WxH]`: drives the real menu state
+/// machine headless — main menu CAMPAIGN → operation select → briefing → START → the mission
+/// (human army played by `--human-ai`, idle without it) → debrief → progress saved → CONTINUE.
+pub fn cmd_campaign(args: &[String]) -> Result<(), String> {
+    let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let game_dir =
+        args.get(2).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
+    let size = flag("--size")
+        .map(|s| settings::parse_resolution(&s))
+        .transpose()?
+        .map(|(w, h)| (w as f32, h as f32))
+        .unwrap_or((1280.0, 800.0));
+    let snapshots = flag("--snapshots").map(PathBuf::from);
+    let mut st = MenuState::new(&game_dir, &MenuOptions::default())?;
+    let progress = flag("--progress").map(PathBuf::from).unwrap_or_else(crate::campaign::default_progress_path);
+    st.campaign.set_path(Some(progress.clone()));
+    println!("progress: {}", progress.display());
+    let snap = |st: &MenuState, name: &str| -> Result<(), String> {
+        if let Some(dir) = &snapshots {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let out = dir.join(name);
+            render_png(size.0 as u32, size.1 as u32, &out, &st.fonts, &st.images, |c| st.draw(c))?;
+            println!("snapshot: {:?} -> {}", st.screen, out.display());
+        }
+        Ok(())
+    };
+
+    click_where(&mut st, size, "CAMPAIGN", |a| *a == Action::Go(ScreenId::Campaign))?;
+    println!("[menu] main -> {:?}", st.screen);
+    let want = flag("--op").unwrap_or_else(|| st.campaign.ops[st.campaign.selected].id.clone());
+    let idx = st
+        .campaign
+        .ops
+        .iter()
+        .position(|o| o.id.eq_ignore_ascii_case(&want))
+        .ok_or_else(|| format!("unknown operation '{want}'"))?;
+    click_where(&mut st, size, "operation row", |a| *a == Action::CampaignSelect(idx))?;
+    if st.campaign.selected != idx {
+        return Err(st.status.clone());
+    }
+    if let Some(d) = flag("--difficulty") {
+        let d = crate::mission::MissionDifficulty::parse(&d).ok_or("bad --difficulty (easy, normal, hard)")?;
+        for _ in 0..3 {
+            if st.campaign.difficulty() == d {
+                break;
+            }
+            click_where(&mut st, size, "difficulty", |a| *a == Action::CampaignDifficulty)?;
+        }
+    }
+    let op = st.campaign.op().ok_or("no operation")?.clone();
+    println!("[campaign] selected {} \"{}\" on {}", op.id, op.title(), st.campaign.difficulty().label());
+    snap(&st, "campaign.png")?;
+
+    click_where(&mut st, size, "BRIEFING", |a| *a == Action::CampaignBriefing)?;
+    println!("[menu] campaign -> {:?}", st.screen);
+    if let Some((_, v)) = &st.campaign_view {
+        for (n, text, primary, marked) in &v.objectives {
+            let m = if *marked { "marked" } else { "unmarked" };
+            println!("  objective {n}: [{}] {text} ({m})", if *primary { "primary" } else { "secondary" });
+        }
+        if v.classified > 0 {
+            println!("  + {} objective(s) classified until later phases", v.classified);
+        }
+    }
+    for b in &op.mission.briefing {
+        println!("  caption: {}{}", b.text, b.voice.as_ref().map(|v| format!("  (voice {v})")).unwrap_or_default());
+    }
+    snap(&st, "briefing.png")?;
+
+    let MenuEvent::StartCampaign(launch) = click_where(&mut st, size, "START", |a| *a == Action::CampaignStart)? else {
+        return Err(format!("START OPERATION did not launch: {}", st.status));
+    };
+    println!(
+        "[menu] START OPERATION -> {} on {} (stage {:?})",
+        launch.op_id,
+        launch.difficulty.label(),
+        st.campaign.stage
+    );
+    let seed = flag("--seed")
+        .map(|s| s.parse::<u64>().map_err(|_| "bad --seed"))
+        .transpose()?
+        .unwrap_or(crate::sim::DEFAULT_SEED);
+    let max_ticks =
+        flag("--max-ticks").map(|s| s.parse::<u64>().map_err(|_| "bad --max-ticks")).transpose()?.unwrap_or(36_000);
+    let human_ai = flag("--human-ai");
+    let opts =
+        crate::mission::HeadlessOpts { seed, max_ticks, human_ai: human_ai.as_deref(), record: false, trace: None };
+    let run = crate::mission::run_headless(&launch.source, &game_dir, &opts, &mut |l| println!("  {l}"))?;
+    println!(
+        "[play] result {:?} after {} ticks, hash {:016x}",
+        run.world.result(),
+        run.world.tick(),
+        run.world.state_hash()
+    );
+    if let Some(rt) = run.world.mission() {
+        let t = |p: &(u64, usize)| format!("{} @{}", run.mission.phases[p.1].id, crate::campaign::fmt_ticks(p.0));
+        println!("[play] phases: {}", rt.phase_log.iter().map(t).collect::<Vec<_>>().join(" -> "));
+    }
+    let report = crate::campaign::MatchReport::from_world(&run.world, run.human, &run.rows);
+    st.finish_campaign(report);
+    println!("[menu] play -> {:?}", st.screen);
+    if let Some(d) = &st.campaign.debrief {
+        let r = &d.report;
+        println!("  {} in {} on {}", r.outcome.title(), r.time_label(), r.difficulty.label());
+        for o in &r.objectives {
+            println!("  {:<9} {:?}  {}", if o.primary { "primary" } else { "secondary" }, o.state, o.text);
+        }
+        let s = &r.stats;
+        println!(
+            "  stats: built {} lost {} kills {} enemy-lost {} damage {} mass {} energy {}",
+            s.built, s.lost, s.kills, s.enemy_lost, s.damage, s.mass_collected, s.energy_collected
+        );
+        match &d.saved {
+            Ok(p) => println!(
+                "  progress saved: {}{}",
+                p.display(),
+                if d.first_completion { " (first completion)" } else { "" }
+            ),
+            Err(e) => println!("  progress NOT saved: {e}"),
+        }
+    }
+    snap(&st, "debrief.png")?;
+    click_where(&mut st, size, "CONTINUE", |a| *a == Action::CampaignBack)?;
+    println!("[menu] debrief -> {:?} (stage {:?})", st.screen, st.campaign.stage);
+    let text = std::fs::read_to_string(&progress).map_err(|e| format!("{}: {e}", progress.display()))?;
+    println!("--- {} ---\n{}", progress.display(), text.trim_end());
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -3286,11 +3513,6 @@ fn build_mission_from_source(
 /// Phase 39: the built-in tutorial mission as a ready-to-play session.
 fn build_tutorial_from_menu(game_dir: &Path) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     build_mission_from_source(game_dir, crate::mission::TUTORIAL)
-}
-
-/// Phase 49: Forged Alliance campaign Operation 1 (`X1CA_001`) as a ready-to-play session.
-fn build_campaign_from_menu(game_dir: &Path) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    build_mission_from_source(game_dir, crate::mission::CAMPAIGN)
 }
 
 fn build_replay_from_menu(
@@ -3625,13 +3847,7 @@ mod tests {
     fn main_menu_campaign_and_tutorial_buttons_dispatch_events() {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         let ws = st.widgets(1280.0, 800.0);
-        let (cx, cy) = ws
-            .iter()
-            .find(|(_, a)| matches!(a, Action::StartCampaign))
-            .expect("CAMPAIGN button on main menu")
-            .0
-            .center();
-        assert!(matches!(st.click(1280.0, 800.0, cx, cy), MenuEvent::StartCampaign));
+        assert!(ws.iter().any(|(_, a)| *a == Action::Go(ScreenId::Campaign)), "CAMPAIGN button on main menu");
         let (tx, ty) = ws
             .iter()
             .find(|(_, a)| matches!(a, Action::StartTutorial))
@@ -3639,6 +3855,69 @@ mod tests {
             .0
             .center();
         assert!(matches!(st.click(1280.0, 800.0, tx, ty), MenuEvent::StartTutorial));
+    }
+
+    /// Phase 67 exit flow through the real widgets: CAMPAIGN → select X1CA_001 → difficulty →
+    /// BRIEFING → START OPERATION → (match result) → debrief → progress file → CONTINUE.
+    #[test]
+    fn campaign_select_briefing_start_debrief_saves_progress() {
+        let size = (1280.0, 800.0);
+        let dir = std::env::temp_dir().join(format!("farust-menu-campaign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let progress = dir.join("progress.ini");
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.campaign.set_path(Some(progress.clone()));
+        let click = |st: &mut MenuState, act: Action| {
+            let (x, y) = st.widgets(size.0, size.1).into_iter().find(|(_, a)| *a == act).expect("widget").0.center();
+            st.click(size.0, size.1, x, y)
+        };
+        click(&mut st, Action::Go(ScreenId::Campaign));
+        assert_eq!(st.screen, ScreenId::Campaign);
+        click(&mut st, Action::CampaignSelect(0));
+        assert_eq!(st.campaign.op().unwrap().id, "X1CA_001");
+        let before = st.campaign.difficulty();
+        click(&mut st, Action::CampaignDifficulty);
+        assert_eq!(st.campaign.difficulty(), before.next());
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        click(&mut st, Action::CampaignBriefing);
+        assert_eq!((st.screen, st.campaign.stage), (ScreenId::Briefing, crate::campaign::Stage::Briefing));
+        let view = &st.campaign_view.as_ref().expect("briefing view").1;
+        assert!(view.classified > 0 && !view.objectives.is_empty(), "later-phase objectives classified");
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        assert!(c.batches.iter().map(|b| b.idx.len()).sum::<usize>() > 100);
+        let MenuEvent::StartCampaign(launch) = click(&mut st, Action::CampaignStart) else {
+            panic!("START OPERATION launches the operation: {}", st.status);
+        };
+        assert_eq!((launch.op_id.as_str(), launch.difficulty), ("X1CA_001", before.next()));
+        let m = crate::mission::Mission::parse(&launch.source).unwrap();
+        assert_eq!(m.difficulty, before.next());
+
+        // The match ran (a stand-in scripted world on the test map, won on the launched difficulty).
+        let src = format!(
+            "map TESTMAP\narmy 0 faction red human\narmy 1 faction blue ai none\nobjective o primary \"Win\"\n\
+             when at 0:01 do objective o complete; win 0\ndifficulty {}\n",
+            launch.difficulty.key()
+        );
+        let mut w = crate::skirmish::tests::test_world(3);
+        w.set_mission(crate::mission::Mission::parse(&src).unwrap());
+        w.run(30);
+        let report = crate::campaign::MatchReport::from_world(&w, 0, &[]);
+        assert_eq!((report.outcome, report.difficulty), (crate::campaign::Outcome::Victory, launch.difficulty));
+        st.finish_campaign(report);
+        assert_eq!(st.screen, ScreenId::Debrief);
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        let text = std::fs::read_to_string(&progress).expect("progress written");
+        assert!(
+            text.contains("[X1CA_001]") && text.contains(&format!("completed = {}", before.next().key())),
+            "{text}"
+        );
+        click(&mut st, Action::CampaignBack);
+        assert_eq!((st.screen, st.campaign.stage), (ScreenId::Campaign, crate::campaign::Stage::Select));
+        assert_eq!(st.campaign.op_progress(0).victories, 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

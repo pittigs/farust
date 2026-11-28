@@ -499,7 +499,6 @@ pub fn config_dir() -> Option<PathBuf> {
 }
 
 /// `$XDG_DATA_HOME/farust` or `~/.local/share/farust` (per-OS, see [`crate::platform::data_home`]).
-#[allow(dead_code)]
 pub fn data_dir() -> Option<PathBuf> {
     Some(crate::platform::data_home().join("farust"))
 }

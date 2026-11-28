@@ -202,6 +202,14 @@ pub struct UiState {
     pub mission_said: usize,
     pub mission_objectives: Vec<crate::mission::ObjectiveState>,
     pub mission_camera: Option<u64>,
+    /// Phase 67: timed camera key being followed `(index, start xz, start distance)`; keys
+    /// below `mission_track_done` are finished (or skipped with the NIS).
+    pub mission_track: Option<(usize, (f32, f32), f32)>,
+    pub mission_track_done: usize,
+    /// Phase 67: start tick of the NIS the player skipped (Esc / Space).
+    pub nis_skipped: Option<u64>,
+    /// Phase 67: mission phase changes already announced.
+    pub mission_phases: usize,
 }
 
 impl UiState {
@@ -1204,6 +1212,26 @@ impl PlaySession {
             self.build_mode = None;
         }
         true
+    }
+
+    /// Phase 67: a scripted `nis` cinematic is running (letterbox, input lock) and was not skipped.
+    pub fn nis_letterbox(&self) -> bool {
+        self.world
+            .mission()
+            .is_some_and(|rt| rt.nis_active(self.world.tick()) && self.ui.nis_skipped != rt.nis.map(|(start, _)| start))
+    }
+
+    /// Phase 67: skips the running NIS — its camera keys are marked finished and the camera
+    /// jumps to the last one. Returns that key's `(position, zoom)`.
+    pub fn skip_nis(&mut self) -> Option<((i64, i64), Option<i64>)> {
+        let rt = self.world.mission()?;
+        let (start, end) = rt.nis?;
+        self.ui.nis_skipped = Some(start);
+        let done = rt.camera_track.iter().take_while(|k| k.start < end).count();
+        self.ui.mission_track_done = self.ui.mission_track_done.max(done);
+        self.ui.mission_track = None;
+        let last = rt.camera_track[..done].last()?;
+        Some((last.at, last.zoom))
     }
 
     // ----- replay timeline -----------------------------------------------------

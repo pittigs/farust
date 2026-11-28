@@ -30,6 +30,8 @@ same archive for the host (or a given `--target`).
       and `PROTOCOL_VERSION` bumped).
 - [ ] Campaign: `farust mission missions/x1ca_001.farust-mission --human-ai hard` →
       `Victory(0)`, all six primary objectives complete.
+- [ ] Campaign shell: `farust campaign --op X1CA_001 --human-ai hard --progress /tmp/p.ini`
+      → briefing → `Victory(0)` → debrief, `/tmp/p.ini` records `completed`.
 - [ ] Reconnect: kill a client mid-match and `join … --rejoin N`; the final hash equals
       an uninterrupted run (Phase 45).
 - [ ] Mod sync: host with `--mod examples/mods/heavy_strikers`, client without it;

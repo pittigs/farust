@@ -3131,6 +3131,10 @@ pub struct Skirmish {
     props_gone: Vec<(u32, u32)>,
     /// Phase 48: running mission script (triggers evaluated after every tick's cleanup).
     mission: Option<Box<crate::mission::MissionRuntime>>,
+    /// Phase 67: mission playable area `(x0, z0, x1, z1)` (`None` = whole map; hashed when set).
+    playable: Option<(i64, i64, i64, i64)>,
+    /// Phase 67: true while the mission script applies its actions (not restricted by `playable`).
+    scripting: bool,
     /// Phase 53: recent map pings `(tick, army, kind, position)`, oldest first (≤ 32).
     pings: VecDeque<(u64, ArmyId, u8, (i64, i64))>,
     flow_cache: FlowFieldCache,
@@ -3224,6 +3228,8 @@ impl Skirmish {
             props: BTreeMap::new(),
             props_gone: Vec::new(),
             mission: None,
+            playable: None,
+            scripting: false,
             pings: VecDeque::new(),
             flow_cache: FlowFieldCache::new(),
             spatial,
@@ -3340,11 +3346,46 @@ impl Skirmish {
 
     /// Phase 48: runs `mission` in this world from now on.
     pub fn set_mission(&mut self, mission: crate::mission::Mission) {
+        // Phase 67: the first phase's playable area applies from tick 0.
+        let area = mission.phases.first().and_then(|p| p.area.as_ref()).and_then(|a| a.rect());
+        self.set_playable_area(area);
         self.mission = Some(Box::new(crate::mission::MissionRuntime::new(mission)));
     }
 
     pub fn mission(&self) -> Option<&crate::mission::MissionRuntime> {
         self.mission.as_deref()
+    }
+
+    /// Phase 67: sets the mission playable area (`None` = whole map), clamped to the map.
+    pub fn set_playable_area(&mut self, r: Option<(i64, i64, i64, i64)>) {
+        self.playable = r.map(|(x0, z0, x1, z1)| {
+            let (x0, x1) = (x0.min(x1).clamp(0, self.size.0), x0.max(x1).clamp(0, self.size.0));
+            let (z0, z1) = (z0.min(z1).clamp(0, self.size.1), z0.max(z1).clamp(0, self.size.1));
+            (x0, z0, x1, z1)
+        });
+    }
+
+    /// Phase 67: the current playable area (`None` = whole map).
+    pub fn playable_area(&self) -> Option<(i64, i64, i64, i64)> {
+        self.playable
+    }
+
+    /// Phase 67: whether `(x, y)` lies inside the playable area (always true without one).
+    pub fn in_playable(&self, x: i64, y: i64) -> bool {
+        self.playable.is_none_or(|(x0, z0, x1, z1)| x >= x0 && x <= x1 && y >= z0 && y <= z1)
+    }
+
+    /// Order target clamp: the map, and (outside mission script actions) the playable area.
+    fn clamp_cmd(&self, x: i64, y: i64) -> (i64, i64) {
+        match self.playable {
+            Some((x0, z0, x1, z1)) if !self.scripting => (x.clamp(x0, x1), y.clamp(z0, z1)),
+            _ => self.clamp_to_map(x, y),
+        }
+    }
+
+    /// Phase 67: playable-area restriction applies to this command (player / AI orders only).
+    fn restricted(&self, x: i64, y: i64) -> bool {
+        !self.scripting && !self.in_playable(x, y)
     }
 
     /// Phase 48: the mission script text (stored in replay headers).
@@ -4456,7 +4497,7 @@ impl Skirmish {
                 let n = ids.len();
                 for (i, id) in ids.iter().enumerate() {
                     let (sx, sy) = Self::formation_slot(i, n, x, y);
-                    let (sx, sy) = self.clamp_to_map(sx, sy);
+                    let (sx, sy) = self.clamp_cmd(sx, sy);
                     self.push_order(*id, UnitOrder::Move { x: sx, y: sy }, queue);
                 }
                 n > 0
@@ -4466,7 +4507,7 @@ impl Skirmish {
                 let n = ids.len();
                 for (i, id) in ids.iter().enumerate() {
                     let (sx, sy) = Self::rotated_formation_slot(i, n, x, y, facing_mrad, spacing);
-                    let (sx, sy) = self.clamp_to_map(sx, sy);
+                    let (sx, sy) = self.clamp_cmd(sx, sy);
                     self.push_order(*id, UnitOrder::Move { x: sx, y: sy }, queue);
                 }
                 n > 0
@@ -4476,7 +4517,7 @@ impl Skirmish {
                 let n = ids.len();
                 for (i, id) in ids.iter().enumerate() {
                     let (sx, sy) = Self::formation_slot(i, n, x, y);
-                    let (sx, sy) = self.clamp_to_map(sx, sy);
+                    let (sx, sy) = self.clamp_cmd(sx, sy);
                     self.push_order(*id, UnitOrder::AttackMove { x: sx, y: sy }, queue);
                 }
                 n > 0
@@ -4486,13 +4527,15 @@ impl Skirmish {
                 let n = ids.len();
                 for (i, id) in ids.iter().enumerate() {
                     let (sx, sy) = Self::formation_slot(i, n, x, y);
-                    let (sx, sy) = self.clamp_to_map(sx, sy);
+                    let (sx, sy) = self.clamp_cmd(sx, sy);
                     self.push_order(*id, UnitOrder::Patrol { x: sx, y: sy }, queue);
                 }
                 n > 0
             }
             Command::Attack { units, target, queue } => {
-                let valid = self.unit(target).is_some_and(|t| !self.are_allies(army, t.army) && t.targetable_by(army));
+                let valid = self.unit(target).is_some_and(|t| {
+                    !self.are_allies(army, t.army) && t.targetable_by(army) && !self.restricted(t.pos.x, t.pos.y)
+                });
                 if !valid {
                     return false;
                 }
@@ -4568,6 +4611,10 @@ impl Skirmish {
                 } else {
                     self.clamp_to_map(x, y)
                 };
+                // Phase 67: build sites outside the mission's playable area are refused.
+                if self.restricted(x, y) {
+                    return false;
+                }
                 self.push_order(builder, UnitOrder::Build { unit_type, x, y }, queue);
                 true
             }
@@ -4590,7 +4637,7 @@ impl Skirmish {
                 true
             }
             Command::Rally { factory, x, y } => {
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 let producer = self.unit(factory).is_some_and(|u| self.is_producer(u));
                 match self.units.get_mut(&factory) {
                     Some(u) if u.alive && u.army == army && producer => {
@@ -4601,7 +4648,7 @@ impl Skirmish {
                 }
             }
             Command::Reclaim { units, x, y, queue } => {
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 let ids = self.owned_builders(army, &units);
                 for id in &ids {
                     self.push_order(*id, UnitOrder::Reclaim { x: p.0, y: p.1 }, queue);
@@ -4671,7 +4718,7 @@ impl Skirmish {
                 if u.army != army || u.role != Role::MissileSilo || u.silo_missiles == 0 {
                     return false;
                 }
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 if let Some(u_mut) = self.units.get_mut(&unit) {
                     u_mut.orders.push_back(UnitOrder::LaunchMissile { x: p.0, y: p.1 });
                 }
@@ -4784,7 +4831,7 @@ impl Skirmish {
                 any
             }
             Command::AttackGround { units, x, y, queue } => {
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 let mut v: Vec<UnitId> = units
                     .iter()
                     .copied()
@@ -4822,7 +4869,7 @@ impl Skirmish {
                 if kind > 2 {
                     return false;
                 }
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 if self.pings.len() >= 32 {
                     self.pings.pop_front();
                 }
@@ -4830,7 +4877,7 @@ impl Skirmish {
                 true
             }
             Command::MoveWaypoint { units, index, x, y } => {
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 let mut any = false;
                 for id in units {
                     let Some(u) = self.units.get_mut(&id).filter(|u| u.army == army && u.alive) else { continue };
@@ -4850,7 +4897,7 @@ impl Skirmish {
                 any
             }
             Command::Ferry { transports, from, to, queue } => {
-                let (from, to) = (self.clamp_to_map(from.0, from.1), self.clamp_to_map(to.0, to.1));
+                let (from, to) = (self.clamp_cmd(from.0, from.1), self.clamp_cmd(to.0, to.1));
                 let mut v: Vec<UnitId> = transports
                     .iter()
                     .copied()
@@ -4880,7 +4927,7 @@ impl Skirmish {
                 any
             }
             Command::Unload { transports, x, y, queue } => {
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 let mut ids = transports;
                 ids.sort_unstable();
                 ids.dedup();
@@ -4895,7 +4942,7 @@ impl Skirmish {
                 let n = ids.len();
                 for (i, id) in ids.iter().enumerate() {
                     let (sx, sy) = Self::formation_slot(i, n, p.0, p.1);
-                    let (sx, sy) = self.clamp_to_map(sx, sy);
+                    let (sx, sy) = self.clamp_cmd(sx, sy);
                     self.push_order(*id, UnitOrder::Unload { x: sx, y: sy }, queue);
                 }
                 n > 0
@@ -5353,7 +5400,9 @@ impl Skirmish {
             self.step_cleanup();
         }
         if let Some(mut m) = self.mission.take() {
+            self.scripting = true;
             m.step(self);
+            self.scripting = false;
             if let Some(r) = m.outcome {
                 self.result = Some(r);
             }
@@ -8678,6 +8727,11 @@ impl Skirmish {
         m(&mut h, &(self.props.len() as u64).to_le_bytes());
         if let Some(ms) = &self.mission {
             m(&mut h, &ms.digest().to_le_bytes());
+        }
+        if let Some((x0, z0, x1, z1)) = self.playable {
+            for v in [x0, z0, x1, z1] {
+                m(&mut h, &v.to_le_bytes());
+            }
         }
         for p in self.props.values() {
             m(&mut h, &p.mass.to_le_bytes());

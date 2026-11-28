@@ -1312,6 +1312,77 @@ pub fn build_hud_geometry_ex(
         );
         push_rect(&mut fg_v, &mut fg_i, ux - 2.5, uy - 2.5, 5.0, 5.0, [rgb[0], rgb[1], rgb[2], a], w, h);
     }
+    // Phase 67: mission playable area (outside shaded) and active objective markers.
+    if let Some(rt) = session.world.mission() {
+        let to_mm = |x: i64, z: i64| {
+            (
+                mx + ((x as f32 / SCALE as f32) / map_w).clamp(0.0, 1.0) * mw,
+                my + ((z as f32 / SCALE as f32) / map_h).clamp(0.0, 1.0) * mh,
+            )
+        };
+        if let Some((x0, z0, x1, z1)) = session.world.playable_area() {
+            let ((ax, ay), (bx, by)) = (to_mm(x0, z0), to_mm(x1, z1));
+            let shade = [0.0, 0.0, 0.0, 0.6];
+            push_rect(&mut fg_v, &mut fg_i, mx, my, mw, ay - my, shade, w, h);
+            push_rect(&mut fg_v, &mut fg_i, mx, by, mw, my + mh - by, shade, w, h);
+            push_rect(&mut fg_v, &mut fg_i, mx, ay, ax - mx, by - ay, shade, w, h);
+            push_rect(&mut fg_v, &mut fg_i, bx, ay, mx + mw - bx, by - ay, shade, w, h);
+            push_rect_outline(&mut fg_v, &mut fg_i, ax, ay, bx - ax, by - ay, 1.0, [0.42, 0.84, 0.96, 0.9], w, h);
+        }
+        for (o, state) in rt.visible_objectives() {
+            let Some(marker) = o.marker.as_ref().filter(|_| state == crate::mission::ObjectiveState::Active) else {
+                continue;
+            };
+            let col = if o.primary { [1.0, 0.82, 0.25, 1.0] } else { [0.80, 0.86, 0.92, 1.0] };
+            if let Some((x0, z0, x1, z1)) = marker.rect() {
+                let ((ax, ay), (bx, by)) = (to_mm(x0, z0), to_mm(x1, z1));
+                push_rect_outline(
+                    &mut fg_v,
+                    &mut fg_i,
+                    ax,
+                    ay,
+                    bx - ax,
+                    by - ay,
+                    1.0,
+                    [col[0], col[1], col[2], 0.75],
+                    w,
+                    h,
+                );
+            }
+            if let Some((x, z)) = marker.center() {
+                let (ux, uy) = to_mm(x, z);
+                push_rect(&mut fg_v, &mut fg_i, ux - 4.0, uy - 4.0, 8.0, 8.0, [0.0, 0.0, 0.0, 0.9], w, h);
+                push_rect(&mut fg_v, &mut fg_i, ux - 3.0, uy - 3.0, 6.0, 6.0, col, w, h);
+            }
+        }
+        // Objective list (phase title + visible objectives) below the top bar.
+        if !session.menu.is_open() && !rt.mission.objectives.is_empty() {
+            let x0 = 12.0;
+            let mut y =
+                if layout.classic { layout.top_panels.first().map_or(62.0, |p| p[1] + p[3] + 8.0) } else { 56.0 };
+            let mut lines: Vec<(String, [f32; 4])> = Vec::new();
+            if let Some(p) = rt.current_phase() {
+                lines.push((p.title.to_uppercase(), [0.96, 0.84, 0.45, 1.0]));
+            }
+            for (o, state) in rt.visible_objectives() {
+                let (tag, col) = match state {
+                    crate::mission::ObjectiveState::Complete => ("[X]", [0.55, 0.95, 0.60, 0.95]),
+                    crate::mission::ObjectiveState::Failed => ("[!]", [1.0, 0.45, 0.40, 0.95]),
+                    crate::mission::ObjectiveState::Active if o.primary => ("[ ]", [0.95, 0.97, 1.0, 0.95]),
+                    crate::mission::ObjectiveState::Active => ("[ ]", [0.75, 0.80, 0.88, 0.95]),
+                };
+                let text: String = format!("{tag} {}", o.text).chars().take(64).collect();
+                lines.push((text, col));
+            }
+            let bw = lines.iter().map(|(t, _)| text_w(t, 1.35)).fold(0.0f32, f32::max) + 14.0;
+            let bh = lines.len() as f32 * 14.0 + 8.0;
+            push_rect(&mut v, &mut i, x0 - 4.0, y - 4.0, bw, bh, [0.03, 0.05, 0.08, 0.62], w, h);
+            for (t, col) in lines {
+                draw_text(&mut fg_v, &mut fg_i, x0 + 2.0, y, 1.35, &t, col, w, h);
+                y += 14.0;
+            }
+        }
+    }
     // Camera focus reticle on minimap
     let cx = mx + (camera.target[0] / map_w).clamp(0.0, 1.0) * mw;
     let cy = my + (camera.target[2] / map_h).clamp(0.0, 1.0) * mh;
@@ -1587,6 +1658,29 @@ pub fn build_hud_geometry_ex(
             let ty = b.rect[1] + (b.rect[3] - 7.5) * 0.5;
             draw_text(&mut fg_v, &mut fg_i, tx, ty, 1.45, &b.label, col, w, h);
         }
+    }
+
+    // Phase 67: NIS letterbox (scripted cinematic; Esc / Space skips).
+    if session.nis_letterbox() {
+        let bar = (h * 0.11).round();
+        push_rect(&mut fg_v, &mut fg_i, 0.0, 0.0, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
+        push_rect(&mut fg_v, &mut fg_i, 0.0, h - bar, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
+        if !session.status_banner.is_empty() {
+            let t: String = session.status_banner.chars().take(110).collect();
+            draw_text(
+                &mut fg_v,
+                &mut fg_i,
+                (w - text_w(&t, 1.6)) * 0.5,
+                h - bar * 0.62,
+                1.6,
+                &t,
+                [0.95, 0.95, 0.90, 1.0],
+                w,
+                h,
+            );
+        }
+        let hint = "ESC / SPACE: SKIP";
+        draw_text(&mut fg_v, &mut fg_i, w - text_w(hint, 1.3) - 16.0, h - 18.0, 1.3, hint, [0.6, 0.6, 0.6, 1.0], w, h);
     }
 
     HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i }
