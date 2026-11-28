@@ -872,19 +872,31 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 - Exit: CI green on Linux x86_64/aarch64, Windows, macOS arm64/x86_64 with
   `-D warnings`; aarch64 runner passes `golden_hashes_pin_cross_platform_determinism`.
 
-### Phase 59 — Movement speeds & flight model (planned)
-- Bug: only air transports read `Air.MaxAirspeed`; every other aircraft moves at the
-  `Physics.MaxSpeed` ground placeholder (0.5 instead of e.g. 15 for an interceptor —
-  ~30× too slow). All aircraft use their air speed.
-- Acceleration / turn rates from blueprints (`Physics.MaxAcceleration`,
-  `TurnRate`, `Air.TurnSpeed`, `Air.BankFactor`): aircraft fly passes and circle
-  targets instead of hovering, bombers make runs, fighters dogfight; land units ramp
-  up instead of starting at full speed.
-- `farust roster --speeds`: audit table of every unit's effective speed vs its
-  blueprint (land, hover, naval, air, transports), flagged mismatches.
-- Sim change: `RULES_VERSION` + protocol bump, goldens re-baselined on purpose.
-- Exit: speed audit shows 0 mismatches; interceptor crosses SCMP_001 in the FA time
-  (map size / MaxAirspeed ± 10 %); AI vs AI still plays to a result.
+### Phase 59 — Movement speeds & flight model (done)
+- Every non-structure aircraft flies at `Air.MaxAirspeed` (was: air transports only; the
+  rest used the `Physics.MaxSpeed` ground placeholder); mobile sonars now move too
+  (`Unit::is_immobile_structure` instead of the role test for walls / pathing).
+- `MotionSpec` per unit type, quantized once at load: acceleration / brake
+  (`Physics.MaxAcceleration` / `MaxBrake`, air fallback `MaxAirspeed × KMove`), turn rate
+  (`Air.TurnSpeed` / `CombatTurnSpeed`, else `Physics.TurnRate`), `Air.MinAirspeed`,
+  `BankFactor`, `BreakOffDistance` / `BreakOffTrigger`, winged / bomber / gunship class.
+  Units carry `cur_speed`, `heading_mrad`, `bank_mrad` and break-off ticks (all hashed).
+- Land / hover / naval units ramp up and brake, turn at their blueprint rate and pivot on
+  the spot beyond 60°. Winged aircraft fly on their heading: bombers make runs and extend
+  past the target, fighters dogfight (lead, combat turn, slow toward `MinAirspeed`), nose
+  guns / bombs fire only inside a forward cone, idle planes circle; gunships strafe-circle
+  their target; VTOLs and transports keep exact landings. `vel` now holds last tick's
+  velocity during movement (it briefly held the start position), so leads are correct.
+- `farust roster --speeds [--class C] [--mismatches] [--json]`: per-class summary and a
+  per-unit table (blueprint vs effective speed, acceleration, turn, bank, flight mode).
+- Rules v11, protocol v18; AI golden re-baselined to `4547d6b6bbb77d6d` on the branch
+  (`7f12b2d32c968cc9` after merging with Phase 60; Phase 4 golden
+  `35db8f2bd7a6faf2` unchanged).
+- Exit: speed audit on the FA catalog: 376 units (42 land, 25 amphibious, 17 hover,
+  39 naval, 47 air, 9 transports, 197 static), 0 mismatches. UEA0102 crosses SCMP_001
+  (992 m) in 662 ticks vs FA's 661 (+0.1 %; same on a synthetic map without game data).
+  AI vs AI on SCMP_001 plays to a victory (20:14); `bench-scale SCMP_001 --units 600`
+  `1t == 8t` exact. 379/379 tests. Done.
 
 ### Phase 60 — Structure boxes & grid snapping (done)
 - Structures carry `Footprint.SizeX/SizeZ` cells (grid parity; implied from
@@ -907,10 +919,11 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 - AI: Smart and legacy site searches step in whole boxes from a snapped base (eco packs
   flush, factories keep a 2 m lane), reservations are boxes; `ai-arena --seeds 3` keeps
   the HEAD pattern (6/9 decisive), default `skirmish` still ends in a victory.
-- Rules v11 (protocol v17 unchanged: no wire change). Goldens: Phase 4 sim
-  `35db8f2bd7a6faf2` unchanged, AI match on the test catalog re-baselined
-  `3c9c66c0199cc7fb` → `170936b7ded4ec95`, default `skirmish` `0d7ebcb0e41d21c3`;
-  `bench-scale --units 2048` `6270a302a8c5d1c0`, exact `1t == 20t`.
+- Rules v12 (v11 is Phase 59; protocol stays v18, no wire change). Goldens after merging
+  59 + 60: Phase 4 sim `35db8f2bd7a6faf2` unchanged, AI match on the test catalog
+  re-baselined to `7f12b2d32c968cc9`, default `skirmish` `e6a8e3174cc07c3b` (victory,
+  army 1 at 20:51); `bench-scale SCMP_001 --units 600 --ticks 400` `b865bfa65d8051a3`,
+  exact `1t == 8t`.
 - Exit: one ring click and one shift-drag each queue 4 storages flush around a mex and
   4 pgens around a fabricator; touching boxes accepted, 1-milli overlaps rejected, the
   per-cell grid marks only overlapped cells; the ghost test follows three cursor

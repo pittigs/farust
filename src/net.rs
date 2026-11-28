@@ -81,7 +81,8 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// transfer, `NetControl::Rejoined`).
 /// v16 (Phase 51): automatic lobby/handshake mod sync with hash verification.
 /// v17: both of the above (Phase 45 rejoin + Phase 51 mod sync).
-pub const PROTOCOL_VERSION: u32 = 17;
+/// v18 (Phase 59): sim rules v11 (air speeds, acceleration, turn rates & flight model).
+pub const PROTOCOL_VERSION: u32 = 18;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).

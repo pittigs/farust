@@ -463,6 +463,8 @@ pub struct WeaponType {
     pub kamikaze: bool,
     /// Phase 33: weapon `Buffs` STUN applied on impact (ticks, radius).
     pub stun: Option<(u32, i64)>,
+    /// Phase 59: forward firing cone half-angle (mrad) for winged aircraft weapons; 0 = 360°.
+    pub forward_arc_mrad: i64,
 }
 
 /// Phase 33: the first `BuffType = 'STUN'` entry of a weapon's `Buffs` list that applies
@@ -497,8 +499,9 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// satellite, EMP stun, death explosions & kamikaze weapons; 7 = Phase 34 prop reclaim;
 /// 8 = Phase 35 fire states, ground fire, guard & build pause; 9 = Phase 36 ferries;
 /// 10 = Phase 53 pings as sim commands (allied AIs react);
-/// 11 = Phase 60 rectangular structure boxes & grid snapping.
-pub const RULES_VERSION: u32 = 11;
+/// 11 = Phase 59 air speeds, blueprint acceleration/turn rates & aircraft flight model;
+/// 12 = Phase 60 rectangular structure boxes & grid snapping.
+pub const RULES_VERSION: u32 = 12;
 
 /// Phase 60: axis-aligned rectangular structure box in milli-units (`[x0, x1] × [z0, z1]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -714,6 +717,290 @@ pub fn is_adjacency_pair(anchor: &UnitType, build: &UnitType) -> bool {
 /// Phase 29: milliradians per degree, scaled by 1000 (17.453 mrad / deg).
 const MRAD_PER_DEG_MILLI: i64 = 17_453;
 
+/// Phase 59: high-level motion class from blueprint `Physics.MotionType` + transport/air data,
+/// used by the flight model and `farust roster --speeds`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum MotionKind {
+    #[default]
+    None,
+    Land,
+    Hover,
+    Amphibious,
+    Naval,
+    Air,
+    Transport,
+}
+
+impl MotionKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            MotionKind::None => "static",
+            MotionKind::Land => "land",
+            MotionKind::Hover => "hover",
+            MotionKind::Amphibious => "amphibious",
+            MotionKind::Naval => "naval",
+            MotionKind::Air => "air",
+            MotionKind::Transport => "transport",
+        }
+    }
+}
+
+/// Phase 59: quantized blueprint movement & flight dynamics (integer-only, derived once at load).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MotionSpec {
+    /// Speed gain per tick (milli-units/tick per tick, i.e. `MaxAcceleration * SCALE / TICK_HZ^2`).
+    pub accel_per_tick: i64,
+    /// Braking deceleration per tick (same units as `accel_per_tick`).
+    pub brake_per_tick: i64,
+    /// Cruise turn rate (milliradians per tick).
+    pub turn_rate_mrad: i64,
+    /// Combat turn rate (milliradians per tick) for winged aircraft (`Air.CombatTurnSpeed`).
+    pub combat_turn_mrad: i64,
+    /// Minimum cruise airspeed per tick (milli-units/tick, `Air.MinAirspeed`); 0 = hover-capable.
+    pub min_speed_per_tick: i64,
+    /// Aircraft bank scaling (`Air.BankFactor * 1000`, milli).
+    pub bank_factor_milli: i64,
+    /// Fixed-wing aircraft (`Air.Winged == true`): flies passes & circles instead of hovering.
+    pub winged: bool,
+    /// Gunship / circling VTOL aircraft: strafe-circles targets at weapon range.
+    pub circling_air: bool,
+    /// Distance past target to extend after an attack pass (`Air.BreakOffDistance`, milli).
+    pub break_off_dist: i64,
+    /// Proximity to target that triggers a break-off pass (`Air.BreakOffTrigger`, milli).
+    pub break_off_trigger: i64,
+    /// Winged bomber (`BOMBER` or long surface pass): makes extended bombing runs.
+    pub bomber: bool,
+    /// Blueprint locomotion classification for speed auditing.
+    pub motion_kind: MotionKind,
+}
+
+impl MotionSpec {
+    /// Sensible quantized defaults for synthetic units (used by tests without raw blueprints).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn default_for(domain: NavDomain, speed_per_tick: i64, winged: bool) -> Self {
+        if speed_per_tick <= 0 {
+            return Self::default();
+        }
+        let accel = (speed_per_tick / TICK_HZ as i64).max(1);
+        if domain == NavDomain::Air {
+            let min_v = if winged { (speed_per_tick * 2 / 3).max(1) } else { 0 };
+            let turn = if winged { 150 } else { 180 };
+            Self {
+                accel_per_tick: accel,
+                brake_per_tick: accel,
+                turn_rate_mrad: turn,
+                combat_turn_mrad: turn,
+                min_speed_per_tick: min_v,
+                bank_factor_milli: if winged { 2_000 } else { 100 },
+                winged,
+                circling_air: false,
+                break_off_dist: if winged { 10 * SCALE } else { 0 },
+                break_off_trigger: if winged { 15 * SCALE } else { 0 },
+                bomber: false,
+                motion_kind: MotionKind::Air,
+            }
+        } else {
+            let turn = match domain {
+                NavDomain::Naval => 87, // ~50 deg/s
+                _ => 157,               // ~90 deg/s
+            };
+            let motion_kind = match domain {
+                NavDomain::Naval => MotionKind::Naval,
+                NavDomain::Amphibious => MotionKind::Amphibious,
+                _ => MotionKind::Land,
+            };
+            Self {
+                accel_per_tick: accel,
+                brake_per_tick: accel,
+                turn_rate_mrad: turn,
+                combat_turn_mrad: turn,
+                min_speed_per_tick: 0,
+                bank_factor_milli: 0,
+                winged: false,
+                circling_air: false,
+                break_off_dist: 0,
+                break_off_trigger: 0,
+                bomber: false,
+                motion_kind,
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_blueprint(
+        role: Role,
+        domain: NavDomain,
+        motion: &str,
+        is_static: bool,
+        speed_per_tick: i64,
+        root: &Value,
+        cats: &[String],
+        weapons: &[WeaponType],
+        is_transport: bool,
+    ) -> Self {
+        if is_static || speed_per_tick <= 0 {
+            return Self { motion_kind: MotionKind::None, ..Self::default() };
+        }
+        let q = |v: f64| (v * SCALE as f64).round() as i64;
+        let per_tick = |v: f64| q(v) / TICK_HZ as i64;
+        let accel_q = |v: f64| (v * SCALE as f64 / (TICK_HZ * TICK_HZ) as f64).round() as i64;
+        let deg_to_mrad_tick = |deg: f64| {
+            (((deg * MRAD_PER_DEG_MILLI as f64) / 1000.0).round() as i64 / TICK_HZ as i64).max(1)
+        };
+        let rad_to_mrad_tick = |rad: f64| ((rad * 1000.0 / TICK_HZ as f64).round() as i64).max(1);
+        let has_cat = |c: &str| cats.iter().any(|x| x.eq_ignore_ascii_case(c));
+        let phys = root.get("Physics");
+        let air = root.get("Air");
+
+        if domain == NavDomain::Air {
+            let winged = air.and_then(|a| a.get_bool("Winged")).unwrap_or(false);
+            let max_v_f = air
+                .and_then(|a| a.get_f64("MaxAirspeed"))
+                .or_else(|| phys.and_then(|p| p.get_f64("MaxSpeed")))
+                .unwrap_or(speed_per_tick as f64 * TICK_HZ as f64 / SCALE as f64)
+                .max(0.1);
+            let k_move = air
+                .and_then(|a| a.get_f64("KMove"))
+                .filter(|&v| v > 0.0)
+                .unwrap_or(1.0);
+            let raw_accel = phys
+                .and_then(|p| p.get_f64("MaxAcceleration"))
+                .filter(|&v| v > 0.0)
+                .unwrap_or(max_v_f * k_move);
+            let accel_per_tick = accel_q(raw_accel).clamp(1, speed_per_tick);
+            let brake_per_tick = phys
+                .and_then(|p| p.get_f64("MaxBrake"))
+                .filter(|&v| v > 0.0)
+                .map(accel_q)
+                .unwrap_or(accel_per_tick)
+                .clamp(1, speed_per_tick);
+            let turn_rate_mrad = if let Some(ts) =
+                air.and_then(|a| a.get_f64("TurnSpeed")).filter(|&v| v > 0.0)
+            {
+                rad_to_mrad_tick(ts)
+            } else if let Some(tr) = phys.and_then(|p| p.get_f64("TurnRate")).filter(|&v| v > 0.0) {
+                deg_to_mrad_tick(tr)
+            } else {
+                let kt = air
+                    .and_then(|a| a.get_f64("KTurn"))
+                    .filter(|&v| v > 0.0)
+                    .unwrap_or(1.0);
+                rad_to_mrad_tick((kt * 2.0).clamp(1.0, 4.0))
+            };
+            let combat_turn_mrad = air
+                .and_then(|a| a.get_f64("CombatTurnSpeed"))
+                .filter(|&v| v > 0.0)
+                .map(rad_to_mrad_tick)
+                .unwrap_or(turn_rate_mrad);
+            let raw_min = air
+                .and_then(|a| a.get_f64("MinAirspeed"))
+                .filter(|&v| v > 0.0)
+                .map(per_tick)
+                .unwrap_or(0);
+            let min_speed_per_tick = if winged {
+                let m = if raw_min > 0 { raw_min } else { speed_per_tick * 2 / 3 };
+                m.clamp(1, speed_per_tick)
+            } else {
+                raw_min.clamp(0, speed_per_tick)
+            };
+            let bank_factor_milli = air
+                .and_then(|a| a.get_f64("BankFactor"))
+                .map(|b| q(b.abs()))
+                .unwrap_or(if winged { 2_000 } else { 100 });
+            let break_off_dist = air
+                .and_then(|a| a.get_f64("BreakOffDistance"))
+                .map(|d| q(d.max(0.0)))
+                .unwrap_or(0);
+            let break_off_trigger = air
+                .and_then(|a| a.get_f64("BreakOffTrigger"))
+                .map(|d| q(d.max(0.0)))
+                .unwrap_or(if break_off_dist > 0 { 15 * SCALE } else { 0 });
+            let hover_over_attack = air
+                .and_then(|a| a.get_bool("HoverOverAttack"))
+                .unwrap_or(false);
+            let has_surface_weapon = weapons.iter().any(|w| w.anti_surface);
+            let has_bomb_weapon = root
+                .get("Weapon")
+                .map(Value::table_list)
+                .unwrap_or_default()
+                .iter()
+                .any(|w| {
+                    w.get_bool("NeedToComputeBombDrop").unwrap_or(false)
+                        || w.get_str("WeaponCategory") == Some("Bomb")
+                });
+            let bomber = winged
+                && (has_cat("BOMBER")
+                    || has_bomb_weapon
+                    || (has_surface_weapon && break_off_dist >= 15 * SCALE));
+            let circling_air = !winged
+                && !hover_over_attack
+                && !is_transport
+                && min_speed_per_tick > 0
+                && role != Role::Engineer
+                && !weapons.is_empty();
+            let motion_kind = if is_transport {
+                MotionKind::Transport
+            } else {
+                MotionKind::Air
+            };
+            return Self {
+                accel_per_tick,
+                brake_per_tick,
+                turn_rate_mrad,
+                combat_turn_mrad,
+                min_speed_per_tick,
+                bank_factor_milli,
+                winged,
+                circling_air,
+                break_off_dist,
+                break_off_trigger,
+                bomber,
+                motion_kind,
+            };
+        }
+
+        let max_v_f = phys
+            .and_then(|p| p.get_f64("MaxSpeed"))
+            .unwrap_or(speed_per_tick as f64 * TICK_HZ as f64 / SCALE as f64)
+            .max(0.1);
+        let raw_accel = phys
+            .and_then(|p| p.get_f64("MaxAcceleration"))
+            .filter(|&v| v > 0.0)
+            .unwrap_or(max_v_f);
+        let raw_brake = phys
+            .and_then(|p| p.get_f64("MaxBrake"))
+            .filter(|&v| v > 0.0)
+            .unwrap_or(raw_accel);
+        let accel_per_tick = accel_q(raw_accel).clamp(1, speed_per_tick);
+        let brake_per_tick = accel_q(raw_brake).clamp(1, speed_per_tick);
+        let turn_deg = phys
+            .and_then(|p| p.get_f64("TurnRate"))
+            .filter(|&v| v > 0.0)
+            .unwrap_or(90.0);
+        let turn_rate_mrad = deg_to_mrad_tick(turn_deg);
+        let motion_kind = match motion {
+            "RULEUMT_Hover" => MotionKind::Hover,
+            "RULEUMT_Water" | "RULEUMT_SurfacingSub" => MotionKind::Naval,
+            "RULEUMT_Amphibious" | "RULEUMT_AmphibiousFloating" => MotionKind::Amphibious,
+            _ => MotionKind::Land,
+        };
+        Self {
+            accel_per_tick,
+            brake_per_tick,
+            turn_rate_mrad,
+            combat_turn_mrad: turn_rate_mrad,
+            min_speed_per_tick: 0,
+            bank_factor_milli: 0,
+            winged: false,
+            circling_air: false,
+            break_off_dist: 0,
+            break_off_trigger: 0,
+            bomber: false,
+            motion_kind,
+        }
+    }
+}
+
 /// Quantized unit type derived once from a blueprint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitType {
@@ -727,6 +1014,8 @@ pub struct UnitType {
     pub max_hp: i64,
     pub speed_per_tick: i64,
     pub elevation: i64,
+    /// Phase 59: acceleration, turn rates, banking & flight-model spec from blueprint.
+    pub motion: MotionSpec,
     pub weapons: Vec<WeaponType>,
     /// Milli-mass / milli-energy.
     pub cost_mass: i64,
@@ -891,6 +1180,13 @@ impl UnitType {
         if has_cat("AIR") && !role.is_structure() {
             domain = NavDomain::Air;
         }
+        let is_static_structure = has_cat("STRUCTURE")
+            || motion == "RULEUMT_None"
+            || (role.is_structure() && !has_cat("MOBILE"));
+        let air_bp = root.get("Air");
+        let is_winged_air = domain == NavDomain::Air
+            && !is_static_structure
+            && air_bp.and_then(|a| a.get_bool("Winged")).unwrap_or(false);
         let elevation = if domain == NavDomain::Air {
             q(phys.and_then(|p| p.get_f64("Elevation")).unwrap_or(16.0).clamp(4.0, 25.0))
         } else {
@@ -908,7 +1204,7 @@ impl UnitType {
         let mut missile_range = 0i64;
         let mut intercept_radius = 0i64;
 
-        let weapons = raw_weapons
+        let weapons: Vec<WeaponType> = raw_weapons
             .iter()
             .filter_map(|t| {
                 let label = t.get_str("Label").unwrap_or("").to_string();
@@ -994,6 +1290,20 @@ impl UnitType {
                 let emp = t.get_str("DamageType") == Some("EMP");
                 let stun = weapon_stun(t);
                 let kamikaze = t.get_str("WeaponCategory") == Some("Kamikaze");
+                let forward_arc_mrad = if is_winged_air {
+                    let yaw_range = t.get_f64("TurretYawRange");
+                    let is_bomb = t.get_bool("NeedToComputeBombDrop").unwrap_or(false)
+                        || t.get_str("WeaponCategory") == Some("Bomb");
+                    if let Some(yr) = yaw_range.filter(|&r| (10.0..179.0).contains(&r)) {
+                        deg_to_mrad(yr)
+                    } else if is_bomb || !t.get_bool("Turreted").unwrap_or(turret_yaw_bone.is_some()) {
+                        785 // ±45° forward pass cone for bombs / fixed-wing nose mounts
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
                 Some(WeaponType {
                     label,
                     damage: q(d),
@@ -1012,6 +1322,7 @@ impl UnitType {
                     emp,
                     kamikaze,
                     stun,
+                    forward_arc_mrad,
                 })
             })
             .collect();
@@ -1147,20 +1458,35 @@ impl UnitType {
             0
         };
         let ext = UnitTypeExt::from_blueprint(role, tier, domain, root, &cats, &raw_weapons);
-        // Phase 18: air transports fly at their `Air.MaxAirspeed` (Physics.MaxSpeed is a
-        // ground placeholder for aircraft).
-        let speed_per_tick = if role.is_structure() {
+        // Phase 59: all non-structure aircraft fly at `Air.MaxAirspeed` (`Physics.MaxSpeed`
+        // is a ground placeholder for aircraft); mobile non-structures (including mobile
+        // sonars) read `Physics.MaxSpeed`.
+        let speed_per_tick = if is_static_structure {
             0
-        } else if ext.transport.is_some() && domain == NavDomain::Air {
-            root.get("Air")
+        } else if domain == NavDomain::Air {
+            air_bp
                 .and_then(|a| a.get_f64("MaxAirspeed"))
                 .or(s.max_speed)
                 .map(per_tick)
                 .unwrap_or(0)
                 .max(0)
         } else {
-            s.max_speed.map(per_tick).unwrap_or(0).max(0)
+            phys.and_then(|p| p.get_f64("MaxSpeed"))
+                .map(per_tick)
+                .unwrap_or(0)
+                .max(0)
         };
+        let motion_spec = MotionSpec::from_blueprint(
+            role,
+            domain,
+            motion,
+            is_static_structure,
+            speed_per_tick,
+            root,
+            &cats,
+            &weapons,
+            ext.transport.is_some(),
+        );
 
         Self {
             id: id.to_string(),
@@ -1173,6 +1499,7 @@ impl UnitType {
             max_hp: s.health.map(q).unwrap_or(SCALE).max(1),
             speed_per_tick,
             elevation,
+            motion: motion_spec,
             weapons,
             cost_mass: s.build_cost_mass.map(q).unwrap_or(1).max(1),
             cost_energy: s.build_cost_energy.map(q).unwrap_or(1).max(1),
@@ -2147,6 +2474,35 @@ impl Catalog {
     }
 }
 
+/// Phase 59: movement intent resolved from a unit's front order for one tick.
+#[derive(Debug, Clone, Copy)]
+enum MoveIntent {
+    /// Standard travel waypoint (`Move`, `Patrol`, `AttackMove` cruise, ground `Build`/`Reclaim`).
+    Waypoint { goal: (i64, i64) },
+    /// Precise landing / hover approach (`Dock`, `Unload`, `Ferry`, pod `Repair`/`Assist`).
+    Land { goal: (i64, i64) },
+    /// Active combat engagement — drives winged bomber runs, fighter dogfighting, and gunship circling.
+    Engage { goal: (i64, i64), target_vel: (i64, i64), target_air: bool },
+}
+
+impl MoveIntent {
+    fn goal(self) -> (i64, i64) {
+        match self {
+            MoveIntent::Waypoint { goal }
+            | MoveIntent::Land { goal }
+            | MoveIntent::Engage { goal, .. } => goal,
+        }
+    }
+
+    fn set_goal(&mut self, new_goal: (i64, i64)) {
+        match self {
+            MoveIntent::Waypoint { goal }
+            | MoveIntent::Land { goal }
+            | MoveIntent::Engage { goal, .. } => *goal = new_goal,
+        }
+    }
+}
+
 /// Orders a unit can hold. The queue head is the active order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnitOrder {
@@ -2305,6 +2661,8 @@ pub struct WeaponState {
     pub emp: bool,
     pub kamikaze: bool,
     pub stun: Option<(u32, i64)>,
+    /// Phase 59: forward firing cone half-angle (mrad) for winged aircraft weapons; 0 = 360°.
+    pub forward_arc_mrad: i64,
     /// Phase 29: current turret yaw (mrad, `atan2(dx, dz)` convention).
     pub yaw: i64,
 }
@@ -2327,6 +2685,7 @@ impl WeaponState {
             emp: w.emp,
             kamikaze: w.kamikaze,
             stun: w.stun,
+            forward_arc_mrad: w.forward_arc_mrad,
             yaw: 0,
         }
     }
@@ -2423,12 +2782,30 @@ pub struct Unit {
     /// Phase 54: cached type economy `[mass/tick, energy/tick, mass storage, energy
     /// storage]` (refreshed on upgrade) so per-tick passes avoid catalog lookups.
     eco: [i64; 4],
+    /// Phase 59: current forward speed (milli-units/tick, ramps up to `self.speed`).
+    pub cur_speed: i64,
+    /// Phase 59: current hull/flight heading (mrad, `atan2(dx, dy)` convention).
+    pub heading_mrad: i64,
+    /// Phase 59: whether `heading_mrad` has been initialized by movement.
+    heading_init: bool,
+    /// Phase 59: current aircraft bank/roll angle (mrad, derived from turn rate × `BankFactor`).
+    pub bank_mrad: i64,
+    /// Phase 59: remaining break-off ticks after an aircraft attack pass.
+    air_breakoff_ticks: u16,
+    /// Phase 59: cached blueprint motion/flight parameters (refreshed on upgrade).
+    pub motion: MotionSpec,
 }
 
 impl Unit {
     #[allow(dead_code)]
     pub fn is_idle(&self) -> bool {
         self.orders.is_empty() && self.build.is_none() && self.production.is_empty()
+    }
+
+    /// Phase 59: true for stationary structures (excludes mobile sonars which carry `Role::Radar`
+    /// for construction/intel grouping yet move across water).
+    pub fn is_immobile_structure(&self) -> bool {
+        self.role.is_structure() && self.speed == 0
     }
 
     /// Whether army `army` may target this unit (not aboard a transport, and not cloaked
@@ -3259,7 +3636,7 @@ impl Skirmish {
         self.walls_dirty = false;
         let mut cells = vec![0u16; self.wall_cells.len()];
         let w = self.base_grid.width as usize;
-        for u in self.units.values().filter(|u| u.alive && u.role.is_structure() && u.carried_by.is_none()) {
+        for u in self.units.values().filter(|u| u.alive && u.is_immobile_structure() && u.carried_by.is_none()) {
             for (cx, cz) in Self::footprint_cells(&self.base_grid, (u.pos.x, u.pos.y), u.half_extents, u.role == Role::Wall) {
                 let c = &mut cells[(cz as usize) * w + cx as usize];
                 *c = c.saturating_add(1);
@@ -4172,6 +4549,7 @@ impl Skirmish {
                 u.orders.clear();
                 u.path.clear();
                 u.path_goal = None;
+                u.air_breakoff_ticks = 0;
             }
             u.orders.push_back(order);
         }
@@ -4754,7 +5132,7 @@ impl Skirmish {
         let can_aa = weapons.iter().any(|w| w.anti_air);
         let can_surf = weapons.iter().any(|w| w.anti_surface);
         let shield_init = t.shield_max_hp;
-        if t.role.is_structure() {
+        if t.role.is_structure() && t.speed_per_tick == 0 {
             self.walls_dirty = true;
         }
         let spawn_pods = t.ext.pods.clone();
@@ -4828,6 +5206,12 @@ impl Skirmish {
                 fire_state: FireState::FireAtWill,
                 build_paused: false,
                 eco: [t.mass_per_tick, t.energy_per_tick, t.storage_mass, t.storage_energy],
+                cur_speed: 0,
+                heading_mrad: 0,
+                heading_init: false,
+                bank_mrad: 0,
+                air_breakoff_ticks: 0,
+                motion: t.motion,
             },
         );
         // Phase 31: a finished engineering station comes with its pod drones.
@@ -4962,7 +5346,7 @@ impl Skirmish {
                 hx: u.half_extents.0,
                 hz: u.half_extents.1,
                 speed: u.speed,
-                is_struct: u.role.is_structure(),
+                is_struct: u.is_immobile_structure(),
                 is_wall: u.role == Role::Wall,
                 height: u.height,
                 untargetable: u.untargetable,
@@ -5049,15 +5433,16 @@ impl Skirmish {
         { let _p = scope("sim.construction"); self.step_eng_stations(); self.step_construction(); self.sync_walls(); }
         { let _p = scope("sim.spatial"); self.rebuild_spatial(); }
         // Phase 29: per-tick ground velocity (for target leading) = position delta over the
-        // movement, separation and transport passes.
-        for u in self.units.values_mut() {
-            u.vel = (u.pos.x, u.pos.y);
-        }
+        // movement, separation and transport passes. Phase 59: start positions are kept
+        // aside so `vel` still holds last tick's velocity while the flight model leads targets.
+        let start: Vec<(UnitId, (i64, i64))> = self.units.values().map(|u| (u.id, (u.pos.x, u.pos.y))).collect();
         { let _p = scope("sim.movement"); self.step_movement(); }
         { let _p = scope("sim.separation"); self.step_separation(); }
         { let _p = scope("sim.transport"); self.step_transport(); self.step_ferries(); self.step_staging(); }
-        for u in self.units.values_mut() {
-            u.vel = (u.pos.x - u.vel.0, u.pos.y - u.vel.1);
+        for (id, p) in start {
+            if let Some(u) = self.units.get_mut(&id) {
+                u.vel = (u.pos.x - p.0, u.pos.y - p.1);
+            }
         }
         { let _p = scope("sim.intel"); self.step_intel(); }
         { let _p = scope("sim.spatial"); self.rebuild_spatial(); }
@@ -5312,9 +5697,14 @@ impl Skirmish {
         let new_hp = ((u.hp as i128 * new_t.max_hp as i128) / old_max as i128)
             .max(1)
             .min(new_t.max_hp as i128) as i64;
+        let was_immobile_struct = u.is_immobile_structure();
         u.type_id = new_t.id.clone();
         u.role = new_t.role;
         u.tier = new_t.tier;
+        u.domain = new_t.domain;
+        u.speed = new_t.speed_per_tick;
+        u.cur_speed = u.cur_speed.min(u.speed);
+        u.motion = new_t.motion;
         u.max_hp = new_t.max_hp;
         u.hp = new_hp;
         u.shield_max_hp = new_t.shield_max_hp;
@@ -5332,7 +5722,7 @@ impl Skirmish {
         u.half_extents = new_t.box_half();
         u.height = new_t.size[1].max(SCALE / 4);
         u.eco = [new_t.mass_per_tick, new_t.energy_per_tick, new_t.storage_mass, new_t.storage_energy];
-        if new_t.role.is_structure() {
+        if was_immobile_struct || (new_t.role.is_structure() && new_t.speed_per_tick == 0) {
             self.walls_dirty = true;
         }
         u.vision_radius = new_t.vision_radius;
@@ -5961,6 +6351,38 @@ impl Skirmish {
         pos.y += ((dy as i128) * (speed as i128) / (d as i128)) as i64;
     }
 
+    /// Phase 59: arrival radius for winged aircraft waypoints (cannot stop on a dime).
+    fn winged_arrival_r(speed: i64) -> i64 {
+        (speed * 3).max(6 * SCALE)
+    }
+
+    fn reached_waypoint(u: &Unit, goal: (i64, i64)) -> bool {
+        if u.motion.winged {
+            let r = Self::winged_arrival_r(u.speed) as i128;
+            dist_sq((u.pos.x, u.pos.y), goal) <= r * r
+        } else {
+            (u.pos.x, u.pos.y) == goal
+        }
+    }
+
+    /// Phase 59: smooth integer roll/bank update from heading rate (mrad/tick) and `Air.BankFactor`.
+    fn update_air_bank(u: &mut Unit, delta_yaw: i64, max_bank: i64) {
+        let bf = u.motion.bank_factor_milli;
+        let target_bank = if bf <= 0 {
+            0
+        } else {
+            let rate_mrad_s = (delta_yaw as i128) * (TICK_HZ as i128);
+            let factor_milli = (320i128 * (bf.clamp(100, 6_000) as i128)) / 1_000;
+            ((rate_mrad_s * factor_milli) / 1_000).clamp(-(max_bank as i128), max_bank as i128) as i64
+        };
+        let err = target_bank - u.bank_mrad;
+        if err.abs() <= 1 {
+            u.bank_mrad = target_bank;
+        } else {
+            u.bank_mrad += err / 2;
+        }
+    }
+
     fn advance_along_path(&mut self, id: UnitId, goal: (i64, i64)) -> bool {
         let u = self.units.get_mut(&id).unwrap();
         u.moving = true;
@@ -5970,8 +6392,8 @@ impl Skirmish {
             u.moving = false;
             return true;
         }
-        let speed = u.speed;
-        if speed <= 0 {
+        let max_speed = u.speed;
+        if max_speed <= 0 {
             return false;
         }
         if let Some(back) = u.path.back_mut() {
@@ -5979,7 +6401,48 @@ impl Skirmish {
         } else {
             u.path.push_back(goal);
         }
-        let mut budget = speed;
+        // Drop any already-reached leading waypoints so heading aims at the next leg.
+        while u.path.len() > 1 && u.path.front() == Some(&(u.pos.x, u.pos.y)) {
+            u.path.pop_front();
+        }
+        let wp = *u.path.front().unwrap();
+        let dx = wp.0 - u.pos.x;
+        let dy = wp.1 - u.pos.y;
+        // Phase 59: blueprint turn rate + acceleration ramp-up for ground/hover/naval units.
+        let mut pivoting = false;
+        if dx != 0 || dy != 0 {
+            let desired = combat::atan2_mrad(dx, dy);
+            if !u.heading_init {
+                u.heading_mrad = desired;
+                u.heading_init = true;
+            } else {
+                let turn = u.motion.turn_rate_mrad.max(1);
+                let diff = combat::wrap_mrad(desired - u.heading_mrad);
+                u.heading_mrad = combat::wrap_mrad(u.heading_mrad + diff.clamp(-turn, turn));
+            }
+            let rem_diff = combat::wrap_mrad(desired - u.heading_mrad).abs();
+            // Within 20°: full speed; 20°..60°: corner smoothly; >60°: pivot toward waypoint.
+            let target_speed = if rem_diff > 1_047 {
+                0
+            } else if rem_diff <= 349 {
+                max_speed
+            } else {
+                let low = (max_speed / 3).max(1);
+                low + (max_speed - low) * (1_047 - rem_diff) / (1_047 - 349)
+            };
+            let accel = u.motion.accel_per_tick.max(1);
+            let brake = u.motion.brake_per_tick.max(1);
+            if u.cur_speed < target_speed {
+                u.cur_speed = (u.cur_speed + accel).min(target_speed);
+            } else {
+                u.cur_speed = (u.cur_speed - brake).max(target_speed);
+            }
+            // Turning on the spot: no travel along the path until within 60° (sub-step
+            // corrections to a waypoint closer than one full-speed step still apply).
+            let far = dist_sq((u.pos.x, u.pos.y), wp) > (max_speed as i128) * (max_speed as i128);
+            pivoting = rem_diff > 1_047 && far;
+        }
+        let mut budget = if pivoting { 0 } else { u.cur_speed.min(max_speed) };
         while budget > 0 {
             let Some(&wp) = u.path.front() else {
                 break;
@@ -6000,6 +6463,275 @@ impl Skirmish {
             true
         } else {
             false
+        }
+    }
+
+    /// Phase 59: aircraft movement & flight model (winged passes/dogfights, gunship strafe
+    /// circles, and hover/VTOL cruise/landing).
+    fn advance_air(&mut self, id: UnitId, intent: MoveIntent) {
+        let (max_x, max_y) = self.size;
+        let u = self.units.get_mut(&id).unwrap();
+        let max_v = u.speed;
+        if max_v <= 0 {
+            return;
+        }
+        u.moving = true;
+        let accel = u.motion.accel_per_tick.max(1);
+        let brake = u.motion.brake_per_tick.max(1);
+
+        // 1. Fixed-wing aircraft (`Air.Winged == true`): bombers make runs, fighters dogfight.
+        if u.motion.winged {
+            let min_v = u.motion.min_speed_per_tick.min(max_v).max(1);
+            match intent {
+                MoveIntent::Land { goal } => {
+                    u.air_breakoff_ticks = 0;
+                    let dx = goal.0 - u.pos.x;
+                    let dy = goal.1 - u.pos.y;
+                    let d = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
+                    let desired = combat::atan2_mrad(dx, dy);
+                    if !u.heading_init {
+                        u.heading_mrad = desired;
+                        u.heading_init = true;
+                    }
+                    let close = d <= 30 * SCALE;
+                    let omega = if close {
+                        (u.motion.turn_rate_mrad * 4).max(500)
+                    } else {
+                        u.motion.turn_rate_mrad.max(1)
+                    };
+                    let diff = combat::wrap_mrad(desired - u.heading_mrad);
+                    let delta_yaw = diff.clamp(-omega, omega);
+                    u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+                    Self::update_air_bank(u, delta_yaw, 800);
+                    let target_v = if close {
+                        (max_v / 3).max(SCALE / 2).min(max_v)
+                    } else {
+                        max_v
+                    };
+                    if u.cur_speed < target_v {
+                        u.cur_speed = (u.cur_speed + accel).min(target_v);
+                    } else {
+                        u.cur_speed = (u.cur_speed - brake).max(target_v);
+                    }
+                    if close && d <= u.cur_speed {
+                        u.pos.x = goal.0;
+                        u.pos.y = goal.1;
+                    } else {
+                        let (cos_h, sin_h) = Self::cos_sin_mrad(u.heading_mrad);
+                        let sx = ((u.cur_speed as i128) * (sin_h as i128) / (SCALE as i128)) as i64;
+                        let sy = ((u.cur_speed as i128) * (cos_h as i128) / (SCALE as i128)) as i64;
+                        u.pos.x = (u.pos.x + sx).clamp(0, max_x);
+                        u.pos.y = (u.pos.y + sy).clamp(0, max_y);
+                    }
+                }
+                MoveIntent::Waypoint { goal } => {
+                    u.air_breakoff_ticks = 0;
+                    let dx = goal.0 - u.pos.x;
+                    let dy = goal.1 - u.pos.y;
+                    let d = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
+                    let desired = combat::atan2_mrad(dx, dy);
+                    if !u.heading_init {
+                        u.heading_mrad = desired;
+                        u.heading_init = true;
+                    }
+                    let omega = u.motion.turn_rate_mrad.max(1);
+                    let diff = combat::wrap_mrad(desired - u.heading_mrad);
+                    // Dubins anti-orbit check: if waypoint lies inside the minimum turning
+                    // circle, fly straight briefly to clear it instead of circling forever.
+                    let eff_v = u.cur_speed.max(min_v);
+                    let turn_r = (eff_v as i128) * 1_000 / (omega as i128);
+                    let (_, sin_d) = Self::cos_sin_mrad(diff.abs());
+                    let inside_circle = (d as i128) * (SCALE as i128) < 2 * turn_r * (sin_d as i128);
+                    let delta_yaw = if inside_circle && diff.abs() > 700 {
+                        0
+                    } else {
+                        diff.clamp(-omega, omega)
+                    };
+                    u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+                    Self::update_air_bank(u, delta_yaw, 800);
+                    let target_v = if diff.abs() <= 500 || delta_yaw == 0 {
+                        max_v
+                    } else {
+                        min_v + (max_v - min_v) * (3_142 - diff.abs()).max(0) / 3_142
+                    };
+                    if u.cur_speed < target_v {
+                        u.cur_speed = (u.cur_speed + accel).min(target_v);
+                    } else {
+                        u.cur_speed = (u.cur_speed - brake).max(target_v);
+                    }
+                    let (cos_h, sin_h) = Self::cos_sin_mrad(u.heading_mrad);
+                    let sx = ((u.cur_speed as i128) * (sin_h as i128) / (SCALE as i128)) as i64;
+                    let sy = ((u.cur_speed as i128) * (cos_h as i128) / (SCALE as i128)) as i64;
+                    u.pos.x = (u.pos.x + sx).clamp(0, max_x);
+                    u.pos.y = (u.pos.y + sy).clamp(0, max_y);
+                    if Self::reached_waypoint(u, goal)
+                        && matches!(
+                            u.orders.front(),
+                            Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
+                        )
+                    {
+                        u.orders.pop_front();
+                    }
+                }
+                MoveIntent::Engage { goal, target_vel, target_air } => {
+                    let is_bomber_run = u.motion.bomber && !target_air;
+                    let lead_ticks = if target_air { 4 } else { 2 };
+                    let tp = (
+                        (goal.0 + target_vel.0 * lead_ticks).clamp(0, max_x),
+                        (goal.1 + target_vel.1 * lead_ticks).clamp(0, max_y),
+                    );
+                    let tx = tp.0 - u.pos.x;
+                    let ty = tp.1 - u.pos.y;
+                    let d = isqrt((tx as i128) * (tx as i128) + (ty as i128) * (ty as i128));
+                    if !u.heading_init {
+                        u.heading_mrad = combat::atan2_mrad(tx, ty);
+                        u.heading_init = true;
+                    }
+                    let (cos_h, sin_h) = Self::cos_sin_mrad(u.heading_mrad);
+                    let ahead = (tx as i128) * (sin_h as i128) + (ty as i128) * (cos_h as i128);
+                    // Trigger break-off pass after dropping ordnance or overshooting target.
+                    if u.air_breakoff_ticks == 0 {
+                        let trigger = u.motion.break_off_trigger.max(if is_bomber_run {
+                            18 * SCALE
+                        } else {
+                            12 * SCALE
+                        });
+                        let break_dist = u.motion.break_off_dist.max(if is_bomber_run {
+                            25 * SCALE
+                        } else {
+                            8 * SCALE
+                        });
+                        let passed = ahead <= 0 || d <= u.cur_speed.max(3 * SCALE);
+                        let bomber_dropped = is_bomber_run
+                            && u.weapons.iter().any(|w| w.anti_surface && w.cooldown > 0);
+                        if d <= trigger && (passed || bomber_dropped) {
+                            let min_t = if is_bomber_run { 14 } else { 5 };
+                            let ticks = (break_dist / max_v.max(1)).clamp(min_t, 50) as u16;
+                            u.air_breakoff_ticks = ticks;
+                        }
+                    }
+                    // Cancel break-off early if flying straight into a map edge.
+                    let edge_margin = (25 * SCALE).min(max_x / 4).min(max_y / 4);
+                    let hitting_edge = (u.pos.x < edge_margin && sin_h < 0)
+                        || (u.pos.x > max_x - edge_margin && sin_h > 0)
+                        || (u.pos.y < edge_margin && cos_h < 0)
+                        || (u.pos.y > max_y - edge_margin && cos_h > 0);
+                    if hitting_edge {
+                        u.air_breakoff_ticks = 0;
+                    }
+                    let (delta_yaw, target_v) = if u.air_breakoff_ticks > 0 {
+                        u.air_breakoff_ticks -= 1;
+                        (0, max_v)
+                    } else {
+                        let desired = combat::atan2_mrad(tx, ty);
+                        let diff = combat::wrap_mrad(desired - u.heading_mrad);
+                        let omega = u.motion.combat_turn_mrad.max(u.motion.turn_rate_mrad).max(1);
+                        let dyaw = diff.clamp(-omega, omega);
+                        let tv = min_v + (max_v - min_v) * (3_142 - diff.abs()).max(0) / 3_142;
+                        (dyaw, tv)
+                    };
+                    u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+                    Self::update_air_bank(u, delta_yaw, 800);
+                    if u.cur_speed < target_v {
+                        u.cur_speed = (u.cur_speed + accel).min(target_v);
+                    } else {
+                        u.cur_speed = (u.cur_speed - brake).max(target_v);
+                    }
+                    let (cos_n, sin_n) = Self::cos_sin_mrad(u.heading_mrad);
+                    let sx = ((u.cur_speed as i128) * (sin_n as i128) / (SCALE as i128)) as i64;
+                    let sy = ((u.cur_speed as i128) * (cos_n as i128) / (SCALE as i128)) as i64;
+                    u.pos.x = (u.pos.x + sx).clamp(0, max_x);
+                    u.pos.y = (u.pos.y + sy).clamp(0, max_y);
+                }
+            }
+            return;
+        }
+
+        // 2. Circling gunships in combat: strafe-circle around the target at weapon range.
+        if u.motion.circling_air
+            && let MoveIntent::Engage { goal, .. } = intent
+        {
+            u.air_breakoff_ticks = 0;
+            let rx = u.pos.x - goal.0;
+            let ry = u.pos.y - goal.1;
+            let d = isqrt((rx as i128) * (rx as i128) + (ry as i128) * (ry as i128));
+            if d <= u.max_range.max(12 * SCALE) {
+                let orbit_r = (u.max_range * 3 / 4).clamp(6 * SCALE, 18 * SCALE);
+                let (urx, ury) = if d > 0 {
+                    (
+                        ((rx as i128) * (SCALE as i128) / (d as i128)) as i64,
+                        ((ry as i128) * (SCALE as i128) / (d as i128)) as i64,
+                    )
+                } else {
+                    let (c, s) = Self::cos_sin_mrad(u.heading_mrad);
+                    (s, c)
+                };
+                let sign = if u.id & 1 == 0 { 1 } else { -1 };
+                let (utx, uty) = (-ury * sign, urx * sign);
+                let steer = (
+                    (goal.0
+                        + ((urx as i128 * orbit_r as i128 + utx as i128 * (orbit_r * 2 / 3) as i128)
+                            / SCALE as i128) as i64)
+                        .clamp(0, max_x),
+                    (goal.1
+                        + ((ury as i128 * orbit_r as i128 + uty as i128 * (orbit_r * 2 / 3) as i128)
+                            / SCALE as i128) as i64)
+                        .clamp(0, max_y),
+                );
+                let dx = steer.0 - u.pos.x;
+                let dy = steer.1 - u.pos.y;
+                let desired = combat::atan2_mrad(dx, dy);
+                if !u.heading_init {
+                    u.heading_mrad = desired;
+                    u.heading_init = true;
+                }
+                let omega = u.motion.turn_rate_mrad.max(1);
+                let delta_yaw = combat::wrap_mrad(desired - u.heading_mrad).clamp(-omega, omega);
+                u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+                Self::update_air_bank(u, delta_yaw, 350);
+                let target_v = (max_v * 2 / 3).max(u.motion.min_speed_per_tick).min(max_v).max(1);
+                if u.cur_speed < target_v {
+                    u.cur_speed = (u.cur_speed + accel).min(target_v);
+                } else {
+                    u.cur_speed = (u.cur_speed - brake).max(target_v);
+                }
+                Self::approach(&mut u.pos, steer, u.cur_speed);
+                return;
+            }
+        }
+
+        // 3. Hover / VTOL aircraft (transports, CZAR, Novax, pod drones, gunship cruise):
+        // smooth acceleration & turn rate with exact point arrival.
+        u.air_breakoff_ticks = 0;
+        let goal = intent.goal();
+        let dx = goal.0 - u.pos.x;
+        let dy = goal.1 - u.pos.y;
+        if dx != 0 || dy != 0 {
+            let desired = combat::atan2_mrad(dx, dy);
+            if !u.heading_init {
+                u.heading_mrad = desired;
+                u.heading_init = true;
+            }
+            let omega = u.motion.turn_rate_mrad.max(1);
+            let delta_yaw = combat::wrap_mrad(desired - u.heading_mrad).clamp(-omega, omega);
+            u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+            Self::update_air_bank(u, delta_yaw, 350);
+            let rem_diff = combat::wrap_mrad(desired - u.heading_mrad).abs();
+            let target_v = if rem_diff > 1_571 { (max_v / 2).max(1) } else { max_v };
+            if u.cur_speed < target_v {
+                u.cur_speed = (u.cur_speed + accel).min(target_v);
+            } else {
+                u.cur_speed = (u.cur_speed - brake).max(target_v);
+            }
+            Self::approach(&mut u.pos, goal, u.cur_speed);
+        }
+        if (u.pos.x, u.pos.y) == goal
+            && matches!(
+                u.orders.front(),
+                Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
+            )
+        {
+            u.orders.pop_front();
         }
     }
 
@@ -6111,12 +6843,12 @@ impl Skirmish {
         })
     }
 
-    /// Determines a unit's desired movement `(goal, tolerance)` if it needs to move this tick.
+    /// Determines a unit's desired movement intent if it needs to move this tick.
     fn pop_completed_and_goal(
         &mut self,
         id: UnitId,
         pre_acquired: Option<&BTreeMap<UnitId, Option<UnitId>>>,
-    ) -> Option<((i64, i64), i64)> {
+    ) -> Option<MoveIntent> {
         for _ in 0..4 {
             let Some(u) = self.units.get(&id) else {
                 return None;
@@ -6131,13 +6863,16 @@ impl Skirmish {
             let pos = (u.pos.x, u.pos.y);
             let can_aa = u.can_fire_aa;
             let can_surf = u.can_fire_surface;
+            let domain = u.domain;
+            let winged = u.motion.winged;
+            let circling = u.motion.circling_air;
             match head {
                 UnitOrder::Move { x, y } => {
-                    if pos == (x, y) {
+                    if Self::reached_waypoint(u, (x, y)) {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
                         continue;
                     }
-                    return Some(((x, y), SCALE));
+                    return Some(MoveIntent::Waypoint { goal: (x, y) });
                 }
                 UnitOrder::AttackMove { x, y } | UnitOrder::Patrol { x, y } => {
                     let acquire = u.max_range + ACQUIRE_BONUS;
@@ -6151,13 +6886,17 @@ impl Skirmish {
                     if u.max_range > 0
                         && let Some(e) = found
                     {
-                        if self.in_weapon_range(&self.units[&id], e) && u.domain != NavDomain::Air {
+                        if self.in_weapon_range(&self.units[&id], e) && domain != NavDomain::Air {
                             return None;
                         }
-                        let ep = self.unit(e).map(|t| (t.pos.x, t.pos.y)).unwrap();
-                        return Some((ep, 4 * SCALE));
+                        let t = self.unit(e).unwrap();
+                        return Some(MoveIntent::Engage {
+                            goal: (t.pos.x, t.pos.y),
+                            target_vel: t.vel,
+                            target_air: t.domain == NavDomain::Air,
+                        });
                     }
-                    if pos == (x, y) {
+                    if Self::reached_waypoint(&self.units[&id], (x, y)) {
                         if matches!(head, UnitOrder::Patrol { .. }) {
                             // Reverse patrol toward second queued patrol or start position
                             let u_mut = self.units.get_mut(&id).unwrap();
@@ -6175,23 +6914,31 @@ impl Skirmish {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
                         continue;
                     }
-                    return Some(((x, y), SCALE));
+                    return Some(MoveIntent::Waypoint { goal: (x, y) });
                 }
                 UnitOrder::Attack(t) | UnitOrder::Overcharge(t) => {
-                    let Some(tp) = self.unit(t).filter(|x| x.targetable_by(army)).map(|t| (t.pos.x, t.pos.y)) else {
+                    let Some((tp, tvel, tair, trad)) = self
+                        .unit(t)
+                        .filter(|x| x.targetable_by(army))
+                        .map(|t| ((t.pos.x, t.pos.y), t.vel, t.domain == NavDomain::Air, t.radius))
+                    else {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
                         continue;
                     };
                     let in_r = if matches!(head, UnitOrder::Overcharge(_)) {
-                        let reach = (OVERCHARGE_RANGE + self.unit(t).unwrap().radius) as i128;
+                        let reach = (OVERCHARGE_RANGE + trad) as i128;
                         dist_sq(pos, tp) <= reach * reach
                     } else {
                         self.in_weapon_range(&self.units[&id], t)
                     };
-                    if in_r && self.units[&id].domain != NavDomain::Air {
+                    if in_r && domain != NavDomain::Air {
                         return None;
                     }
-                    return Some((tp, 4 * SCALE));
+                    return Some(MoveIntent::Engage {
+                        goal: tp,
+                        target_vel: tvel,
+                        target_air: tair,
+                    });
                 }
                 UnitOrder::Build { unit_type, x, y } => {
                     let target_r = self.catalog.get(&unit_type).map(|t| t.radius).unwrap_or(0);
@@ -6204,7 +6951,11 @@ impl Skirmish {
                     if dist_sq(pos, (x, y)) <= reach * reach {
                         return None;
                     }
-                    return Some(((x, y), SCALE));
+                    return Some(if domain == NavDomain::Air {
+                        MoveIntent::Land { goal: (x, y) }
+                    } else {
+                        MoveIntent::Waypoint { goal: (x, y) }
+                    });
                 }
                 UnitOrder::Reclaim { x, y } => {
                     let range = self
@@ -6217,7 +6968,11 @@ impl Skirmish {
                     if dist_sq(pos, target) <= (reach as i128) * (reach as i128) {
                         return None;
                     }
-                    return Some((target, 2 * SCALE));
+                    return Some(if domain == NavDomain::Air {
+                        MoveIntent::Land { goal: target }
+                    } else {
+                        MoveIntent::Waypoint { goal: target }
+                    });
                 }
                 UnitOrder::Repair(tid) | UnitOrder::Assist(tid) => {
                     let Some(t) = self.unit(tid) else {
@@ -6234,7 +6989,11 @@ impl Skirmish {
                     if dist_sq(pos, tp) <= reach * reach {
                         return None;
                     }
-                    return Some((tp, 3 * SCALE));
+                    return Some(if domain == NavDomain::Air {
+                        MoveIntent::Land { goal: tp }
+                    } else {
+                        MoveIntent::Waypoint { goal: tp }
+                    });
                 }
                 UnitOrder::Upgrade(_) | UnitOrder::LaunchMissile { .. } | UnitOrder::Enhance(_) => return None,
                 UnitOrder::Board(tid) => {
@@ -6248,27 +7007,31 @@ impl Skirmish {
                     if dist_sq(pos, tp) <= reach * reach {
                         return None;
                     }
-                    return Some((tp, 2 * SCALE));
+                    return Some(MoveIntent::Waypoint { goal: tp });
                 }
                 UnitOrder::Unload { x, y } => {
                     if pos == (x, y) {
                         return None;
                     }
-                    return Some(((x, y), SCALE));
+                    return Some(MoveIntent::Land { goal: (x, y) });
                 }
                 UnitOrder::Ferry { from, to } => {
                     let goal = if u.cargo.is_empty() { from } else { to };
                     if pos == goal {
                         return None;
                     }
-                    return Some((goal, SCALE));
+                    return Some(MoveIntent::Land { goal });
                 }
                 UnitOrder::AttackGround { x, y } => {
                     let reach = (u.max_range - SCALE).max(SCALE) as i128;
-                    if dist_sq(pos, (x, y)) <= reach * reach {
+                    if dist_sq(pos, (x, y)) <= reach * reach && !winged && !circling {
                         return None;
                     }
-                    return Some(((x, y), SCALE));
+                    return Some(MoveIntent::Engage {
+                        goal: (x, y),
+                        target_vel: (0, 0),
+                        target_air: false,
+                    });
                 }
                 UnitOrder::Guard(gid) => {
                     let Some(g) = self.unit(gid).filter(|g| g.alive && self.are_allies(army, g.army)) else {
@@ -6280,18 +7043,26 @@ impl Skirmish {
                     if u.max_range > 0 && u.fire_state == FireState::FireAtWill {
                         let threat = self.nearest_enemy_filtered(army, gp, u.max_range + ACQUIRE_BONUS, can_aa, can_surf);
                         if let Some(e) = threat {
-                            if self.in_weapon_range(&self.units[&id], e) && u.domain != NavDomain::Air {
+                            if self.in_weapon_range(&self.units[&id], e) && domain != NavDomain::Air {
                                 return None;
                             }
-                            let ep = self.unit(e).map(|t| (t.pos.x, t.pos.y)).unwrap();
-                            return Some((ep, SCALE));
+                            let t = self.unit(e).unwrap();
+                            return Some(MoveIntent::Engage {
+                                goal: (t.pos.x, t.pos.y),
+                                target_vel: t.vel,
+                                target_air: t.domain == NavDomain::Air,
+                            });
                         }
                     }
-                    let near = (g.radius + u.radius + 5 * SCALE) as i128;
+                    let near = if winged {
+                        (g.radius + u.radius + 18 * SCALE) as i128
+                    } else {
+                        (g.radius + u.radius + 5 * SCALE) as i128
+                    };
                     if dist_sq(pos, gp) <= near * near {
                         return None;
                     }
-                    return Some((gp, 3 * SCALE));
+                    return Some(MoveIntent::Waypoint { goal: gp });
                 }
                 UnitOrder::Dock(sid) => {
                     if !self.is_staging_of(sid, army) {
@@ -6300,10 +7071,16 @@ impl Skirmish {
                     }
                     let s = &self.units[&sid];
                     let sp = (s.pos.x, s.pos.y);
-                    if pos == sp {
+                    let reach = (s.radius + 3 * SCALE) as i128;
+                    let slots = self
+                        .catalog
+                        .get(&s.type_id)
+                        .and_then(|t| t.ext.staging)
+                        .map_or(0, |st| st.slots as usize);
+                    if pos == sp || (dist_sq(pos, sp) <= reach * reach && self.docked_at(sid).len() < slots) {
                         return None;
                     }
-                    return Some((sp, SCALE));
+                    return Some(MoveIntent::Land { goal: sp });
                 }
             }
         }
@@ -6375,6 +7152,7 @@ impl Skirmish {
             }
             u.fuel = u.fuel.saturating_sub(1);
             u.speed = if u.fuel == 0 { base_speed / 2 } else { base_speed };
+            u.cur_speed = u.cur_speed.min(u.speed);
         }
         // 3. Auto-refuel.
         if self.tick.is_multiple_of(TICK_HZ) {
@@ -6446,6 +7224,9 @@ impl Skirmish {
                 u.path.clear();
                 u.path_goal = None;
                 u.moving = false;
+                u.cur_speed = 0;
+                u.bank_mrad = 0;
+                u.air_breakoff_ticks = 0;
                 continue;
             }
             self.units.get_mut(&id).unwrap().pos = Vec2 { x: spos.0, y: spos.1 };
@@ -6486,26 +7267,28 @@ impl Skirmish {
         }
 
         // Pass 1: Collect movement targets grouped by (domain, goal_cell) + small-group A* requests.
-        let mut active_goals: Vec<(UnitId, NavDomain, (i64, i64))> = Vec::with_capacity(ids.len());
+        let mut active_goals: Vec<(UnitId, NavDomain, MoveIntent)> = Vec::with_capacity(ids.len());
         let mut group_counts: BTreeMap<(NavDomain, u32, u32), usize> = BTreeMap::new();
 
         let pre_acquired = self.prefetch_attack_move_targets();
         let _pg = crate::profiler::scope("move.goals");
-        for id in ids {
-            let Some((mut goal, _tol)) = self.pop_completed_and_goal(id, Some(&pre_acquired)) else {
+        for &id in &ids {
+            let Some(mut intent) = self.pop_completed_and_goal(id, Some(&pre_acquired)) else {
                 continue;
             };
             let domain = self.units[&id].domain;
             // Phase 28: a goal inside a wall (e.g. attacking a wall section) is reached from
             // the nearest open cell instead of walking straight through the wall line.
-            if domain != NavDomain::Air && self.is_wall_cell(goal) {
-                goal = self.walkable_near(id, goal);
-            }
             if domain != NavDomain::Air {
-                let gcell = self.domain_grid(domain).world_to_cell(goal.0, goal.1);
+                let g = intent.goal();
+                if self.is_wall_cell(g) {
+                    intent.set_goal(self.walkable_near(id, g));
+                }
+                let g = intent.goal();
+                let gcell = self.domain_grid(domain).world_to_cell(g.0, g.1);
                 *group_counts.entry((domain, gcell.0, gcell.1)).or_insert(0) += 1;
             }
-            active_goals.push((id, domain, goal));
+            active_goals.push((id, domain, intent));
         }
 
         // Pass 2: Flow-field routing for large groups (>= 6 units sharing goal cell),
@@ -6534,10 +7317,11 @@ impl Skirmish {
             self.flow_cache.prefetch(&wanted, cur_tick, self.pool.as_deref());
         }
 
-        for &(id, domain, goal) in &active_goals {
+        for &(id, domain, intent) in &active_goals {
             if domain == NavDomain::Air {
                 continue;
             }
+            let goal = intent.goal();
             let dgrid = self.domain_grid(domain);
             let gcell = dgrid.world_to_cell(goal.0, goal.1);
             let count = group_counts.get(&(domain, gcell.0, gcell.1)).copied().unwrap_or(0);
@@ -6616,15 +7400,21 @@ impl Skirmish {
             }
         }
 
-        // Pass 3: Advance every moving unit cleanly along its path in ascending UnitId order.
+        // Pass 3: Advance every moving unit cleanly along its path in ascending UnitId order;
+        // brake non-moving units and keep idle winged aircraft circling instead of hovering.
         drop(_pf);
         let _pa = crate::profiler::scope("move.advance");
-        for (id, domain, goal) in active_goals {
-            if domain == NavDomain::Air {
-                let u = self.units.get_mut(&id).unwrap();
-                u.moving = true;
-                Self::approach(&mut u.pos, goal, u.speed);
-                if (u.pos.x, u.pos.y) == goal
+        let (max_x, max_y) = self.size;
+        let edge_margin = (35 * SCALE).min(max_x / 4).min(max_y / 4);
+        let mut active_idx = 0usize;
+        for id in ids {
+            if active_idx < active_goals.len() && active_goals[active_idx].0 == id {
+                let (_, domain, intent) = active_goals[active_idx];
+                active_idx += 1;
+                if domain == NavDomain::Air {
+                    self.advance_air(id, intent);
+                } else if self.advance_along_path(id, intent.goal())
+                    && let Some(u) = self.units.get_mut(&id)
                     && matches!(
                         u.orders.front(),
                         Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
@@ -6634,14 +7424,58 @@ impl Skirmish {
                 }
                 continue;
             }
-            if self.advance_along_path(id, goal)
-                && let Some(u) = self.units.get_mut(&id)
-                && matches!(
-                    u.orders.front(),
-                    Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
-                )
-            {
-                u.orders.pop_front();
+            let Some(u) = self.units.get_mut(&id) else {
+                continue;
+            };
+            if !u.alive || u.carried_by.is_some() || u.stunned > 0 || u.speed <= 0 {
+                u.cur_speed = 0;
+                u.bank_mrad = 0;
+                u.air_breakoff_ticks = 0;
+                continue;
+            }
+            if u.domain == NavDomain::Air && u.motion.winged {
+                // Idle fixed-wing aircraft hold a gentle banking orbit instead of hovering.
+                let max_v = u.speed;
+                let min_v = u.motion.min_speed_per_tick.min(max_v);
+                let target_v = min_v.max(max_v / 2).min(max_v).max(1);
+                let accel = u.motion.accel_per_tick.max(1);
+                let brake = u.motion.brake_per_tick.max(1);
+                if u.cur_speed < target_v {
+                    u.cur_speed = (u.cur_speed + accel).min(target_v);
+                } else {
+                    u.cur_speed = (u.cur_speed - brake).max(target_v);
+                }
+                if !u.heading_init {
+                    u.heading_mrad =
+                        ((u.id as i64 * 1_103).rem_euclid(combat::TWO_PI_MRAD)) - combat::TWO_PI_MRAD / 2;
+                    u.heading_init = true;
+                }
+                let omega = u.motion.turn_rate_mrad.max(1);
+                let delta_yaw = if u.pos.x < edge_margin
+                    || u.pos.x > max_x - edge_margin
+                    || u.pos.y < edge_margin
+                    || u.pos.y > max_y - edge_margin
+                {
+                    let desired = combat::atan2_mrad(max_x / 2 - u.pos.x, max_y / 2 - u.pos.y);
+                    combat::wrap_mrad(desired - u.heading_mrad).clamp(-omega, omega)
+                } else {
+                    let sign = if u.id & 1 == 0 { 1 } else { -1 };
+                    sign * (omega / 2).max(1)
+                };
+                u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+                Self::update_air_bank(u, delta_yaw, 800);
+                let (cos_h, sin_h) = Self::cos_sin_mrad(u.heading_mrad);
+                let sx = ((u.cur_speed as i128) * (sin_h as i128) / (SCALE as i128)) as i64;
+                let sy = ((u.cur_speed as i128) * (cos_h as i128) / (SCALE as i128)) as i64;
+                u.pos.x = (u.pos.x + sx).clamp(0, max_x);
+                u.pos.y = (u.pos.y + sy).clamp(0, max_y);
+                u.moving = true;
+                u.air_breakoff_ticks = 0;
+            } else {
+                let brake = u.motion.brake_per_tick.max(1);
+                u.cur_speed = (u.cur_speed - brake).max(0);
+                Self::update_air_bank(u, 0, 350);
+                u.air_breakoff_ticks = 0;
             }
         }
     }
@@ -6769,6 +7603,7 @@ impl Skirmish {
                 p.path.clear();
                 p.path_goal = None;
                 p.moving = false;
+                p.cur_speed = 0;
             }
             if let Some(t) = self.units.get_mut(&tid) {
                 t.cargo.push(pid);
@@ -7250,11 +8085,16 @@ impl Skirmish {
                     (t, (u.pos.x, u.pos.y), u.radius, u.altitude, u.domain == NavDomain::Air, u.height, u.vel)
                 })
             });
-            let my_height = self.units[&id].height;
+            let (my_height, my_heading, my_heading_init, my_breakoff, my_bomber) = {
+                let me = &self.units[&id];
+                (me.height, me.heading_mrad, me.heading_init, me.air_breakoff_ticks, me.motion.bomber)
+            };
             let n = self.units[&id].weapons.len();
             for wi in 0..n {
                 // Phase 29: turrets slew toward the current target (also while reloading)
                 // and only fire once within `FiringTolerance`.
+                // Phase 59: winged aircraft nose guns & bombs also require the target inside
+                // their forward firing arc (and bombers do not drop bombs while breaking off).
                 let mut aimed = true;
                 if let Some((_, tp, _, _, t_air, _, _)) = tinfo {
                     let me = self.units.get_mut(&id).unwrap();
@@ -7267,6 +8107,15 @@ impl Skirmish {
                             aimed = combat::wrap_mrad(desired - ws.yaw).abs() <= ws.firing_tolerance;
                         } else {
                             ws.yaw = desired;
+                        }
+                        if ws.forward_arc_mrad > 0 && my_heading_init {
+                            let arc_err = combat::wrap_mrad(desired - my_heading).abs();
+                            if arc_err > ws.forward_arc_mrad {
+                                aimed = false;
+                            }
+                        }
+                        if my_breakoff > 0 && my_bomber && !t_air {
+                            aimed = false;
                         }
                     }
                 }
@@ -7795,6 +8644,7 @@ impl Skirmish {
                     p.path.clear();
                     p.path_goal = None;
                     p.moving = false;
+                    p.cur_speed = 0;
                     self.units.get_mut(&tid).unwrap().cargo.push(pid);
                 }
             } else if !cargo.is_empty() && tpos == to {
@@ -8063,6 +8913,12 @@ impl Skirmish {
             for v in [u.hp, u.pos.x, u.pos.y, u.altitude, u.shield_hp] {
                 m(&mut h, &v.to_le_bytes());
             }
+            // Phase 59: movement & flight state.
+            for v in [u.cur_speed, u.heading_mrad, u.bank_mrad] {
+                m(&mut h, &v.to_le_bytes());
+            }
+            m(&mut h, &[u8::from(u.heading_init)]);
+            m(&mut h, &u.air_breakoff_ticks.to_le_bytes());
             m(&mut h, &u.silo_missiles.to_le_bytes());
             m(&mut h, &u.fuel.to_le_bytes());
             m(&mut h, &[u8::from(u.auto_refuel)]);
@@ -8140,21 +8996,20 @@ pub(crate) mod tests {
     use super::*;
 
     fn ty(id: &str, role: Role, hp: i64, speed: i64, dmg: i64, range: i64) -> UnitType {
+        let speed_per_tick = speed * SCALE / 10;
+        let domain = NavDomain::Land;
         UnitType {
             id: id.into(),
             name: id.into(),
             role,
             tier: 1,
-            domain: if role.is_structure() {
-                NavDomain::Land
-            } else {
-                NavDomain::Land
-            },
+            domain,
             strategic_icon: default_strategic_icon(role, 1).into(),
             upgrades_to: None,
             max_hp: hp * SCALE,
-            speed_per_tick: speed * SCALE / 10,
+            speed_per_tick,
             elevation: 0,
+            motion: MotionSpec::default_for(domain, speed_per_tick, false),
             weapons: if dmg > 0 {
                 vec![WeaponType {
                     label: "Gun".into(),
@@ -8174,6 +9029,7 @@ pub(crate) mod tests {
                     emp: false,
                     kamikaze: false,
                     stun: None,
+                    forward_arc_mrad: 0,
                 }]
             } else {
                 vec![]
@@ -8284,6 +9140,7 @@ pub(crate) mod tests {
             let mut air = ty(air_id, Role::Mobile, 180, 12, 30, 22);
             air.domain = NavDomain::Air;
             air.elevation = 16 * SCALE;
+            air.motion = MotionSpec::default_for(NavDomain::Air, air.speed_per_tick, true);
             air.weapons[0].anti_air = true;
             c.types.insert(air_id.into(), air);
             c.types.insert(sh_id.into(), ty(sh_id, Role::Shield, 400, 0, 0, 0));
@@ -9115,7 +9972,7 @@ pub(crate) mod tests {
         assert_eq!(dmg(&w, far), 0, "outside the radius");
 
         let mut w = wall_world();
-        // Tough enough to reach the (1 m-box) PD through its fire.
+        // Tough enough to accelerate up to and reach the (1 m-box) PD through its fire.
         let mut beetle = ty("RBEETLE", Role::Mobile, 1000, 4, 400, 3);
         beetle.weapons[0].kamikaze = true;
         beetle.weapons[0].splash_radius = 3 * SCALE;
@@ -9492,5 +10349,316 @@ pub(crate) mod tests {
             w.hash_hex()
         };
         assert_eq!(run_with(1), run_with(4));
+    }
+
+    #[test]
+    fn all_aircraft_types_use_air_max_airspeed_not_physics_placeholder() {
+        let parse = |id: &str, role: Role, src: &str| {
+            let root = blueprint::parse_blueprint(src).unwrap();
+            UnitType::from_blueprint(id, role, &root)
+        };
+        let interceptor = parse(
+            "UEA0102",
+            Role::Mobile,
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','ANTIAIR','HIGHALTAIR'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 15, MinAirspeed = 10, TurnSpeed = 1.5, CombatTurnSpeed = 1.5, BankFactor = 2, BreakOffDistance = 5, BreakOffTrigger = 15, Winged = true }, Weapon = { { Label = 'Rail', Damage = 50, MaxRadius = 25, RateOfFire = 1, Turreted = true, TurretYawRange = 55, FireTargetLayerCapsTable = { Air = 'Air' } } } }",
+        );
+        assert_eq!(interceptor.speed_per_tick, 1_500);
+        assert!(interceptor.motion.winged && !interceptor.motion.bomber);
+        assert_eq!(interceptor.motion.turn_rate_mrad, 150);
+        assert_eq!(interceptor.motion.bank_factor_milli, 2_000);
+        assert_eq!(interceptor.motion.min_speed_per_tick, 1_000);
+        assert!(interceptor.weapons[0].forward_arc_mrad > 900 && interceptor.weapons[0].forward_arc_mrad < 1_000);
+
+        let bomber = parse(
+            "UEA0103",
+            Role::Mobile,
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','BOMBER','HIGHALTAIR'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 10, MinAirspeed = 10, TurnSpeed = 0.7, BankFactor = 3, BreakOffDistance = 30, BreakOffTrigger = 20, Winged = true }, Weapon = { { Label = 'Bomb', Damage = 50, DamageRadius = 3, MaxRadius = 40, RateOfFire = 0.5, NeedToComputeBombDrop = true, WeaponCategory = 'Bomb', Turreted = false } } }",
+        );
+        assert_eq!(bomber.speed_per_tick, 1_000);
+        assert!(bomber.motion.winged && bomber.motion.bomber);
+        assert_eq!(bomber.motion.turn_rate_mrad, 70);
+        assert_eq!(bomber.motion.break_off_dist, 30 * SCALE);
+
+        let gunship = parse(
+            "UEA0203",
+            Role::Mobile,
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','GROUNDATTACK'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 10 }, Air = { MaxAirspeed = 12, MinAirspeed = 3, KMove = 0.8, KTurn = 0.8, BankFactor = 0.1 }, Weapon = { { Label = 'Turret01', Damage = 20, MaxRadius = 22, RateOfFire = 3 } } }",
+        );
+        assert_eq!(gunship.speed_per_tick, 1_200);
+        assert!(!gunship.motion.winged && gunship.motion.circling_air);
+
+        let scout = parse(
+            "UEA0101",
+            Role::Mobile,
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','SCOUT'}, Physics = { MaxSpeed = 10, MaxAcceleration = 10, MotionType = 'RULEUMT_Air', Elevation = 20 }, Air = { MaxAirspeed = 20, MinAirspeed = 17, TurnSpeed = 0.8, BankFactor = 2, Winged = true } }",
+        );
+        assert_eq!(scout.speed_per_tick, 2_000);
+        assert_eq!(scout.motion.accel_per_tick, 100);
+
+        let czar = parse(
+            "UAA0310",
+            Role::Experimental,
+            "UnitBlueprint { Categories = {'AEON','MOBILE','AIR','EXPERIMENTAL'}, Physics = { MaxSpeed = 1, MaxAcceleration = 1, TurnRate = 20, MotionType = 'RULEUMT_Air', Elevation = 25 }, Air = { MaxAirspeed = 8, MinAirspeed = 0, HoverOverAttack = true, BankFactor = 0 } }",
+        );
+        assert_eq!(czar.speed_per_tick, 800);
+        assert!(!czar.motion.winged && !czar.motion.circling_air);
+
+        let tank = parse(
+            "UEL0201",
+            Role::Mobile,
+            "UnitBlueprint { Categories = {'UEF','MOBILE','LAND'}, Physics = { MaxSpeed = 3.4, MaxAcceleration = 3.4, MaxBrake = 3.4, TurnRate = 90, MotionType = 'RULEUMT_Land' } }",
+        );
+        assert_eq!(tank.speed_per_tick, 340);
+        assert_eq!(tank.motion.accel_per_tick, 34);
+        assert_eq!(tank.motion.motion_kind, MotionKind::Land);
+
+        let mobile_sonar = parse(
+            "UAS0305",
+            Role::Radar,
+            "UnitBlueprint { Categories = {'AEON','MOBILE','SONAR','MOBILESONAR'}, Physics = { MaxSpeed = 4.5, MaxAcceleration = 4.5, TurnRate = 60, MotionType = 'RULEUMT_Water' } }",
+        );
+        assert_eq!(mobile_sonar.speed_per_tick, 450);
+        assert_eq!(mobile_sonar.domain, NavDomain::Naval);
+    }
+
+    #[test]
+    fn land_units_accelerate_from_rest_and_turn_at_blueprint_rate() {
+        let mut w = wall_world();
+        let slow_accel = UnitType::from_blueprint(
+            "RSLOW",
+            Role::Mobile,
+            &blueprint::parse_blueprint(
+                "UnitBlueprint { Categories = {'UEF','MOBILE','LAND'}, Defense = { MaxHealth = 200 }, Physics = { MaxSpeed = 4.0, MaxAcceleration = 2.0, MaxBrake = 2.0, TurnRate = 90, MotionType = 'RULEUMT_Land' } }",
+            )
+            .unwrap(),
+        );
+        w.catalog.types.insert("RSLOW".into(), slow_accel);
+        let u = w.spawn_unit(0, "RSLOW", (40 * SCALE, 120 * SCALE)).unwrap();
+        w.issue(0, Command::Move { units: vec![u], x: 200 * SCALE, y: 120 * SCALE, queue: false });
+        // Tick 1: speed starts ramping at 2.0 m/s² -> 20 milli/tick (well below 400 top speed).
+        w.step();
+        let s1 = w.unit(u).unwrap().cur_speed;
+        assert_eq!(s1, 20, "ramps up from rest at MaxAcceleration");
+        assert!(s1 < w.unit(u).unwrap().speed / 10);
+        // After 10 ticks: half speed (200); after 25 ticks: full speed (400).
+        w.run(9);
+        assert_eq!(w.unit(u).unwrap().cur_speed, 200);
+        w.run(15);
+        assert_eq!(w.unit(u).unwrap().cur_speed, 400);
+
+        // Reverse 180° west: takes multiple ticks to pivot at 90 deg/s (~157 mrad/tick) before accelerating.
+        let x_before = w.unit(u).unwrap().pos.x;
+        w.issue(0, Command::Move { units: vec![u], x: 20 * SCALE, y: 120 * SCALE, queue: false });
+        w.run(5);
+        let u_mid = w.unit(u).unwrap();
+        assert!(u_mid.pos.x >= x_before, "pivots before reversing west (x={} vs {x_before})", u_mid.pos.x);
+        assert!(u_mid.cur_speed < 400, "brakes while turning 180°");
+        w.run(40);
+        assert!(w.unit(u).unwrap().pos.x < x_before - 5 * SCALE, "finishes turning and drives west");
+    }
+
+    #[test]
+    fn bombers_make_passes_and_bank_instead_of_hovering() {
+        let mut w = wall_world();
+        let bomber = UnitType::from_blueprint(
+            "RBOMB",
+            Role::Mobile,
+            &blueprint::parse_blueprint(
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','BOMBER'}, Defense = { MaxHealth = 300 }, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 10, MinAirspeed = 10, TurnSpeed = 0.7, CombatTurnSpeed = 0.7, BankFactor = 3, BreakOffDistance = 30, BreakOffTrigger = 20, Winged = true }, Weapon = { { Label = 'Bomb', Damage = 80, DamageRadius = 3, MaxRadius = 35, RateOfFire = 0.5, NeedToComputeBombDrop = true, WeaponCategory = 'Bomb', Turreted = false } } }",
+            )
+            .unwrap(),
+        );
+        w.catalog.types.insert("RBOMB".into(), bomber);
+        let target = w.spawn_unit(1, "RF", (140 * SCALE, 128 * SCALE)).unwrap();
+        let b = w.spawn_unit(0, "RBOMB", (60 * SCALE, 128 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![b], target, queue: false });
+
+        let mut saw_breakoff = false;
+        let mut max_bank = 0i64;
+        let mut hover_ticks = 0u32;
+        let mut streak = 0u32;
+        let mut min_air_speed = i64::MAX;
+        for t in 0..260 {
+            w.step();
+            let u = w.unit(b).unwrap();
+            if t >= 12 {
+                min_air_speed = min_air_speed.min(u.cur_speed);
+            }
+            if u.air_breakoff_ticks > 0 {
+                saw_breakoff = true;
+            }
+            max_bank = max_bank.max(u.bank_mrad.abs());
+            if dist_sq((u.pos.x, u.pos.y), (140 * SCALE, 128 * SCALE)) < (3 * SCALE as i128).pow(2) {
+                streak += 1;
+                hover_ticks = hover_ticks.max(streak);
+            } else {
+                streak = 0;
+            }
+        }
+        assert!(saw_breakoff, "bomber extended past target in a break-off pass");
+        assert!(max_bank > 250, "bomber banked into its turn (max_bank={max_bank} mrad)");
+        assert!(min_air_speed >= 900, "bomber kept flying instead of hovering (min={min_air_speed})");
+        assert!(hover_ticks <= 6, "bomber flew over rather than hovering (longest stay over target {hover_ticks} ticks)");
+        assert!(w.shots_fired() >= 2, "bomber completed multiple bombing runs (shots={})", w.shots_fired());
+        assert!(w.unit(target).unwrap().hp < w.unit(target).unwrap().max_hp, "target damaged");
+    }
+
+    #[test]
+    fn fighters_dogfight_in_curves_and_gunships_circle_targets() {
+        let mut w = wall_world();
+        let fighter = UnitType::from_blueprint(
+            "RFGT",
+            Role::Mobile,
+            &blueprint::parse_blueprint(
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','ANTIAIR'}, Defense = { MaxHealth = 500 }, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 15, MinAirspeed = 10, TurnSpeed = 1.5, CombatTurnSpeed = 1.5, BankFactor = 2, BreakOffDistance = 5, BreakOffTrigger = 15, Winged = true }, Weapon = { { Label = 'Rail', Damage = 25, MaxRadius = 25, RateOfFire = 1, Turreted = true, TurretYawRange = 55, FireTargetLayerCapsTable = { Air = 'Air' } } } }",
+            )
+            .unwrap(),
+        );
+        let gunship = UnitType::from_blueprint(
+            "RGUNSHIP",
+            Role::Mobile,
+            &blueprint::parse_blueprint(
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','GROUNDATTACK'}, Defense = { MaxHealth = 600 }, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 10 }, Air = { MaxAirspeed = 12, MinAirspeed = 3, KMove = 0.8, KTurn = 0.8, BankFactor = 0.1 }, Weapon = { { Label = 'Turret01', Damage = 15, MaxRadius = 22, RateOfFire = 2 } } }",
+            )
+            .unwrap(),
+        );
+        w.catalog.types.insert("RFGT".into(), fighter);
+        w.catalog.types.insert("RGUNSHIP".into(), gunship);
+
+        // Two interceptors head-to-head dogfight.
+        let f0 = w.spawn_unit(0, "RFGT", (70 * SCALE, 128 * SCALE)).unwrap();
+        let f1 = w.spawn_unit(1, "RFGT", (180 * SCALE, 128 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![f0], target: f1, queue: false });
+        w.issue(1, Command::Attack { units: vec![f1], target: f0, queue: false });
+        let mut max_bank = 0i64;
+        let mut slowed_in_turn = false;
+        let mut saw_dogfight_turn = false;
+        for t in 0..160 {
+            w.step();
+            if let Some(u) = w.unit(f0) {
+                max_bank = max_bank.max(u.bank_mrad.abs());
+                if t > 15 && u.cur_speed < u.speed {
+                    slowed_in_turn = true;
+                }
+                if t > 20 && u.heading_mrad.abs() > 2_000 {
+                    saw_dogfight_turn = true;
+                }
+            }
+        }
+        assert!(w.shots_fired() >= 2, "dogfighting fighters fired shots");
+        assert!(max_bank > 300, "fighters banked hard in dogfight (max_bank={max_bank})");
+        assert!(slowed_in_turn, "fighters slowed toward MinAirspeed during tight turns");
+        assert!(saw_dogfight_turn, "fighters turned back around after passing");
+
+        // Gunship strafe-circles a surface target instead of sitting on top of it.
+        let mut gw = wall_world();
+        gw.catalog.types.insert("RGUNSHIP".into(), w.catalog.get("RGUNSHIP").unwrap().clone());
+        let tgt = gw.spawn_unit(1, "RF", (128 * SCALE, 128 * SCALE)).unwrap();
+        let gs = gw.spawn_unit(0, "RGUNSHIP", (80 * SCALE, 128 * SCALE)).unwrap();
+        gw.issue(0, Command::Attack { units: vec![gs], target: tgt, queue: false });
+        let mut quadrants = 0u8;
+        let mut on_top_ticks = 0u32;
+        for _ in 0..180 {
+            gw.step();
+            let u = gw.unit(gs).unwrap();
+            let (dx, dy) = (u.pos.x - 128 * SCALE, u.pos.y - 128 * SCALE);
+            if dx * dx + dy * dy < (2 * SCALE) * (2 * SCALE) {
+                on_top_ticks += 1;
+            }
+            if dx >= 0 && dy >= 0 { quadrants |= 1; }
+            if dx < 0 && dy >= 0 { quadrants |= 2; }
+            if dx < 0 && dy < 0 { quadrants |= 4; }
+            if dx >= 0 && dy < 0 { quadrants |= 8; }
+        }
+        assert!(quadrants.count_ones() >= 3, "gunship orbited around target (quadrants={quadrants:#b})");
+        assert_eq!(on_top_ticks, 0, "gunship never parked dead on top of target");
+        assert!(gw.unit(tgt).is_none_or(|t| t.hp < t.max_hp), "gunship damaged target while circling");
+    }
+
+    #[test]
+    fn interceptor_crosses_map_in_fa_time() {
+        // Synthetic 1024x1024 map (always runs, even with FA_PATH=/nonexistent).
+        let mut cat = test_catalog();
+        let int = UnitType::from_blueprint(
+            "UEA0102",
+            Role::Mobile,
+            &blueprint::parse_blueprint(
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','ANTIAIR','HIGHALTAIR'}, Defense = { MaxHealth = 135 }, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 15, MinAirspeed = 10, TurnSpeed = 1.5, BankFactor = 2, Winged = true } }",
+            )
+            .unwrap(),
+        );
+        cat.types.insert("UEA0102".into(), int);
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(256, 256, 4 * SCALE),
+            (1024 * SCALE, 1024 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (64 * SCALE, 64 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (960 * SCALE, 960 * SCALE), team: 1 },
+            ],
+            1,
+        )
+        .unwrap();
+        let f = w.spawn_unit(0, "UEA0102", (16 * SCALE, 512 * SCALE)).unwrap();
+        let goal = (1008 * SCALE, 512 * SCALE);
+        w.issue(0, Command::Move { units: vec![f], x: goal.0, y: goal.1, queue: false });
+        let mut arrived = None;
+        for t in 1..=2000u64 {
+            w.step();
+            if w.unit(f).unwrap().orders.is_empty() {
+                arrived = Some(t);
+                break;
+            }
+        }
+        let ticks = arrived.expect("synthetic interceptor crossed 1024x1024 map");
+        // Expected FA time: 992 m / 15 m/s = 66.13 s = 661 ticks (±10% -> 595..=727).
+        assert!(
+            (595..=727).contains(&ticks),
+            "synthetic crossing took {ticks} ticks (expected 661 ± 10%)"
+        );
+
+        // If real FA game data is installed, also verify real SCMP_001 + UEA0102 + full speed audit.
+        let game_dir = crate::scd::default_game_dir();
+        if crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file()
+            && let (Ok(roots), Ok(real_cat), Ok(map)) = (
+                Catalog::read_blueprints(&game_dir),
+                Catalog::load(&game_dir),
+                MapContext::load(&game_dir, "SCMP_001"),
+            )
+        {
+            let audit = crate::roster::audit_speeds(&roots, &real_cat);
+            let bad: Vec<_> = audit.iter().filter(|r| r.mismatch).map(|r| r.id.as_str()).collect();
+            assert!(bad.is_empty(), "real FA speed audit mismatches: {bad:?}");
+            assert!(audit.len() >= 350, "audited full FA catalog ({})", audit.len());
+
+            let max_airspeed = real_cat.get("UEA0102").unwrap().speed_per_tick * TICK_HZ as i64 / SCALE;
+            assert_eq!(max_airspeed, 15, "UEA0102 uses Air.MaxAirspeed = 15");
+            let mut rw = Skirmish::on_map(real_cat, &map, &[(0, 0), (1, 1)], 1)
+                .unwrap()
+                .with_options(GameOptions { victory: VictoryCondition::Sandbox, ..Default::default() });
+            let y_mid = map.size.1 / 2;
+            let start_x = 16 * SCALE;
+            let end_x = map.size.0 - 16 * SCALE;
+            let rf = rw.spawn_unit(0, "UEA0102", (start_x, y_mid)).unwrap();
+            rw.issue(0, Command::Move { units: vec![rf], x: end_x, y: y_mid, queue: false });
+            let mut real_ticks = None;
+            for t in 1..=2000u64 {
+                rw.step();
+                if rw.unit(rf).unwrap().orders.is_empty() {
+                    real_ticks = Some(t);
+                    break;
+                }
+            }
+            let rt = real_ticks.expect("UEA0102 crossed SCMP_001");
+            let dist_m = (end_x - start_x) as f64 / SCALE as f64;
+            let fa_ticks = (dist_m / 15.0) * TICK_HZ as f64;
+            let lo = (fa_ticks * 0.90).floor() as u64;
+            let hi = (fa_ticks * 1.10).ceil() as u64;
+            assert!(
+                (lo..=hi).contains(&rt),
+                "UEA0102 crossed SCMP_001 ({dist_m} m) in {rt} ticks, expected {fa_ticks:.1} ± 10% ({lo}..={hi})"
+            );
+        }
     }
 }

@@ -2938,7 +2938,7 @@ mod tests {
         let (_, rep) = crate::sim::run_selftest(10_000, crate::sim::DEFAULT_SEED);
         assert_eq!(rep.hash, 0x35db_8f2b_d7a6_faf2, "Phase 4 synthetic sim");
         let w = play(4242, [Difficulty::Hard, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x1709_36b7_ded4_ec95, "AI match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0x7f12_b2d3_2c96_8cc9, "AI match on the test catalog: {:016x}", w.state_hash());
         let atan: Vec<i64> = [(1, 0), (0, 1), (-7, 3), (12345, -6789), (-1, -1)]
             .iter()
             .map(|&(y, x)| crate::combat::atan2_mrad(y, x))

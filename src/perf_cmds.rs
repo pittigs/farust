@@ -496,6 +496,7 @@ pub fn build_synthetic_probe_scene(unit_count: usize) -> Result<(MapContext, Ski
         upgrades_to: None,
         max_hp: hp * SCALE,
         speed_per_tick: speed * SCALE / 10,
+        motion: crate::skirmish::MotionSpec::default_for(NavDomain::Land, speed * SCALE / 10, false),
         elevation: 0,
         weapons: if dmg > 0 {
             vec![WeaponType {
@@ -516,6 +517,7 @@ pub fn build_synthetic_probe_scene(unit_count: usize) -> Result<(MapContext, Ski
                 emp: false,
                 kamikaze: false,
                 stun: None,
+                forward_arc_mrad: 0,
             }]
         } else {
             Vec::new()

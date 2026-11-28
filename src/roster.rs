@@ -685,6 +685,283 @@ pub fn cmd_roster_abilities(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Phase 59: one row of the `farust roster --speeds` blueprint-vs-effective speed audit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpeedAuditRow {
+    pub id: String,
+    pub name: String,
+    pub faction: Option<usize>,
+    pub class: crate::skirmish::MotionKind,
+    /// Blueprint speed in world units/sec (`Air.MaxAirspeed` for air, `Physics.MaxSpeed` for
+    /// mobile ground/hover/naval, `0.0` for static structures).
+    pub blueprint_speed: f64,
+    /// Quantized expected speed in milli-units/tick.
+    pub expected_per_tick: i64,
+    /// Actual `UnitType::speed_per_tick` simulated by FARust (milli-units/tick).
+    pub effective_per_tick: i64,
+    /// Effective speed in world units/sec.
+    pub effective_speed: f64,
+    /// Acceleration (world units/s²).
+    pub accel: f64,
+    /// Turn rate (deg/s).
+    pub turn_deg_s: f64,
+    /// Bank factor (`Air.BankFactor`).
+    pub bank_factor: f64,
+    /// Flight/movement mode label (`ground`, `hover`, `naval`, `fighter`, `bomber`, `gunship`, `transport`, `vtol`, `static`).
+    pub mode: &'static str,
+    /// True when `effective_per_tick != expected_per_tick`.
+    pub mismatch: bool,
+}
+
+/// Phase 59: audits every unit in `cat.types` against its raw blueprint `Value`.
+/// Flags any mismatch between the blueprint's expected speed (`Air.MaxAirspeed` for aircraft,
+/// `Physics.MaxSpeed` for mobile land/hover/amphibious/naval, `0` for static structures) and
+/// the catalog's effective `UnitType::speed_per_tick`.
+pub fn audit_speeds(
+    roots: &BTreeMap<String, Value>,
+    cat: &crate::skirmish::Catalog,
+) -> Vec<SpeedAuditRow> {
+    use crate::sim::{SCALE, TICK_HZ};
+    use crate::skirmish::MotionKind;
+    let mut rows = Vec::new();
+    for (id, ut) in &cat.types {
+        let key = id.to_ascii_uppercase();
+        let Some(root) = roots.get(&key) else {
+            continue;
+        };
+        let cats: Vec<String> = root
+            .get("Categories")
+            .map(Value::string_list)
+            .unwrap_or_default();
+        let has_cat = |c: &str| cats.iter().any(|x| x.eq_ignore_ascii_case(c));
+        let phys = root.get("Physics");
+        let air = root.get("Air");
+        let motion = phys.and_then(|p| p.get_str("MotionType")).unwrap_or("");
+        let is_air = motion == "RULEUMT_Air" || (has_cat("AIR") && !ut.role.is_structure());
+        let is_static = has_cat("STRUCTURE")
+            || motion == "RULEUMT_None"
+            || (ut.role.is_structure() && !has_cat("MOBILE"));
+        let bp_speed = if is_static {
+            0.0
+        } else if is_air {
+            air.and_then(|a| a.get_f64("MaxAirspeed"))
+                .or_else(|| phys.and_then(|p| p.get_f64("MaxSpeed")))
+                .unwrap_or(0.0)
+                .max(0.0)
+        } else {
+            phys.and_then(|p| p.get_f64("MaxSpeed"))
+                .unwrap_or(0.0)
+                .max(0.0)
+        };
+        let expected_per_tick = ((bp_speed * SCALE as f64).round() as i64) / TICK_HZ as i64;
+        let effective_per_tick = ut.speed_per_tick;
+        let effective_speed = effective_per_tick as f64 * TICK_HZ as f64 / SCALE as f64;
+        let class = if is_static {
+            MotionKind::None
+        } else if is_air {
+            if ut.ext.transport.is_some() {
+                MotionKind::Transport
+            } else {
+                MotionKind::Air
+            }
+        } else {
+            match motion {
+                "RULEUMT_Hover" => MotionKind::Hover,
+                "RULEUMT_Water" | "RULEUMT_SurfacingSub" => MotionKind::Naval,
+                "RULEUMT_Amphibious" | "RULEUMT_AmphibiousFloating" => MotionKind::Amphibious,
+                _ => MotionKind::Land,
+            }
+        };
+        let mode = if is_static {
+            "static"
+        } else if is_air {
+            if ut.ext.transport.is_some() {
+                "transport"
+            } else if ut.motion.bomber {
+                "bomber"
+            } else if ut.motion.winged {
+                if ut.weapons.is_empty() { "scout" } else { "fighter" }
+            } else if ut.motion.circling_air {
+                "gunship"
+            } else {
+                "vtol"
+            }
+        } else {
+            class.label()
+        };
+        let accel = ut.motion.accel_per_tick as f64 * (TICK_HZ * TICK_HZ) as f64 / SCALE as f64;
+        let turn_deg_s =
+            (ut.motion.turn_rate_mrad as f64 * TICK_HZ as f64 / 1000.0).to_degrees();
+        let bank_factor = ut.motion.bank_factor_milli as f64 / 1000.0;
+        let faction = FACTION_CATS.iter().position(|(_, c)| has_cat(c));
+        rows.push(SpeedAuditRow {
+            id: ut.id.clone(),
+            name: ut.name.clone(),
+            faction,
+            class,
+            blueprint_speed: bp_speed,
+            expected_per_tick,
+            effective_per_tick,
+            effective_speed,
+            accel,
+            turn_deg_s,
+            bank_factor,
+            mode,
+            mismatch: effective_per_tick != expected_per_tick,
+        });
+    }
+    rows.sort_by(|a, b| (a.class, &a.id).cmp(&(b.class, &b.id)));
+    rows
+}
+
+/// `farust roster --speeds [GAME_DIR] [--faction F] [--class C] [--mismatches] [--json]`:
+/// audits every catalog unit's effective speed against its blueprint across land, hover,
+/// amphibious, naval, air, transports, and static structures.
+pub fn cmd_roster_speeds(args: &[String]) -> Result<(), String> {
+    use crate::skirmish::{Catalog, MotionKind};
+    let mut game_dir = None;
+    let mut only_faction: Option<String> = None;
+    let mut only_class: Option<String> = None;
+    let mut only_mismatches = false;
+    let mut json = false;
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--speeds" => {}
+            "--faction" => {
+                only_faction = args.get(i + 1).map(|s| s.to_ascii_lowercase());
+                i += 1;
+            }
+            "--class" => {
+                only_class = args.get(i + 1).map(|s| s.to_ascii_lowercase());
+                i += 1;
+            }
+            "--mismatches" => only_mismatches = true,
+            "--json" => json = true,
+            a if !a.starts_with("--") => game_dir = Some(std::path::PathBuf::from(a)),
+            _ => {}
+        }
+        i += 1;
+    }
+    let game_dir = game_dir.unwrap_or_else(crate::scd::default_game_dir);
+    let mut roots = Catalog::read_blueprints(&game_dir)?;
+    let active_mods = crate::mods::active()?;
+    crate::mods::apply(&mut roots, &active_mods)?;
+    let cat = Catalog::from_roots(&game_dir, &roots)?;
+    let fsel: Option<usize> = match &only_faction {
+        Some(f) => Some(
+            FACTION_CATS
+                .iter()
+                .position(|(k, _)| k.starts_with(f.as_str()))
+                .ok_or_else(|| format!("unknown faction '{f}' (uef, cybran, aeon, seraphim)"))?,
+        ),
+        None => None,
+    };
+    let all_rows = audit_speeds(&roots, &cat);
+    let rows: Vec<&SpeedAuditRow> = all_rows
+        .iter()
+        .filter(|r| fsel.is_none() || r.faction == fsel)
+        .filter(|r| only_class.as_ref().is_none_or(|c| r.class.label().starts_with(c.as_str())))
+        .collect();
+    let mismatches: usize = rows.iter().filter(|r| r.mismatch).count();
+    let mobile_count = rows.iter().filter(|r| r.class != MotionKind::None).count();
+    let static_count = rows.len() - mobile_count;
+
+    if json {
+        let mut o = format!(
+            "{{\"total\":{},\"mobile\":{},\"static\":{},\"mismatches\":{},\"units\":[",
+            rows.len(),
+            mobile_count,
+            static_count,
+            mismatches
+        );
+        let items: Vec<String> = rows
+            .iter()
+            .filter(|r| !only_mismatches || r.mismatch)
+            .map(|r| {
+                format!(
+                    "{{\"id\":\"{}\",\"faction\":\"{}\",\"class\":\"{}\",\"mode\":\"{}\",\"blueprint\":{:.2},\"effective\":{:.2},\"accel\":{:.2},\"turn_deg_s\":{:.1},\"bank\":{:.2},\"mismatch\":{},\"name\":\"{}\"}}",
+                    r.id,
+                    r.faction.map(|f| FACTION_CATS[f].0).unwrap_or("-"),
+                    r.class.label(),
+                    r.mode,
+                    r.blueprint_speed,
+                    r.effective_speed,
+                    r.accel,
+                    r.turn_deg_s,
+                    r.bank_factor,
+                    r.mismatch,
+                    json_esc(&r.name),
+                )
+            })
+            .collect();
+        o.push_str(&items.join(","));
+        o.push_str("]}");
+        println!("{o}");
+        return Ok(());
+    }
+
+    println!(
+        "speed audit: {} catalog units ({} mobile, {} static) | mismatches: {}",
+        rows.len(),
+        mobile_count,
+        static_count,
+        mismatches
+    );
+    println!("  {:<12} {:>6} {:>16} {:>10}", "class", "units", "speed (m/s)", "mismatches");
+    for cls in [
+        MotionKind::Land,
+        MotionKind::Amphibious,
+        MotionKind::Hover,
+        MotionKind::Naval,
+        MotionKind::Air,
+        MotionKind::Transport,
+        MotionKind::None,
+    ] {
+        let group: Vec<&&SpeedAuditRow> = rows.iter().filter(|r| r.class == cls).collect();
+        if group.is_empty() {
+            continue;
+        }
+        let min_v = group.iter().map(|r| r.effective_speed).fold(f64::INFINITY, f64::min);
+        let max_v = group.iter().map(|r| r.effective_speed).fold(0.0f64, f64::max);
+        let mm = group.iter().filter(|r| r.mismatch).count();
+        println!(
+            "  {:<12} {:>6} {:>7.2}..{:<7.2} {:>10}",
+            cls.label(),
+            group.len(),
+            min_v,
+            max_v,
+            mm
+        );
+    }
+    println!(
+        "\n  {:<8} {:<10} {:>7} {:>7} {:>6} {:>7} {:>5} {:<9} NAME",
+        "ID", "CLASS", "BP", "EFF", "ACCEL", "TURN", "BANK", "MODE"
+    );
+    for r in &rows {
+        if only_mismatches && !r.mismatch {
+            continue;
+        }
+        if r.class == MotionKind::None && !r.mismatch && only_class.is_none() {
+            continue;
+        }
+        let flag = if r.mismatch { "  <<< MISMATCH" } else { "" };
+        println!(
+            "  {:<8} {:<10} {:>7.2} {:>7.2} {:>6.1} {:>6.0}° {:>5.1} {:<9} {}{flag}",
+            r.id,
+            r.class.label(),
+            r.blueprint_speed,
+            r.effective_speed,
+            r.accel,
+            r.turn_deg_s,
+            r.bank_factor,
+            r.mode,
+            r.name.chars().take(34).collect::<String>(),
+        );
+    }
+    Ok(())
+}
+
 pub fn cmd_roster(args: &[String]) -> Result<(), String> {
     use crate::skirmish::Catalog;
     if args.iter().any(|a| a == "--verify") {
@@ -692,6 +969,9 @@ pub fn cmd_roster(args: &[String]) -> Result<(), String> {
     }
     if args.iter().any(|a| a == "--abilities") {
         return cmd_roster_abilities(args);
+    }
+    if args.iter().any(|a| a == "--speeds") {
+        return cmd_roster_speeds(args);
     }
     let mut game_dir = None;
     let mut only: Option<String> = None;
@@ -1200,5 +1480,89 @@ mod tests {
         let r = derive(&synthetic(), &fixed);
         assert_eq!(r.entries["TSB5101"].status, Status::Playable);
         assert_eq!(r.entries["TSB5101"].role, Some(Role::MassStorage));
+    }
+
+    #[test]
+    fn speed_audit_passes_for_all_motion_classes_and_flags_mismatches() {
+        use crate::skirmish::{Catalog, MotionKind, UnitType};
+        let specs: [(&str, Role, &str, MotionKind, f64); 8] = [
+            (
+                "T_LAND",
+                Role::Mobile,
+                "UnitBlueprint { Categories = {'UEF','MOBILE','LAND'}, Physics = { MaxSpeed = 3.4, MaxAcceleration = 3.4, TurnRate = 90, MotionType = 'RULEUMT_Land' } }",
+                MotionKind::Land,
+                3.4,
+            ),
+            (
+                "T_HOVER",
+                Role::Mobile,
+                "UnitBlueprint { Categories = {'AEON','MOBILE','LAND','HOVER'}, Physics = { MaxSpeed = 5.0, MaxAcceleration = 5.0, TurnRate = 90, MotionType = 'RULEUMT_Hover' } }",
+                MotionKind::Hover,
+                5.0,
+            ),
+            (
+                "T_AMPHIB",
+                Role::Commander,
+                "UnitBlueprint { Categories = {'UEF','MOBILE','LAND','COMMAND'}, Physics = { MaxSpeed = 1.7, MaxAcceleration = 1.7, TurnRate = 90, MotionType = 'RULEUMT_Amphibious' } }",
+                MotionKind::Amphibious,
+                1.7,
+            ),
+            (
+                "T_NAVAL",
+                Role::Mobile,
+                "UnitBlueprint { Categories = {'UEF','MOBILE','NAVAL'}, Physics = { MaxSpeed = 6.0, MaxAcceleration = 6.0, TurnRate = 60, MotionType = 'RULEUMT_Water' } }",
+                MotionKind::Naval,
+                6.0,
+            ),
+            (
+                "T_SONAR",
+                Role::Radar,
+                "UnitBlueprint { Categories = {'AEON','MOBILE','SONAR','MOBILESONAR'}, Physics = { MaxSpeed = 4.5, MaxAcceleration = 4.5, TurnRate = 60, MotionType = 'RULEUMT_Water' } }",
+                MotionKind::Naval,
+                4.5,
+            ),
+            (
+                "T_AIR",
+                Role::Mobile,
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','ANTIAIR'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air' }, Air = { MaxAirspeed = 15, MinAirspeed = 10, TurnSpeed = 1.5, BankFactor = 2, Winged = true } }",
+                MotionKind::Air,
+                15.0,
+            ),
+            (
+                "T_TRANS",
+                Role::Mobile,
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','TRANSPORTATION'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air' }, Transport = { TransportClass = 10 }, Air = { MaxAirspeed = 10, BankFactor = 0.1 } }",
+                MotionKind::Transport,
+                10.0,
+            ),
+            (
+                "T_STRUCT",
+                Role::Factory,
+                "UnitBlueprint { Categories = {'UEF','STRUCTURE','FACTORY'}, Physics = { MotionType = 'RULEUMT_None' } }",
+                MotionKind::None,
+                0.0,
+            ),
+        ];
+        let mut roots = BTreeMap::new();
+        let mut cat = Catalog::default();
+        for (id, role, src, _, _) in specs {
+            let root = parse_blueprint(src).unwrap();
+            let ut = UnitType::from_blueprint(id, role, &root);
+            roots.insert(id.to_string(), root);
+            cat.types.insert(id.to_string(), ut);
+        }
+        let rows = audit_speeds(&roots, &cat);
+        assert_eq!(rows.len(), specs.len());
+        assert_eq!(rows.iter().filter(|r| r.mismatch).count(), 0, "no mismatches: {rows:?}");
+        for (id, _, _, want_cls, want_speed) in specs {
+            let row = rows.iter().find(|r| r.id == id).unwrap();
+            assert_eq!(row.class, want_cls, "{id}");
+            assert!((row.effective_speed - want_speed).abs() < 1e-6, "{id}: {}", row.effective_speed);
+        }
+        // Inject a broken placeholder speed on the aircraft and verify the audit flags it.
+        cat.types.get_mut("T_AIR").unwrap().speed_per_tick = 50;
+        let bad = audit_speeds(&roots, &cat);
+        let flagged: Vec<&str> = bad.iter().filter(|r| r.mismatch).map(|r| r.id.as_str()).collect();
+        assert_eq!(flagged, vec!["T_AIR"]);
     }
 }
