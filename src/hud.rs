@@ -330,13 +330,7 @@ fn rect_hit(r: [f32; 4], px: f32, py: f32) -> bool {
 }
 
 impl TimelineLayout {
-    fn from_bounds(
-        x0: f32,
-        y: f32,
-        pw: f32,
-        bookmarks: &[crate::vault::Bookmark],
-        final_tick: u64,
-    ) -> Self {
+    fn from_bounds(x0: f32, y: f32, pw: f32, bookmarks: &[crate::vault::Bookmark], final_tick: u64) -> Self {
         let by = y + 6.0;
         let view = [x0 + pw - 8.0 - 104.0, by, 104.0, 24.0];
         let (prev_bm, next_bm) = if !bookmarks.is_empty() && pw >= 380.0 {
@@ -539,10 +533,9 @@ impl QueueLayout {
             .enumerate()
             .map(|(i, e)| ([x0 + 8.0 + i as f32 * 48.0, panel[1] + 24.0, 44.0, 44.0], e))
             .collect();
-        let repeat = fac.and_then(|id| session.world.unit(id)).map(|u| ([btn_x, panel[1] + 22.0, 128.0, 22.0], u.repeat_queue));
-        let upgrade = upgrade
-            .filter(|_| upgrading.is_none())
-            .map(|(t, _)| ([btn_x, panel[1] + 48.0, 128.0, 22.0], t));
+        let repeat =
+            fac.and_then(|id| session.world.unit(id)).map(|u| ([btn_x, panel[1] + 22.0, 128.0, 22.0], u.repeat_queue));
+        let upgrade = upgrade.filter(|_| upgrading.is_none()).map(|(t, _)| ([btn_x, panel[1] + 48.0, 128.0, 22.0], t));
         Some(Self { panel, entries, repeat, upgrade, upgrading })
     }
 }
@@ -568,12 +561,7 @@ impl EnhLayout {
         }
         let ncols = slots.len().clamp(1, 4);
         slots.truncate(ncols);
-        let max_rows = slots
-            .iter()
-            .map(|s| rows.iter().filter(|r| r.slot == *s).count())
-            .max()
-            .unwrap_or(0)
-            .min(8);
+        let max_rows = slots.iter().map(|s| rows.iter().filter(|r| r.slot == *s).count()).max().unwrap_or(0).min(8);
         let ph = 24.0 + 16.0 + max_rows as f32 * (ENH_ROW_H + 2.0) + 6.0;
         let panel = [x0, top - MARGIN - ph, full_w, ph];
         let col_w = (full_w - 16.0 - (ncols as f32 - 1.0) * 6.0) / ncols as f32;
@@ -611,11 +599,7 @@ pub struct HudLayout {
 }
 
 fn faction_palette(session: &PlaySession) -> crate::ui_kit::ClassicPalette {
-    let key = session
-        .world
-        .faction(session.human_army)
-        .map(|f| f.key.as_str())
-        .unwrap_or("uef");
+    let key = session.world.faction(session.human_army).map(|f| f.key.as_str()).unwrap_or("uef");
     crate::ui_kit::ClassicPalette::for_faction_key(key)
 }
 
@@ -624,12 +608,7 @@ impl HudLayout {
         Self::compute_with_theme(session, width, height, crate::settings::ui_theme())
     }
 
-    pub fn compute_with_theme(
-        session: &PlaySession,
-        width: u32,
-        height: u32,
-        theme: crate::settings::UiTheme,
-    ) -> Self {
+    pub fn compute_with_theme(session: &PlaySession, width: u32, height: u32, theme: crate::settings::UiTheme) -> Self {
         let w = width.max(480) as f32;
         let h = height.max(360) as f32;
         let classic = theme == crate::settings::UiTheme::Classic;
@@ -727,18 +706,16 @@ impl HudLayout {
     }
 
     pub fn hit_test_button(&self, px: f32, py: f32) -> Option<HudAction> {
-        if let Some(b) = self
-            .buttons
-            .iter()
-            .find(|b| px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h)
-        {
+        if let Some(b) = self.buttons.iter().find(|b| px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
             return Some(b.action);
         }
         let c = &self.card;
         if let Some(i) = c.slots.iter().position(|r| rect_hit(*r, px, py)) {
             return Some(HudAction::CardItem(i as u16));
         }
-        if let Some((_, t)) = c.tabs.iter().find(|(r, t)| rect_hit(*r, px, py) && c.model.tab_counts[(*t - 1) as usize] > 0) {
+        if let Some((_, t)) =
+            c.tabs.iter().find(|(r, t)| rect_hit(*r, px, py) && c.model.tab_counts[(*t - 1) as usize] > 0)
+        {
             return Some(HudAction::CardTab(*t));
         }
         if let Some((_, g)) = c.groups.iter().find(|(r, _)| rect_hit(*r, px, py)) {
@@ -785,16 +762,7 @@ pub fn build_hud_geometry(
     camera: &OrbitCamera,
     width: u32,
     height: u32,
-) -> (
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-) {
+) -> (Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>) {
     build_hud_geometry_with_theme(session, map, camera, width, height, crate::settings::ui_theme())
 }
 
@@ -806,16 +774,7 @@ pub fn build_hud_geometry_with_theme(
     width: u32,
     height: u32,
     theme: crate::settings::UiTheme,
-) -> (
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-) {
+) -> (Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>) {
     let g = build_hud_geometry_ex(session, map, camera, width, height, theme);
     (g.mm_v, g.mm_i, g.bg_v, g.bg_i, g.ic_v, g.ic_i, g.fg_v, g.fg_i)
 }
@@ -907,7 +866,17 @@ pub fn build_hud_geometry_ex(
                 GameResult::Victory(_) => "DEFEAT",
                 GameResult::Draw => "DRAW",
             };
-            push_classic_chrome(&mut v, &mut i, &mut fg_v, &mut fg_i, [w * 0.5 - 120.0, 16.0, 240.0, 36.0], &p, 4.0, w, h);
+            push_classic_chrome(
+                &mut v,
+                &mut i,
+                &mut fg_v,
+                &mut fg_i,
+                [w * 0.5 - 120.0, 16.0, 240.0, 36.0],
+                &p,
+                4.0,
+                w,
+                h,
+            );
             draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 64.0, 27.0, 2.5, banner, p.title_gold, w, h);
         } else if !session.status_banner.is_empty() {
             let trunc: String = session.status_banner.chars().take(40).collect();
@@ -960,16 +929,8 @@ pub fn build_hud_geometry_ex(
         }
 
         let secs = session.world.tick() / TICK_HZ;
-        let speed_str = if session.paused {
-            "PAUSED".to_string()
-        } else {
-            format!("{}X", session.speed)
-        };
-        let n_units = session
-            .world
-            .units()
-            .filter(|u| u.army == session.human_army && !u.role.is_structure())
-            .count();
+        let speed_str = if session.paused { "PAUSED".to_string() } else { format!("{}X", session.speed) };
+        let n_units = session.world.units().filter(|u| u.army == session.human_army && !u.role.is_structure()).count();
         let mid_txt = format!(
             "{:02}:{:02} [{}] UNITS:{} SEL:{}",
             secs / 60,
@@ -1006,7 +967,17 @@ pub fn build_hud_geometry_ex(
 
     // 3. Phase 23 command cluster (card, orders, queue, enhancements)
     {
-        let mut hb = HudBufs { v: &mut v, i: &mut i, ic_v: &mut ic_v, ic_i: &mut ic_i, fg_v: &mut fg_v, fg_i: &mut fg_i, w, h, pal };
+        let mut hb = HudBufs {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            w,
+            h,
+            pal,
+        };
         draw_command_interface(session, &layout, &mut hb);
     }
 
@@ -1046,21 +1017,71 @@ pub fn build_hud_geometry_ex(
                     let pr = [cx + 8.0, cy + 8.0, 44.0, 44.0];
                     push_rect(&mut v, &mut i, pr[0], pr[1], pr[2], pr[3], [0.02, 0.03, 0.05, 0.96], w, h);
                     push_rect_outline(&mut fg_v, &mut fg_i, pr[0], pr[1], pr[2], pr[3], 1.2, p.border_outer, w, h);
-                    let mut hb = HudBufs { v: &mut v, i: &mut i, ic_v: &mut ic_v, ic_i: &mut ic_i, fg_v: &mut fg_v, fg_i: &mut fg_i, w, h, pal };
+                    let mut hb = HudBufs {
+                        v: &mut v,
+                        i: &mut i,
+                        ic_v: &mut ic_v,
+                        ic_i: &mut ic_i,
+                        fg_v: &mut fg_v,
+                        fg_i: &mut fg_i,
+                        w,
+                        h,
+                        pal,
+                    };
                     if !hb.icon(&u.type_id, [pr[0] + 2.0, pr[1] + 2.0, pr[2] - 4.0, pr[3] - 4.0], 0.98) {
                         let rgb = army_rgb(&session.world, u.army);
-                        push_rect(&mut fg_v, &mut fg_i, pr[0] + 6.0, pr[1] + 6.0, pr[2] - 12.0, pr[3] - 12.0, [rgb[0], rgb[1], rgb[2], 0.9], w, h);
+                        push_rect(
+                            &mut fg_v,
+                            &mut fg_i,
+                            pr[0] + 6.0,
+                            pr[1] + 6.0,
+                            pr[2] - 12.0,
+                            pr[3] - 12.0,
+                            [rgb[0], rgb[1], rgb[2], 0.9],
+                            w,
+                            h,
+                        );
                     }
                     let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-                    push_rect(&mut fg_v, &mut fg_i, pr[0], pr[1] + pr[3] + 3.0, pr[2], 4.0, [0.12, 0.15, 0.18, 0.95], w, h);
-                    push_rect(&mut fg_v, &mut fg_i, pr[0], pr[1] + pr[3] + 3.0, pr[2] * frac, 4.0, [0.22, 0.92, 0.35, 0.95], w, h);
+                    push_rect(
+                        &mut fg_v,
+                        &mut fg_i,
+                        pr[0],
+                        pr[1] + pr[3] + 3.0,
+                        pr[2],
+                        4.0,
+                        [0.12, 0.15, 0.18, 0.95],
+                        w,
+                        h,
+                    );
+                    push_rect(
+                        &mut fg_v,
+                        &mut fg_i,
+                        pr[0],
+                        pr[1] + pr[3] + 3.0,
+                        pr[2] * frac,
+                        4.0,
+                        [0.22, 0.92, 0.35, 0.95],
+                        w,
+                        h,
+                    );
                 }
                 for (li, line) in lines.iter().enumerate() {
                     let col = if li == 0 { p.title_gold } else { [0.90, 0.94, 1.0, 1.0] };
                     if let Some(ref fonts) = ttf_fonts {
                         let st = if li == 0 { ttf_bold(14.0) } else { ttf_body(12.5) };
                         let fit = fonts.fit(st, line, cw - 68.0);
-                        fonts.push_hud_text(&mut ttf_v, &mut ttf_i, cx + 60.0, cy + 7.0 + li as f32 * lh, st, &fit, col, w, h);
+                        fonts.push_hud_text(
+                            &mut ttf_v,
+                            &mut ttf_i,
+                            cx + 60.0,
+                            cy + 7.0 + li as f32 * lh,
+                            st,
+                            &fit,
+                            col,
+                            w,
+                            h,
+                        );
                     } else {
                         draw_text(&mut fg_v, &mut fg_i, cx + 60.0, cy + 8.0 + li as f32 * lh, 1.5, line, col, w, h);
                     }
@@ -1071,7 +1092,17 @@ pub fn build_hud_geometry_ex(
                     let rgb = army_rgb(&session.world, u.army);
                     push_rect(&mut fg_v, &mut fg_i, cx, cy, 4.0, ch, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
                     let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-                    push_rect(&mut fg_v, &mut fg_i, cx + 4.0, cy + ch - 3.0, (cw - 4.0) * frac, 3.0, [0.22, 0.92, 0.35, 0.95], w, h);
+                    push_rect(
+                        &mut fg_v,
+                        &mut fg_i,
+                        cx + 4.0,
+                        cy + ch - 3.0,
+                        (cw - 4.0) * frac,
+                        3.0,
+                        [0.22, 0.92, 0.35, 0.95],
+                        w,
+                        h,
+                    );
                 }
                 push_rect_outline(&mut fg_v, &mut fg_i, cx, cy, cw, ch, 1.2, [0.30, 0.44, 0.64, 0.95], w, h);
                 for (li, line) in lines.iter().enumerate() {
@@ -1079,7 +1110,17 @@ pub fn build_hud_geometry_ex(
                     if let Some(ref fonts) = ttf_fonts {
                         let st = if li == 0 { ttf_bold(14.0) } else { ttf_body(12.5) };
                         let fit = fonts.fit(st, line, cw - 20.0);
-                        fonts.push_hud_text(&mut ttf_v, &mut ttf_i, cx + 12.0, cy + 6.0 + li as f32 * lh, st, &fit, col, w, h);
+                        fonts.push_hud_text(
+                            &mut ttf_v,
+                            &mut ttf_i,
+                            cx + 12.0,
+                            cy + 6.0 + li as f32 * lh,
+                            st,
+                            &fit,
+                            col,
+                            w,
+                            h,
+                        );
                     } else {
                         draw_text(&mut fg_v, &mut fg_i, cx + 12.0, cy + 7.0 + li as f32 * lh, 1.5, line, col, w, h);
                     }
@@ -1093,13 +1134,27 @@ pub fn build_hud_geometry_ex(
         let [px, py, pw, ph] = tl.panel;
         push_rect(&mut v, &mut i, px, py, pw, ph, [0.05, 0.07, 0.11, 0.86], w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, px, py, pw, ph, 1.2, [0.30, 0.44, 0.64, 0.95], w, h);
-        let btn = |v: &mut Vec<HudVertex>, i: &mut Vec<u32>, fv: &mut Vec<HudVertex>, fi: &mut Vec<u32>, r: [f32; 4], label: &str, active: bool| {
+        let btn = |v: &mut Vec<HudVertex>,
+                   i: &mut Vec<u32>,
+                   fv: &mut Vec<HudVertex>,
+                   fi: &mut Vec<u32>,
+                   r: [f32; 4],
+                   label: &str,
+                   active: bool| {
             let bg = if active { [0.18, 0.48, 0.78, 0.95] } else { [0.11, 0.15, 0.22, 0.92] };
             push_rect(v, i, r[0], r[1], r[2], r[3], bg, w, h);
             push_rect_outline(fv, fi, r[0], r[1], r[2], r[3], 1.2, [0.26, 0.34, 0.46, 0.95], w, h);
             draw_text(fv, fi, r[0] + 6.0, r[1] + 8.0, 1.45, label, [0.94, 0.97, 1.0, 1.0], w, h);
         };
-        btn(&mut v, &mut i, &mut fg_v, &mut fg_i, tl.pause, if session.paused { "PLAY" } else { "PAUSE" }, session.paused);
+        btn(
+            &mut v,
+            &mut i,
+            &mut fg_v,
+            &mut fg_i,
+            tl.pause,
+            if session.paused { "PLAY" } else { "PAUSE" },
+            session.paused,
+        );
         btn(&mut v, &mut i, &mut fg_v, &mut fg_i, tl.slower, "-", false);
         btn(&mut v, &mut i, &mut fg_v, &mut fg_i, tl.faster, "+", false);
         let persp = session.ui.replay.as_ref().and_then(|r| r.perspective);
@@ -1121,7 +1176,17 @@ pub fn build_hud_geometry_ex(
             crate::controls::fmt_ticks(fin),
             if session.seeking() { "  SEEKING.." } else { "" }
         );
-        draw_text(&mut fg_v, &mut fg_i, tl.faster[0] + 36.0, tl.pause[1] + 7.0, 1.6, &info, [0.92, 0.95, 1.0, 1.0], w, h);
+        draw_text(
+            &mut fg_v,
+            &mut fg_i,
+            tl.faster[0] + 36.0,
+            tl.pause[1] + 7.0,
+            1.6,
+            &info,
+            [0.92, 0.95, 1.0, 1.0],
+            w,
+            h,
+        );
 
         let [bx, by, bw, bh] = tl.bar;
         push_rect(&mut v, &mut i, bx, by, bw, bh, [0.12, 0.15, 0.18, 0.95], w, h);
@@ -1160,11 +1225,7 @@ pub fn build_hud_geometry_ex(
             push_rect_outline(&mut fg_v, &mut fg_i, tx, ty, tw, 20.0, 1.0, bm.kind.color(), w, h);
             draw_text(&mut fg_v, &mut fg_i, tx + 6.0, ty + 6.0, 1.35, &tip, [0.96, 0.98, 1.0, 1.0], w, h);
         }
-        let marker = session
-            .ui
-            .replay
-            .as_ref()
-            .and_then(|r| r.drag_tick.or(r.seek_target));
+        let marker = session.ui.replay.as_ref().and_then(|r| r.drag_tick.or(r.seek_target));
         if let Some(mt) = marker {
             let x = bx + bw * (mt as f32 / fin.max(1) as f32).clamp(0.0, 1.0);
             push_rect(&mut fg_v, &mut fg_i, x - 1.5, by - 4.0, 3.0, bh + 8.0, [1.0, 0.85, 0.25, 1.0], w, h);
@@ -1184,7 +1245,18 @@ pub fn build_hud_geometry_ex(
         push_rect_outline(&mut fg_v, &mut fg_i, mx, my, mw, mh, 1.0, p.border_inner, w, h);
         push_brackets(&mut fg_v, &mut fg_i, [mx - 4.0, my - 19.0, mw + 8.0, mh + 23.0], 14.0, 2.2, p.bracket, w, h);
     } else {
-        push_rect_outline(&mut fg_v, &mut fg_i, mx - 2.0, my - 2.0, mw + 4.0, mh + 4.0, 2.0, [0.30, 0.44, 0.64, 0.95], w, h);
+        push_rect_outline(
+            &mut fg_v,
+            &mut fg_i,
+            mx - 2.0,
+            my - 2.0,
+            mw + 4.0,
+            mh + 4.0,
+            2.0,
+            [0.30, 0.44, 0.64, 0.95],
+            w,
+            h,
+        );
     }
     let map_w = (map.size.0 as f32 / SCALE as f32).max(1.0);
     let map_h = (map.size.1 as f32 / SCALE as f32).max(1.0);
@@ -1209,19 +1281,15 @@ pub fn build_hud_geometry_ex(
         }
         let ux = mx + ((u.pos.x as f32 / SCALE as f32) / map_w) * mw;
         let uy = my + ((u.pos.y as f32 / SCALE as f32) / map_h) * mh;
-        let dot = if u.role == Role::Commander { 5.0 } else if u.role.is_structure() { 3.5 } else { 2.5 };
+        let dot = if u.role == Role::Commander {
+            5.0
+        } else if u.role.is_structure() {
+            3.5
+        } else {
+            2.5
+        };
         let rgb = army_rgb(&session.world, u.army);
-        push_rect(
-            &mut fg_v,
-            &mut fg_i,
-            ux - dot * 0.5,
-            uy - dot * 0.5,
-            dot,
-            dot,
-            [rgb[0], rgb[1], rgb[2], 1.0],
-            w,
-            h,
-        );
+        push_rect(&mut fg_v, &mut fg_i, ux - dot * 0.5, uy - dot * 0.5, dot, dot, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
     }
     // Phase 23 map pings (allies) on the minimap
     for (p, age) in session.chat.active_pings(Instant::now()) {
@@ -1230,7 +1298,18 @@ pub fn build_hud_geometry_ex(
         let rgb = p.kind.rgb();
         let a = (1.0 - age).clamp(0.2, 1.0);
         let r = 3.0 + 9.0 * ((age * 8.0) % 1.0);
-        push_rect_outline(&mut fg_v, &mut fg_i, ux - r, uy - r, 2.0 * r, 2.0 * r, 1.5, [rgb[0], rgb[1], rgb[2], a * 0.8], w, h);
+        push_rect_outline(
+            &mut fg_v,
+            &mut fg_i,
+            ux - r,
+            uy - r,
+            2.0 * r,
+            2.0 * r,
+            1.5,
+            [rgb[0], rgb[1], rgb[2], a * 0.8],
+            w,
+            h,
+        );
         push_rect(&mut fg_v, &mut fg_i, ux - 2.5, uy - 2.5, 5.0, 5.0, [rgb[0], rgb[1], rgb[2], a], w, h);
     }
     // Camera focus reticle on minimap
@@ -1252,11 +1331,7 @@ pub fn build_hud_geometry_ex(
     );
 
     // 5. Phase 21 in-game chat log + input bar (above bottom-left cluster / minimap)
-    let chat_base_y = if layout.classic {
-        layout.cluster[1].min(my - 22.0) - 10.0
-    } else {
-        layout.cluster[1] - 12.0
-    };
+    let chat_base_y = if layout.classic { layout.cluster[1].min(my - 22.0) - 10.0 } else { layout.cluster[1] - 12.0 };
     let now = Instant::now();
     let vis_chat = session.chat.visible(now);
     let mut cy_chat = if session.chat.is_typing() { chat_base_y - 26.0 } else { chat_base_y };
@@ -1315,7 +1390,17 @@ pub fn build_hud_geometry_ex(
         if let Some(ref fonts) = ttf_fonts {
             draw_observer_panel_ttf(fonts, &mut ttf_v, &mut ttf_i, &rows, pal, w, h);
         } else {
-            let mut hb = HudBufs { v: &mut v, i: &mut i, ic_v: &mut ic_v, ic_i: &mut ic_i, fg_v: &mut fg_v, fg_i: &mut fg_i, w, h, pal };
+            let mut hb = HudBufs {
+                v: &mut v,
+                i: &mut i,
+                ic_v: &mut ic_v,
+                ic_i: &mut ic_i,
+                fg_v: &mut fg_v,
+                fg_i: &mut fg_i,
+                w,
+                h,
+                pal,
+            };
             draw_observer_panel(&mut hb, &rows);
         }
     }
@@ -1324,7 +1409,17 @@ pub fn build_hud_geometry_ex(
     if !session.menu.is_open()
         && let Some(cur) = session.ui.cursor_px
     {
-        let mut hb = HudBufs { v: &mut v, i: &mut i, ic_v: &mut ic_v, ic_i: &mut ic_i, fg_v: &mut fg_v, fg_i: &mut fg_i, w, h, pal };
+        let mut hb = HudBufs {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            w,
+            h,
+            pal,
+        };
         if let Some(hit) = layout.hit_test_button(cur.0, cur.1) {
             let lines = hud_tooltip(session, &layout, hit);
             // Cluster elements show their tooltip above the whole cluster.
@@ -1363,7 +1458,11 @@ pub fn build_hud_geometry_ex(
         }
         let title_str = match &session.menu {
             MatchMenu::Pause => {
-                if session.net.is_some() { "MATCH PAUSED (NETWORK)" } else { "MATCH PAUSED" }
+                if session.net.is_some() {
+                    "MATCH PAUSED (NETWORK)"
+                } else {
+                    "MATCH PAUSED"
+                }
             }
             MatchMenu::LoadList { .. } => "LOAD SAVE GAME",
             MatchMenu::Score { .. } => match session.world.result() {
@@ -1378,7 +1477,17 @@ pub fn build_hud_geometry_ex(
 
         if let MatchMenu::LoadList { entries, selected } = &session.menu {
             if entries.is_empty() {
-                draw_text(&mut fg_v, &mut fg_i, px + 22.0, py + 72.0, 1.6, "NO SAVE FILES FOUND (PRESS F6 TO QUICKSAVE)", [0.68, 0.74, 0.80, 1.0], w, h);
+                draw_text(
+                    &mut fg_v,
+                    &mut fg_i,
+                    px + 22.0,
+                    py + 72.0,
+                    1.6,
+                    "NO SAVE FILES FOUND (PRESS F6 TO QUICKSAVE)",
+                    [0.68, 0.74, 0.80, 1.0],
+                    w,
+                    h,
+                );
             } else {
                 for (r, idx) in &ml.load_rows {
                     let e = &entries[*idx];
@@ -1397,7 +1506,10 @@ pub fn build_hud_geometry_ex(
         if let MatchMenu::Score { series } = &session.menu {
             let rows = session.stats.rows(&session.world);
             let ty = py + 48.0;
-            let hdr = format!("{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}", "ARMY", "BUILT", "LOST", "KILLS", "DAMAGE", "MASS+", "ENGY+", "APM");
+            let hdr = format!(
+                "{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}",
+                "ARMY", "BUILT", "LOST", "KILLS", "DAMAGE", "MASS+", "ENGY+", "APM"
+            );
             draw_text(&mut fg_v, &mut fg_i, px + 18.0, ty, 1.45, &hdr, [0.58, 0.72, 0.84, 1.0], w, h);
             for (ri, r) in rows.iter().take(8).enumerate() {
                 let ry = ty + 20.0 + ri as f32 * 22.0;
@@ -1421,7 +1533,17 @@ pub fn build_hud_geometry_ex(
                 let inner_h = (gh - 36.0).max(20.0);
                 let max_val = session.stats.max_of(*series).max(1.0);
                 let max_tick = session.stats.last_sample_tick().max(1);
-                draw_text(&mut fg_v, &mut fg_i, gx + 10.0, gy + 7.0, 1.4, &format!("{} (PEAK {:.0})", series.title(), max_val), [0.85, 0.90, 0.96, 1.0], w, h);
+                draw_text(
+                    &mut fg_v,
+                    &mut fg_i,
+                    gx + 10.0,
+                    gy + 7.0,
+                    1.4,
+                    &format!("{} (PEAK {:.0})", series.title(), max_val),
+                    [0.85, 0.90, 0.96, 1.0],
+                    w,
+                    h,
+                );
                 for g in 1..4 {
                     let y = inner_y + inner_h * (g as f32 / 4.0);
                     push_rect(&mut fg_v, &mut fg_i, inner_x, y, inner_w, 1.0, [0.16, 0.22, 0.28, 0.8], w, h);
@@ -1483,6 +1605,7 @@ struct HudBufs<'a> {
     pal: Option<crate::ui_kit::ClassicPalette>,
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 fn push_brackets(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -1509,6 +1632,7 @@ fn push_brackets(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 fn push_classic_chrome(
     v: &mut Vec<HudVertex>,
     i: &mut Vec<u32>,
@@ -1525,7 +1649,18 @@ fn push_classic_chrome(
         push_rect(v, i, r[0] + 2.0, r[1] + 2.0, (r[2] - 4.0).max(0.0), header_h, pal.header_bg, w, h);
     }
     push_rect_outline(fg_v, fg_i, r[0], r[1], r[2], r[3], 1.8, pal.border_outer, w, h);
-    push_rect_outline(fg_v, fg_i, r[0] + 3.0, r[1] + 3.0, (r[2] - 6.0).max(0.0), (r[3] - 6.0).max(0.0), 1.0, pal.border_inner, w, h);
+    push_rect_outline(
+        fg_v,
+        fg_i,
+        r[0] + 3.0,
+        r[1] + 3.0,
+        (r[2] - 6.0).max(0.0),
+        (r[3] - 6.0).max(0.0),
+        1.0,
+        pal.border_inner,
+        w,
+        h,
+    );
     push_brackets(fg_v, fg_i, [r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, r[3] + 2.0], 11.0, 2.0, pal.bracket, w, h);
 }
 
@@ -1570,12 +1705,28 @@ impl HudBufs<'_> {
     fn button(&mut self, r: [f32; 4], label: &str, active: bool, enabled: bool) {
         let (bg, brd, col) = match self.pal {
             Some(p) => (
-                if !enabled { [0.06, 0.07, 0.09, 0.86] } else if active { p.btn_active } else { p.btn },
+                if !enabled {
+                    [0.06, 0.07, 0.09, 0.86]
+                } else if active {
+                    p.btn_active
+                } else {
+                    p.btn
+                },
                 if active { p.bracket } else { p.border_outer },
-                if enabled { if active { p.title_gold } else { [0.94, 0.97, 1.0, 1.0] } } else { [0.45, 0.50, 0.56, 1.0] },
+                if enabled {
+                    if active { p.title_gold } else { [0.94, 0.97, 1.0, 1.0] }
+                } else {
+                    [0.45, 0.50, 0.56, 1.0]
+                },
             ),
             None => (
-                if !enabled { [0.07, 0.09, 0.11, 0.85] } else if active { [0.18, 0.48, 0.78, 0.95] } else { [0.11, 0.15, 0.22, 0.92] },
+                if !enabled {
+                    [0.07, 0.09, 0.11, 0.85]
+                } else if active {
+                    [0.18, 0.48, 0.78, 0.95]
+                } else {
+                    [0.11, 0.15, 0.22, 0.92]
+                },
                 if active { [0.45, 0.92, 1.0, 1.0] } else { [0.26, 0.34, 0.46, 0.95] },
                 if enabled { [0.94, 0.97, 1.0, 1.0] } else { [0.45, 0.50, 0.56, 1.0] },
             ),
@@ -1625,7 +1776,13 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             b.text(c.panel[0] + 14.0, c.panel[1] + 14.0, 1.6, msg, [0.55, 0.62, 0.70, 1.0]);
             if !session.is_replay() {
                 b.text(c.panel[0] + 14.0, c.panel[1] + 32.0, 1.6, "OR A FACTORY", [0.55, 0.62, 0.70, 1.0]);
-                b.text(c.panel[0] + 14.0, c.panel[1] + 60.0, 1.3, "F: COMMANDER  H: FACTORIES", [0.42, 0.48, 0.56, 1.0]);
+                b.text(
+                    c.panel[0] + 14.0,
+                    c.panel[1] + 60.0,
+                    1.3,
+                    "F: COMMANDER  H: FACTORIES",
+                    [0.42, 0.48, 0.56, 1.0],
+                );
                 b.text(c.panel[0] + 14.0, c.panel[1] + 74.0, 1.3, ".: IDLE ENGINEER", [0.42, 0.48, 0.56, 1.0]);
             }
         }
@@ -1650,7 +1807,13 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             for (k, (r, item)) in c.slots.iter().zip(c.model.page_items()).enumerate() {
                 let placing = session.build_mode.as_deref() == Some(item.unit_type.as_str());
                 let hover = session.ui.hud_hover == Some(HudAction::CardItem(k as u16));
-                let bg = if placing { slot_active } else if hover { slot_hover } else { slot_bg };
+                let bg = if placing {
+                    slot_active
+                } else if hover {
+                    slot_hover
+                } else {
+                    slot_bg
+                };
                 b.bg(*r, bg);
                 let brd = if placing { slot_brd_active } else { slot_brd };
                 b.outline(*r, 1.2, brd);
@@ -1686,7 +1849,13 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             continue;
         };
         let hover = session.ui.hud_hover == Some(btn.action);
-        let bg = if btn.active { slot_active } else if hover { slot_hover } else { slot_bg };
+        let bg = if btn.active {
+            slot_active
+        } else if hover {
+            slot_hover
+        } else {
+            slot_bg
+        };
         b.bg(r, bg);
         let rgb = kind.rgb();
         b.fg([r[0], r[1], 3.0, r[3]], [rgb[0], rgb[1], rgb[2], 0.95]);
@@ -1723,7 +1892,13 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         };
         b.text(q.panel[0] + 8.0, q.panel[1] + 7.0, 1.5, &title, title_col);
         if q.entries.is_empty() && session.queue_panel_unit().is_some() {
-            b.text(q.panel[0] + 10.0, q.panel[1] + 40.0, 1.35, "EMPTY - CLICK A UNIT ON THE CARD", [0.50, 0.58, 0.66, 1.0]);
+            b.text(
+                q.panel[0] + 10.0,
+                q.panel[1] + 40.0,
+                1.35,
+                "EMPTY - CLICK A UNIT ON THE CARD",
+                [0.50, 0.58, 0.66, 1.0],
+            );
         }
         for (k, (r, e)) in q.entries.iter().enumerate() {
             let hover = session.ui.hud_hover == Some(HudAction::QueueItem(k as u16));
@@ -1769,16 +1944,19 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             .unwrap_or_default();
         b.text(e.panel[0] + 8.0, e.panel[1] + 7.0, 1.5, &format!("ENHANCEMENTS  {}", trunc(&name, 30)), title_col);
         for (r, slot) in &e.headers {
-            b.text(r[0] + 2.0, r[1] + 2.0, 1.3, &crate::command_card::localized_slot_label(slot).to_uppercase(), [0.55, 0.72, 0.90, 1.0]);
+            b.text(
+                r[0] + 2.0,
+                r[1] + 2.0,
+                1.3,
+                &crate::command_card::localized_slot_label(slot).to_uppercase(),
+                [0.55, 0.72, 0.90, 1.0],
+            );
         }
         for (r, row, idx) in &e.rows {
             let hover = session.ui.hud_hover == Some(HudAction::EnhanceRow(*idx as u16));
             let (bg, txt) = match row.state {
                 EnhState::Installed => ([0.10, 0.30, 0.16, 0.95], [0.70, 1.0, 0.72, 1.0]),
-                EnhState::Available => (
-                    if hover { slot_hover } else { slot_bg },
-                    [0.94, 0.97, 1.0, 1.0],
-                ),
+                EnhState::Available => (if hover { slot_hover } else { slot_bg }, [0.94, 0.97, 1.0, 1.0]),
                 EnhState::Locked => ([0.07, 0.08, 0.10, 0.90], [0.45, 0.50, 0.56, 1.0]),
                 EnhState::InProgress(_) => (slot_bg, [1.0, 0.95, 0.70, 1.0]),
             };
@@ -1880,7 +2058,9 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
                 }
                 v.push(match (r.state, &r.prerequisite) {
                     (EnhState::Installed, _) => crate::loc::tr("tt.installed", "Installed"),
-                    (EnhState::InProgress(p), _) => format!("{} {}%", crate::loc::tr("tt.installing", "Installing"), p / 10),
+                    (EnhState::InProgress(p), _) => {
+                        format!("{} {}%", crate::loc::tr("tt.installing", "Installing"), p / 10)
+                    }
                     (EnhState::Locked, Some(p)) => {
                         let pre_name = crate::loc::enhancement_name(&type_id, p, p);
                         format!("{} {pre_name}", crate::loc::tr("tt.requires", "Requires"))
@@ -1907,7 +2087,13 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
         HudAction::CardGroup(g) => {
             if g == 255 {
                 let mut v = vec![crate::loc::tr("tt.filter_all", "All Categories")];
-                for line in crate::loc::word_wrap(&crate::loc::tr("tt.filter_all_desc", "Show every buildable unit and structure in this tech level."), 44) {
+                for line in crate::loc::word_wrap(
+                    &crate::loc::tr(
+                        "tt.filter_all_desc",
+                        "Show every buildable unit and structure in this tech level.",
+                    ),
+                    44,
+                ) {
                     v.push(line);
                 }
                 v
@@ -1987,7 +2173,15 @@ fn draw_tooltip_ttf(
     push_ttf_rect(verts, idx, wuv, [x, y, t, th], brd, w, h);
     push_ttf_rect(verts, idx, wuv, [x + tw - t, y, t, th], brd, w, h);
     if lines.len() > 1 {
-        push_ttf_rect(verts, idx, wuv, [x + 8.0, y + 7.0 + lh - 1.5, tw - 16.0, 1.0], [brd[0], brd[1], brd[2], 0.35], w, h);
+        push_ttf_rect(
+            verts,
+            idx,
+            wuv,
+            [x + 8.0, y + 7.0 + lh - 1.5, tw - 16.0, 1.0],
+            [brd[0], brd[1], brd[2], 0.35],
+            w,
+            h,
+        );
     }
     let last_idx = lines.len().saturating_sub(1);
     for (k, l) in lines.iter().enumerate() {
@@ -2035,7 +2229,14 @@ pub(crate) fn observer_rows(world: &crate::skirmish::Skirmish) -> Vec<ObserverRo
             ObserverRow {
                 rgb: crate::play::army_rgb(world, a.id),
                 text: format!("{name:<12} {m:>6.1} {e:>7.0} {mobile:>6} {value:>6} {apm:>4}"),
-                cols: [name, format!("{m:.1}"), format!("{e:.0}"), mobile.to_string(), value.to_string(), apm.to_string()],
+                cols: [
+                    name,
+                    format!("{m:.1}"),
+                    format!("{e:.0}"),
+                    mobile.to_string(),
+                    value.to_string(),
+                    apm.to_string(),
+                ],
                 defeated: a.defeated,
             }
         })
@@ -2076,7 +2277,13 @@ fn draw_observer_panel_ttf(
     push_ttf_rect(verts, idx, wuv, [x + pw - t, y, t, ph], brd, w, h);
     let x0 = x + 24.0;
     // Column 0 is left-aligned at x0; the numeric columns are right-aligned at their edge.
-    let cell = |verts: &mut Vec<HudVertex>, idx: &mut Vec<u32>, c: usize, ty: f32, style: crate::ui_kit::TextStyle, s: &str, col: [f32; 4]| {
+    let cell = |verts: &mut Vec<HudVertex>,
+                idx: &mut Vec<u32>,
+                c: usize,
+                ty: f32,
+                style: crate::ui_kit::TextStyle,
+                s: &str,
+                col: [f32; 4]| {
         let cx = if c == 0 { x0 } else { x0 + OBSERVER_COL_X[c] - fonts.measure(style, s) };
         let fit = if c == 0 { fonts.fit(style, s, OBSERVER_COL_X[1] - 52.0) } else { s.to_string() };
         fonts.push_hud_text(verts, idx, cx, ty, style, &fit, col, w, h);
@@ -2144,6 +2351,7 @@ pub(crate) fn to_ndc(px: f32, py: f32, w: f32, h: f32) -> [f32; 2] {
     [(2.0 * px / w) - 1.0, 1.0 - (2.0 * py / h)]
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 fn push_quad_uv(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2165,6 +2373,7 @@ fn push_quad_uv(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn push_rect(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2179,6 +2388,7 @@ pub(crate) fn push_rect(
     push_quad_uv(verts, indices, x, y, rw, rh, color, w, h);
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn push_line(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2210,6 +2420,7 @@ pub(crate) fn push_line(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn push_rect_outline(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2228,6 +2439,7 @@ pub(crate) fn push_rect_outline(
     push_rect(verts, indices, x + rw - t, y, t, rh, color, w, h);
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn draw_text(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2242,8 +2454,7 @@ pub(crate) fn draw_text(
     let mut cx = x;
     for ch in text.chars() {
         let g = glyph_3x5_char(ch);
-        for row in 0..5usize {
-            let bits = g[row];
+        for (row, &bits) in g.iter().enumerate() {
             for col in 0..3usize {
                 if (bits >> (2 - col)) & 1 != 0 {
                     push_rect(
@@ -2378,14 +2589,17 @@ mod tests {
                 sky_cubemap_path: String::new(),
                 cubemaps: vec![],
                 lighting: crate::scmap::ScMapLighting::default(),
-                water: WaterInfo {
-                    has_water: true,
-                    elevation: 10.0,
-                    elevation_deep: 8.0,
-                    elevation_abyss: 2.0,
-                },
-                unknown1: 0, unknown2: 0, unknown3: 0, unknown4: 0, post_heightmap_byte: 0,
-                shader_raw: Vec::new(), background_raw: Vec::new(), sky_raw: Vec::new(), cubemaps_raw: Vec::new(), tail_bytes: Vec::new(),
+                water: WaterInfo { has_water: true, elevation: 10.0, elevation_deep: 8.0, elevation_abyss: 2.0 },
+                unknown1: 0,
+                unknown2: 0,
+                unknown3: 0,
+                unknown4: 0,
+                post_heightmap_byte: 0,
+                shader_raw: Vec::new(),
+                background_raw: Vec::new(),
+                sky_raw: Vec::new(),
+                cubemaps_raw: Vec::new(),
+                tail_bytes: Vec::new(),
                 terrain_textures: None,
             },
             grid: PathGrid::new(64, 64, 4 * SCALE),
@@ -2412,10 +2626,7 @@ mod tests {
 
         // ACU selected: order buttons start with MOVE; the card lists its T1 structures.
         let b0 = &layout.buttons[0];
-        assert_eq!(
-            layout.hit_test_button(b0.x + 10.0, b0.y + 10.0),
-            Some(HudAction::Order(OrderKind::Move))
-        );
+        assert_eq!(layout.hit_test_button(b0.x + 10.0, b0.y + 10.0), Some(HudAction::Order(OrderKind::Move)));
         assert_eq!(layout.card.model.source, Some(CardSource::Construction));
         assert_eq!(layout.card.slots.len(), layout.card.model.page_items().len());
         let s0 = layout.card.slots[0];
@@ -2433,13 +2644,10 @@ mod tests {
         }
         assert!(layout.cluster[0] + layout.cluster[2] < layout.minimap[0]);
         let [mx, my, mw, mh] = layout.minimap;
-        let mm = layout
-            .hit_test_minimap(mx + mw * 0.25, my + mh * 0.75)
-            .expect("minimap hit");
+        let mm = layout.hit_test_minimap(mx + mw * 0.25, my + mh * 0.75).expect("minimap hit");
         assert!((mm.0 - 0.25).abs() < 1e-4 && (mm.1 - 0.75).abs() < 1e-4);
 
-        let (mv, mi, bg_v, bg_i, ic_v, ic_i, fg_v, fg_i) =
-            build_hud_geometry(&sess, &map, &cam, 1280, 800);
+        let (mv, mi, bg_v, bg_i, ic_v, ic_i, fg_v, fg_i) = build_hud_geometry(&sess, &map, &cam, 1280, 800);
         assert_eq!(mv.len(), 4);
         assert_eq!(mi.len(), 6);
         assert!(!bg_v.is_empty() && !bg_i.is_empty());
@@ -2487,8 +2695,7 @@ mod tests {
         assert!(score_lay.graph.is_some());
         let map = dummy_map();
         let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
-        let (_mv, _mi, _bg_v, _bg_i, _ic_v, _ic_i, fg_v, fg_i) =
-            build_hud_geometry(&sess, &map, &cam, 1280, 800);
+        let (_mv, _mi, _bg_v, _bg_i, _ic_v, _ic_i, fg_v, fg_i) = build_hud_geometry(&sess, &map, &cam, 1280, 800);
         assert!(!fg_v.is_empty() && !fg_i.is_empty());
         assert!(fg_v.iter().all(|vx| vx.pos.iter().all(|c| c.is_finite())));
     }

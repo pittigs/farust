@@ -99,44 +99,22 @@ impl ScmMesh {
     /// Case-insensitive skeleton bone lookup by name.
     #[allow(dead_code)]
     pub fn bone_index_ci(&self, name: &str) -> Option<usize> {
-        self.bones
-            .iter()
-            .position(|b| b.name.eq_ignore_ascii_case(name))
+        self.bones.iter().position(|b| b.name.eq_ignore_ascii_case(name))
     }
 
     /// Identifies primary yaw and pitch turret bone indices if present.
     #[allow(dead_code)]
     pub fn find_turret_bones(&self) -> (Option<usize>, Option<usize>) {
-        let yaw_names = [
-            "Turret",
-            "Turret_Yaw",
-            "Main_Turret",
-            "Center_Turret",
-            "Torso",
-        ];
-        let pitch_names = [
-            "Turret_Barrel",
-            "Turret_Pitch",
-            "Main_Turret_Barrel",
-            "Center_Turret_Barrel",
-            "Barrel",
-        ];
+        let yaw_names = ["Turret", "Turret_Yaw", "Main_Turret", "Center_Turret", "Torso"];
+        let pitch_names = ["Turret_Barrel", "Turret_Pitch", "Main_Turret_Barrel", "Center_Turret_Barrel", "Barrel"];
         let yaw = yaw_names
             .iter()
             .find_map(|n| self.bone_index_ci(n))
-            .or_else(|| {
-                self.bones
-                    .iter()
-                    .position(|b| b.name.to_ascii_lowercase().contains("turret"))
-            });
+            .or_else(|| self.bones.iter().position(|b| b.name.to_ascii_lowercase().contains("turret")));
         let pitch = pitch_names
             .iter()
             .find_map(|n| self.bone_index_ci(n))
-            .or_else(|| {
-                self.bones
-                    .iter()
-                    .position(|b| b.name.to_ascii_lowercase().contains("barrel"))
-            });
+            .or_else(|| self.bones.iter().position(|b| b.name.to_ascii_lowercase().contains("barrel")));
         (yaw, pitch)
     }
 }
@@ -157,23 +135,15 @@ struct ScmHeader {
 
 fn parse_header(data: &[u8]) -> Result<ScmHeader, String> {
     if data.len() < HEADER_SIZE {
-        return Err(format!(
-            "SCM data too short: expected at least {HEADER_SIZE} bytes, got {}",
-            data.len()
-        ));
+        return Err(format!("SCM data too short: expected at least {HEADER_SIZE} bytes, got {}", data.len()));
     }
     if data.get(0..4) != Some(MAGIC.as_slice()) {
-        return Err(format!(
-            "invalid SCM magic: expected b\"MODL\", got {:?}",
-            &data[0..4]
-        ));
+        return Err(format!("invalid SCM magic: expected b\"MODL\", got {:?}", &data[0..4]));
     }
 
     let version = read_u32(data, 4)?;
     if !(3..=5).contains(&version) {
-        return Err(format!(
-            "unsupported SCM version {version}: expected 3..=5"
-        ));
+        return Err(format!("unsupported SCM version {version}: expected 3..=5"));
     }
 
     Ok(ScmHeader {
@@ -193,7 +163,7 @@ fn parse_header(data: &[u8]) -> Result<ScmHeader, String> {
 fn parse_bones(data: &[u8], offset: u32, count: u32) -> Result<Vec<ScmBone>, String> {
     let bytes = checked_slice(data, offset, count, BONE_SIZE, "bones")?;
     let mut bones = Vec::with_capacity(bytes.len() / BONE_SIZE);
-    for chunk in bytes.chunks_exact(BONE_SIZE) {
+    for chunk in bytes.as_chunks::<BONE_SIZE>().0 {
         // 0..64 holds the 16-f32 inverse bind pose matrix; 100..108 is reserved.
         let inv_bind_pose = read_f32_array::<16>(chunk, 0)?;
         let position = read_f32_array::<3>(chunk, 64)?;
@@ -202,13 +172,7 @@ fn parse_bones(data: &[u8], offset: u32, count: u32) -> Result<Vec<ScmBone>, Str
         let parent_index = read_i32(chunk, 96)?;
         let name = read_latin1_cstring(data, name_offset)?;
 
-        bones.push(ScmBone {
-            inv_bind_pose,
-            name,
-            parent_index,
-            position,
-            rotation,
-        });
+        bones.push(ScmBone { inv_bind_pose, name, parent_index, position, rotation });
     }
     Ok(bones)
 }
@@ -221,7 +185,7 @@ fn read_f32_name_off_or_u32(chunk: &[u8]) -> Result<u32, String> {
 fn parse_vertices(data: &[u8], offset: u32, count: u32) -> Result<Vec<ScmVertex>, String> {
     let bytes = checked_slice(data, offset, count, VERTEX_SIZE, "vertices")?;
     let mut vertices = Vec::with_capacity(bytes.len() / VERTEX_SIZE);
-    for chunk in bytes.chunks_exact(VERTEX_SIZE) {
+    for chunk in bytes.as_chunks::<VERTEX_SIZE>().0 {
         vertices.push(ScmVertex {
             position: read_f32_array::<3>(chunk, 0)?,
             normal: read_f32_array::<3>(chunk, 12)?,
@@ -238,7 +202,7 @@ fn parse_vertices(data: &[u8], offset: u32, count: u32) -> Result<Vec<ScmVertex>
 fn parse_indices(data: &[u8], offset: u32, count: u32) -> Result<Vec<u16>, String> {
     let bytes = checked_slice(data, offset, count, INDEX_SIZE, "indices")?;
     let mut indices = Vec::with_capacity(bytes.len() / INDEX_SIZE);
-    for chunk in bytes.chunks_exact(INDEX_SIZE) {
+    for chunk in bytes.as_chunks::<INDEX_SIZE>().0 {
         indices.push(read_u16(chunk, 0)?);
     }
     Ok(indices)
@@ -264,30 +228,18 @@ fn compute_bounds(vertices: &[ScmVertex]) -> Option<Bounds> {
     let mut min = first.position;
     let mut max = first.position;
     for vertex in rest {
-        min = [
-            min[0].min(vertex.position[0]),
-            min[1].min(vertex.position[1]),
-            min[2].min(vertex.position[2]),
-        ];
-        max = [
-            max[0].max(vertex.position[0]),
-            max[1].max(vertex.position[1]),
-            max[2].max(vertex.position[2]),
-        ];
+        min = [min[0].min(vertex.position[0]), min[1].min(vertex.position[1]), min[2].min(vertex.position[2])];
+        max = [max[0].max(vertex.position[0]), max[1].max(vertex.position[1]), max[2].max(vertex.position[2])];
     }
     Some(Bounds { min, max })
 }
 
 fn read_latin1_cstring(data: &[u8], offset: u32) -> Result<String, String> {
-    let start = usize::try_from(offset)
-        .map_err(|_| format!("bone name offset {offset} exceeds usize"))?;
-    let tail = data
-        .get(start..)
-        .ok_or_else(|| format!("bone name offset {start} out of bounds (len {})", data.len()))?;
-    let nul_pos = tail
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or_else(|| format!("unterminated bone name string at offset {start}"))?;
+    let start = usize::try_from(offset).map_err(|_| format!("bone name offset {offset} exceeds usize"))?;
+    let tail =
+        data.get(start..).ok_or_else(|| format!("bone name offset {start} out of bounds (len {})", data.len()))?;
+    let nul_pos =
+        tail.iter().position(|&b| b == 0).ok_or_else(|| format!("unterminated bone name string at offset {start}"))?;
     Ok(tail[..nul_pos].iter().copied().map(char::from).collect())
 }
 
@@ -298,28 +250,20 @@ fn checked_slice<'a>(
     elem_size: usize,
     section: &str,
 ) -> Result<&'a [u8], String> {
-    let start = usize::try_from(offset)
-        .map_err(|_| format!("{section} offset {offset} exceeds usize"))?;
-    let count_usize = usize::try_from(count)
-        .map_err(|_| format!("{section} count {count} exceeds usize"))?;
+    let start = usize::try_from(offset).map_err(|_| format!("{section} offset {offset} exceeds usize"))?;
+    let count_usize = usize::try_from(count).map_err(|_| format!("{section} count {count} exceeds usize"))?;
     let byte_len = count_usize
         .checked_mul(elem_size)
         .ok_or_else(|| format!("{section} byte size overflow ({count} * {elem_size})"))?;
     let end = start
         .checked_add(byte_len)
         .ok_or_else(|| format!("{section} range overflow (offset {offset}, len {byte_len})"))?;
-    data.get(start..end).ok_or_else(|| {
-        format!(
-            "{section} slice {start}..{end} out of bounds for input length {}",
-            data.len()
-        )
-    })
+    data.get(start..end)
+        .ok_or_else(|| format!("{section} slice {start}..{end} out of bounds for input length {}", data.len()))
 }
 
 fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], String> {
-    let end = offset
-        .checked_add(N)
-        .ok_or_else(|| format!("offset overflow reading {N} bytes at {offset}"))?;
+    let end = offset.checked_add(N).ok_or_else(|| format!("offset overflow reading {N} bytes at {offset}"))?;
     bytes
         .get(offset..end)
         .and_then(|s| s.try_into().ok())
@@ -395,12 +339,7 @@ mod tests {
 
         let bone_offset = u32::try_from(buf.len()).unwrap();
         for (bone, &name_offset) in spec.bones.iter().zip(name_offsets.iter()) {
-            let inv_bind = [
-                1.0f32, 0.0, 0.0, 0.0,
-                0.0, 1.0, 0.0, 0.0,
-                0.0, 0.0, 1.0, 0.0,
-                0.0, 0.0, 0.0, 1.0,
-            ];
+            let inv_bind = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
             push_f32_slice(&mut buf, &inv_bind);
             push_f32_slice(&mut buf, &bone.position);
             push_f32_slice(&mut buf, &bone.rotation);
@@ -508,9 +447,7 @@ mod tests {
         assert_eq!(mesh.bones[0].parent_index, -1);
         assert_f32_slice_eq(
             &mesh.bones[0].inv_bind_pose,
-            &[
-                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-            ],
+            &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
         );
         assert_f32_slice_eq(&mesh.bones[0].position, &[0.25, 1.5, -0.75]);
         assert_f32_slice_eq(&mesh.bones[0].rotation, &[0.0, 0.0, 0.70710677, 0.70710677]);
@@ -533,10 +470,7 @@ mod tests {
         assert_f32_slice_eq(&bounds.min, &[-1.0, -2.0, -1.5]);
         assert_f32_slice_eq(&bounds.max, &[3.0, 4.5, 2.5]);
 
-        assert_eq!(
-            mesh.info,
-            vec!["exporter=test".to_string(), "lod=0".to_string()]
-        );
+        assert_eq!(mesh.info, vec!["exporter=test".to_string(), "lod=0".to_string()]);
     }
 
     #[test]
@@ -578,10 +512,7 @@ mod tests {
                 indices: vec![],
                 info: b"",
             });
-            assert!(
-                ScmMesh::parse(&data).is_err(),
-                "version {version} should be rejected"
-            );
+            assert!(ScmMesh::parse(&data).is_err(), "version {version} should be rejected");
         }
     }
 
@@ -615,15 +546,15 @@ mod tests {
         });
 
         let cases: &[(usize, u32, usize, u32)] = &[
-            (8, u32::MAX, 44, 1),          // bone offset overflow
-            (8, 48, 44, u32::MAX),         // bone count overflow
-            (8, 4096, 44, 0),              // bone offset past EOF even with 0 count
-            (16, u32::MAX, 24, 1),         // vertex offset overflow
-            (16, 48, 24, u32::MAX),        // vertex count overflow
-            (28, u32::MAX, 32, 1),         // index offset overflow
-            (28, 48, 32, u32::MAX),        // index count overflow
-            (36, u32::MAX, 40, 1),         // info offset overflow
-            (36, 48, 40, u32::MAX),        // info count overflow
+            (8, u32::MAX, 44, 1),           // bone offset overflow
+            (8, 48, 44, u32::MAX),          // bone count overflow
+            (8, 4096, 44, 0),               // bone offset past EOF even with 0 count
+            (16, u32::MAX, 24, 1),          // vertex offset overflow
+            (16, 48, 24, u32::MAX),         // vertex count overflow
+            (28, u32::MAX, 32, 1),          // index offset overflow
+            (28, 48, 32, u32::MAX),         // index count overflow
+            (36, u32::MAX, 40, 1),          // info offset overflow
+            (36, 48, 40, u32::MAX),         // info count overflow
             (36, base.len() as u32, 40, 1), // info slice past EOF
         ];
 
@@ -718,9 +649,6 @@ mod tests {
 
         let mesh = ScmMesh::parse(&data).expect("latin-1 bone name and lossy info should parse");
         assert_eq!(mesh.bones[0].name, "böne_é");
-        assert_eq!(
-            mesh.info,
-            vec!["first".to_string(), "bad\u{FFFD}utf8".to_string()]
-        );
+        assert_eq!(mesh.info, vec!["first".to_string(), "bad\u{FFFD}utf8".to_string()]);
     }
 }

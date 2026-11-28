@@ -18,7 +18,8 @@ use crate::flowfield::NavDomain;
 use crate::skirmish::Role;
 
 /// Faction keys in [`crate::skirmish::FACTION_TABLE`] order with their category names.
-pub const FACTION_CATS: [(&str, &str); 4] = [("uef", "UEF"), ("cybran", "CYBRAN"), ("aeon", "AEON"), ("seraphim", "SERAPHIM")];
+pub const FACTION_CATS: [(&str, &str); 4] =
+    [("uef", "UEF"), ("cybran", "CYBRAN"), ("aeon", "AEON"), ("seraphim", "SERAPHIM")];
 
 /// Blueprint facts the roster derivation needs (all strings upper-case).
 #[derive(Debug, Clone, PartialEq)]
@@ -266,8 +267,12 @@ impl BuildGroup {
             Role::Factory | Role::AirFactory | Role::NavalFactory | Role::AirStaging => BuildGroup::Factory,
             Role::EngStation => BuildGroup::Engineer,
             Role::Orbital => BuildGroup::Experimental,
-            Role::Extractor | Role::Generator | Role::Hydro | Role::MassStorage | Role::EnergyStorage => BuildGroup::Economy,
-            Role::PointDefense | Role::AntiAir | Role::Shield | Role::MissileDefense | Role::Wall => BuildGroup::Defense,
+            Role::Extractor | Role::Generator | Role::Hydro | Role::MassStorage | Role::EnergyStorage => {
+                BuildGroup::Economy
+            }
+            Role::PointDefense | Role::AntiAir | Role::Shield | Role::MissileDefense | Role::Wall => {
+                BuildGroup::Defense
+            }
             Role::Radar => BuildGroup::Intel,
             Role::MissileSilo => BuildGroup::Strategic,
             Role::Experimental => BuildGroup::Experimental,
@@ -375,7 +380,12 @@ fn sim_options(
                 continue;
             };
             if r.is_structure() || *r == Role::Experimental {
-                out.push(BuildOption { id: id.clone(), tier: c.tier(), kind: BuildKind::Build, group: BuildGroup::of(*r, c) });
+                out.push(BuildOption {
+                    id: id.clone(),
+                    tier: c.tier(),
+                    kind: BuildKind::Build,
+                    group: BuildGroup::of(*r, c),
+                });
             }
         }
     } else if role.is_factory() || mobile_factory {
@@ -392,7 +402,12 @@ fn sim_options(
                 continue;
             };
             if matches!(r, Role::Mobile | Role::Engineer) && (mobile_factory || mobile_domain_group(c) == want) {
-                out.push(BuildOption { id: id.clone(), tier: c.tier(), kind: BuildKind::Produce, group: BuildGroup::of(*r, c) });
+                out.push(BuildOption {
+                    id: id.clone(),
+                    tier: c.tier(),
+                    kind: BuildKind::Produce,
+                    group: BuildGroup::of(*r, c),
+                });
             }
         }
     }
@@ -400,7 +415,12 @@ fn sim_options(
         && let (Some(c), Some(Ok(r))) = (bps.get(up), roles.get(up))
         && c.faction() == faction
     {
-        out.push(BuildOption { id: up.clone(), tier: c.tier(), kind: BuildKind::Upgrade, group: BuildGroup::of(*r, c) });
+        out.push(BuildOption {
+            id: up.clone(),
+            tier: c.tier(),
+            kind: BuildKind::Upgrade,
+            group: BuildGroup::of(*r, c),
+        });
     }
     out.sort_by(|a, b| (a.kind, a.group, a.tier, &a.id).cmp(&(b.kind, b.group, b.tier, &b.id)));
     out
@@ -430,7 +450,9 @@ pub fn derive(bps: &BTreeMap<String, BpInfo>, fixed_roles: &BTreeMap<String, Rol
         .collect();
     let commanders: Vec<&String> = bps
         .iter()
-        .filter(|(id, b)| roles.get(*id) == Some(&Ok(Role::Commander)) && b.faction().is_some() && !b.buildable.is_empty())
+        .filter(|(id, b)| {
+            roles.get(*id) == Some(&Ok(Role::Commander)) && b.faction().is_some() && !b.buildable.is_empty()
+        })
         .map(|(id, _)| id)
         .collect();
 
@@ -485,7 +507,9 @@ pub fn derive(bps: &BTreeMap<String, BpInfo>, fixed_roles: &BTreeMap<String, Rol
             } else if tree.contains(id) {
                 match roles.get(id) {
                     Some(Err(reason)) => Status::Excluded(reason),
-                    _ => Status::Excluded("only built by a unit whose production is not modelled (mobile factory / carrier / egg)"),
+                    _ => Status::Excluded(
+                        "only built by a unit whose production is not modelled (mobile factory / carrier / egg)",
+                    ),
                 }
             } else {
                 Status::NotInTree
@@ -629,7 +653,8 @@ pub fn cmd_roster_abilities(args: &[String]) -> Result<(), String> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(crate::scd::default_game_dir);
     let roots = Catalog::read_blueprints(&game_dir)?;
-    let infos: BTreeMap<String, BpInfo> = roots.iter().map(|(id, r)| (id.clone(), BpInfo::from_blueprint(id, r))).collect();
+    let infos: BTreeMap<String, BpInfo> =
+        roots.iter().map(|(id, r)| (id.clone(), BpInfo::from_blueprint(id, r))).collect();
     let cat = Catalog::load(&game_dir)?;
     let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (id, e) in &cat.roster.entries {
@@ -640,15 +665,22 @@ pub fn cmd_roster_abilities(args: &[String]) -> Result<(), String> {
             by.entry(a.to_ascii_lowercase()).or_default().push(id.clone());
         }
     }
-    let mut rows: Vec<(AbilityStatus, &String, &Vec<String>, &str)> =
-        by.iter().map(|(k, v)| { let (s, n) = ability_status(k); (s, k, v, n) }).collect();
+    let mut rows: Vec<(AbilityStatus, &String, &Vec<String>, &str)> = by
+        .iter()
+        .map(|(k, v)| {
+            let (s, n) = ability_status(k);
+            (s, k, v, n)
+        })
+        .collect();
     rows.sort_by(|a, b| (a.0, std::cmp::Reverse(a.2.len()), a.1).cmp(&(b.0, std::cmp::Reverse(b.2.len()), b.1)));
     // Data check: for mechanics with a concrete catalog field, how many listed units carry it.
     let has_data = |k: &str, id: &str| -> Option<bool> {
         let t = cat.get(id)?;
         Some(match k {
             "ability_deathaoe" => t.ext.death_damage > 0 || t.ext.stun.is_some_and(|s| s.3),
-            "ability_stun" => t.ext.stun.is_some() || t.missile_stun.is_some() || t.weapons.iter().any(|w| w.stun.is_some()),
+            "ability_stun" => {
+                t.ext.stun.is_some() || t.missile_stun.is_some() || t.weapons.iter().any(|w| w.stun.is_some())
+            }
             "ability_suicideweapon" => t.weapons.iter().any(|w| w.kamikaze),
             "ability_airstaging" => t.ext.staging.is_some(),
             "ability_factory" => t.role.is_factory() || t.ext.mobile_factory || t.ext.mobile_builder,
@@ -717,10 +749,7 @@ pub struct SpeedAuditRow {
 /// Flags any mismatch between the blueprint's expected speed (`Air.MaxAirspeed` for aircraft,
 /// `Physics.MaxSpeed` for mobile land/hover/amphibious/naval, `0` for static structures) and
 /// the catalog's effective `UnitType::speed_per_tick`.
-pub fn audit_speeds(
-    roots: &BTreeMap<String, Value>,
-    cat: &crate::skirmish::Catalog,
-) -> Vec<SpeedAuditRow> {
+pub fn audit_speeds(roots: &BTreeMap<String, Value>, cat: &crate::skirmish::Catalog) -> Vec<SpeedAuditRow> {
     use crate::sim::{SCALE, TICK_HZ};
     use crate::skirmish::MotionKind;
     let mut rows = Vec::new();
@@ -729,18 +758,14 @@ pub fn audit_speeds(
         let Some(root) = roots.get(&key) else {
             continue;
         };
-        let cats: Vec<String> = root
-            .get("Categories")
-            .map(Value::string_list)
-            .unwrap_or_default();
+        let cats: Vec<String> = root.get("Categories").map(Value::string_list).unwrap_or_default();
         let has_cat = |c: &str| cats.iter().any(|x| x.eq_ignore_ascii_case(c));
         let phys = root.get("Physics");
         let air = root.get("Air");
         let motion = phys.and_then(|p| p.get_str("MotionType")).unwrap_or("");
         let is_air = motion == "RULEUMT_Air" || (has_cat("AIR") && !ut.role.is_structure());
-        let is_static = has_cat("STRUCTURE")
-            || motion == "RULEUMT_None"
-            || (ut.role.is_structure() && !has_cat("MOBILE"));
+        let is_static =
+            has_cat("STRUCTURE") || motion == "RULEUMT_None" || (ut.role.is_structure() && !has_cat("MOBILE"));
         let bp_speed = if is_static {
             0.0
         } else if is_air {
@@ -749,9 +774,7 @@ pub fn audit_speeds(
                 .unwrap_or(0.0)
                 .max(0.0)
         } else {
-            phys.and_then(|p| p.get_f64("MaxSpeed"))
-                .unwrap_or(0.0)
-                .max(0.0)
+            phys.and_then(|p| p.get_f64("MaxSpeed")).unwrap_or(0.0).max(0.0)
         };
         let expected_per_tick = ((bp_speed * SCALE as f64).round() as i64) / TICK_HZ as i64;
         let effective_per_tick = ut.speed_per_tick;
@@ -759,11 +782,7 @@ pub fn audit_speeds(
         let class = if is_static {
             MotionKind::None
         } else if is_air {
-            if ut.ext.transport.is_some() {
-                MotionKind::Transport
-            } else {
-                MotionKind::Air
-            }
+            if ut.ext.transport.is_some() { MotionKind::Transport } else { MotionKind::Air }
         } else {
             match motion {
                 "RULEUMT_Hover" => MotionKind::Hover,
@@ -790,8 +809,7 @@ pub fn audit_speeds(
             class.label()
         };
         let accel = ut.motion.accel_per_tick as f64 * (TICK_HZ * TICK_HZ) as f64 / SCALE as f64;
-        let turn_deg_s =
-            (ut.motion.turn_rate_mrad as f64 * TICK_HZ as f64 / 1000.0).to_degrees();
+        let turn_deg_s = (ut.motion.turn_rate_mrad as f64 * TICK_HZ as f64 / 1000.0).to_degrees();
         let bank_factor = ut.motion.bank_factor_milli as f64 / 1000.0;
         let faction = FACTION_CATS.iter().position(|(_, c)| has_cat(c));
         rows.push(SpeedAuditRow {
@@ -925,14 +943,7 @@ pub fn cmd_roster_speeds(args: &[String]) -> Result<(), String> {
         let min_v = group.iter().map(|r| r.effective_speed).fold(f64::INFINITY, f64::min);
         let max_v = group.iter().map(|r| r.effective_speed).fold(0.0f64, f64::max);
         let mm = group.iter().filter(|r| r.mismatch).count();
-        println!(
-            "  {:<12} {:>6} {:>7.2}..{:<7.2} {:>10}",
-            cls.label(),
-            group.len(),
-            min_v,
-            max_v,
-            mm
-        );
+        println!("  {:<12} {:>6} {:>7.2}..{:<7.2} {:>10}", cls.label(), group.len(), min_v, max_v, mm);
     }
     println!(
         "\n  {:<8} {:<10} {:>7} {:>7} {:>6} {:>7} {:>5} {:<9} NAME",
@@ -1002,7 +1013,9 @@ pub fn cmd_roster(args: &[String]) -> Result<(), String> {
         None => None,
     };
     let legacy = |fi: usize, id: &str| {
-        cat.factions.get(fi).is_some_and(|f| f.commander == id) || cat.faction_can_build(fi, id) || cat.faction_can_produce(fi, id)
+        cat.factions.get(fi).is_some_and(|f| f.commander == id)
+            || cat.faction_can_build(fi, id)
+            || cat.faction_can_produce(fi, id)
     };
     let mut builders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (b, opts) in &r.options {
@@ -1025,14 +1038,10 @@ pub fn cmd_roster(args: &[String]) -> Result<(), String> {
     let before_total: usize = before.iter().flatten().sum();
     let mods: Vec<String> = cat.mods.iter().map(ToString::to_string).collect();
     let in_sel = |f: Option<usize>| fsel.is_none() || f == fsel;
-    let excluded: Vec<&RosterEntry> = r
-        .entries
-        .values()
-        .filter(|e| matches!(e.status, Status::Excluded(_)) && in_sel(e.faction))
-        .collect();
-    let units: Vec<&RosterEntry> = fsel
-        .map(|fi| cat.faction_roster(fi).iter().filter_map(|t| r.entries.get(&t.id)).collect())
-        .unwrap_or_default();
+    let excluded: Vec<&RosterEntry> =
+        r.entries.values().filter(|e| matches!(e.status, Status::Excluded(_)) && in_sel(e.faction)).collect();
+    let units: Vec<&RosterEntry> =
+        fsel.map(|fi| cat.faction_roster(fi).iter().filter_map(|t| r.entries.get(&t.id)).collect()).unwrap_or_default();
 
     if json {
         let mut o = format!(
@@ -1045,7 +1054,15 @@ pub fn cmd_roster(args: &[String]) -> Result<(), String> {
             .filter(|(fi, _)| in_sel(Some(*fi)))
             .map(|(fi, (k, _))| {
                 let tiers: Vec<String> = (0..4)
-                    .map(|t| format!("{{\"tier\":{},\"playable\":{},\"tree\":{},\"before\":{}}}", t + 1, cov[fi][t].0, cov[fi][t].1, before[fi][t]))
+                    .map(|t| {
+                        format!(
+                            "{{\"tier\":{},\"playable\":{},\"tree\":{},\"before\":{}}}",
+                            t + 1,
+                            cov[fi][t].0,
+                            cov[fi][t].1,
+                            before[fi][t]
+                        )
+                    })
                     .collect();
                 format!("\"{k}\":[{}]", tiers.join(","))
             })
@@ -1208,13 +1225,15 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
                 (a.0 - b.0).abs() + (a.1 - b.1).abs()
             })
             .unwrap_or(1);
-        let mut w = Skirmish::on_map(cat, &map, &[(0, fi), (far, other)], 1)?.with_options(crate::skirmish::GameOptions {
-            victory: crate::skirmish::VictoryCondition::Sandbox,
-            ..Default::default()
-        });
+        let mut w =
+            Skirmish::on_map(cat, &map, &[(0, fi), (far, other)], 1)?.with_options(crate::skirmish::GameOptions {
+                victory: crate::skirmish::VictoryCondition::Sandbox,
+                ..Default::default()
+            });
         let start = w.armies()[0].start;
         // Candidate land / water spots on a lattice around the start, nearest first.
-        let (mut land, mut water): (Vec<(i64, i64)>, Vec<(i64, i64)>) = (Vec::new(), Vec::new());
+        let mut land: Vec<(i64, i64)> = Vec::new();
+        let mut water: Vec<(i64, i64)> = Vec::new();
         let step = 26 * SCALE;
         for ring in 1..40i64 {
             for dx in -ring..=ring {
@@ -1223,7 +1242,11 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
                         continue;
                     }
                     let p = (start.0 + dx * step, start.1 + dy * step);
-                    if p.0 < 20 * SCALE || p.1 < 20 * SCALE || p.0 > map.size.0 - 20 * SCALE || p.1 > map.size.1 - 20 * SCALE {
+                    if p.0 < 20 * SCALE
+                        || p.1 < 20 * SCALE
+                        || p.0 > map.size.0 - 20 * SCALE
+                        || p.1 > map.size.1 - 20 * SCALE
+                    {
                         continue;
                     }
                     let g = &map.grid;
@@ -1278,7 +1301,8 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
             };
             let tgt = base.get(x);
             let btype = base.get(b);
-            let needs_water = tgt.is_some_and(|t| t.ext.water_only || (t.domain == NavDomain::Naval && o.kind == BuildKind::Build))
+            let needs_water = tgt
+                .is_some_and(|t| t.ext.water_only || (t.domain == NavDomain::Naval && o.kind == BuildKind::Build))
                 || btype.is_some_and(|t| t.ext.water_only || t.role == Role::NavalFactory);
             let tgt_role = tgt.map(|t| t.role);
             let spot = if o.kind == BuildKind::Upgrade && matches!(btype.map(|t| t.role), Some(Role::Extractor)) {
@@ -1295,11 +1319,23 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
                 land.pop()
             };
             let Some(p) = spot else {
-                jobs.push(Job { target: x.clone(), builder: 0, kind: o.kind, accepted: false, note: "no free spot on this map" });
+                jobs.push(Job {
+                    target: x.clone(),
+                    builder: 0,
+                    kind: o.kind,
+                    accepted: false,
+                    note: "no free spot on this map",
+                });
                 continue;
             };
             let Some(bid) = w.spawn_unit(0, b, p) else {
-                jobs.push(Job { target: x.clone(), builder: 0, kind: o.kind, accepted: false, note: "builder spawn failed" });
+                jobs.push(Job {
+                    target: x.clone(),
+                    builder: 0,
+                    kind: o.kind,
+                    accepted: false,
+                    note: "builder spawn failed",
+                });
                 continue;
             };
             let cmd = match o.kind {
@@ -1310,7 +1346,8 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
                             // First free grid-snapped box on a small spiral around the
                             // builder that no other queued job reserved.
                             let half = tgt.map(crate::skirmish::UnitType::box_half).unwrap_or((SCALE, SCALE));
-                            let mut site = tgt.map(|t| t.snap_pos(p.0, p.1 + 10 * SCALE)).unwrap_or((p.0, p.1 + 10 * SCALE));
+                            let mut site =
+                                tgt.map(|t| t.snap_pos(p.0, p.1 + 10 * SCALE)).unwrap_or((p.0, p.1 + 10 * SCALE));
                             'search: for ring in 0..12i64 {
                                 for (dx, dy) in [(0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
                                     let raw = (p.0 + dx * (6 + 4 * ring) * SCALE, p.1 + dy * (6 + 4 * ring) * SCALE);
@@ -1334,10 +1371,17 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
             };
             let accepted = w.apply_command_direct(0, cmd);
             if accepted && (o.tier >= 4 || (o.tier >= 3 && o.kind == BuildKind::Build)) {
-                let helpers: Vec<UnitId> = (0..8).filter_map(|k| w.spawn_unit(0, b, (p.0 + (k - 4) * 2 * SCALE, p.1 - 6 * SCALE))).collect();
+                let helpers: Vec<UnitId> =
+                    (0..8).filter_map(|k| w.spawn_unit(0, b, (p.0 + (k - 4) * 2 * SCALE, p.1 - 6 * SCALE))).collect();
                 w.apply_command_direct(0, Command::Assist { units: helpers, target: bid, queue: false });
             }
-            jobs.push(Job { target: x.clone(), builder: bid, kind: o.kind, accepted, note: if accepted { "" } else { "command rejected" } });
+            jobs.push(Job {
+                target: x.clone(),
+                builder: bid,
+                kind: o.kind,
+                accepted,
+                note: if accepted { "" } else { "command rejected" },
+            });
         }
         let initial: std::collections::BTreeSet<UnitId> = w.units().map(|u| u.id).collect();
         let done_of = |w: &Skirmish, j: &Job| -> bool {
@@ -1459,7 +1503,9 @@ mod tests {
         assert_eq!(st("TSC0001"), Status::NotInTree);
 
         let fac = r.options_of("TSB0101");
-        assert!(fac.iter().any(|o| o.id == "TSL0105" && o.kind == BuildKind::Produce && o.group == BuildGroup::Engineer));
+        assert!(
+            fac.iter().any(|o| o.id == "TSL0105" && o.kind == BuildKind::Produce && o.group == BuildGroup::Engineer)
+        );
         assert!(fac.iter().any(|o| o.id == "TSB0201" && o.kind == BuildKind::Upgrade && o.tier == 2));
         assert!(!fac.iter().any(|o| o.id == "TSL0202"), "T2 unit needs the T2 factory");
         assert!(r.can("TSB0201", "TSL0202", BuildKind::Produce));

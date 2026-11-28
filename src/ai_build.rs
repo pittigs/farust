@@ -62,9 +62,7 @@ use Step::{AirFactory, Hydro, LandFactory, Mex, Pgen};
 /// UEF: classic land opener, double factory before the first air.
 const UEF_ACU: &[Step] = &[LandFactory, Mex, Mex, Pgen, Pgen, Mex, Mex, Pgen, LandFactory, Pgen, Pgen];
 /// Cybran: extra early power for an air factory after the second land factory.
-const CYBRAN_ACU: &[Step] = &[
-    LandFactory, Mex, Mex, Pgen, Pgen, Pgen, Mex, Mex, LandFactory, Pgen, AirFactory, Pgen,
-];
+const CYBRAN_ACU: &[Step] = &[LandFactory, Mex, Mex, Pgen, Pgen, Pgen, Mex, Mex, LandFactory, Pgen, AirFactory, Pgen];
 /// Aeon: grabs a hydrocarbon early (cheap, large energy) when one is near.
 const AEON_ACU: &[Step] = &[LandFactory, Mex, Mex, Pgen, Hydro, Pgen, Mex, Mex, LandFactory, Pgen, Pgen];
 /// Seraphim: power first to keep the energy-hungry roster flowing.

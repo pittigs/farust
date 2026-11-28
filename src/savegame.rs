@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::play::PlaySession;
 use crate::replay::{
-    CHECKPOINT_INTERVAL, REPLAY_MAGIC, Replay, ReplayRecorder, read_str, read_u32, read_u64, read_u8, write_str,
+    CHECKPOINT_INTERVAL, REPLAY_MAGIC, Replay, ReplayRecorder, read_str, read_u8, read_u32, read_u64, write_str,
 };
 use crate::skirmish::{ArmyId, ArmySetup, Catalog, Command, MapContext, Skirmish};
 use crate::skirmish_ai::ScriptedAi;
@@ -66,10 +66,7 @@ pub fn recording_disabled() -> bool {
 
 /// UTC wall-clock stamp `YYYYMMDD-HHMMSS` for file names.
 pub fn utc_stamp() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (y, m, d) = civil_from_days((secs / 86_400) as i64);
     let rem = secs % 86_400;
     format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", rem / 3600, rem / 60 % 60, rem % 60)
@@ -99,22 +96,14 @@ pub fn setups_of(world: &Skirmish) -> Vec<ArmySetup> {
     world
         .armies()
         .iter()
-        .map(|a| ArmySetup {
-            name: a.name.clone(),
-            faction: a.faction,
-            start: a.start,
-            team: a.team,
-        })
+        .map(|a| ArmySetup { name: a.name.clone(), faction: a.faction, start: a.start, team: a.team })
         .collect()
 }
 
 /// Tick-0 world for a replay header on `map` (the same construction `replay verify` uses).
 pub fn origin_world(catalog: Catalog, map: &MapContext, replay: &Replay) -> Result<Skirmish, String> {
     if !map.map_id.eq_ignore_ascii_case(&replay.header.map_id) {
-        return Err(format!(
-            "save is for map {} but {} is loaded",
-            replay.header.map_id, map.map_id
-        ));
+        return Err(format!("save is for map {} but {} is loaded", replay.header.map_id, map.map_id));
     }
     crate::mods::check_match(&replay.header.mods, &catalog.mods, "this save")?;
     replay.header.check_rules("this save")?;
@@ -168,7 +157,7 @@ impl MatchRecorder {
     /// Hash checkpoint every [`CHECKPOINT_INTERVAL`] ticks (call after each step).
     pub fn after_step(&mut self, world: &Skirmish) {
         let t = world.tick();
-        if t > 0 && t % CHECKPOINT_INTERVAL == 0 && self.checkpoints.last().is_none_or(|c| c.0 < t) {
+        if t > 0 && t.is_multiple_of(CHECKPOINT_INTERVAL) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
             self.checkpoints.push((t, world.state_hash()));
         }
     }
@@ -325,8 +314,7 @@ impl SaveGame {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
         }
         std::fs::write(path, self.to_bytes()).map_err(|e| format!("failed to write {}: {e}", path.display()))
     }
@@ -558,7 +546,7 @@ impl PlaySession {
             let counts = job.step(&mut self.world);
             self.stats.observe(&self.world, &counts);
             n += 1;
-            if n % 32 == 0 && t0.elapsed() >= budget {
+            if n.is_multiple_of(32) && t0.elapsed() >= budget {
                 break;
             }
         }
@@ -607,10 +595,7 @@ impl PlaySession {
         if self.loading() {
             return Err("cannot save while a load is in progress".to_string());
         }
-        let rec = self
-            .recorder
-            .as_ref()
-            .ok_or_else(|| "this session is not recorded".to_string())?;
+        let rec = self.recorder.as_ref().ok_or_else(|| "this session is not recorded".to_string())?;
         Ok(SaveGame {
             replay: rec.to_replay(map_id, &self.world),
             human_army: self.human_army,

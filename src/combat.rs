@@ -29,13 +29,7 @@ pub fn dist_sq(ax: i64, ay: i64, bx: i64, by: i64) -> i128 {
 /// Whether a weapon may fire this tick: cooldown elapsed, target alive, and
 /// target within `max_radius` (compared as squares, no sqrt). A missing
 /// range (`None`) or missing damage means the weapon never fires.
-pub fn can_fire(
-    cooldown: u32,
-    target_alive: bool,
-    range_sq: Option<i128>,
-    dist_sq: i128,
-    damage: Option<i64>,
-) -> bool {
+pub fn can_fire(cooldown: u32, target_alive: bool, range_sq: Option<i128>, dist_sq: i128, damage: Option<i64>) -> bool {
     if cooldown != 0 || !target_alive {
         return false;
     }
@@ -62,9 +56,38 @@ pub const TWO_PI_MRAD: i64 = 6_283;
 
 /// `atan(2^-i)` in nanoradians (CORDIC vectoring table).
 const CORDIC_ATAN_NRAD: [i128; 32] = [
-    785_398_163, 463_647_609, 244_978_663, 124_354_995, 62_418_810, 31_239_833, 15_623_729, 7_812_341,
-    3_906_230, 1_953_123, 976_562, 488_281, 244_141, 122_070, 61_035, 30_518, 15_259, 7_629, 3_815,
-    1_907, 954, 477, 238, 119, 60, 30, 15, 7, 4, 2, 1, 0,
+    785_398_163,
+    463_647_609,
+    244_978_663,
+    124_354_995,
+    62_418_810,
+    31_239_833,
+    15_623_729,
+    7_812_341,
+    3_906_230,
+    1_953_123,
+    976_562,
+    488_281,
+    244_141,
+    122_070,
+    61_035,
+    30_518,
+    15_259,
+    7_629,
+    3_815,
+    1_907,
+    954,
+    477,
+    238,
+    119,
+    60,
+    30,
+    15,
+    7,
+    4,
+    2,
+    1,
+    0,
 ];
 const PI_NRAD: i128 = 3_141_592_654;
 
@@ -108,8 +131,21 @@ mod tests {
     #[test]
     fn integer_atan2_matches_float_within_a_milliradian() {
         let samples = [
-            (0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, -1), (3, -4), (-7, 2), (1_000_000, 3),
-            (-3, -2_000_000), (123_456, -654_321), (5, 5_000_000), (-1, 1), (1, -1), (0, 7),
+            (0, 1),
+            (1, 0),
+            (0, -1),
+            (-1, 0),
+            (1, 1),
+            (-1, -1),
+            (3, -4),
+            (-7, 2),
+            (1_000_000, 3),
+            (-3, -2_000_000),
+            (123_456, -654_321),
+            (5, 5_000_000),
+            (-1, 1),
+            (1, -1),
+            (0, 7),
         ];
         for (y, x) in samples {
             let want = ((y as f64).atan2(x as f64) * 1000.0).round() as i64;

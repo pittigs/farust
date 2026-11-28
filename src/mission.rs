@@ -30,8 +30,7 @@ use std::sync::Arc;
 
 use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{
-    ArmyId, Catalog, Command, GameOptions, GameResult, MapContext, Role, Skirmish, UnitId,
-    VictoryCondition,
+    ArmyId, Catalog, Command, GameOptions, GameResult, MapContext, Role, Skirmish, UnitId, VictoryCondition,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,9 +51,9 @@ impl Place {
     pub fn resolve(&self, map: &MapContext) -> Result<(i64, i64), String> {
         match self {
             Place::Pos(p) => Ok(*p),
-            Place::Marker(name) => map
-                .marker(name)
-                .ok_or_else(|| format!("map '{}' has no marker '{name}'", map.map_id)),
+            Place::Marker(name) => {
+                map.marker(name).ok_or_else(|| format!("map '{}' has no marker '{name}'", map.map_id))
+            }
         }
     }
 
@@ -132,11 +131,24 @@ pub enum Region {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cond {
     At(u64),
-    Every { period: u64, from: u64, until: Option<u64> },
+    Every {
+        period: u64,
+        from: u64,
+        until: Option<u64>,
+    },
     CommanderDead(ArmyId),
     NoUnits(ArmyId),
-    Count { army: ArmyId, filter: UnitFilter, region: Region, cmp: Cmp, n: i64 },
-    Objective { id: String, failed: bool },
+    Count {
+        army: ArmyId,
+        filter: UnitFilter,
+        region: Region,
+        cmp: Cmp,
+        n: i64,
+    },
+    Objective {
+        id: String,
+        failed: bool,
+    },
     AllPrimaryComplete,
     /// Phase 39: every part holds (`COND and COND ...`).
     All(Vec<Cond>),
@@ -223,10 +235,7 @@ fn parse_time(s: &str) -> Result<u64, String> {
 fn parse_pos(s: &str) -> Result<(i64, i64), String> {
     let (x, z) = s.split_once(',').ok_or_else(|| format!("position '{s}' must be X,Z"))?;
     let f = |v: &str| {
-        v.trim()
-            .parse::<f64>()
-            .map(|v| (v * SCALE as f64).round() as i64)
-            .map_err(|_| format!("bad coordinate '{v}'"))
+        v.trim().parse::<f64>().map(|v| (v * SCALE as f64).round() as i64).map_err(|_| format!("bad coordinate '{v}'"))
     };
     Ok((f(x)?, f(z)?))
 }
@@ -236,21 +245,14 @@ fn parse_place(s: &str) -> Result<Place, String> {
         return parse_pos(s).map(Place::Pos);
     }
     let trimmed = s.trim();
-    if trimmed.is_empty()
-        || !trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '))
-    {
+    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' ')) {
         return Err(format!("bad location or marker '{s}'"));
     }
     Ok(Place::Marker(trimmed.to_string()))
 }
 
 fn parse_army(s: &str) -> Result<ArmyId, String> {
-    s.parse::<u8>()
-        .ok()
-        .filter(|a| *a < 8)
-        .ok_or_else(|| format!("bad army '{s}' (0..7)"))
+    s.parse::<u8>().ok().filter(|a| *a < 8).ok_or_else(|| format!("bad army '{s}' (0..7)"))
 }
 
 fn parse_cmp(s: &str) -> Result<Cmp, String> {
@@ -310,11 +312,7 @@ fn parse_cond(t: &[String]) -> Result<Cond, String> {
         if parts.iter().any(|p| p.is_empty()) {
             return Err("empty side of 'and'".into());
         }
-        return parts
-            .into_iter()
-            .map(parse_cond)
-            .collect::<Result<Vec<_>, _>>()
-            .map(Cond::All);
+        return parts.into_iter().map(parse_cond).collect::<Result<Vec<_>, _>>().map(Cond::All);
     }
     let w = |i: usize| t.get(i).map(String::as_str).ok_or_else(|| "incomplete condition".to_string());
     match w(0)? {
@@ -330,9 +328,7 @@ fn parse_cond(t: &[String]) -> Result<Cond, String> {
         }
         "dead" if w(1)? == "commander" => Ok(Cond::CommanderDead(parse_army(w(2)?)?)),
         "no" if w(1)? == "units" => Ok(Cond::NoUnits(parse_army(w(2)?)?)),
-        "all" if w(1)? == "primary" && w(2)? == "complete" && t.len() == 3 => {
-            Ok(Cond::AllPrimaryComplete)
-        }
+        "all" if w(1)? == "primary" && w(2)? == "complete" && t.len() == 3 => Ok(Cond::AllPrimaryComplete),
         "count" => {
             // count A TYPE|structures|experimental|any [in PLACE rR | in area AREA] OP N
             let army = parse_army(w(1)?)?;
@@ -467,11 +463,7 @@ fn parse_start(t: &[String]) -> Result<StartUnit, String> {
             "hp" => {
                 let raw = w(i + 1)?;
                 let num = raw.strip_suffix('%').unwrap_or(raw);
-                let pct: u8 = num
-                    .parse()
-                    .ok()
-                    .filter(|p| (1..=100).contains(p))
-                    .ok_or("start: hp must be 1%..100%")?;
+                let pct: u8 = num.parse().ok().filter(|p| (1..=100).contains(p)).ok_or("start: hp must be 1%..100%")?;
                 hp_pct = Some(pct);
                 i += 2;
             }
@@ -499,11 +491,7 @@ fn spawn_batch(
     }
     let mut ids: Vec<UnitId> = Vec::new();
     for k in 0..count {
-        let slot = if count == 1 {
-            at
-        } else {
-            Skirmish::formation_slot(k as usize, count as usize, at.0, at.1)
-        };
+        let slot = if count == 1 { at } else { Skirmish::formation_slot(k as usize, count as usize, at.0, at.1) };
         if let Some(id) = w.spawn_unit(army, unit_type, slot) {
             if let Some(pct) = hp_pct {
                 w.set_unit_hp_pct(id, pct);
@@ -511,10 +499,8 @@ fn spawn_batch(
             ids.push(id);
         }
     }
-    let ids: Vec<UnitId> = ids
-        .into_iter()
-        .filter(|id| w.unit(*id).is_some_and(|u| u.role != Role::Commander))
-        .collect();
+    let ids: Vec<UnitId> =
+        ids.into_iter().filter(|id| w.unit(*id).is_some_and(|u| u.role != Role::Commander)).collect();
     if ids.is_empty() {
         return;
     }
@@ -555,9 +541,7 @@ impl Mission {
             let err = |e: String| format!("line {}: {e}", ln + 1);
             let t = tokens(line).map_err(err)?;
             match t[0].as_str() {
-                "mission" => {
-                    m.name = t.get(1).cloned().ok_or_else(|| err("mission needs a name".into()))?
-                }
+                "mission" => m.name = t.get(1).cloned().ok_or_else(|| err("mission needs a name".into()))?,
                 "map" => m.map = t.get(1).cloned().ok_or_else(|| err("map needs an id".into()))?,
                 "victory" => {
                     m.victory = t
@@ -566,7 +550,11 @@ impl Mission {
                         .ok_or_else(|| err("unknown victory condition".into()))?
                 }
                 "army" => {
-                    let index = t.get(1).and_then(|i| i.parse::<usize>().ok()).filter(|i| *i < 8).ok_or_else(|| err("army index 0..7".into()))?;
+                    let index = t
+                        .get(1)
+                        .and_then(|i| i.parse::<usize>().ok())
+                        .filter(|i| *i < 8)
+                        .ok_or_else(|| err("army index 0..7".into()))?;
                     let mut d = ArmyDecl {
                         index,
                         faction: "uef".into(),
@@ -597,21 +585,19 @@ impl Mission {
                             }
                             "human" => d.control = Control::Human,
                             "personality" => {
-                                d.personality = crate::skirmish_ai::Personality::parse(t.get(i + 1).map(String::as_str).unwrap_or("")).map_err(err)?;
+                                d.personality = crate::skirmish_ai::Personality::parse(
+                                    t.get(i + 1).map(String::as_str).unwrap_or(""),
+                                )
+                                .map_err(err)?;
                                 i += 1;
                             }
                             "ai" => {
-                                let v = t
-                                    .get(i + 1)
-                                    .cloned()
-                                    .ok_or_else(|| err("ai difficulty or none".into()))?;
+                                let v = t.get(i + 1).cloned().ok_or_else(|| err("ai difficulty or none".into()))?;
                                 d.control = if v == "none" { Control::None } else { Control::Ai(v) };
                                 i += 1;
                             }
                             "at" => {
-                                let loc = t
-                                    .get(i + 1)
-                                    .ok_or_else(|| err("army 'at' needs a marker or X,Z".into()))?;
+                                let loc = t.get(i + 1).ok_or_else(|| err("army 'at' needs a marker or X,Z".into()))?;
                                 d.at = Some(parse_place(loc).map_err(err)?);
                                 i += 1;
                             }
@@ -634,10 +620,7 @@ impl Mission {
                     m.objectives.push(ObjectiveDecl { id, primary, text });
                 }
                 "when" => {
-                    let do_at = t
-                        .iter()
-                        .position(|x| x == "do")
-                        .ok_or_else(|| err("trigger needs 'do'".into()))?;
+                    let do_at = t.iter().position(|x| x == "do").ok_or_else(|| err("trigger needs 'do'".into()))?;
                     let cond = parse_cond(&t[1..do_at]).map_err(err)?;
                     // Actions are separated by ';' (possibly glued to the previous token).
                     let mut actions = Vec::new();
@@ -756,20 +739,17 @@ impl Mission {
                             Region::Circle { at: at.resolved_place(map)?, radius: *radius }
                         }
                         Region::Area(name) => {
-                            let r = map
-                                .area(name)
-                                .ok_or_else(|| format!("map '{}' has no area '{name}'", map.map_id))?;
+                            let r =
+                                map.area(name).ok_or_else(|| format!("map '{}' has no area '{name}'", map.map_id))?;
                             Region::Rect(r)
                         }
                         Region::Rect(r) => Region::Rect(*r),
                     };
                     Ok(Cond::Count { army: *army, filter: filter.clone(), region, cmp: *cmp, n: *n })
                 }
-                Cond::All(parts) => parts
-                    .iter()
-                    .map(|p| resolve_cond(p, map))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(Cond::All),
+                Cond::All(parts) => {
+                    parts.iter().map(|p| resolve_cond(p, map)).collect::<Result<Vec<_>, _>>().map(Cond::All)
+                }
                 other => Ok(other.clone()),
             }
         }
@@ -810,8 +790,7 @@ impl Mission {
     /// identically during live play, save loading, and replay verification).
     pub fn install(&self, w: &mut Skirmish, map: &MapContext) -> Result<(), String> {
         let resolved = self.resolve(map)?;
-        let has_custom_start =
-            resolved.armies.iter().any(|a| a.no_acu) || !resolved.starts.is_empty();
+        let has_custom_start = resolved.armies.iter().any(|a| a.no_acu) || !resolved.starts.is_empty();
         if has_custom_start {
             for a in &resolved.armies {
                 if a.no_acu {
@@ -819,15 +798,7 @@ impl Mission {
                 }
             }
             for st in &resolved.starts {
-                spawn_batch(
-                    w,
-                    st.army,
-                    &st.unit_type,
-                    st.count,
-                    st.at.as_pos(),
-                    st.hp_pct,
-                    st.goal.as_ref(),
-                );
+                spawn_batch(w, st.army, &st.unit_type, st.count, st.at.as_pos(), st.hp_pct, st.goal.as_ref());
             }
             w.finalize_mission_start();
         }
@@ -837,11 +808,7 @@ impl Mission {
 }
 
 /// Ensures any mission-specific blueprints referenced in `source` are loaded in `catalog`.
-pub fn ensure_mission_types_src(
-    source: &str,
-    catalog: &mut Catalog,
-    game_dir: &Path,
-) -> Result<(), String> {
+pub fn ensure_mission_types_src(source: &str, catalog: &mut Catalog, game_dir: &Path) -> Result<(), String> {
     Mission::parse(source)?.ensure_catalog_types(catalog, game_dir)
 }
 
@@ -853,12 +820,7 @@ pub fn load_file(path: &Path) -> Result<Mission, String> {
 
 /// The world a mission starts in: army `i` takes its declared `at` marker/position or map
 /// start spot `i`, with its declared faction, team, victory condition, starting units and script.
-pub fn build_world(
-    m: &Mission,
-    catalog: Catalog,
-    map: &MapContext,
-    seed: u64,
-) -> Result<Skirmish, String> {
+pub fn build_world(m: &Mission, catalog: Catalog, map: &MapContext, seed: u64) -> Result<Skirmish, String> {
     let setups = m
         .armies
         .iter()
@@ -877,18 +839,11 @@ pub fn build_world(
                     };
                     (label, pos)
                 }
-                None => map
-                    .starts
-                    .get(d.index)
-                    .cloned()
-                    .ok_or_else(|| format!("map has no start spot {}", d.index + 1))?,
+                None => {
+                    map.starts.get(d.index).cloned().ok_or_else(|| format!("map has no start spot {}", d.index + 1))?
+                }
             };
-            Ok(crate::skirmish::ArmySetup {
-                name,
-                faction,
-                start,
-                team: d.team.unwrap_or(d.index as u8),
-            })
+            Ok(crate::skirmish::ArmySetup { name, faction, start, team: d.team.unwrap_or(d.index as u8) })
         })
         .collect::<Result<Vec<_>, String>>()?;
     let mut w = Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &setups, seed)?;
@@ -908,7 +863,9 @@ pub fn ai_armies(m: &Mission, human_as: Option<&str>) -> Result<Vec<crate::skirm
             Control::Human => human_as.map(|h| (d, h)),
             Control::None => None,
         })
-        .map(|(d, diff)| Ok(crate::skirmish_ai::ScriptedAi::with_personality(d.index as ArmyId, diff.parse()?, d.personality)))
+        .map(|(d, diff)| {
+            Ok(crate::skirmish_ai::ScriptedAi::with_personality(d.index as ArmyId, diff.parse()?, d.personality))
+        })
         .collect()
 }
 
@@ -930,10 +887,8 @@ pub fn cmd_mission(args: &[String]) -> Result<(), String> {
         .map(|s| s.parse::<u64>().map_err(|_| "bad --seed"))
         .transpose()?
         .unwrap_or(crate::sim::DEFAULT_SEED);
-    let max_ticks = flag("--max-ticks")
-        .map(|s| s.parse::<u64>().map_err(|_| "bad --max-ticks"))
-        .transpose()?
-        .unwrap_or(36_000);
+    let max_ticks =
+        flag("--max-ticks").map(|s| s.parse::<u64>().map_err(|_| "bad --max-ticks")).transpose()?.unwrap_or(36_000);
     let m = load_file(Path::new(file))?;
     let mut catalog = Catalog::load(&game_dir)?;
     m.ensure_catalog_types(&mut catalog, &game_dir)?;
@@ -941,8 +896,7 @@ pub fn cmd_mission(args: &[String]) -> Result<(), String> {
     let mut w = build_world(&m, catalog, &map, seed)?;
     let mut ais: Vec<crate::skirmish_ai::ScriptedAi> = ai_armies(&m, flag("--human-ai").as_deref())?;
     let mut rec = flag("--record").map(|_| {
-        let mut r =
-            crate::replay::ReplayRecorder::new(&map.map_id, seed, crate::savegame::setups_of(&w));
+        let mut r = crate::replay::ReplayRecorder::new(&map.map_id, seed, crate::savegame::setups_of(&w));
         r.set_options(w.options());
         r.set_mission(w.mission_source());
         r
@@ -1041,11 +995,7 @@ pub struct MissionRuntime {
 
 impl MissionRuntime {
     pub fn new(mission: Mission) -> Self {
-        let objectives = mission
-            .objectives
-            .iter()
-            .map(|o| (o.id.clone(), ObjectiveState::Active))
-            .collect();
+        let objectives = mission.objectives.iter().map(|o| (o.id.clone(), ObjectiveState::Active)).collect();
         Self {
             fired: vec![false; mission.triggers.len()],
             mission: Arc::new(mission),
@@ -1089,13 +1039,9 @@ impl MissionRuntime {
         match c {
             Cond::At(t) => tick >= *t,
             Cond::Every { period, from, until } => {
-                tick >= *from
-                    && until.is_none_or(|u| tick <= u)
-                    && (tick - from).is_multiple_of(*period)
+                tick >= *from && until.is_none_or(|u| tick <= u) && (tick - from).is_multiple_of(*period)
             }
-            Cond::CommanderDead(a) => {
-                w.armies().get(*a as usize).is_some() && w.commander_of(*a).is_none()
-            }
+            Cond::CommanderDead(a) => w.armies().get(*a as usize).is_some() && w.commander_of(*a).is_none(),
             Cond::NoUnits(a) => !w.units().any(|u| u.alive && u.army == *a),
             Cond::Count { army, filter, region, cmp, n } => {
                 let c = w
@@ -1106,12 +1052,8 @@ impl MissionRuntime {
                         }
                         let ok_filter = match filter {
                             UnitFilter::Any => true,
-                            UnitFilter::Structures => {
-                                u.role.is_structure() && u.role != Role::Wall
-                            }
-                            UnitFilter::Experimental => {
-                                u.role == Role::Experimental || u.tier >= 4
-                            }
+                            UnitFilter::Structures => u.role.is_structure() && u.role != Role::Wall,
+                            UnitFilter::Experimental => u.role == Role::Experimental || u.tier >= 4,
                             UnitFilter::Type(t) => u.type_id.eq_ignore_ascii_case(t),
                         };
                         if !ok_filter {
@@ -1122,15 +1064,10 @@ impl MissionRuntime {
                             Region::Circle { at, radius } => {
                                 let p = at.as_pos();
                                 let lim = (*radius as i128).pow(2);
-                                ((u.pos.x - p.0) as i128).pow(2)
-                                    + ((u.pos.y - p.1) as i128).pow(2)
-                                    <= lim
+                                ((u.pos.x - p.0) as i128).pow(2) + ((u.pos.y - p.1) as i128).pow(2) <= lim
                             }
                             Region::Rect((x0, z0, x1, z1)) => {
-                                u.pos.x >= *x0
-                                    && u.pos.x <= *x1
-                                    && u.pos.y >= *z0
-                                    && u.pos.y <= *z1
+                                u.pos.x >= *x0 && u.pos.x <= *x1 && u.pos.y >= *z0 && u.pos.y <= *z1
                             }
                             Region::Area(_) => false,
                         }
@@ -1138,9 +1075,10 @@ impl MissionRuntime {
                     .count() as i64;
                 cmp.test(c, *n)
             }
-            Cond::Objective { id, failed } => self.objectives.get(id).is_some_and(|s| {
-                *s == if *failed { ObjectiveState::Failed } else { ObjectiveState::Complete }
-            }),
+            Cond::Objective { id, failed } => self
+                .objectives
+                .get(id)
+                .is_some_and(|s| *s == if *failed { ObjectiveState::Failed } else { ObjectiveState::Complete }),
             Cond::AllPrimaryComplete => self.all_primary_complete(),
             Cond::All(parts) => parts.iter().all(|p| self.cond_true(p, w, tick)),
         }
@@ -1195,11 +1133,7 @@ impl MissionRuntime {
                 }
             }
             Action::Lose(army) => {
-                let winner = w
-                    .armies()
-                    .iter()
-                    .find(|x| x.id != army && !w.are_allies(x.id, army))
-                    .map(|x| x.id);
+                let winner = w.armies().iter().find(|x| x.id != army && !w.are_allies(x.id, army)).map(|x| x.id);
                 self.outcome = Some(winner.map_or(GameResult::Draw, GameResult::Victory));
             }
             Action::Spawn { army, unit_type, count, at, goal } => {
@@ -1233,11 +1167,7 @@ when dead commander 0 do objective hold fail; lose 0
             w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..Default::default() });
             w.set_mission(Mission::parse(HOLD).unwrap());
             w.run(300);
-            let blue: Vec<_> = w
-                .units()
-                .filter(|u| u.army == 1 && u.type_id == "BT")
-                .map(|u| u.id)
-                .collect();
+            let blue: Vec<_> = w.units().filter(|u| u.army == 1 && u.type_id == "BT").map(|u| u.id).collect();
             assert_eq!(blue.len(), 6, "three waves of two by 0:30 (0:05, 0:15, 0:25)");
             assert!(blue.iter().all(|id| matches!(
                 w.unit(*id).unwrap().orders.front(),
@@ -1251,10 +1181,7 @@ when dead commander 0 do objective hold fail; lose 0
             (w.result(), w.mission().unwrap().objectives["hold"], w.tick(), w.state_hash())
         };
         let a = run();
-        assert!(
-            matches!(a.1, ObjectiveState::Complete | ObjectiveState::Failed),
-            "objective resolved: {a:?}"
-        );
+        assert!(matches!(a.1, ObjectiveState::Complete | ObjectiveState::Failed), "objective resolved: {a:?}");
         assert!(a.0.is_some(), "the script ended the game");
         assert_eq!(run(), a, "mission runs are deterministic");
     }
@@ -1277,14 +1204,8 @@ when dead commander 0 do objective hold fail; lose 0
         assert_eq!(m.human_army(), Some(0));
         assert_eq!(m.armies[1].control, Control::None);
         assert_eq!(m.triggers.len(), 4);
-        assert_eq!(
-            m.triggers[1].cond,
-            Cond::Every { period: 100, from: 50, until: Some(250) }
-        );
-        assert_eq!(
-            m.triggers[0].actions[1],
-            Action::Camera { at: Place::Pos((60_000, 60_000)), zoom: Some(80) }
-        );
+        assert_eq!(m.triggers[1].cond, Cond::Every { period: 100, from: 50, until: Some(250) });
+        assert_eq!(m.triggers[0].actions[1], Action::Camera { at: Place::Pos((60_000, 60_000)), zoom: Some(80) });
         for bad in [
             "map X\narmy 0\narmy 1\nwhen at 1:99 do win 0",
             "map X\narmy 0\narmy 1\nwhen at 0:10 do objective nope complete",
@@ -1383,10 +1304,7 @@ when all primary complete do say "Victory!" voice X01_Hall_M03_04258; win 0
                 ("Outpost".into(), (150 * SCALE, 150 * SCALE)),
                 ("BossSpawn".into(), (210 * SCALE, 210 * SCALE)),
             ]),
-            areas: BTreeMap::from([(
-                "OutpostArea".into(),
-                (130 * SCALE, 130 * SCALE, 170 * SCALE, 170 * SCALE),
-            )]),
+            areas: BTreeMap::from([("OutpostArea".into(), (130 * SCALE, 130 * SCALE, 170 * SCALE, 170 * SCALE))]),
         };
 
         // Missing marker / area must error cleanly.
@@ -1405,10 +1323,7 @@ when all primary complete do say "Victory!" voice X01_Hall_M03_04258; win 0
         // At 0:01 (tick 10), `win 0` fires while primaries are Active -> game MUST continue!
         w.run(15);
         assert!(w.result().is_none(), "win blocked until all primaries complete");
-        assert_eq!(
-            w.mission().unwrap().voices,
-            vec![(10, "X01_HQ_M01_02881".to_string())]
-        );
+        assert_eq!(w.mission().unwrap().voices, vec![(10, "X01_HQ_M01_02881".to_string())]);
 
         // Destroy the BF structure in OutpostArea -> clears outpost, defeats army 2, chains to boss & win!
         w.defeat_army(2);

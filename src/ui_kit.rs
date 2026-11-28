@@ -233,13 +233,11 @@ impl Fonts {
     /// Bakes the FA install's fonts; falls back to the glyph font when they are missing.
     pub fn load(game_dir: &Path) -> Self {
         let dir = game_dir.join("fonts");
-        let files: Vec<_> = std::fs::read_dir(&dir)
-            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect())
-            .unwrap_or_default();
+        let files: Vec<_> =
+            std::fs::read_dir(&dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
         let load = |name: &str| -> Option<Font> {
-            let p = files.iter().find(|p| {
-                p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(name))
-            })?;
+            let p =
+                files.iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(name)))?;
             Font::parse(std::fs::read(p).ok()?).ok()
         };
         let Some(body_f) = load("ARIAL.TTF") else {
@@ -261,11 +259,7 @@ impl Fonts {
         }
         let atlas_specs: Vec<(&Font, f32)> = specs.iter().map(|(_, f, px)| (*f, *px)).collect();
         let (atlas, faces, white_uv) = build_atlas(&atlas_specs, 1024);
-        Self {
-            atlas,
-            faces: specs.iter().map(|(k, _, _)| *k).zip(faces).collect(),
-            white_uv,
-        }
+        Self { atlas, faces: specs.iter().map(|(k, _, _)| *k).zip(faces).collect(), white_uv }
     }
 
     pub fn white_uv(&self) -> [f32; 2] {
@@ -491,12 +485,8 @@ impl<'a> Canvas<'a> {
 
     /// Quad with per-corner colors (top-left, top-right, bottom-right, bottom-left).
     pub fn quad4(&mut self, tex: Tex, r: Rect, uv: [f32; 4], c: [[f32; 4]; 4]) {
-        let p = [
-            self.ndc(r.x, r.y),
-            self.ndc(r.x + r.w, r.y),
-            self.ndc(r.x + r.w, r.y + r.h),
-            self.ndc(r.x, r.y + r.h),
-        ];
+        let p =
+            [self.ndc(r.x, r.y), self.ndc(r.x + r.w, r.y), self.ndc(r.x + r.w, r.y + r.h), self.ndc(r.x, r.y + r.h)];
         let b = self.batch(tex);
         let base = b.verts.len() as u32;
         b.verts.extend_from_slice(&[
@@ -664,12 +654,24 @@ impl<'a> Canvas<'a> {
             let chdr = Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, 30.0);
             self.gradient_h(chdr, pal.header_bg, pal.panel_bot);
             self.rect(Rect::new(r.x + 2.0, chdr.bottom(), r.w - 4.0, 1.5), pal.border_outer);
-            self.text_in(Rect::new(r.x + 14.0, chdr.y, hdr.w - 20.0, chdr.h), bold(16.0), title_text, pal.title_gold, Align::Left);
+            self.text_in(
+                Rect::new(r.x + 14.0, chdr.y, hdr.w - 20.0, chdr.h),
+                bold(16.0),
+                title_text,
+                pal.title_gold,
+                Align::Left,
+            );
             return Rect::new(r.x + 12.0, chdr.bottom() + 10.0, r.w - 24.0, r.h - chdr.h - 22.0);
         }
         self.gradient_h(hdr, [0.10, 0.17, 0.21, 0.95], [0.04, 0.06, 0.08, 0.0]);
         self.rect(Rect::new(r.x + 1.0, hdr.bottom(), r.w - 2.0, 1.0), [0.47, 0.86, 0.96, 0.35]);
-        self.text_in(Rect::new(r.x + 14.0, hdr.y, hdr.w - 20.0, hdr.h), bold(16.0), title_text, theme::GOLD, Align::Left);
+        self.text_in(
+            Rect::new(r.x + 14.0, hdr.y, hdr.w - 20.0, hdr.h),
+            bold(16.0),
+            title_text,
+            theme::GOLD,
+            Align::Left,
+        );
         Rect::new(r.x + 12.0, hdr.bottom() + 10.0, r.w - 24.0, r.h - hdr.h - 22.0)
     }
 
@@ -698,7 +700,13 @@ impl<'a> Canvas<'a> {
             if !st.disabled && (st.hover || st.active || st.primary) {
                 self.rect(Rect::new(r.x + 3.0, r.y + 2.0, r.w - 6.0, 1.0), pal.accent);
             }
-            let color = if st.disabled { theme::FAINT } else if st.primary { pal.title_gold } else { theme::TEXT };
+            let color = if st.disabled {
+                theme::FAINT
+            } else if st.primary {
+                pal.title_gold
+            } else {
+                theme::TEXT
+            };
             let px = (r.h * 0.48).clamp(12.0, 22.0);
             let label = self.fonts.fit(bold(px), label, r.w - 12.0);
             self.text_in(r, bold(px), &label, color, Align::Center);
@@ -769,7 +777,13 @@ impl<'a> Canvas<'a> {
             self.rect(b.inset(4.0), acc);
         }
         let label = if on { "ON" } else { "OFF" };
-        self.text_in(Rect::new(b.right() + 10.0, r.y, 60.0, r.h), body(15.0), label, if on { theme::TEXT } else { theme::DIM }, Align::Left);
+        self.text_in(
+            Rect::new(b.right() + 10.0, r.y, 60.0, r.h),
+            body(15.0),
+            label,
+            if on { theme::TEXT } else { theme::DIM },
+            Align::Left,
+        );
     }
 
     /// Horizontal slider, `frac` in `0..=1`, with a value label at the right.
@@ -782,11 +796,7 @@ impl<'a> Canvas<'a> {
         };
         self.outline(track, 1.0, brd);
         let f = frac.clamp(0.0, 1.0);
-        self.gradient_h(
-            Rect::new(track.x + 1.0, track.y + 1.0, (track.w - 2.0) * f, track.h - 2.0),
-            fill_lo,
-            acc,
-        );
+        self.gradient_h(Rect::new(track.x + 1.0, track.y + 1.0, (track.w - 2.0) * f, track.h - 2.0), fill_lo, acc);
         let kx = track.x + track.w * f;
         let knob = Rect::new(kx - 5.0, r.y + r.h * 0.5 - 9.0, 10.0, 18.0);
         self.rect(knob, if st.hover { theme::TEXT } else { [0.70, 0.78, 0.84, 1.0] });
@@ -801,7 +811,13 @@ impl<'a> Canvas<'a> {
             Some(pal) => (pal.accent, pal.border_outer, pal.bracket),
             None => (theme::ACCENT, theme::BORDER, [0.40, 0.50, 0.58, 1.0]),
         };
-        let border = if focused { acc } else if st.hover { hov_brd } else { base_brd };
+        let border = if focused {
+            acc
+        } else if st.hover {
+            hov_brd
+        } else {
+            base_brd
+        };
         self.outline(r, 1.0, border);
         let px = (r.h * 0.55).clamp(11.0, 17.0);
         let inner = Rect::new(r.x + 8.0, r.y, r.w - 16.0, r.h);
@@ -865,7 +881,7 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(w: f32, h: f32) -> Self {
-        let cw = (w - 48.0).min(1500.0).max(200.0);
+        let cw = (w - 48.0).clamp(200.0, 1500.0);
         let cx = ((w - cw) * 0.5).round();
         Self {
             header: Rect::new(0.0, 0.0, w, HEADER_H),
@@ -943,7 +959,11 @@ impl Canvas<'_> {
         self.backdrop(0.42);
         self.gradient_v(f.header, [0.02, 0.03, 0.04, 0.96], [0.04, 0.06, 0.08, 0.92]);
         self.rect(Rect::new(0.0, f.header.bottom() - 2.0, self.w, 1.0), [0.47, 0.86, 0.96, 0.55]);
-        self.gradient_v(Rect::new(0.0, f.header.bottom() - 1.0, self.w, 8.0), [0.47, 0.86, 0.96, 0.18], [0.47, 0.86, 0.96, 0.0]);
+        self.gradient_v(
+            Rect::new(0.0, f.header.bottom() - 1.0, self.w, 8.0),
+            [0.47, 0.86, 0.96, 0.18],
+            [0.47, 0.86, 0.96, 0.0],
+        );
         let tx = f.content.x;
         self.rect(Rect::new(tx, 18.0, 4.0, 30.0), theme::ACCENT);
         self.text_in(Rect::new(tx + 16.0, 8.0, 900.0, 50.0), title(34.0), title_text, theme::TEXT, Align::Left);
@@ -1106,7 +1126,11 @@ impl UiRenderer {
                 aspect: wgpu::TextureAspect::All,
             },
             &img.pixels,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size.width), rows_per_image: Some(size.height) },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * size.width),
+                rows_per_image: Some(size.height),
+            },
             size,
         );
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1126,7 +1150,14 @@ impl UiRenderer {
         self.images.remove(name);
     }
 
-    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, canvas: &Canvas, clear: [f64; 3]) {
+    pub fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        canvas: &Canvas,
+        clear: [f64; 3],
+    ) {
         self.draw_with_load(
             device,
             queue,
@@ -1137,7 +1168,13 @@ impl UiRenderer {
     }
 
     /// Draws `canvas` composited on top of an already-rendered target (preserving its contents).
-    pub fn draw_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, canvas: &Canvas) {
+    pub fn draw_overlay(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        canvas: &Canvas,
+    ) {
         self.draw_with_load(device, queue, target, canvas, wgpu::LoadOp::Load);
     }
 
@@ -1189,10 +1226,7 @@ impl UiRenderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load,
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
@@ -1271,10 +1305,19 @@ pub fn render_png(
     });
     let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
         wgpu::TexelCopyBufferInfo {
             buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(height) },
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(height),
+            },
         },
         extent,
     );
@@ -1310,9 +1353,7 @@ pub fn save_png(img: &RgbaImage, out: &Path) -> Result<(), String> {
     let mut enc = png::Encoder::new(BufWriter::new(file), img.width, img.height);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    enc.write_header()
-        .and_then(|mut w| w.write_image_data(&img.pixels))
-        .map_err(|e| format!("png write error: {e}"))
+    enc.write_header().and_then(|mut w| w.write_image_data(&img.pixels)).map_err(|e| format!("png write error: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1338,9 +1379,8 @@ impl WindowGpu {
         let attrs = crate::settings::apply_window_attrs(attrs);
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|e| format!("failed to create wgpu surface: {e}"))?;
+        let surface =
+            instance.create_surface(window.clone()).map_err(|e| format!("failed to create wgpu surface: {e}"))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
@@ -1421,10 +1461,18 @@ mod tests {
         c.text(0.0, 0.0, body(14.0), "HI", theme::TEXT);
         assert!(c.image("img", Rect::new(0.0, 0.0, 4.0, 4.0), theme::TEXT));
         assert!(!c.image("missing", Rect::new(0.0, 0.0, 4.0, 4.0), theme::TEXT));
-        c.button(Rect::new(0.0, 0.0, 100.0, 30.0), "OK", WState { hover: c.is_hover(Rect::new(0.0, 0.0, 10.0, 10.0)), ..Default::default() });
+        c.button(
+            Rect::new(0.0, 0.0, 100.0, 30.0),
+            "OK",
+            WState { hover: c.is_hover(Rect::new(0.0, 0.0, 10.0, 10.0)), ..Default::default() },
+        );
         let kinds: Vec<_> = c.batches.iter().map(|b| b.tex.clone()).collect();
         assert_eq!(kinds, vec![Tex::Atlas, Tex::Image("img".into()), Tex::Atlas]);
-        assert!(c.batches.iter().all(|b| b.idx.len() % 6 == 0 && b.verts.iter().all(|v| v.pos.iter().all(|p| p.is_finite()))));
+        assert!(
+            c.batches
+                .iter()
+                .all(|b| b.idx.len() % 6 == 0 && b.verts.iter().all(|v| v.pos.iter().all(|p| p.is_finite())))
+        );
         assert_eq!(fonts.measure(body(14.0), "ABC"), 3.0 * 4.0 * 2.0);
     }
 }

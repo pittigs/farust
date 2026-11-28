@@ -40,19 +40,11 @@ fn dist_sq(a: (i64, i64), b: (i64, i64)) -> i128 {
 
 impl LegacyAi {
     pub fn new(army: ArmyId) -> Self {
-        Self {
-            army,
-            wave_size: 8,
-            waves_sent: 0,
-            produced: 0,
-        }
+        Self { army, wave_size: 8, waves_sent: 0, produced: 0 }
     }
 
     fn enemy(&self, w: &Skirmish) -> Option<ArmyId> {
-        w.armies()
-            .iter()
-            .find(|a| !w.are_allies(self.army, a.id) && !a.defeated)
-            .map(|a| a.id)
+        w.armies().iter().find(|a| !w.are_allies(self.army, a.id) && !a.defeated).map(|a| a.id)
     }
 
     #[allow(dead_code)]
@@ -65,7 +57,7 @@ impl LegacyAi {
 
     pub fn decide(&mut self, w: &Skirmish) -> Vec<Command> {
         let mut out = Vec::new();
-        if w.result().is_some() || (w.tick() + self.army as u64) % LEGACY_THINK_INTERVAL != 0 {
+        if w.result().is_some() || !(w.tick() + self.army as u64).is_multiple_of(LEGACY_THINK_INTERVAL) {
             return out;
         }
         let Some(me) = w.army(self.army) else {
@@ -80,76 +72,47 @@ impl LegacyAi {
         let start = me.start;
         let enemy = self.enemy(w);
         let enemy_start = enemy.and_then(|e| w.army(e)).map(|a| a.start);
-        let enemy_target = enemy
-            .and_then(|e| w.commander_of(e))
-            .map(|u| (u.pos.x, u.pos.y))
-            .or(enemy_start);
+        let enemy_target = enemy.and_then(|e| w.commander_of(e)).map(|u| (u.pos.x, u.pos.y)).or(enemy_start);
 
         self.plan_commander(w, &faction, start, &mut out);
         self.plan_engineers(w, &faction, start, enemy_start, &mut out);
 
         // Factories: rally + Engineers / Land (T1-T3) / Air / Naval production & upgrades.
-        let n_eng = w
-            .units()
-            .filter(|u| u.army == self.army && u.role == Role::Engineer && u.drone_of.is_none())
-            .count();
+        let n_eng =
+            w.units().filter(|u| u.army == self.army && u.role == Role::Engineer && u.drone_of.is_none()).count();
         let queued_eng: usize = w
             .units()
             .filter(|u| u.army == self.army && u.role == Role::Factory)
             .map(|f| {
-                f.production
-                    .iter()
-                    .filter(|id| **id == faction.engineer)
-                    .count()
-                    + usize::from(
-                        f.build
-                            .as_ref()
-                            .is_some_and(|j| j.unit_type == faction.engineer),
-                    )
+                f.production.iter().filter(|id| **id == faction.engineer).count()
+                    + usize::from(f.build.as_ref().is_some_and(|j| j.unit_type == faction.engineer))
             })
             .sum();
         let mut eng_needed = MAX_ENGINEERS.saturating_sub(n_eng + queued_eng);
 
-        let land_fac_count = w
-            .units()
-            .filter(|u| u.army == self.army && u.role == Role::Factory)
-            .count();
+        let land_fac_count = w.units().filter(|u| u.army == self.army && u.role == Role::Factory).count();
         let mut upgrading_factories = w
             .units()
             .filter(|u| {
-                u.army == self.army
-                    && u.role.is_factory()
-                    && matches!(u.orders.front(), Some(UnitOrder::Upgrade(_)))
+                u.army == self.army && u.role.is_factory() && matches!(u.orders.front(), Some(UnitOrder::Upgrade(_)))
             })
             .count();
         let combat_mobiles = w
             .units()
             .filter(|u| {
-                u.army == self.army
-                    && (u.role == Role::Mobile || u.role == Role::Experimental)
-                    && !u.weapons.is_empty()
+                u.army == self.army && (u.role == Role::Mobile || u.role == Role::Experimental) && !u.weapons.is_empty()
             })
             .count();
 
-        for f in w
-            .units()
-            .filter(|u| u.army == self.army && u.role.is_factory())
-        {
+        for f in w.units().filter(|u| u.army == self.army && u.role.is_factory()) {
             if f.rally.is_none()
                 && let Some(t) = enemy_start
             {
                 let dx = t.0 - f.pos.x;
                 let dy = t.1 - f.pos.y;
-                let d = crate::skirmish::isqrt(
-                    (dx as i128) * (dx as i128) + (dy as i128) * (dy as i128),
-                )
-                .max(1);
+                let d = crate::skirmish::isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128)).max(1);
                 let step = 20 * SCALE;
-                out.push(Command::Rally {
-                    factory: f.id,
-                    x: f.pos.x + dx * step / d,
-                    y: f.pos.y + dy * step / d,
-                });
+                out.push(Command::Rally { factory: f.id, x: f.pos.x + dx * step / d, y: f.pos.y + dy * step / d });
             }
             if !f.production.is_empty() || f.build.is_some() || !f.orders.is_empty() {
                 continue;
@@ -161,15 +124,10 @@ impl LegacyAi {
                         && !faction.t2_land_factory.is_empty()
                         && w.catalog().get(&faction.t2_land_factory).is_some()
                         && (land_fac_count >= 2
-                            || (me.mass >= 240 * SCALE
-                                && me.energy >= 900 * SCALE
-                                && combat_mobiles >= 4))
+                            || (me.mass >= 240 * SCALE && me.energy >= 900 * SCALE && combat_mobiles >= 4))
                     {
                         upgrading_factories += 1;
-                        out.push(Command::Upgrade {
-                            unit: f.id,
-                            target_type: faction.t2_land_factory.clone(),
-                        });
+                        out.push(Command::Upgrade { unit: f.id, target_type: faction.t2_land_factory.clone() });
                         continue;
                     }
                     if upgrading_factories == 0
@@ -181,22 +139,14 @@ impl LegacyAi {
                         && me.energy >= 2000 * SCALE
                     {
                         upgrading_factories += 1;
-                        out.push(Command::Upgrade {
-                            unit: f.id,
-                            target_type: faction.t3_land_factory.clone(),
-                        });
+                        out.push(Command::Upgrade { unit: f.id, target_type: faction.t3_land_factory.clone() });
                         continue;
                     }
 
                     if eng_needed > 0 && w.catalog().get(&faction.engineer).is_some() {
                         eng_needed -= 1;
-                        out.push(Command::Produce {
-                            factory: f.id,
-                            unit_type: faction.engineer.clone(),
-                            count: 1,
-                        });
-                    } else if f.tier >= 3 && !faction.t3_land_units.is_empty() && self.produced % 3 != 0
-                    {
+                        out.push(Command::Produce { factory: f.id, unit_type: faction.engineer.clone(), count: 1 });
+                    } else if f.tier >= 3 && !faction.t3_land_units.is_empty() && !self.produced.is_multiple_of(3) {
                         let idx = (self.produced as usize) % faction.t3_land_units.len();
                         self.produced += 1;
                         out.push(Command::Produce {
@@ -204,8 +154,7 @@ impl LegacyAi {
                             unit_type: faction.t3_land_units[idx].clone(),
                             count: 1,
                         });
-                    } else if f.tier >= 2 && !faction.t2_land_units.is_empty() && self.produced % 2 == 1
-                    {
+                    } else if f.tier >= 2 && !faction.t2_land_units.is_empty() && self.produced % 2 == 1 {
                         let idx = (self.produced as usize) % faction.t2_land_units.len();
                         self.produced += 1;
                         out.push(Command::Produce {
@@ -239,16 +188,10 @@ impl LegacyAi {
                         });
                     }
                 }
-                Role::NavalFactory => {
-                    if !faction.naval_units.is_empty() {
-                        let idx = (self.produced as usize) % faction.naval_units.len();
-                        self.produced += 1;
-                        out.push(Command::Produce {
-                            factory: f.id,
-                            unit_type: faction.naval_units[idx].clone(),
-                            count: 1,
-                        });
-                    }
+                Role::NavalFactory if !faction.naval_units.is_empty() => {
+                    let idx = (self.produced as usize) % faction.naval_units.len();
+                    self.produced += 1;
+                    out.push(Command::Produce { factory: f.id, unit_type: faction.naval_units[idx].clone(), count: 1 });
                 }
                 _ => {}
             }
@@ -256,16 +199,10 @@ impl LegacyAi {
 
         // Fire loaded missile silos at enemy target.
         if let Some(t) = enemy_target {
-            for silo in w
-                .units()
-                .filter(|u| u.army == self.army && u.role == Role::MissileSilo && u.silo_missiles > 0)
+            for silo in w.units().filter(|u| u.army == self.army && u.role == Role::MissileSilo && u.silo_missiles > 0)
             {
                 if silo.orders.is_empty() {
-                    out.push(Command::LaunchMissile {
-                        unit: silo.id,
-                        x: t.0,
-                        y: t.1,
-                    });
+                    out.push(Command::LaunchMissile { unit: silo.id, x: t.0, y: t.1 });
                 }
             }
         }
@@ -274,9 +211,7 @@ impl LegacyAi {
         let mobiles: Vec<(UnitId, (i64, i64), bool)> = w
             .units()
             .filter(|u| {
-                u.army == self.army
-                    && (u.role == Role::Mobile || u.role == Role::Experimental)
-                    && !u.weapons.is_empty()
+                u.army == self.army && (u.role == Role::Mobile || u.role == Role::Experimental) && !u.weapons.is_empty()
             })
             .map(|u| (u.id, (u.pos.x, u.pos.y), u.orders.is_empty()))
             .collect();
@@ -286,11 +221,8 @@ impl LegacyAi {
             .filter(|(_, p, idle)| *idle && dist_sq(*p, start) <= home_sq)
             .map(|(id, _, _)| *id)
             .collect();
-        let idle_away: Vec<UnitId> = mobiles
-            .iter()
-            .filter(|(_, p, idle)| *idle && dist_sq(*p, start) > home_sq)
-            .map(|(id, _, _)| *id)
-            .collect();
+        let idle_away: Vec<UnitId> =
+            mobiles.iter().filter(|(_, p, idle)| *idle && dist_sq(*p, start) > home_sq).map(|(id, _, _)| *id).collect();
 
         let def_sq = (DEFEND_RADIUS as i128) * (DEFEND_RADIUS as i128);
         let intruder = w
@@ -301,56 +233,31 @@ impl LegacyAi {
             .min();
         if let Some((_, _, p)) = intruder {
             if !idle_home.is_empty() {
-                out.push(Command::AttackMove {
-                    units: idle_home,
-                    x: p.0,
-                    y: p.1,
-                    queue: false,
-                });
+                out.push(Command::AttackMove { units: idle_home, x: p.0, y: p.1, queue: false });
             }
         } else if idle_home.len() >= self.wave_size
             && let Some(t) = enemy_target
         {
-            out.push(Command::AttackMove {
-                units: idle_home,
-                x: t.0,
-                y: t.1,
-                queue: false,
-            });
+            out.push(Command::AttackMove { units: idle_home, x: t.0, y: t.1, queue: false });
             self.waves_sent += 1;
             self.wave_size = (self.wave_size + 4).min(40);
         }
         if !idle_away.is_empty()
             && let Some(t) = enemy_target
         {
-            out.push(Command::AttackMove {
-                units: idle_away,
-                x: t.0,
-                y: t.1,
-                queue: false,
-            });
+            out.push(Command::AttackMove { units: idle_away, x: t.0, y: t.1, queue: false });
         }
         out
     }
 
-    fn plan_commander(
-        &self,
-        w: &Skirmish,
-        faction: &Faction,
-        start: (i64, i64),
-        out: &mut Vec<Command>,
-    ) {
+    fn plan_commander(&self, w: &Skirmish, faction: &Faction, start: (i64, i64), out: &mut Vec<Command>) {
         let Some(acu) = w.commander_of(self.army) else {
             return;
         };
         if !acu.orders.is_empty() || acu.build.is_some() {
             return;
         }
-        let count = |role: Role| {
-            w.units()
-                .filter(|u| u.army == self.army && u.role == role)
-                .count()
-        };
+        let count = |role: Role| w.units().filter(|u| u.army == self.army && u.role == role).count();
         let mex = count(Role::Extractor);
         let fac = count(Role::Factory);
         let air_fac = count(Role::AirFactory);
@@ -363,8 +270,7 @@ impl LegacyAi {
         let near_mex = |r: i64| w.nearest_free_mass_point(start, r * SCALE).map(|(_, p)| p);
         let near_hydro = |r: i64| w.nearest_free_hydro_point(start, r * SCALE).map(|(_, p)| p);
         let naval_grid = w.domain_grid(NavDomain::Naval);
-        let has_naval_water =
-            naval_grid.blocked_count() < (naval_grid.width as usize) * (naval_grid.height as usize);
+        let has_naval_water = naval_grid.blocked_count() < (naval_grid.width as usize) * (naval_grid.height as usize);
 
         let pick = if mex < 2 && near_mex(120).is_some() {
             Some((faction.extractor.clone(), near_mex(120)))
@@ -391,10 +297,7 @@ impl LegacyAi {
             && has_cat(&faction.naval_factory)
             && Self::find_site(w, &faction.naval_factory, start).is_some()
         {
-            Some((
-                faction.naval_factory.clone(),
-                Self::find_site(w, &faction.naval_factory, start),
-            ))
+            Some((faction.naval_factory.clone(), Self::find_site(w, &faction.naval_factory, start)))
         } else if fac < MAX_FACTORIES {
             Some((faction.factory.clone(), None))
         } else if pgens < MAX_GENERATORS {
@@ -413,10 +316,7 @@ impl LegacyAi {
                     .find(|u| u.army == self.army && u.role == Role::Extractor && u.tier == 1 && u.orders.is_empty())
                 && w.army(self.army).is_some_and(|a| a.mass >= 250 * SCALE)
             {
-                out.push(Command::Upgrade {
-                    unit: t1_mex.id,
-                    target_type: faction.t2_mex.clone(),
-                });
+                out.push(Command::Upgrade { unit: t1_mex.id, target_type: faction.t2_mex.clone() });
                 return;
             }
             near_mex(260).map(|p| (faction.extractor.clone(), Some(p)))
@@ -426,13 +326,7 @@ impl LegacyAi {
         };
         let site = at.or_else(|| Self::find_site(w, &unit_type, start));
         if let Some((x, y)) = site {
-            out.push(Command::Build {
-                builder: acu.id,
-                unit_type,
-                x,
-                y,
-                queue: false,
-            });
+            out.push(Command::Build { builder: acu.id, unit_type, x, y, queue: false });
         }
     }
 
@@ -444,11 +338,7 @@ impl LegacyAi {
         enemy_start: Option<(i64, i64)>,
         out: &mut Vec<Command>,
     ) {
-        let count = |role: Role| {
-            w.units()
-                .filter(|u| u.army == self.army && u.role == role)
-                .count()
-        };
+        let count = |role: Role| w.units().filter(|u| u.army == self.army && u.role == role).count();
         let n_pd = count(Role::PointDefense);
         let n_rad = count(Role::Radar);
         let n_sh = count(Role::Shield);
@@ -470,14 +360,8 @@ impl LegacyAi {
         let forward = if let Some(es) = enemy_start {
             let dx = es.0 - start.0;
             let dy = es.1 - start.1;
-            let d = crate::skirmish::isqrt(
-                (dx as i128) * (dx as i128) + (dy as i128) * (dy as i128),
-            )
-            .max(1);
-            (
-                start.0 + dx * 36 * SCALE / d,
-                start.1 + dy * 36 * SCALE / d,
-            )
+            let d = crate::skirmish::isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128)).max(1);
+            (start.0 + dx * 36 * SCALE / d, start.1 + dy * 36 * SCALE / d)
         } else {
             start
         };
@@ -577,17 +461,10 @@ impl LegacyAi {
                 continue;
             }
             if let Some((_, wp)) = w.wreck_at((eng.pos.x, eng.pos.y), 90 * SCALE) {
-                out.push(Command::Reclaim {
-                    units: vec![eng.id],
-                    x: wp.0,
-                    y: wp.1,
-                    queue: false,
-                });
+                out.push(Command::Reclaim { units: vec![eng.id], x: wp.0, y: wp.1, queue: false });
                 continue;
             }
-            if let Some((_, mp)) =
-                w.nearest_free_mass_point((eng.pos.x, eng.pos.y), 240 * SCALE)
-            {
+            if let Some((_, mp)) = w.nearest_free_mass_point((eng.pos.x, eng.pos.y), 240 * SCALE) {
                 out.push(Command::Build {
                     builder: eng.id,
                     unit_type: faction.extractor.clone(),

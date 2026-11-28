@@ -92,12 +92,7 @@ pub fn scan_maps(game_dir: &Path) -> Result<Vec<LobbyMap>, String> {
         {
             continue;
         }
-        maps.push(LobbyMap {
-            id: files.id,
-            name: meta.name,
-            size: meta.size,
-            armies: meta.armies.len(),
-        });
+        maps.push(LobbyMap { id: files.id, name: meta.name, size: meta.size, armies: meta.armies.len() });
     }
     if maps.is_empty() {
         return Err(format!("no skirmish maps found under {}", game_dir.display()));
@@ -136,10 +131,7 @@ impl LobbyState {
         player_name: &str,
         default_faction: usize,
     ) -> Self {
-        let selected = maps
-            .iter()
-            .position(|m| m.id.eq_ignore_ascii_case(initial_map))
-            .unwrap_or(0);
+        let selected = maps.iter().position(|m| m.id.eq_ignore_ascii_case(initial_map)).unwrap_or(0);
         let mut s = Self {
             maps,
             selected: 0,
@@ -257,12 +249,7 @@ impl LobbyState {
         if armies.iter().all(|a| a.2 == first_team) {
             return Err("all armies are on one team".into());
         }
-        Ok(LobbyLaunch {
-            map_id: self.map().id.clone(),
-            seed: self.seed,
-            armies,
-            human,
-        })
+        Ok(LobbyLaunch { map_id: self.map().id.clone(), seed: self.seed, armies, human })
     }
 
     pub fn scroll_by(&mut self, delta: i32) {
@@ -289,10 +276,7 @@ impl LobbyState {
 
 /// Minimap (scmap preview DDS, heightmap fallback) plus normalized start spots.
 pub(crate) fn load_preview(game_dir: &Path, map_id: &str) -> MapPreview {
-    let mut out = MapPreview {
-        image: None,
-        starts: Vec::new(),
-    };
+    let mut out = MapPreview { image: None, starts: Vec::new() };
     let Ok(files) = scenario::find_map(game_dir, map_id) else {
         return out;
     };
@@ -303,27 +287,19 @@ pub(crate) fn load_preview(game_dir: &Path, map_id: &str) -> MapPreview {
         .ok()
         .or_else(|| heightmap_image(&scmap))
         .map(|img| resize_rgba_bilinear(&img, 256, 256));
-    if let (Ok(meta), Some(save)) = (
-        scenario::parse_scenario_file(&files.scenario_path, &files.id),
-        files.save_path.as_deref(),
-    ) && let Ok(markers) = scenario::parse_save_markers_file(save, &meta.armies)
+    if let (Ok(meta), Some(save)) =
+        (scenario::parse_scenario_file(&files.scenario_path, &files.id), files.save_path.as_deref())
+        && let Ok(markers) = scenario::parse_save_markers_file(save, &meta.armies)
     {
         let (mw, mh) = (scmap.map_width.max(1.0), scmap.map_height.max(1.0));
-        out.starts = markers
-            .start_spots
-            .iter()
-            .map(|m| (m.position[0] / mw, m.position[2] / mh))
-            .collect();
+        out.starts = markers.start_spots.iter().map(|m| (m.position[0] / mw, m.position[2] / mh)).collect();
     }
     out
 }
 
 fn heightmap_image(scmap: &ScMap) -> Option<RgbaImage> {
     let (w, h) = (scmap.heightmap_width.max(1), scmap.heightmap_height.max(1));
-    let (lo, hi) = scmap
-        .heightmap
-        .iter()
-        .fold((u16::MAX, 0u16), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    let (lo, hi) = scmap.heightmap.iter().fold((u16::MAX, 0u16), |(lo, hi), &v| (lo.min(v), hi.max(v)));
     if scmap.heightmap.len() < (w * h) as usize || hi <= lo {
         return None;
     }
@@ -333,11 +309,7 @@ fn heightmap_image(scmap: &ScMap) -> Option<RgbaImage> {
         let g = (40.0 + t * 200.0) as u8;
         pixels.extend_from_slice(&[g / 2, g, g / 3, 255]);
     }
-    Some(RgbaImage {
-        width: w,
-        height: h,
-        pixels,
-    })
+    Some(RgbaImage { width: w, height: h, pixels })
 }
 
 // ---------------------------------------------------------------------------
@@ -434,11 +406,23 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
         let sel = idx == state.selected;
         let hov = c.is_hover(*r);
         c.list_row(*r, sel, hov);
-        let col = if sel { theme::TEXT } else if hov { [0.78, 0.84, 0.88, 1.0] } else { theme::DIM };
+        let col = if sel {
+            theme::TEXT
+        } else if hov {
+            [0.78, 0.84, 0.88, 1.0]
+        } else {
+            theme::DIM
+        };
         let name = c.fonts.fit(body(15.0), &m.name, r.w - 120.0);
         c.text_in(Rect::new(r.x + 8.0, r.y, r.w, r.h), body(15.0), &name, col, Align::Left);
         c.text_in(Rect::new(r.right() - 96.0, r.y, 30.0, r.h), body(15.0), &m.armies.to_string(), col, Align::Center);
-        c.text_in(Rect::new(r.right() - 50.0, r.y, 44.0, r.h), body(15.0), &format!("{}km", m.size.0 * 5 / 256), col, Align::Right);
+        c.text_in(
+            Rect::new(r.right() - 50.0, r.y, 44.0, r.h),
+            body(15.0),
+            &format!("{}km", m.size.0 * 5 / 256),
+            col,
+            Align::Right,
+        );
     }
     if state.maps.len() > state.visible_rows {
         let track = Rect::new(lay.list.right() - 6.0, li.y, 3.0, li.h);
@@ -449,7 +433,12 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     }
 
     // Preview + start spots
-    let rp = Rect::new(lay.preview.x - 12.0, lay.preview.y - 12.0, lay.slots.right() - lay.preview.x + 12.0, lay.preview.h + 24.0);
+    let rp = Rect::new(
+        lay.preview.x - 12.0,
+        lay.preview.y - 12.0,
+        lay.slots.right() - lay.preview.x + 12.0,
+        lay.preview.h + 24.0,
+    );
     c.panel(rp);
     let p = lay.preview;
     c.rect(p.inset(-2.0), [0.2, 0.28, 0.34, 1.0]);
@@ -467,7 +456,13 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             let col = if open { [0.55, 0.55, 0.55, 0.9] } else { theme::SLOT_COLORS[i % 8] };
             c.rect(Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0), [0.0, 0.0, 0.0, 0.85]);
             c.rect(Rect::new(cx - 7.0, cy - 7.0, 14.0, 14.0), col);
-            c.text_in(Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0), bold(12.0), &format!("{}", i + 1), [0.0, 0.0, 0.0, 1.0], Align::Center);
+            c.text_in(
+                Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0),
+                bold(12.0),
+                &format!("{}", i + 1),
+                [0.0, 0.0, 0.0, 1.0],
+                Align::Center,
+            );
         }
     }
     let m = state.map();
@@ -487,7 +482,13 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     {
         c.text(ix, iy + 70.0 + k as f32 * 22.0, body(15.0), line, theme::TEXT);
     }
-    c.text_in(Rect::new(ix, lay.info.bottom() - 34.0, 110.0, 30.0), bold(14.0), &format!("SEED {}", state.seed), theme::TEXT, Align::Left);
+    c.text_in(
+        Rect::new(ix, lay.info.bottom() - 34.0, 110.0, 30.0),
+        bold(14.0),
+        &format!("SEED {}", state.seed),
+        theme::TEXT,
+        Align::Left,
+    );
 
     // Slots
     let inner = c.titled_panel(lay.slots, "PLAYERS");
@@ -500,7 +501,13 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     for i in 0..state.slots.len() {
         let y = lay.slots.y + 52.0 + i as f32 * SLOT_H;
         c.rect(Rect::new(lay.slots.x + 16.0, y + 5.0, 16.0, 16.0), theme::SLOT_COLORS[i % 8]);
-        c.text_in(Rect::new(lay.slots.x + 38.0, y, 24.0, SLOT_H - 4.0), bold(15.0), &format!("{}", i + 1), theme::TEXT, Align::Left);
+        c.text_in(
+            Rect::new(lay.slots.x + 38.0, y, 24.0, SLOT_H - 4.0),
+            bold(15.0),
+            &format!("{}", i + 1),
+            theme::TEXT,
+            Align::Left,
+        );
     }
     for (r, a) in &lay.widgets {
         let hover = c.is_hover(*r);
@@ -556,30 +563,13 @@ pub fn build_match(game_dir: &Path, launch: &LobbyLaunch) -> Result<(PlaySession
         .armies
         .iter()
         .map(|&(spot, key, team)| {
-            let (name, start) = map
-                .starts
-                .get(spot)
-                .cloned()
-                .ok_or_else(|| format!("start spot {} out of range", spot + 1))?;
-            let faction = catalog
-                .faction_index(key)
-                .ok_or_else(|| format!("unknown faction '{key}'"))?;
-            Ok(ArmySetup {
-                name,
-                faction,
-                start,
-                team,
-            })
+            let (name, start) =
+                map.starts.get(spot).cloned().ok_or_else(|| format!("start spot {} out of range", spot + 1))?;
+            let faction = catalog.faction_index(key).ok_or_else(|| format!("unknown faction '{key}'"))?;
+            Ok(ArmySetup { name, faction, start, team })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let mut world = Skirmish::new(
-        catalog,
-        map.grid.clone(),
-        map.size,
-        map.mass_points.clone(),
-        &setups,
-        launch.seed,
-    )?;
+    let mut world = Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &setups, launch.seed)?;
     world.attach_map(&map);
     let session = PlaySession::new(world, launch.human.unwrap_or(0), launch.human.is_none(), 1);
     Ok((session, map, meshes))

@@ -331,10 +331,7 @@ impl Font {
     pub fn outline(&self, gid: u16, scale: f32) -> Vec<Vec<(f32, f32)>> {
         let mut raw = Vec::new();
         self.contours(gid, 0, &mut raw);
-        raw.into_iter()
-            .filter(|c| c.len() >= 2)
-            .map(|c| flatten_contour(&c, scale))
-            .collect()
+        raw.into_iter().filter(|c| c.len() >= 2).map(|c| flatten_contour(&c, scale)).collect()
     }
 }
 
@@ -542,7 +539,9 @@ pub const LAST_CHAR: u8 = 126;
 /// `0x0410..=0x044F`, `0x0451`).
 fn extra_atlas_chars() -> Vec<char> {
     let mut chars: Vec<char> = (0x00A0u32..=0x00FFu32).filter_map(char::from_u32).collect();
-    chars.extend(['\u{2013}', '\u{2014}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2026}', '\u{20AC}']);
+    chars.extend([
+        '\u{2013}', '\u{2014}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2026}', '\u{20AC}',
+    ]);
     chars.push('\u{0401}'); // Ё
     chars.extend((0x0410u32..=0x044Fu32).filter_map(char::from_u32)); // А..я
     chars.push('\u{0451}'); // ё
@@ -658,12 +657,7 @@ pub fn build_atlas(specs: &[(&Font, f32)], width: u32) -> (RgbaImage, Vec<AtlasF
             return;
         }
         let (gx, gy, _) = &placed[gl.uv[0] as usize];
-        gl.uv = [
-            *gx as f32 / fw,
-            *gy as f32 / fh,
-            (*gx as f32 + gl.width) / fw,
-            (*gy as f32 + gl.height) / fh,
-        ];
+        gl.uv = [*gx as f32 / fw, *gy as f32 / fh, (*gx as f32 + gl.width) / fw, (*gy as f32 + gl.height) / fh];
     };
     for face in &mut faces {
         for gl in &mut face.glyphs {

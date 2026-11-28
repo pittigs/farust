@@ -25,7 +25,12 @@ fn env_abs(var: &str) -> Option<PathBuf> {
 
 /// The user's home directory (`HOME`, or `USERPROFILE` on Windows).
 pub fn home_dir() -> Option<PathBuf> {
-    env_path("HOME").or_else(|| if cfg!(windows) { env_path("USERPROFILE") } else { None })
+    if cfg!(windows) {
+        // Git Bash / MSYS export `HOME=/c/Users/x`, which is not an absolute Windows path.
+        env_abs("HOME").or_else(|| env_path("USERPROFILE"))
+    } else {
+        env_path("HOME")
+    }
 }
 
 /// Base directory for configuration (`farust/` is appended by callers).
@@ -79,10 +84,7 @@ pub fn fa_documents_dir() -> Option<PathBuf> {
         return None;
     }
     home_dir().map(|h| {
-        h.join("Documents")
-            .join("My Games")
-            .join("Gas Powered Games")
-            .join("Supreme Commander Forged Alliance")
+        h.join("Documents").join("My Games").join("Gas Powered Games").join("Supreme Commander Forged Alliance")
     })
 }
 
@@ -177,9 +179,8 @@ pub fn is_fa_install(dir: &Path) -> bool {
     };
     entries.flatten().any(|e| {
         e.file_name().to_string_lossy().eq_ignore_ascii_case("gamedata")
-            && std::fs::read_dir(e.path()).is_ok_and(|g| {
-                g.flatten().any(|f| f.file_name().to_string_lossy().eq_ignore_ascii_case("units.scd"))
-            })
+            && std::fs::read_dir(e.path())
+                .is_ok_and(|g| g.flatten().any(|f| f.file_name().to_string_lossy().eq_ignore_ascii_case("units.scd")))
     })
 }
 
@@ -202,14 +203,19 @@ pub fn default_game_dir() -> PathBuf {
 /// `farust platform`: prints the directories and install discovery for this machine.
 pub fn cmd_platform() -> Result<(), String> {
     println!("os:        {} / {}", std::env::consts::OS, std::env::consts::ARCH);
-    println!("config:    {}", config_home().map(|p| p.join("farust").display().to_string()).unwrap_or_else(|| "(none)".into()));
+    println!(
+        "config:    {}",
+        config_home().map(|p| p.join("farust").display().to_string()).unwrap_or_else(|| "(none)".into())
+    );
     println!("data:      {}", data_home().join("farust").display());
     println!("cache:     {}", cache_home().join("farust").display());
     if let Some(d) = fa_documents_dir() {
         println!("fa user:   {}", d.display());
     }
     match env_path("FA_PATH") {
-        Some(p) => println!("FA_PATH:   {} ({})", p.display(), if is_fa_install(&p) { "ok" } else { "no gamedata/units.scd" }),
+        Some(p) => {
+            println!("FA_PATH:   {} ({})", p.display(), if is_fa_install(&p) { "ok" } else { "no gamedata/units.scd" })
+        }
         None => println!("FA_PATH:   (unset)"),
     }
     println!("candidates:");

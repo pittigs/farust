@@ -129,10 +129,7 @@ pub struct GameOptions {
 
 impl Default for GameOptions {
     fn default() -> Self {
-        Self {
-            victory: VictoryCondition::Assassination,
-            unit_cap: DEFAULT_UNIT_CAP,
-        }
+        Self { victory: VictoryCondition::Assassination, unit_cap: DEFAULT_UNIT_CAP }
     }
 }
 
@@ -331,15 +328,8 @@ fn strip_loc(s: &str) -> String {
 }
 
 /// Weapons skipped during standard weapon extraction (Overcharge/missiles/death use explicit paths).
-const EXCLUDED_WEAPONS: &[&str] = &[
-    "OverCharge",
-    "AutoOverCharge",
-    "DeathWeapon",
-    "DeathImpact",
-    "ChronoDampener",
-    "MLG",
-    "AntiTorpedo",
-];
+const EXCLUDED_WEAPONS: &[&str] =
+    &["OverCharge", "AutoOverCharge", "DeathWeapon", "DeathImpact", "ChronoDampener", "MLG", "AntiTorpedo"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
@@ -470,14 +460,18 @@ pub struct WeaponType {
 /// Phase 33: the first `BuffType = 'STUN'` entry of a weapon's `Buffs` list that applies
 /// on impact, as (ticks, radius milli).
 fn weapon_stun(w: &Value) -> Option<(u32, i64)> {
-    w.get("Buffs")?.table_list().into_iter().find_map(|b| {
-        let on_impact = b.get("Add").and_then(|a| a.get_bool("OnImpact")).unwrap_or(true);
-        (b.get_str("BuffType") == Some("STUN") && on_impact).then(|| {
-            let ticks = (b.get_f64("Duration").unwrap_or(0.0).max(0.0) * TICK_HZ as f64).round() as u32;
-            let radius = (b.get_f64("Radius").unwrap_or(0.0).max(0.0) * SCALE as f64).round() as i64;
-            (ticks, radius)
+    w.get("Buffs")?
+        .table_list()
+        .into_iter()
+        .find_map(|b| {
+            let on_impact = b.get("Add").and_then(|a| a.get_bool("OnImpact")).unwrap_or(true);
+            (b.get_str("BuffType") == Some("STUN") && on_impact).then(|| {
+                let ticks = (b.get_f64("Duration").unwrap_or(0.0).max(0.0) * TICK_HZ as f64).round() as u32;
+                let radius = (b.get_f64("Radius").unwrap_or(0.0).max(0.0) * SCALE as f64).round() as i64;
+                (ticks, radius)
+            })
         })
-    }).filter(|s| s.0 > 0)
+        .filter(|s| s.0 > 0)
 }
 
 /// Phase 33: a death effect to resolve after cleanup: (army, position, death damage, death
@@ -514,12 +508,7 @@ pub struct RectBox {
 
 impl RectBox {
     pub const fn from_center(x: i64, z: i64, half: (i64, i64)) -> Self {
-        Self {
-            x0: x - half.0,
-            z0: z - half.1,
-            x1: x + half.0,
-            z1: z + half.1,
-        }
+        Self { x0: x - half.0, z0: z - half.1, x1: x + half.0, z1: z + half.1 }
     }
 
     /// True iff the two boxes have positive-area intersection (strictly overlapping).
@@ -531,12 +520,8 @@ impl RectBox {
     /// True iff the two boxes share a positive-length edge without overlapping.
     #[cfg(test)]
     pub const fn touches_edge(&self, other: &Self) -> bool {
-        let touch_x = (self.x1 == other.x0 || self.x0 == other.x1)
-            && self.z0 < other.z1
-            && self.z1 > other.z0;
-        let touch_z = (self.z1 == other.z0 || self.z0 == other.z1)
-            && self.x0 < other.x1
-            && self.x1 > other.x0;
+        let touch_x = (self.x1 == other.x0 || self.x0 == other.x1) && self.z0 < other.z1 && self.z1 > other.z0;
+        let touch_z = (self.z1 == other.z0 || self.z0 == other.z1) && self.x0 < other.x1 && self.x1 > other.x0;
         touch_x || touch_z
     }
 
@@ -596,10 +581,7 @@ pub struct SiteCellGrid {
 
 impl SiteCellGrid {
     pub fn cell_free(&self, ix: u32, iz: u32) -> bool {
-        self.cells
-            .get((iz as usize) * (self.nx as usize) + ix as usize)
-            .copied()
-            .unwrap_or(false)
+        self.cells.get((iz as usize) * (self.nx as usize) + ix as usize).copied().unwrap_or(false)
     }
 
     pub fn all_free(&self) -> bool {
@@ -705,9 +687,7 @@ pub fn is_adjacency_pair(anchor: &UnitType, build: &UnitType) -> bool {
     match anchor.role {
         Role::Extractor => build.role == Role::MassStorage || build_pgen,
         Role::Generator if anchor_fab => build_pgen || build.role == Role::MassStorage,
-        Role::Generator | Role::Hydro if anchor_pgen => {
-            build.role == Role::EnergyStorage || build_fab
-        }
+        Role::Generator | Role::Hydro if anchor_pgen => build.role == Role::EnergyStorage || build_fab,
         // Factories, shields etc. are deliberately not ring anchors: a stray click on a
         // factory must not queue a dozen pgens (drag-rows still pack flush against them).
         _ => false,
@@ -844,9 +824,8 @@ impl MotionSpec {
         let q = |v: f64| (v * SCALE as f64).round() as i64;
         let per_tick = |v: f64| q(v) / TICK_HZ as i64;
         let accel_q = |v: f64| (v * SCALE as f64 / (TICK_HZ * TICK_HZ) as f64).round() as i64;
-        let deg_to_mrad_tick = |deg: f64| {
-            (((deg * MRAD_PER_DEG_MILLI as f64) / 1000.0).round() as i64 / TICK_HZ as i64).max(1)
-        };
+        let deg_to_mrad_tick =
+            |deg: f64| (((deg * MRAD_PER_DEG_MILLI as f64) / 1000.0).round() as i64 / TICK_HZ as i64).max(1);
         let rad_to_mrad_tick = |rad: f64| ((rad * 1000.0 / TICK_HZ as f64).round() as i64).max(1);
         let has_cat = |c: &str| cats.iter().any(|x| x.eq_ignore_ascii_case(c));
         let phys = root.get("Physics");
@@ -859,14 +838,9 @@ impl MotionSpec {
                 .or_else(|| phys.and_then(|p| p.get_f64("MaxSpeed")))
                 .unwrap_or(speed_per_tick as f64 * TICK_HZ as f64 / SCALE as f64)
                 .max(0.1);
-            let k_move = air
-                .and_then(|a| a.get_f64("KMove"))
-                .filter(|&v| v > 0.0)
-                .unwrap_or(1.0);
-            let raw_accel = phys
-                .and_then(|p| p.get_f64("MaxAcceleration"))
-                .filter(|&v| v > 0.0)
-                .unwrap_or(max_v_f * k_move);
+            let k_move = air.and_then(|a| a.get_f64("KMove")).filter(|&v| v > 0.0).unwrap_or(1.0);
+            let raw_accel =
+                phys.and_then(|p| p.get_f64("MaxAcceleration")).filter(|&v| v > 0.0).unwrap_or(max_v_f * k_move);
             let accel_per_tick = accel_q(raw_accel).clamp(1, speed_per_tick);
             let brake_per_tick = phys
                 .and_then(|p| p.get_f64("MaxBrake"))
@@ -874,17 +848,12 @@ impl MotionSpec {
                 .map(accel_q)
                 .unwrap_or(accel_per_tick)
                 .clamp(1, speed_per_tick);
-            let turn_rate_mrad = if let Some(ts) =
-                air.and_then(|a| a.get_f64("TurnSpeed")).filter(|&v| v > 0.0)
-            {
+            let turn_rate_mrad = if let Some(ts) = air.and_then(|a| a.get_f64("TurnSpeed")).filter(|&v| v > 0.0) {
                 rad_to_mrad_tick(ts)
             } else if let Some(tr) = phys.and_then(|p| p.get_f64("TurnRate")).filter(|&v| v > 0.0) {
                 deg_to_mrad_tick(tr)
             } else {
-                let kt = air
-                    .and_then(|a| a.get_f64("KTurn"))
-                    .filter(|&v| v > 0.0)
-                    .unwrap_or(1.0);
+                let kt = air.and_then(|a| a.get_f64("KTurn")).filter(|&v| v > 0.0).unwrap_or(1.0);
                 rad_to_mrad_tick((kt * 2.0).clamp(1.0, 4.0))
             };
             let combat_turn_mrad = air
@@ -892,11 +861,7 @@ impl MotionSpec {
                 .filter(|&v| v > 0.0)
                 .map(rad_to_mrad_tick)
                 .unwrap_or(turn_rate_mrad);
-            let raw_min = air
-                .and_then(|a| a.get_f64("MinAirspeed"))
-                .filter(|&v| v > 0.0)
-                .map(per_tick)
-                .unwrap_or(0);
+            let raw_min = air.and_then(|a| a.get_f64("MinAirspeed")).filter(|&v| v > 0.0).map(per_tick).unwrap_or(0);
             let min_speed_per_tick = if winged {
                 let m = if raw_min > 0 { raw_min } else { speed_per_tick * 2 / 3 };
                 m.clamp(1, speed_per_tick)
@@ -907,42 +872,25 @@ impl MotionSpec {
                 .and_then(|a| a.get_f64("BankFactor"))
                 .map(|b| q(b.abs()))
                 .unwrap_or(if winged { 2_000 } else { 100 });
-            let break_off_dist = air
-                .and_then(|a| a.get_f64("BreakOffDistance"))
-                .map(|d| q(d.max(0.0)))
-                .unwrap_or(0);
+            let break_off_dist = air.and_then(|a| a.get_f64("BreakOffDistance")).map(|d| q(d.max(0.0))).unwrap_or(0);
             let break_off_trigger = air
                 .and_then(|a| a.get_f64("BreakOffTrigger"))
                 .map(|d| q(d.max(0.0)))
                 .unwrap_or(if break_off_dist > 0 { 15 * SCALE } else { 0 });
-            let hover_over_attack = air
-                .and_then(|a| a.get_bool("HoverOverAttack"))
-                .unwrap_or(false);
+            let hover_over_attack = air.and_then(|a| a.get_bool("HoverOverAttack")).unwrap_or(false);
             let has_surface_weapon = weapons.iter().any(|w| w.anti_surface);
-            let has_bomb_weapon = root
-                .get("Weapon")
-                .map(Value::table_list)
-                .unwrap_or_default()
-                .iter()
-                .any(|w| {
-                    w.get_bool("NeedToComputeBombDrop").unwrap_or(false)
-                        || w.get_str("WeaponCategory") == Some("Bomb")
-                });
+            let has_bomb_weapon = root.get("Weapon").map(Value::table_list).unwrap_or_default().iter().any(|w| {
+                w.get_bool("NeedToComputeBombDrop").unwrap_or(false) || w.get_str("WeaponCategory") == Some("Bomb")
+            });
             let bomber = winged
-                && (has_cat("BOMBER")
-                    || has_bomb_weapon
-                    || (has_surface_weapon && break_off_dist >= 15 * SCALE));
+                && (has_cat("BOMBER") || has_bomb_weapon || (has_surface_weapon && break_off_dist >= 15 * SCALE));
             let circling_air = !winged
                 && !hover_over_attack
                 && !is_transport
                 && min_speed_per_tick > 0
                 && role != Role::Engineer
                 && !weapons.is_empty();
-            let motion_kind = if is_transport {
-                MotionKind::Transport
-            } else {
-                MotionKind::Air
-            };
+            let motion_kind = if is_transport { MotionKind::Transport } else { MotionKind::Air };
             return Self {
                 accel_per_tick,
                 brake_per_tick,
@@ -963,20 +911,11 @@ impl MotionSpec {
             .and_then(|p| p.get_f64("MaxSpeed"))
             .unwrap_or(speed_per_tick as f64 * TICK_HZ as f64 / SCALE as f64)
             .max(0.1);
-        let raw_accel = phys
-            .and_then(|p| p.get_f64("MaxAcceleration"))
-            .filter(|&v| v > 0.0)
-            .unwrap_or(max_v_f);
-        let raw_brake = phys
-            .and_then(|p| p.get_f64("MaxBrake"))
-            .filter(|&v| v > 0.0)
-            .unwrap_or(raw_accel);
+        let raw_accel = phys.and_then(|p| p.get_f64("MaxAcceleration")).filter(|&v| v > 0.0).unwrap_or(max_v_f);
+        let raw_brake = phys.and_then(|p| p.get_f64("MaxBrake")).filter(|&v| v > 0.0).unwrap_or(raw_accel);
         let accel_per_tick = accel_q(raw_accel).clamp(1, speed_per_tick);
         let brake_per_tick = accel_q(raw_brake).clamp(1, speed_per_tick);
-        let turn_deg = phys
-            .and_then(|p| p.get_f64("TurnRate"))
-            .filter(|&v| v > 0.0)
-            .unwrap_or(90.0);
+        let turn_deg = phys.and_then(|p| p.get_f64("TurnRate")).filter(|&v| v > 0.0).unwrap_or(90.0);
         let turn_rate_mrad = deg_to_mrad_tick(turn_deg);
         let motion_kind = match motion {
             "RULEUMT_Hover" => MotionKind::Hover,
@@ -1109,26 +1048,17 @@ impl UnitType {
 
     /// Phase 60: half-extents `(hx, hz)` in milli-units of this unit's rectangular box.
     pub fn box_half(&self) -> (i64, i64) {
-        (
-            (self.skirt_cells.0.max(1) as i64) * SCALE / 2,
-            (self.skirt_cells.1.max(1) as i64) * SCALE / 2,
-        )
+        ((self.skirt_cells.0.max(1) as i64) * SCALE / 2, (self.skirt_cells.1.max(1) as i64) * SCALE / 2)
     }
 
     /// Phase 60: full width & depth `(w, d)` in milli-units of this unit's rectangular box.
     pub fn box_size(&self) -> (i64, i64) {
-        (
-            (self.skirt_cells.0.max(1) as i64) * SCALE,
-            (self.skirt_cells.1.max(1) as i64) * SCALE,
-        )
+        ((self.skirt_cells.0.max(1) as i64) * SCALE, (self.skirt_cells.1.max(1) as i64) * SCALE)
     }
 
     /// Phase 60: snaps `(x, z)` (milli) to FA's build grid for this blueprint's footprint.
     pub fn snap_pos(&self, x: i64, z: i64) -> (i64, i64) {
-        (
-            snap_grid_axis(x, self.footprint_cells.0),
-            snap_grid_axis(z, self.footprint_cells.1),
-        )
+        (snap_grid_axis(x, self.footprint_cells.0), snap_grid_axis(z, self.footprint_cells.1))
     }
 
     /// Phase 60: true for mass fabricators (classified under `Role::Generator` with mass output).
@@ -1160,10 +1090,7 @@ impl UnitType {
         let defense = root.get("Defense");
         let shield = defense.and_then(|d| d.get("Shield"));
 
-        let cats: Vec<String> = root
-            .get("Categories")
-            .map(Value::string_list)
-            .unwrap_or_default();
+        let cats: Vec<String> = root.get("Categories").map(Value::string_list).unwrap_or_default();
         let has_cat = |c: &str| cats.iter().any(|x| x.eq_ignore_ascii_case(c));
         let tier = if role == Role::Experimental || has_cat("EXPERIMENTAL") {
             4
@@ -1180,9 +1107,8 @@ impl UnitType {
         if has_cat("AIR") && !role.is_structure() {
             domain = NavDomain::Air;
         }
-        let is_static_structure = has_cat("STRUCTURE")
-            || motion == "RULEUMT_None"
-            || (role.is_structure() && !has_cat("MOBILE"));
+        let is_static_structure =
+            has_cat("STRUCTURE") || motion == "RULEUMT_None" || (role.is_structure() && !has_cat("MOBILE"));
         let air_bp = root.get("Air");
         let is_winged_air = domain == NavDomain::Air
             && !is_static_structure
@@ -1193,10 +1119,7 @@ impl UnitType {
             0
         };
 
-        let raw_weapons: Vec<&Value> = root
-            .get("Weapon")
-            .map(|w| w.table_list())
-            .unwrap_or_default();
+        let raw_weapons: Vec<&Value> = root.get("Weapon").map(|w| w.table_list()).unwrap_or_default();
 
         let mut missile_damage = 0i64;
         let mut missile_stun: Option<(u32, i64)> = None;
@@ -1214,19 +1137,26 @@ impl UnitType {
                 let r = t.get_f64("MaxRadius")?;
                 let nuke_dmg = t.get_f64("NukeInnerRingDamage").unwrap_or(0.0);
                 let is_nuke = label.contains("Nuke") || t.get("NukeInnerRingDamage").is_some();
-                let is_tac_missile = role == Role::MissileSilo
-                    && (label.contains("Missile") || has_cat("SILO"));
+                let is_tac_missile = role == Role::MissileSilo && (label.contains("Missile") || has_cat("SILO"));
 
                 if is_nuke || is_tac_missile {
                     missile_stun = missile_stun.or(weapon_stun(t));
-                    let md = t.get_f64("Damage").unwrap_or(0.0).max(nuke_dmg).max(if is_nuke { 70_000.0 } else { 6_000.0 });
-                    let mr = t.get_f64("NukeInnerRingRadius").or_else(|| t.get_f64("DamageRadius")).unwrap_or(if is_nuke { 25.0 } else { 4.0 });
+                    let md =
+                        t.get_f64("Damage").unwrap_or(0.0).max(nuke_dmg).max(if is_nuke { 70_000.0 } else { 6_000.0 });
+                    let mr = t
+                        .get_f64("NukeInnerRingRadius")
+                        .or_else(|| t.get_f64("DamageRadius"))
+                        .unwrap_or(if is_nuke { 25.0 } else { 4.0 });
                     missile_damage = q(md);
                     missile_splash = q(mr.max(2.0));
                     missile_range = q(r.min(2_000.0));
                     return None;
                 }
-                if role == Role::MissileDefense && (label.contains("AntiNuke") || t.get_str("RangeCategory") == Some("UWRC_Countermeasure") || r >= 25.0) {
+                if role == Role::MissileDefense
+                    && (label.contains("AntiNuke")
+                        || t.get_str("RangeCategory") == Some("UWRC_Countermeasure")
+                        || r >= 25.0)
+                {
                     intercept_radius = intercept_radius.max(q(r));
                     // Phase 18: countermeasure turrets only intercept missiles (no AA fire).
                     if label.contains("AntiNuke") || t.get_str("RangeCategory") == Some("UWRC_Countermeasure") {
@@ -1282,7 +1212,8 @@ impl UnitType {
                 } else {
                     0
                 };
-                let firing_tolerance = deg_to_mrad(t.get_f64("FiringTolerance").unwrap_or(2.0).clamp(0.0, 180.0)).max(5);
+                let firing_tolerance =
+                    deg_to_mrad(t.get_f64("FiringTolerance").unwrap_or(2.0).clamp(0.0, 180.0)).max(5);
                 let beam = t.get("BeamLifetime").is_some()
                     || t.get_bool("ContinuousBeam").unwrap_or(false)
                     || muzzle_velocity <= 0;
@@ -1370,21 +1301,14 @@ impl UnitType {
             } else {
                 fallback.round().max(1.0) as u32
             };
-            let skirt_cells = sk
-                .map(|v| v.round().max(1.0) as u32)
-                .unwrap_or(fp_cells)
-                .max(1);
+            let skirt_cells = sk.map(|v| v.round().max(1.0) as u32).unwrap_or(fp_cells).max(1);
             (fp_cells.max(1), skirt_cells)
         };
         let (fp_x, sk_x) = axis_cells("SizeX", "SkirtSizeX", "SkirtOffsetX", size_x);
         let (fp_z, sk_z) = axis_cells("SizeZ", "SkirtSizeZ", "SkirtOffsetZ", size_z);
         let footprint_cells = (fp_x, fp_z);
         let skirt_cells = (sk_x, sk_z);
-        let half = if role.is_structure() {
-            (sk_x.max(sk_z) as f64) * 0.5
-        } else {
-            size_x.max(size_z) * 0.5
-        };
+        let half = if role.is_structure() { (sk_x.max(sk_z) as f64) * 0.5 } else { size_x.max(size_z) * 0.5 };
         let name = s
             .description
             .as_deref()
@@ -1397,10 +1321,7 @@ impl UnitType {
             .and_then(|d| d.get_str("StrategicIconName"))
             .unwrap_or_else(|| default_strategic_icon(role, tier))
             .to_string();
-        let upgrades_to = root
-            .get("General")
-            .and_then(|g| g.get_str("UpgradesTo"))
-            .map(|s| s.to_ascii_uppercase());
+        let upgrades_to = root.get("General").and_then(|g| g.get_str("UpgradesTo")).map(|s| s.to_ascii_uppercase());
 
         let shield_max_hp = shield.and_then(|s| s.get_f64("ShieldMaxHealth")).map(q).unwrap_or(0);
         let shield_radius = if shield_max_hp > 0 {
@@ -1409,11 +1330,8 @@ impl UnitType {
         } else {
             0
         };
-        let shield_energy_upkeep = if shield_max_hp > 0 {
-            per_tick(econ_f("MaintenanceConsumptionPerSecondEnergy").max(50.0))
-        } else {
-            0
-        };
+        let shield_energy_upkeep =
+            if shield_max_hp > 0 { per_tick(econ_f("MaintenanceConsumptionPerSecondEnergy").max(50.0)) } else { 0 };
         let shield_regen_per_tick = if shield_max_hp > 0 {
             per_tick(shield.and_then(|s| s.get_f64("ShieldRegenRate")).unwrap_or(40.0)).max(1)
         } else {
@@ -1422,17 +1340,10 @@ impl UnitType {
 
         let vet = root.get("Veteran");
         let v_lvl = |k: &str, dflt: u32| -> u32 {
-            vet.and_then(|v| v.get_f64(k))
-                .map(|x| x.round().max(1.0) as u32)
-                .unwrap_or(dflt)
+            vet.and_then(|v| v.get_f64(k)).map(|x| x.round().max(1.0) as u32).unwrap_or(dflt)
         };
-        let vet_thresholds = [
-            v_lvl("Level1", 5),
-            v_lvl("Level2", 10),
-            v_lvl("Level3", 25),
-            v_lvl("Level4", 50),
-            v_lvl("Level5", 100),
-        ];
+        let vet_thresholds =
+            [v_lvl("Level1", 5), v_lvl("Level2", 10), v_lvl("Level3", 25), v_lvl("Level4", 50), v_lvl("Level5", 100)];
 
         let default_build_range = match role {
             Role::Commander => 10.0,
@@ -1447,16 +1358,10 @@ impl UnitType {
             Role::Radar => 20.0,
             _ => 18.0,
         };
-        let missile_cost_mass = if role == Role::MissileSilo {
-            if tier >= 3 { 12_000 * SCALE } else { 250 * SCALE }
-        } else {
-            0
-        };
-        let missile_cost_energy = if role == Role::MissileSilo {
-            if tier >= 3 { 1_350_000 * SCALE } else { 5_000 * SCALE }
-        } else {
-            0
-        };
+        let missile_cost_mass =
+            if role == Role::MissileSilo { if tier >= 3 { 12_000 * SCALE } else { 250 * SCALE } } else { 0 };
+        let missile_cost_energy =
+            if role == Role::MissileSilo { if tier >= 3 { 1_350_000 * SCALE } else { 5_000 * SCALE } } else { 0 };
         let ext = UnitTypeExt::from_blueprint(role, tier, domain, root, &cats, &raw_weapons);
         // Phase 59: all non-structure aircraft fly at `Air.MaxAirspeed` (`Physics.MaxSpeed`
         // is a ground placeholder for aircraft); mobile non-structures (including mobile
@@ -1464,17 +1369,9 @@ impl UnitType {
         let speed_per_tick = if is_static_structure {
             0
         } else if domain == NavDomain::Air {
-            air_bp
-                .and_then(|a| a.get_f64("MaxAirspeed"))
-                .or(s.max_speed)
-                .map(per_tick)
-                .unwrap_or(0)
-                .max(0)
+            air_bp.and_then(|a| a.get_f64("MaxAirspeed")).or(s.max_speed).map(per_tick).unwrap_or(0).max(0)
         } else {
-            phys.and_then(|p| p.get_f64("MaxSpeed"))
-                .map(per_tick)
-                .unwrap_or(0)
-                .max(0)
+            phys.and_then(|p| p.get_f64("MaxSpeed")).map(per_tick).unwrap_or(0).max(0)
         };
         let motion_spec = MotionSpec::from_blueprint(
             role,
@@ -1599,13 +1496,9 @@ impl UnitTypeExt {
             let fuel = root.get("Physics").and_then(|p| p.get_f64("FuelUseTime")).unwrap_or(0.0);
             if fuel > 0.0 {
                 out.fuel_ticks = (fuel * TICK_HZ as f64).round().clamp(1.0, u32::MAX as f64 / 2.0) as u32;
-                out.fuel_recharge_milli = (root
-                    .get("Physics")
-                    .and_then(|p| p.get_f64("FuelRechargeRate"))
-                    .unwrap_or(5.0)
-                    .max(0.1)
-                    * 1000.0)
-                    .round() as i64;
+                out.fuel_recharge_milli =
+                    (root.get("Physics").and_then(|p| p.get_f64("FuelRechargeRate")).unwrap_or(5.0).max(0.1) * 1000.0)
+                        .round() as i64;
             }
         }
         for w in raw_weapons {
@@ -1636,10 +1529,7 @@ impl UnitTypeExt {
         }
         out.untargetable = has_cat("UNTARGETABLE");
         if role.is_structure() {
-            out.hatch = root
-                .get("Economy")
-                .and_then(|e| e.get_str("BuildUnit"))
-                .map(|id| id.to_ascii_uppercase());
+            out.hatch = root.get("Economy").and_then(|e| e.get_str("BuildUnit")).map(|id| id.to_ascii_uppercase());
         }
         if role == Role::EngStation {
             out.pods = root
@@ -1661,7 +1551,8 @@ impl UnitTypeExt {
                 repair_permille: (t_f("RepairRate").unwrap_or(0.1).clamp(0.0, 1.0) * 1000.0).round() as i64,
                 repair_energy: (ai_f("RepairConsumeEnergy", 5.0).max(0.0) * SCALE as f64).round() as i64,
                 repair_mass: (ai_f("RepairConsumeMass", 0.5).max(0.0) * SCALE as f64).round() as i64,
-                scan_radius: (ai_f("StagingPlatformScanRadius", 300.0).clamp(10.0, 2_000.0) * SCALE as f64).round() as i64,
+                scan_radius: (ai_f("StagingPlatformScanRadius", 300.0).clamp(10.0, 2_000.0) * SCALE as f64).round()
+                    as i64,
             });
         }
         if matches!(domain, NavDomain::Land | NavDomain::Amphibious)
@@ -1685,7 +1576,8 @@ impl UnitTypeExt {
                 let strategic = only.contains("STRATEGIC") || label.contains("AntiNuke");
                 if strategic {
                     out.intercept_strategic = true;
-                    out.ammo_cap = out.ammo_cap.max(w.get_f64("MaxProjectileStorage").unwrap_or(5.0).clamp(1.0, 20.0) as u32);
+                    out.ammo_cap =
+                        out.ammo_cap.max(w.get_f64("MaxProjectileStorage").unwrap_or(5.0).clamp(1.0, 20.0) as u32);
                 } else {
                     out.intercept_tactical = true;
                 }
@@ -1748,11 +1640,7 @@ impl UnitTypeExt {
                     energy_per_tick: per_tick(f("ProductionPerSecondEnergy").max(0.0)),
                     upkeep_per_tick: per_tick(f("MaintenanceConsumptionPerSecondEnergy").max(0.0)),
                     shield_max_hp: shield_hp,
-                    shield_radius: if shield_hp > 0 {
-                        q((shield_size.unwrap_or(3.0) * 0.5).max(1.5))
-                    } else {
-                        0
-                    },
+                    shield_radius: if shield_hp > 0 { q((shield_size.unwrap_or(3.0) * 0.5).max(1.5)) } else { 0 },
                     shield_regen_per_tick: if shield_hp > 0 {
                         per_tick(e.get_f64("ShieldRegenRate").unwrap_or(40.0)).max(1)
                     } else {
@@ -1877,31 +1765,19 @@ impl Faction {
 pub const FACTION_TABLE: &[(&str, &[&str])] = &[
     (
         "uef",
-        &[
-            "UEL0001", "UEB0101", "UEB1103", "UEB1101", "UEB2101", "UEB3101", "UEL0105", "UEL0201",
-            "UEL0106", "UEL0103",
-        ],
+        &["UEL0001", "UEB0101", "UEB1103", "UEB1101", "UEB2101", "UEB3101", "UEL0105", "UEL0201", "UEL0106", "UEL0103"],
     ),
     (
         "cybran",
-        &[
-            "URL0001", "URB0101", "URB1103", "URB1101", "URB2101", "URB3101", "URL0105", "URL0107",
-            "URL0106", "URL0103",
-        ],
+        &["URL0001", "URB0101", "URB1103", "URB1101", "URB2101", "URB3101", "URL0105", "URL0107", "URL0106", "URL0103"],
     ),
     (
         "aeon",
-        &[
-            "UAL0001", "UAB0101", "UAB1103", "UAB1101", "UAB2101", "UAB3101", "UAL0105", "UAL0201",
-            "UAL0106", "UAL0103",
-        ],
+        &["UAL0001", "UAB0101", "UAB1103", "UAB1101", "UAB2101", "UAB3101", "UAL0105", "UAL0201", "UAL0106", "UAL0103"],
     ),
     (
         "seraphim",
-        &[
-            "XSL0001", "XSB0101", "XSB1103", "XSB1101", "XSB2101", "XSB3101", "XSL0105", "XSL0201",
-            "XSL0101", "XSL0103",
-        ],
+        &["XSL0001", "XSB0101", "XSB1103", "XSB1101", "XSB2101", "XSB3101", "XSL0105", "XSL0201", "XSL0101", "XSL0103"],
     ),
 ];
 
@@ -2118,18 +1994,13 @@ impl Catalog {
         self.extra_producible
             .get(faction)
             .map(|v| {
-                v.iter()
-                    .filter(|t| self.types.get(*t).is_some_and(|u| u.ext.transport.is_some()))
-                    .cloned()
-                    .collect()
+                v.iter().filter(|t| self.types.get(*t).is_some_and(|u| u.ext.transport.is_some())).cloned().collect()
             })
             .unwrap_or_default()
     }
 
     pub fn faction_index(&self, key: &str) -> Option<usize> {
-        self.factions
-            .iter()
-            .position(|f| f.key.eq_ignore_ascii_case(key))
+        self.factions.iter().position(|f| f.key.eq_ignore_ascii_case(key))
     }
 
     pub fn get(&self, id: &str) -> Option<&UnitType> {
@@ -2181,11 +2052,8 @@ impl Catalog {
     /// `UEC1101`) from `units.scd` that are not part of the skirmish roster. No-op when all
     /// `ids` are already loaded.
     pub fn ensure_mission_types(&mut self, game_dir: &Path, ids: &[String]) -> Result<(), String> {
-        let missing: Vec<String> = ids
-            .iter()
-            .map(|s| s.to_ascii_uppercase())
-            .filter(|id| !self.types.contains_key(id))
-            .collect();
+        let missing: Vec<String> =
+            ids.iter().map(|s| s.to_ascii_uppercase()).filter(|id| !self.types.contains_key(id)).collect();
         if missing.is_empty() {
             return Ok(());
         }
@@ -2200,9 +2068,8 @@ impl Catalog {
             let root = blueprint::parse_blueprint(&String::from_utf8_lossy(&bytes))
                 .map_err(|e| format!("bad blueprint '{id}': {e}"))?;
             let info = roster::BpInfo::from_blueprint(&id, &root);
-            let role = roster::infer_role(&info).unwrap_or_else(|_| {
-                if info.has("STRUCTURE") { Role::MassStorage } else { Role::Mobile }
-            });
+            let role = roster::infer_role(&info)
+                .unwrap_or_else(|_| if info.has("STRUCTURE") { Role::MassStorage } else { Role::Mobile });
             self.types.insert(id.clone(), UnitType::from_blueprint(&id, role, &root));
         }
         Ok(())
@@ -2211,11 +2078,10 @@ impl Catalog {
     /// Phase 24: derives the data-driven roster from parsed blueprints and adds every
     /// playable type that the legacy tables did not load.
     fn extend_from_roster(&mut self, roots: &BTreeMap<String, Value>) {
-        let infos: BTreeMap<String, roster::BpInfo> = roots
-            .iter()
-            .map(|(id, r)| (id.clone(), roster::BpInfo::from_blueprint(id, r)))
-            .collect();
-        let fixed: BTreeMap<String, Role> = self.types.iter().map(|(id, t)| (id.to_ascii_uppercase(), t.role)).collect();
+        let infos: BTreeMap<String, roster::BpInfo> =
+            roots.iter().map(|(id, r)| (id.clone(), roster::BpInfo::from_blueprint(id, r))).collect();
+        let fixed: BTreeMap<String, Role> =
+            self.types.iter().map(|(id, t)| (id.to_ascii_uppercase(), t.role)).collect();
         let r = roster::derive(&infos, &fixed);
         for (id, e) in &r.entries {
             if e.status != roster::Status::Playable || self.types.contains_key(id) {
@@ -2256,14 +2122,11 @@ impl Catalog {
             }
         }
         // Phase 33: an orbital launch centre's satellite is its faction's `SATELLITE` unit.
-        let launchers: Vec<String> = self.types.values().filter(|t| t.role == Role::Orbital).map(|t| t.id.clone()).collect();
+        let launchers: Vec<String> =
+            self.types.values().filter(|t| t.role == Role::Orbital).map(|t| t.id.clone()).collect();
         for lid in launchers {
             let fac = infos.get(&lid.to_ascii_uppercase()).and_then(roster::BpInfo::faction);
-            let sat = infos
-                .values()
-                .filter(|b| b.has("SATELLITE") && b.faction() == fac)
-                .map(|b| b.id.clone())
-                .min();
+            let sat = infos.values().filter(|b| b.has("SATELLITE") && b.faction() == fac).map(|b| b.id.clone()).min();
             if let Some(sid) = sat
                 && let Some(root) = roots.get(&sid)
             {
@@ -2380,13 +2243,7 @@ impl Catalog {
             ] {
                 let _ = load_id(&mut cat.types, id, role);
             }
-            for &id in ext
-                .t2_land
-                .iter()
-                .chain(ext.t3_land.iter())
-                .chain(ext.air.iter())
-                .chain(ext.naval.iter())
-            {
+            for &id in ext.t2_land.iter().chain(ext.t3_land.iter()).chain(ext.air.iter()).chain(ext.naval.iter()) {
                 let _ = load_id(&mut cat.types, id, Role::Mobile);
             }
 
@@ -2447,12 +2304,8 @@ impl Catalog {
         cat.extend_from_roster(roots);
 
         // Transport capacity comes from the mesh skeleton's attach points, like the engine.
-        let transport_ids: Vec<String> = cat
-            .types
-            .values()
-            .filter(|t| t.ext.transport.is_some())
-            .map(|t| t.id.clone())
-            .collect();
+        let transport_ids: Vec<String> =
+            cat.types.values().filter(|t| t.ext.transport.is_some()).map(|t| t.id.clone()).collect();
         for id in transport_ids {
             let inner = format!("units/{id}/{id}_lod0.scm");
             let Ok((_, bytes)) = scd::read_scd_file_ci(&units_scd, &inner) else {
@@ -2488,17 +2341,15 @@ enum MoveIntent {
 impl MoveIntent {
     fn goal(self) -> (i64, i64) {
         match self {
-            MoveIntent::Waypoint { goal }
-            | MoveIntent::Land { goal }
-            | MoveIntent::Engage { goal, .. } => goal,
+            MoveIntent::Waypoint { goal } | MoveIntent::Land { goal } | MoveIntent::Engage { goal, .. } => goal,
         }
     }
 
     fn set_goal(&mut self, new_goal: (i64, i64)) {
         match self {
-            MoveIntent::Waypoint { goal }
-            | MoveIntent::Land { goal }
-            | MoveIntent::Engage { goal, .. } => *goal = new_goal,
+            MoveIntent::Waypoint { goal } | MoveIntent::Land { goal } | MoveIntent::Engage { goal, .. } => {
+                *goal = new_goal
+            }
         }
     }
 }
@@ -2506,31 +2357,59 @@ impl MoveIntent {
 /// Orders a unit can hold. The queue head is the active order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnitOrder {
-    Move { x: i64, y: i64 },
-    AttackMove { x: i64, y: i64 },
+    Move {
+        x: i64,
+        y: i64,
+    },
+    AttackMove {
+        x: i64,
+        y: i64,
+    },
     Attack(UnitId),
-    Build { unit_type: String, x: i64, y: i64 },
-    Reclaim { x: i64, y: i64 },
+    Build {
+        unit_type: String,
+        x: i64,
+        y: i64,
+    },
+    Reclaim {
+        x: i64,
+        y: i64,
+    },
     Repair(UnitId),
     Assist(UnitId),
     Overcharge(UnitId),
     Upgrade(String),
-    LaunchMissile { x: i64, y: i64 },
-    Patrol { x: i64, y: i64 },
+    LaunchMissile {
+        x: i64,
+        y: i64,
+    },
+    Patrol {
+        x: i64,
+        y: i64,
+    },
     /// Phase 18: walk to and board this air transport.
     Board(UnitId),
     /// Phase 18: (transport) fly to `(x, y)` and drop all cargo.
-    Unload { x: i64, y: i64 },
+    Unload {
+        x: i64,
+        y: i64,
+    },
     /// Phase 18: (ACU/SCU) install the named blueprint enhancement in place.
     Enhance(String),
     /// Phase 30: (aircraft) fly to this air staging platform, dock, refuel and repair.
     Dock(UnitId),
     /// Phase 35: keep firing at a map position (FA ground fire).
-    AttackGround { x: i64, y: i64 },
+    AttackGround {
+        x: i64,
+        y: i64,
+    },
     /// Phase 35: follow and protect a friendly unit.
     Guard(UnitId),
     /// Phase 36: (air transport) shuttle idle land units from `from` to `to`, forever.
-    Ferry { from: (i64, i64), to: (i64, i64) },
+    Ferry {
+        from: (i64, i64),
+        to: (i64, i64),
+    },
 }
 
 /// Phase 35: automatic engagement rule of a unit (FA `RULEUCC_RetaliateToggle`).
@@ -2573,19 +2452,72 @@ impl FireState {
 /// Player / AI input. Applied at the start of the next tick in issue order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Move { units: Vec<UnitId>, x: i64, y: i64, queue: bool },
-    AttackMove { units: Vec<UnitId>, x: i64, y: i64, queue: bool },
-    Attack { units: Vec<UnitId>, target: UnitId, queue: bool },
-    Stop { units: Vec<UnitId> },
-    Build { builder: UnitId, unit_type: String, x: i64, y: i64, queue: bool },
-    Produce { factory: UnitId, unit_type: String, count: u32 },
-    Rally { factory: UnitId, x: i64, y: i64 },
-    Reclaim { units: Vec<UnitId>, x: i64, y: i64, queue: bool },
-    Repair { units: Vec<UnitId>, target: UnitId, queue: bool },
-    Assist { units: Vec<UnitId>, target: UnitId, queue: bool },
-    Overcharge { unit: UnitId, target: UnitId },
-    Upgrade { unit: UnitId, target_type: String },
-    LaunchMissile { unit: UnitId, x: i64, y: i64 },
+    Move {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
+    AttackMove {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
+    Attack {
+        units: Vec<UnitId>,
+        target: UnitId,
+        queue: bool,
+    },
+    Stop {
+        units: Vec<UnitId>,
+    },
+    Build {
+        builder: UnitId,
+        unit_type: String,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
+    Produce {
+        factory: UnitId,
+        unit_type: String,
+        count: u32,
+    },
+    Rally {
+        factory: UnitId,
+        x: i64,
+        y: i64,
+    },
+    Reclaim {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
+    Repair {
+        units: Vec<UnitId>,
+        target: UnitId,
+        queue: bool,
+    },
+    Assist {
+        units: Vec<UnitId>,
+        target: UnitId,
+        queue: bool,
+    },
+    Overcharge {
+        unit: UnitId,
+        target: UnitId,
+    },
+    Upgrade {
+        unit: UnitId,
+        target_type: String,
+    },
+    LaunchMissile {
+        unit: UnitId,
+        x: i64,
+        y: i64,
+    },
     FormationMove {
         units: Vec<UnitId>,
         x: i64,
@@ -2594,37 +2526,100 @@ pub enum Command {
         spacing: i64,
         queue: bool,
     },
-    Patrol { units: Vec<UnitId>, x: i64, y: i64, queue: bool },
-    ToggleShield { units: Vec<UnitId>, enabled: bool },
+    Patrol {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
+    ToggleShield {
+        units: Vec<UnitId>,
+        enabled: bool,
+    },
     /// Phase 18: `units` board air transport `transport`.
-    Load { units: Vec<UnitId>, transport: UnitId, queue: bool },
+    Load {
+        units: Vec<UnitId>,
+        transport: UnitId,
+        queue: bool,
+    },
     /// Phase 30: aircraft dock at an own air staging platform.
-    Dock { units: Vec<UnitId>, staging: UnitId, queue: bool },
+    Dock {
+        units: Vec<UnitId>,
+        staging: UnitId,
+        queue: bool,
+    },
     /// Phase 30: toggle automatic return to air staging on low fuel.
-    SetAutoRefuel { units: Vec<UnitId>, enabled: bool },
+    SetAutoRefuel {
+        units: Vec<UnitId>,
+        enabled: bool,
+    },
     /// Phase 35: engagement rule.
-    SetFireState { units: Vec<UnitId>, state: FireState },
+    SetFireState {
+        units: Vec<UnitId>,
+        state: FireState,
+    },
     /// Phase 35: fire at a map position until given another order.
-    AttackGround { units: Vec<UnitId>, x: i64, y: i64, queue: bool },
+    AttackGround {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
     /// Phase 35: follow and protect a friendly unit.
-    Guard { units: Vec<UnitId>, target: UnitId, queue: bool },
+    Guard {
+        units: Vec<UnitId>,
+        target: UnitId,
+        queue: bool,
+    },
     /// Phase 35: pause / resume construction and production.
-    SetBuildPaused { units: Vec<UnitId>, paused: bool },
+    SetBuildPaused {
+        units: Vec<UnitId>,
+        paused: bool,
+    },
     /// Phase 36: move the `index`-th queued Move / AttackMove / Patrol point of each unit.
-    MoveWaypoint { units: Vec<UnitId>, index: u32, x: i64, y: i64 },
+    MoveWaypoint {
+        units: Vec<UnitId>,
+        index: u32,
+        x: i64,
+        y: i64,
+    },
     /// Phase 36: set up a ferry route for air transports.
-    Ferry { transports: Vec<UnitId>, from: (i64, i64), to: (i64, i64), queue: bool },
+    Ferry {
+        transports: Vec<UnitId>,
+        from: (i64, i64),
+        to: (i64, i64),
+        queue: bool,
+    },
     /// Phase 53: map ping for allies (0 alert / 1 move / 2 attack); allied AIs react.
-    Ping { kind: u8, x: i64, y: i64 },
+    Ping {
+        kind: u8,
+        x: i64,
+        y: i64,
+    },
     /// Phase 18: `transports` fly to `(x, y)` and drop their cargo.
-    Unload { transports: Vec<UnitId>, x: i64, y: i64, queue: bool },
+    Unload {
+        transports: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
     /// Phase 18: install ACU/SCU enhancement `name` (blueprint `Enhancements` key).
-    Enhance { unit: UnitId, name: String },
+    Enhance {
+        unit: UnitId,
+        name: String,
+    },
     /// Phase 18: factory repeat-build toggle (finished units are re-queued).
-    SetRepeat { factories: Vec<UnitId>, enabled: bool },
+    SetRepeat {
+        factories: Vec<UnitId>,
+        enabled: bool,
+    },
     /// Phase 23: remove up to `count` queued `unit_type` entries from the back of a factory
     /// queue; when fewer are queued, the in-progress job of that type is cancelled too.
-    CancelProduce { factory: UnitId, unit_type: String, count: u32 },
+    CancelProduce {
+        factory: UnitId,
+        unit_type: String,
+        count: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2896,41 +2891,14 @@ pub struct Projectile {
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum SimEvent {
-    WeaponFired {
-        from: (i64, i64, i64),
-        to: (i64, i64, i64),
-        army: ArmyId,
-        heavy: bool,
-        anti_air: bool,
-    },
-    Explosion {
-        pos: (i64, i64, i64),
-        radius: i64,
-        is_nuke: bool,
-    },
-    AcuDied {
-        pos: (i64, i64, i64),
-        army: ArmyId,
-    },
-    BuildSpark {
-        pos: (i64, i64, i64),
-        army: ArmyId,
-    },
-    ShieldHit {
-        pos: (i64, i64, i64),
-        army: ArmyId,
-    },
-    MissileLaunched {
-        pos: (i64, i64, i64),
-        is_nuke: bool,
-    },
-    MissileIntercepted {
-        pos: (i64, i64, i64),
-    },
-    UpgradeComplete {
-        pos: (i64, i64, i64),
-        army: ArmyId,
-    },
+    WeaponFired { from: (i64, i64, i64), to: (i64, i64, i64), army: ArmyId, heavy: bool, anti_air: bool },
+    Explosion { pos: (i64, i64, i64), radius: i64, is_nuke: bool },
+    AcuDied { pos: (i64, i64, i64), army: ArmyId },
+    BuildSpark { pos: (i64, i64, i64), army: ArmyId },
+    ShieldHit { pos: (i64, i64, i64), army: ArmyId },
+    MissileLaunched { pos: (i64, i64, i64), is_nuke: bool },
+    MissileIntercepted { pos: (i64, i64, i64) },
+    UpgradeComplete { pos: (i64, i64, i64), army: ArmyId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3022,16 +2990,18 @@ pub struct MapContext {
 impl MapContext {
     /// Phase 49: looks up a named marker (exact, then ASCII case-insensitive).
     pub fn marker(&self, name: &str) -> Option<(i64, i64)> {
-        self.markers.get(name).copied().or_else(|| {
-            self.markers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, &v)| v)
-        })
+        self.markers
+            .get(name)
+            .copied()
+            .or_else(|| self.markers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, &v)| v))
     }
 
     /// Phase 49: looks up a named area rectangle `(x0, z0, x1, z1)` in milli-units.
     pub fn area(&self, name: &str) -> Option<(i64, i64, i64, i64)> {
-        self.areas.get(name).copied().or_else(|| {
-            self.areas.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, &v)| v)
-        })
+        self.areas
+            .get(name)
+            .copied()
+            .or_else(|| self.areas.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, &v)| v))
     }
     /// Phase 34: reclaimable props of `scmap`, values from the prop blueprints in `env.scd`
     /// (case-insensitive paths, cached per blueprint).
@@ -3048,10 +3018,15 @@ impl MapContext {
             let (mass, energy) = *values.entry(key.clone()).or_insert_with(|| {
                 scd::read_scd_file_ci(&env, &key)
                     .ok()
-                    .and_then(|(_, b)| blueprint::parse_any_blueprint(&String::from_utf8_lossy(&b)).ok().map(|(_, v)| v))
+                    .and_then(|(_, b)| {
+                        blueprint::parse_any_blueprint(&String::from_utf8_lossy(&b)).ok().map(|(_, v)| v)
+                    })
                     .and_then(|root| {
                         let e = root.get("Economy")?;
-                        Some((q(e.get_f64("ReclaimMassMax").unwrap_or(0.0).max(0.0)), q(e.get_f64("ReclaimEnergyMax").unwrap_or(0.0).max(0.0))))
+                        Some((
+                            q(e.get_f64("ReclaimMassMax").unwrap_or(0.0).max(0.0)),
+                            q(e.get_f64("ReclaimEnergyMax").unwrap_or(0.0).max(0.0)),
+                        ))
                     })
                     .unwrap_or((0, 0))
             });
@@ -3070,18 +3045,11 @@ impl MapContext {
     pub fn load(game_dir: &Path, map: &str) -> Result<Self, String> {
         let files = scenario::find_map(game_dir, map)?;
         let meta = scenario::parse_scenario_file(&files.scenario_path, &files.id)?;
-        let save = files
-            .save_path
-            .as_deref()
-            .ok_or_else(|| format!("map '{}' has no _save.lua", files.id))?;
+        let save = files.save_path.as_deref().ok_or_else(|| format!("map '{}' has no _save.lua", files.id))?;
         let markers = scenario::parse_save_markers_file(save, &meta.armies)?;
-        let scmap_path = files
-            .scmap_path
-            .as_deref()
-            .ok_or_else(|| format!("map '{}' has no .scmap", files.id))?;
+        let scmap_path = files.scmap_path.as_deref().ok_or_else(|| format!("map '{}' has no .scmap", files.id))?;
         let scmap = ScMap::parse_file(scmap_path)?;
-        let (grid, naval_grid, amphib_grid) =
-            flowfield::build_domain_grids(&scmap, GRID_STEP, GRID_MAX_SLOPE_MILLI);
+        let (grid, naval_grid, amphib_grid) = flowfield::build_domain_grids(&scmap, GRID_STEP, GRID_MAX_SLOPE_MILLI);
         let q = |v: f32| (v as f64 * SCALE as f64).round() as i64;
         let starts = markers
             .start_spots
@@ -3092,16 +3060,8 @@ impl MapContext {
             return Err(format!("map '{}' has fewer than 2 start spots", files.id));
         }
         let mdata = scenario::parse_save_mission_data_file(save).unwrap_or_default();
-        let named_markers = mdata
-            .markers
-            .into_iter()
-            .map(|(k, p)| (k, (q(p[0]), q(p[2]))))
-            .collect();
-        let areas = mdata
-            .areas
-            .into_iter()
-            .map(|(k, r)| (k, (q(r[0]), q(r[1]), q(r[2]), q(r[3]))))
-            .collect();
+        let named_markers = mdata.markers.into_iter().map(|(k, p)| (k, (q(p[0]), q(p[2])))).collect();
+        let areas = mdata.areas.into_iter().map(|(k, r)| (k, (q(r[0]), q(r[1]), q(r[2]), q(r[3])))).collect();
         let water = scmap.water.has_water.then_some(scmap.water.elevation);
         let mass_points = markers
             .mass_points
@@ -3115,7 +3075,8 @@ impl MapContext {
             .filter(|m| water.is_none_or(|w| m.position[1] > w))
             .map(|m| (q(m.position[0]), q(m.position[2])))
             .collect();
-        let has_water = scmap.water.has_water && naval_grid.blocked_count() < (naval_grid.width * naval_grid.height) as usize;
+        let has_water =
+            scmap.water.has_water && naval_grid.blocked_count() < (naval_grid.width * naval_grid.height) as usize;
         let size = (q(scmap.map_width), q(scmap.map_height));
         let props = Self::load_props(game_dir, &scmap);
         Ok(Self {
@@ -3221,6 +3182,9 @@ fn dist_sq(a: (i64, i64), b: (i64, i64)) -> i128 {
     combat::dist_sq(a.0, a.1, b.0, b.1)
 }
 
+/// A small-group A* job: the unit, its path request and the goal it routes to.
+type AstarJob = (UnitId, PathRequest, (i64, i64));
+
 #[allow(dead_code)]
 impl Skirmish {
     pub fn new(
@@ -3321,47 +3285,22 @@ impl Skirmish {
     }
 
     /// Convenience: set up armies on `map` at the given start-spot indices.
-    pub fn on_map(
-        catalog: Catalog,
-        map: &MapContext,
-        armies: &[(usize, usize)],
-        seed: u64,
-    ) -> Result<Self, String> {
+    pub fn on_map(catalog: Catalog, map: &MapContext, armies: &[(usize, usize)], seed: u64) -> Result<Self, String> {
         let setups = armies
             .iter()
             .enumerate()
             .map(|(i, &(spot, faction))| {
-                let (name, start) = map
-                    .starts
-                    .get(spot)
-                    .cloned()
-                    .ok_or_else(|| format!("start spot {} out of range", spot + 1))?;
-                Ok(ArmySetup {
-                    name,
-                    faction,
-                    start,
-                    team: i as u8,
-                })
+                let (name, start) =
+                    map.starts.get(spot).cloned().ok_or_else(|| format!("start spot {} out of range", spot + 1))?;
+                Ok(ArmySetup { name, faction, start, team: i as u8 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let mut w = Self::new(
-            catalog,
-            map.grid.clone(),
-            map.size,
-            map.mass_points.clone(),
-            &setups,
-            seed,
-        )?;
+        let mut w = Self::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &setups, seed)?;
         w.attach_map(map);
         Ok(w)
     }
 
-    pub fn set_domain_grids(
-        &mut self,
-        naval_grid: PathGrid,
-        amphib_grid: PathGrid,
-        hydro_points: Vec<(i64, i64)>,
-    ) {
+    pub fn set_domain_grids(&mut self, naval_grid: PathGrid, amphib_grid: PathGrid, hydro_points: Vec<(i64, i64)>) {
         self.naval_grid = Arc::new(naval_grid);
         self.amphib_grid = Arc::new(amphib_grid);
         self.base_amphib = Arc::clone(&self.amphib_grid);
@@ -3453,7 +3392,8 @@ impl Skirmish {
                         u.mass_point = Some(idx);
                     }
                 }
-            } else if role == Role::Hydro && !has_h
+            } else if role == Role::Hydro
+                && !has_h
                 && let Some((idx, hp)) = self
                     .hydro_points
                     .iter()
@@ -3605,9 +3545,7 @@ impl Skirmish {
             return false;
         }
         let (cx, cz) = g.world_to_cell(p.0, p.1);
-        self.wall_cells
-            .get((cz as usize) * (g.width as usize) + cx as usize)
-            .is_some_and(|&c| c > 0)
+        self.wall_cells.get((cz as usize) * (g.width as usize) + cx as usize).is_some_and(|&c| c > 0)
     }
 
     /// Phase 28: number of grid cells currently blocked by walls.
@@ -3637,7 +3575,9 @@ impl Skirmish {
         let mut cells = vec![0u16; self.wall_cells.len()];
         let w = self.base_grid.width as usize;
         for u in self.units.values().filter(|u| u.alive && u.is_immobile_structure() && u.carried_by.is_none()) {
-            for (cx, cz) in Self::footprint_cells(&self.base_grid, (u.pos.x, u.pos.y), u.half_extents, u.role == Role::Wall) {
+            for (cx, cz) in
+                Self::footprint_cells(&self.base_grid, (u.pos.x, u.pos.y), u.half_extents, u.role == Role::Wall)
+            {
                 let c = &mut cells[(cz as usize) * w + cx as usize];
                 *c = c.saturating_add(1);
             }
@@ -3768,8 +3708,7 @@ impl Skirmish {
         self.armies.get(id as usize)
     }
     pub fn faction(&self, army: ArmyId) -> Option<&Faction> {
-        self.army(army)
-            .and_then(|a| self.catalog.factions.get(a.faction))
+        self.army(army).and_then(|a| self.catalog.factions.get(a.faction))
     }
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
@@ -3857,8 +3796,7 @@ impl Skirmish {
         self.result
     }
     pub fn commander_of(&self, army: ArmyId) -> Option<&Unit> {
-        self.units()
-            .find(|u| u.army == army && u.role == Role::Commander)
+        self.units().find(|u| u.army == army && u.role == Role::Commander)
     }
 
     pub fn desync_summary(&self) -> String {
@@ -3866,14 +3804,7 @@ impl Skirmish {
         for a in &self.armies {
             let cnt = self.units().filter(|u| u.army == a.id).count();
             let hp_sum: i64 = self.units().filter(|u| u.army == a.id).map(|u| u.hp / SCALE).sum();
-            s.push_str(&format!(
-                " | A{}: u={} hp={} M={} E={}",
-                a.id,
-                cnt,
-                hp_sum,
-                a.mass / SCALE,
-                a.energy / SCALE
-            ));
+            s.push_str(&format!(" | A{}: u={} hp={} M={} E={}", a.id, cnt, hp_sum, a.mass / SCALE, a.energy / SCALE));
         }
         s
     }
@@ -3902,29 +3833,26 @@ impl Skirmish {
         let mut best: Option<(i128, UnitId)> = None;
         let host_team = hostile_to.and_then(|a| self.army(a).map(|x| x.team));
         let pick_sq = (pick_radius as i128) * (pick_radius as i128);
-        self.spatial
-            .for_each_in_radius(p.0, p.1, pick_radius + 12 * SCALE, |idx| {
-                let u = &self.spatial_snap[idx as usize];
-                if army_filter.is_some_and(|a| u.army != a)
-                    || host_team.is_some_and(|t| u.team == t)
-                {
-                    return;
+        self.spatial.for_each_in_radius(p.0, p.1, pick_radius + 12 * SCALE, |idx| {
+            let u = &self.spatial_snap[idx as usize];
+            if army_filter.is_some_and(|a| u.army != a) || host_team.is_some_and(|t| u.team == t) {
+                return;
+            }
+            let hit = if u.is_struct {
+                let dx = (p.0 - u.x).abs().saturating_sub(u.hx) as i128;
+                let dy = (p.1 - u.y).abs().saturating_sub(u.hz) as i128;
+                dx * dx + dy * dy <= pick_sq
+            } else {
+                let reach = (u.radius + pick_radius) as i128;
+                dist_sq((u.x, u.y), p) <= reach * reach
+            };
+            if hit {
+                let d2 = dist_sq((u.x, u.y), p);
+                if best.is_none_or(|(bd, bid)| d2 < bd || (d2 == bd && u.id < bid)) {
+                    best = Some((d2, u.id));
                 }
-                let hit = if u.is_struct {
-                    let dx = (p.0 - u.x).abs().saturating_sub(u.hx) as i128;
-                    let dy = (p.1 - u.y).abs().saturating_sub(u.hz) as i128;
-                    dx * dx + dy * dy <= pick_sq
-                } else {
-                    let reach = (u.radius + pick_radius) as i128;
-                    dist_sq((u.x, u.y), p) <= reach * reach
-                };
-                if hit {
-                    let d2 = dist_sq((u.x, u.y), p);
-                    if best.is_none_or(|(bd, bid)| d2 < bd || (d2 == bd && u.id < bid)) {
-                        best = Some((d2, u.id));
-                    }
-                }
-            });
+            }
+        });
         best.map(|(_, id)| id)
     }
 
@@ -3976,11 +3904,7 @@ impl Skirmish {
                 }
             }
         }
-        if radar_hit {
-            IntelVisibility::RadarBlip
-        } else {
-            IntelVisibility::Hidden
-        }
+        if radar_hit { IntelVisibility::RadarBlip } else { IntelVisibility::Hidden }
     }
 
     /// Phase 18: false radar contacts created by enemy jammers, as seen by `viewer_army`.
@@ -4060,11 +3984,7 @@ impl Skirmish {
 
     /// Phase 18: units counted against the unit cap (live units plus started constructions).
     pub fn army_unit_count(&self, army: ArmyId) -> u32 {
-        self.units
-            .values()
-            .filter(|u| u.alive && u.army == army)
-            .map(|u| 1 + u32::from(Self::job_spawns_unit(u)))
-            .sum()
+        self.units.values().filter(|u| u.alive && u.army == army).map(|u| 1 + u32::from(Self::job_spawns_unit(u))).sum()
     }
 
     /// Whether `u`'s current construction job will spawn a new unit (not an in-place
@@ -4086,22 +4006,14 @@ impl Skirmish {
         let Some(t) = self.catalog.get(&u.type_id) else {
             return Vec::new();
         };
-        t.ext
-            .enhancements
-            .iter()
-            .filter(|e| Self::enhancement_allowed(&u.enh, e))
-            .collect()
+        t.ext.enhancements.iter().filter(|e| Self::enhancement_allowed(&u.enh, e)).collect()
     }
 
     /// Slot rules: a slot holds one enhancement; a new one needs an empty slot (and no
     /// prerequisite) or must directly follow the prerequisite currently installed there.
     /// Removals need their prerequisite installed.
     fn enhancement_allowed(state: &EnhancementState, e: &EnhancementSpec) -> bool {
-        let cur = state
-            .installed
-            .iter()
-            .find(|(s, _)| *s == e.slot)
-            .map(|(_, n)| n.as_str());
+        let cur = state.installed.iter().find(|(s, _)| *s == e.slot).map(|(_, n)| n.as_str());
         if e.is_removal() {
             return e.prerequisite.as_deref().is_some_and(|p| cur == Some(p));
         }
@@ -4177,9 +4089,7 @@ impl Skirmish {
     /// buildable (never the structure-stamped grid, so buildings can stand flush even when
     /// sharing a 4 m path cell).
     fn site_terrain_grid(&self, t: &UnitType) -> &PathGrid {
-        if t.role == Role::NavalFactory
-            || t.ext.water_only
-            || (t.domain == NavDomain::Naval && !t.role.is_structure())
+        if t.role == Role::NavalFactory || t.ext.water_only || (t.domain == NavDomain::Naval && !t.role.is_structure())
         {
             &self.base_naval
         } else {
@@ -4208,11 +4118,7 @@ impl Skirmish {
                 return None;
             }
             let j = u.build.as_ref()?;
-            let half = self
-                .catalog
-                .get(&j.unit_type)
-                .map(UnitType::box_half)
-                .unwrap_or((SCALE / 2, SCALE / 2));
+            let half = self.catalog.get(&j.unit_type).map(UnitType::box_half).unwrap_or((SCALE / 2, SCALE / 2));
             Some(RectBox::from_center(j.x, j.y, half))
         })
     }
@@ -4242,26 +4148,15 @@ impl Skirmish {
                 }
             }
         }
-        let overlaps_structure = self.units().any(|u| {
-            u.role.is_structure() && u.carried_by.is_none() && rect.overlaps(&u.footprint_box())
-        });
+        let overlaps_structure =
+            self.units().any(|u| u.role.is_structure() && u.carried_by.is_none() && rect.overlaps(&u.footprint_box()));
         if overlaps_structure || self.active_site_boxes().any(|b| rect.overlaps(&b)) {
             return false;
         }
-        if t.role != Role::Extractor
-            && self
-                .mass_points
-                .iter()
-                .any(|&m| rect.overlaps(&Self::mass_point_box(m)))
-        {
+        if t.role != Role::Extractor && self.mass_points.iter().any(|&m| rect.overlaps(&Self::mass_point_box(m))) {
             return false;
         }
-        if t.role != Role::Hydro
-            && self
-                .hydro_points
-                .iter()
-                .any(|&h| rect.overlaps(&Self::hydro_point_box(h)))
-        {
+        if t.role != Role::Hydro && self.hydro_points.iter().any(|&h| rect.overlaps(&Self::hydro_point_box(h))) {
             return false;
         }
         true
@@ -4398,10 +4293,7 @@ impl Skirmish {
 
     /// Applies an external command directly (used by replay / lockstep turn sync).
     pub fn apply_command_direct(&mut self, army: ArmyId, cmd: Command) -> bool {
-        let ok = self
-            .army(army)
-            .is_some_and(|a| !a.defeated)
-            && self.apply_command(army, cmd);
+        let ok = self.army(army).is_some_and(|a| !a.defeated) && self.apply_command(army, cmd);
         if ok {
             self.commands_applied += 1;
             self.apm_log.push_back((self.tick, army));
@@ -4432,10 +4324,7 @@ impl Skirmish {
         let mut v: Vec<UnitId> = ids
             .iter()
             .copied()
-            .filter(|id| {
-                self.unit(*id)
-                    .is_some_and(|u| u.army == army && u.speed > 0 && u.carried_by.is_none())
-            })
+            .filter(|id| self.unit(*id).is_some_and(|u| u.army == army && u.speed > 0 && u.carried_by.is_none()))
             .collect();
         v.sort_unstable();
         v.dedup();
@@ -4447,8 +4336,7 @@ impl Skirmish {
             .iter()
             .copied()
             .filter(|id| {
-                self.unit(*id)
-                    .is_some_and(|u| u.army == army && u.role.is_builder() && u.carried_by.is_none())
+                self.unit(*id).is_some_and(|u| u.army == army && u.role.is_builder() && u.carried_by.is_none())
             })
             .collect();
         v.sort_unstable();
@@ -4481,11 +4369,7 @@ impl Skirmish {
             a -= TWO_PI;
         }
         let (x, sin_sign, cos_sign) = if a >= 0 {
-            if a <= HALF_PI {
-                (a, 1i64, 1i64)
-            } else {
-                (PI - a, 1i64, -1i64)
-            }
+            if a <= HALF_PI { (a, 1i64, 1i64) } else { (PI - a, 1i64, -1i64) }
         } else if a >= -HALF_PI {
             (-a, -1i64, 1i64)
         } else {
@@ -4506,14 +4390,7 @@ impl Skirmish {
     }
 
     /// Rotated formation slot around `(x, y)` oriented by `facing_mrad`.
-    pub fn rotated_formation_slot(
-        i: usize,
-        n: usize,
-        x: i64,
-        y: i64,
-        facing_mrad: i64,
-        spacing: i64,
-    ) -> (i64, i64) {
+    pub fn rotated_formation_slot(i: usize, n: usize, x: i64, y: i64, facing_mrad: i64, spacing: i64) -> (i64, i64) {
         if n <= 1 {
             return (x, y);
         }
@@ -4536,11 +4413,7 @@ impl Skirmish {
     }
 
     fn push_order(&mut self, id: UnitId, order: UnitOrder, queue: bool) {
-        let cancel_job = !queue
-            && self
-                .units
-                .get(&id)
-                .is_some_and(|u| u.role.is_builder() && u.build.is_some());
+        let cancel_job = !queue && self.units.get(&id).is_some_and(|u| u.role.is_builder() && u.build.is_some());
         if cancel_job {
             self.cancel_build(id);
         }
@@ -4588,19 +4461,11 @@ impl Skirmish {
                 }
                 n > 0
             }
-            Command::FormationMove {
-                units,
-                x,
-                y,
-                facing_mrad,
-                spacing,
-                queue,
-            } => {
+            Command::FormationMove { units, x, y, facing_mrad, spacing, queue } => {
                 let ids = self.owned_mobiles(army, &units);
                 let n = ids.len();
                 for (i, id) in ids.iter().enumerate() {
-                    let (sx, sy) =
-                        Self::rotated_formation_slot(i, n, x, y, facing_mrad, spacing);
+                    let (sx, sy) = Self::rotated_formation_slot(i, n, x, y, facing_mrad, spacing);
                     let (sx, sy) = self.clamp_to_map(sx, sy);
                     self.push_order(*id, UnitOrder::Move { x: sx, y: sy }, queue);
                 }
@@ -4627,9 +4492,7 @@ impl Skirmish {
                 n > 0
             }
             Command::Attack { units, target, queue } => {
-                let valid = self
-                    .unit(target)
-                    .is_some_and(|t| !self.are_allies(army, t.army) && t.targetable_by(army));
+                let valid = self.unit(target).is_some_and(|t| !self.are_allies(army, t.army) && t.targetable_by(army));
                 if !valid {
                     return false;
                 }
@@ -4684,10 +4547,7 @@ impl Skirmish {
                 }
                 // Phase 18: Commanders build up to their engineering-suite tech level.
                 if b.role == Role::Commander
-                    && self
-                        .catalog
-                        .get(&unit_type)
-                        .is_some_and(|t| t.tier > b.enh.engineering_tier.max(1))
+                    && self.catalog.get(&unit_type).is_some_and(|t| t.tier > b.enh.engineering_tier.max(1))
                 {
                     return false;
                 }
@@ -4749,10 +4609,7 @@ impl Skirmish {
                 !ids.is_empty()
             }
             Command::Repair { units, target, queue } => {
-                if !self
-                    .unit(target)
-                    .is_some_and(|t| self.are_allies(army, t.army) && t.carried_by.is_none())
-                {
+                if !self.unit(target).is_some_and(|t| self.are_allies(army, t.army) && t.carried_by.is_none()) {
                     return false;
                 }
                 let ids = self.owned_builders(army, &units);
@@ -4768,11 +4625,8 @@ impl Skirmish {
                 {
                     return false;
                 }
-                let ids: Vec<UnitId> = self
-                    .owned_builders(army, &units)
-                    .into_iter()
-                    .filter(|&id| id != target)
-                    .collect();
+                let ids: Vec<UnitId> =
+                    self.owned_builders(army, &units).into_iter().filter(|&id| id != target).collect();
                 for id in &ids {
                     self.push_order(*id, UnitOrder::Assist(target), queue);
                 }
@@ -4782,9 +4636,7 @@ impl Skirmish {
                 let ok_u = self
                     .unit(unit)
                     .is_some_and(|u| u.army == army && u.role == Role::Commander && u.carried_by.is_none());
-                let ok_t = self
-                    .unit(target)
-                    .is_some_and(|t| !self.are_allies(army, t.army) && t.targetable_by(army));
+                let ok_t = self.unit(target).is_some_and(|t| !self.are_allies(army, t.army) && t.targetable_by(army));
                 if !ok_u || !ok_t {
                     return false;
                 }
@@ -4798,10 +4650,7 @@ impl Skirmish {
                 if u.army != army || self.catalog.get(&target_type).is_none() || u.carried_by.is_some() {
                     return false;
                 }
-                let expected = self
-                    .catalog
-                    .get(&u.type_id)
-                    .and_then(|t| t.upgrades_to.as_ref());
+                let expected = self.catalog.get(&u.type_id).and_then(|t| t.upgrades_to.as_ref());
                 if expected.is_none_or(|e| !e.eq_ignore_ascii_case(&target_type)) {
                     return false;
                 }
@@ -4898,7 +4747,11 @@ impl Skirmish {
                 let mut ids: Vec<UnitId> = units
                     .iter()
                     .copied()
-                    .filter(|&id| self.unit(id).is_some_and(|u| u.army == army && u.domain == NavDomain::Air && u.speed > 0 && u.carried_by.is_none()))
+                    .filter(|&id| {
+                        self.unit(id).is_some_and(|u| {
+                            u.army == army && u.domain == NavDomain::Air && u.speed > 0 && u.carried_by.is_none()
+                        })
+                    })
                     .collect();
                 ids.sort_unstable();
                 ids.dedup();
@@ -4935,7 +4788,9 @@ impl Skirmish {
                 let mut v: Vec<UnitId> = units
                     .iter()
                     .copied()
-                    .filter(|id| self.unit(*id).is_some_and(|u| u.army == army && u.can_fire_surface && u.carried_by.is_none()))
+                    .filter(|id| {
+                        self.unit(*id).is_some_and(|u| u.army == army && u.can_fire_surface && u.carried_by.is_none())
+                    })
                     .collect();
                 v.sort_unstable();
                 v.dedup();
@@ -4951,7 +4806,10 @@ impl Skirmish {
                 let mut v: Vec<UnitId> = units
                     .iter()
                     .copied()
-                    .filter(|&id| id != target && self.unit(id).is_some_and(|u| u.army == army && u.speed > 0 && u.carried_by.is_none()))
+                    .filter(|&id| {
+                        id != target
+                            && self.unit(id).is_some_and(|u| u.army == army && u.speed > 0 && u.carried_by.is_none())
+                    })
                     .collect();
                 v.sort_unstable();
                 v.dedup();
@@ -4998,7 +4856,9 @@ impl Skirmish {
                     .copied()
                     .filter(|id| {
                         self.unit(*id).is_some_and(|u| {
-                            u.army == army && u.carried_by.is_none() && self.catalog.get(&u.type_id).is_some_and(|t| t.ext.transport.is_some())
+                            u.army == army
+                                && u.carried_by.is_none()
+                                && self.catalog.get(&u.type_id).is_some_and(|t| t.ext.transport.is_some())
                         })
                     })
                     .collect();
@@ -5124,11 +4984,7 @@ impl Skirmish {
         }
         let id = self.next_id;
         self.next_id += 1;
-        let weapons: Vec<WeaponState> = t
-            .weapons
-            .iter()
-            .map(WeaponState::from_type)
-            .collect();
+        let weapons: Vec<WeaponState> = t.weapons.iter().map(WeaponState::from_type).collect();
         let can_aa = weapons.iter().any(|w| w.anti_air);
         let can_surf = weapons.iter().any(|w| w.anti_surface);
         let shield_init = t.shield_max_hp;
@@ -5248,7 +5104,12 @@ impl Skirmish {
         let mut assist: Option<(i128, UnitId)> = None;
         let mut repair: Option<(i128, UnitId)> = None;
         for u in self.units.values() {
-            if !u.alive || u.id == sid || u.carried_by.is_some() || u.drone_of.is_some() || !self.are_allies(army, u.army) {
+            if !u.alive
+                || u.id == sid
+                || u.carried_by.is_some()
+                || u.drone_of.is_some()
+                || !self.are_allies(army, u.army)
+            {
                 continue;
             }
             if let Some(j) = &u.build {
@@ -5285,17 +5146,21 @@ impl Skirmish {
         }
         let retarget = self.tick.is_multiple_of(TICK_HZ);
         for &sid in &ids {
-            let Some(s) = self.units.get(&sid).filter(|s| s.alive && s.role == Role::EngStation && s.carried_by.is_none()) else {
+            let Some(s) =
+                self.units.get(&sid).filter(|s| s.alive && s.role == Role::EngStation && s.carried_by.is_none())
+            else {
                 continue;
             };
-            let (army, sp, upgrading) = (s.army, (s.pos.x, s.pos.y), matches!(s.orders.front(), Some(UnitOrder::Upgrade(_))));
+            let (army, sp, upgrading) =
+                (s.army, (s.pos.x, s.pos.y), matches!(s.orders.front(), Some(UnitOrder::Upgrade(_))));
             let Some(t) = self.catalog.get(&s.type_id) else { continue };
             let (pods_spec, radius, rate) = (t.ext.pods.clone(), t.build_range, t.build_rate.max(1));
             // Rebuild missing pods.
             let live = self.pods_of(sid);
             if !upgrading && live.len() < pods_spec.len() {
                 let pod_type = pods_spec[live.len()].clone();
-                let (work, cm, ce) = self.catalog.get(&pod_type).map_or((1, 0, 0), |p| (p.build_work, p.cost_mass, p.cost_energy));
+                let (work, cm, ce) =
+                    self.catalog.get(&pod_type).map_or((1, 0, 0), |p| (p.build_work, p.cost_mass, p.cost_energy));
                 let st = self.units.get_mut(&sid).unwrap();
                 st.pod_timer = st.pod_timer.saturating_add(1);
                 let a = &self.armies[army as usize];
@@ -5358,12 +5223,7 @@ impl Skirmish {
             });
         }
         let spatial = Arc::make_mut(&mut self.spatial);
-        spatial.rebuild_with_teams(
-            snaps
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (i as u32, s.x, s.y, s.team)),
-        );
+        spatial.rebuild_with_teams(snaps.iter().enumerate().map(|(i, s)| (i as u32, s.x, s.y, s.team)));
         self.spatial_snap = Arc::new(snaps);
     }
 
@@ -5421,34 +5281,77 @@ impl Skirmish {
         let _p = scope("sim.tick");
         self.tick += 1;
         let _ = self.next_rng();
-        { let _p = scope("sim.commands"); self.apply_commands(); }
+        {
+            let _p = scope("sim.commands");
+            self.apply_commands();
+        }
         for u in self.units.values_mut() {
             u.stunned = u.stunned.saturating_sub(1);
         }
-        if self.tick == 1 || self.tick % 10 == 0 {
+        if self.tick == 1 || self.tick.is_multiple_of(10) {
             let _p = scope("sim.adjacency");
             self.recompute_adjacency();
         }
-        { let _p = scope("sim.economy"); self.step_income(); self.step_shields(); self.step_enhancements(); self.step_silos(); }
-        { let _p = scope("sim.construction"); self.step_eng_stations(); self.step_construction(); self.sync_walls(); }
-        { let _p = scope("sim.spatial"); self.rebuild_spatial(); }
+        {
+            let _p = scope("sim.economy");
+            self.step_income();
+            self.step_shields();
+            self.step_enhancements();
+            self.step_silos();
+        }
+        {
+            let _p = scope("sim.construction");
+            self.step_eng_stations();
+            self.step_construction();
+            self.sync_walls();
+        }
+        {
+            let _p = scope("sim.spatial");
+            self.rebuild_spatial();
+        }
         // Phase 29: per-tick ground velocity (for target leading) = position delta over the
         // movement, separation and transport passes. Phase 59: start positions are kept
         // aside so `vel` still holds last tick's velocity while the flight model leads targets.
         let start: Vec<(UnitId, (i64, i64))> = self.units.values().map(|u| (u.id, (u.pos.x, u.pos.y))).collect();
-        { let _p = scope("sim.movement"); self.step_movement(); }
-        { let _p = scope("sim.separation"); self.step_separation(); }
-        { let _p = scope("sim.transport"); self.step_transport(); self.step_ferries(); self.step_staging(); }
+        {
+            let _p = scope("sim.movement");
+            self.step_movement();
+        }
+        {
+            let _p = scope("sim.separation");
+            self.step_separation();
+        }
+        {
+            let _p = scope("sim.transport");
+            self.step_transport();
+            self.step_ferries();
+            self.step_staging();
+        }
         for (id, p) in start {
             if let Some(u) = self.units.get_mut(&id) {
                 u.vel = (u.pos.x - p.0, u.pos.y - p.1);
             }
         }
-        { let _p = scope("sim.intel"); self.step_intel(); }
-        { let _p = scope("sim.spatial"); self.rebuild_spatial(); }
-        { let _p = scope("sim.weapons"); self.step_weapons(); }
-        { let _p = scope("sim.projectiles"); self.step_projectiles(); }
-        { let _p = scope("sim.cleanup"); self.step_cleanup(); }
+        {
+            let _p = scope("sim.intel");
+            self.step_intel();
+        }
+        {
+            let _p = scope("sim.spatial");
+            self.rebuild_spatial();
+        }
+        {
+            let _p = scope("sim.weapons");
+            self.step_weapons();
+        }
+        {
+            let _p = scope("sim.projectiles");
+            self.step_projectiles();
+        }
+        {
+            let _p = scope("sim.cleanup");
+            self.step_cleanup();
+        }
         if let Some(mut m) = self.mission.take() {
             m.step(self);
             if let Some(r) = m.outcome {
@@ -5456,7 +5359,10 @@ impl Skirmish {
             }
             self.mission = Some(m);
         }
-        { let _p = scope("sim.spatial"); self.rebuild_spatial(); }
+        {
+            let _p = scope("sim.spatial");
+            self.rebuild_spatial();
+        }
     }
 
     pub fn run(&mut self, n: u64) {
@@ -5606,10 +5512,7 @@ impl Skirmish {
                 Some(u)
                     if u.alive
                         && u.role == Role::MissileDefense
-                        && self
-                            .catalog
-                            .get(&u.type_id)
-                            .is_some_and(|t| t.ext.ammo_cap > u.silo_missiles) =>
+                        && self.catalog.get(&u.type_id).is_some_and(|t| t.ext.ammo_cap > u.silo_missiles) =>
                 {
                     (
                         u.army,
@@ -5643,38 +5546,15 @@ impl Skirmish {
         }
     }
 
-    fn new_job(
-        &mut self,
-        builder_rate: i64,
-        unit_type: &str,
-        x: i64,
-        y: i64,
-        mp: Option<usize>,
-    ) -> Option<BuildJob> {
+    fn new_job(&mut self, builder_rate: i64, unit_type: &str, x: i64, y: i64, mp: Option<usize>) -> Option<BuildJob> {
         let t = self.catalog.get(unit_type)?;
-        let project = ConstructionProject::new(
-            self.next_project,
-            t.cost_mass,
-            t.cost_energy,
-            t.build_work,
-            builder_rate.max(1),
-        );
+        let project =
+            ConstructionProject::new(self.next_project, t.cost_mass, t.cost_energy, t.build_work, builder_rate.max(1));
         self.next_project += 1;
-        Some(BuildJob {
-            unit_type: unit_type.to_string(),
-            x,
-            y,
-            project,
-            mass_point: mp,
-        })
+        Some(BuildJob { unit_type: unit_type.to_string(), x, y, project, mass_point: mp })
     }
 
-    fn progress_job_with_rate(
-        armies: &mut [Army],
-        army: ArmyId,
-        job: &mut BuildJob,
-        effective_rate: i64,
-    ) -> bool {
+    fn progress_job_with_rate(armies: &mut [Army], army: ArmyId, job: &mut BuildJob, effective_rate: i64) -> bool {
         let saved = job.project.build_rate;
         job.project.build_rate = effective_rate.max(1);
         let a = &mut armies[army as usize];
@@ -5694,9 +5574,7 @@ impl Skirmish {
             return;
         };
         let old_max = u.max_hp.max(1);
-        let new_hp = ((u.hp as i128 * new_t.max_hp as i128) / old_max as i128)
-            .max(1)
-            .min(new_t.max_hp as i128) as i64;
+        let new_hp = ((u.hp as i128 * new_t.max_hp as i128) / old_max as i128).max(1).min(new_t.max_hp as i128) as i64;
         let was_immobile_struct = u.is_immobile_structure();
         u.type_id = new_t.id.clone();
         u.role = new_t.role;
@@ -5727,11 +5605,7 @@ impl Skirmish {
         }
         u.vision_radius = new_t.vision_radius;
         u.radar_radius = new_t.radar_radius;
-        u.weapons = new_t
-            .weapons
-            .iter()
-            .map(WeaponState::from_type)
-            .collect();
+        u.weapons = new_t.weapons.iter().map(WeaponState::from_type).collect();
         u.can_fire_aa = u.weapons.iter().any(|w| w.anti_air);
         u.can_fire_surface = u.weapons.iter().any(|w| w.anti_surface);
         let ev_pos = (u.pos.x, u.pos.y, u.altitude);
@@ -5806,12 +5680,7 @@ impl Skirmish {
             return;
         };
         let u = self.units.get_mut(&id).unwrap();
-        let specs: Vec<&EnhancementSpec> = u
-            .enh
-            .installed
-            .iter()
-            .filter_map(|(_, n)| t.ext.enhancement(n))
-            .collect();
+        let specs: Vec<&EnhancementSpec> = u.enh.installed.iter().filter_map(|(_, n)| t.ext.enhancement(n)).collect();
         let mut st = EnhancementState {
             installed: u.enh.installed.clone(),
             stalled: u.enh.stalled,
@@ -5961,27 +5830,33 @@ impl Skirmish {
                     && u.production.is_empty()
                     && !matches!(
                         u.orders.front(),
-                        Some(UnitOrder::Build { .. } | UnitOrder::Repair(_) | UnitOrder::Assist(_) | UnitOrder::Reclaim { .. } | UnitOrder::Upgrade(_) | UnitOrder::Enhance(_))
+                        Some(
+                            UnitOrder::Build { .. }
+                                | UnitOrder::Repair(_)
+                                | UnitOrder::Assist(_)
+                                | UnitOrder::Reclaim { .. }
+                                | UnitOrder::Upgrade(_)
+                                | UnitOrder::Enhance(_)
+                        )
                     )
             }) {
                 continue;
             }
-            let (alive, role, army, pos, radius, rate, head, adj, silocnt, type_id) =
-                match self.units.get(&id) {
-                    Some(u) => (
-                        u.alive && u.carried_by.is_none(),
-                        u.role,
-                        u.army,
-                        (u.pos.x, u.pos.y),
-                        u.radius,
-                        self.unit_build_stats(u),
-                        u.orders.front().cloned(),
-                        u.adjacency_bonus_pct,
-                        u.silo_missiles,
-                        u.type_id.clone(),
-                    ),
-                    None => continue,
-                };
+            let (alive, role, army, pos, radius, rate, head, adj, silocnt, type_id) = match self.units.get(&id) {
+                Some(u) => (
+                    u.alive && u.carried_by.is_none(),
+                    u.role,
+                    u.army,
+                    (u.pos.x, u.pos.y),
+                    u.radius,
+                    self.unit_build_stats(u),
+                    u.orders.front().cloned(),
+                    u.adjacency_bonus_pct,
+                    u.silo_missiles,
+                    u.type_id.clone(),
+                ),
+                None => continue,
+            };
             if !alive || self.units[&id].stunned > 0 || self.units[&id].build_paused {
                 continue;
             }
@@ -6016,10 +5891,7 @@ impl Skirmish {
                         p.stun_ticks = ticks;
                         p.stun_radius = radius;
                     }
-                    self.emit_event(SimEvent::MissileLaunched {
-                        pos: (pos.0, pos.1, 4 * SCALE),
-                        is_nuke,
-                    });
+                    self.emit_event(SimEvent::MissileLaunched { pos: (pos.0, pos.1, 4 * SCALE), is_nuke });
                 }
                 continue;
             }
@@ -6028,8 +5900,7 @@ impl Skirmish {
             if let Some(UnitOrder::Upgrade(target_type)) = head.as_ref()
                 && !role.is_builder()
             {
-                let upg_rate = rate.map(|r| r.0).unwrap_or(15).max(15)
-                    + assist_bonus.get(&id).copied().unwrap_or(0);
+                let upg_rate = rate.map(|r| r.0).unwrap_or(15).max(15) + assist_bonus.get(&id).copied().unwrap_or(0);
                 if self.units[&id].build.is_none() {
                     let job = self.new_job(upg_rate, target_type, pos.0, pos.1, None);
                     self.units.get_mut(&id).unwrap().build = job;
@@ -6088,18 +5959,14 @@ impl Skirmish {
                         let u = self.units.get_mut(&nid).unwrap();
                         match rally {
                             Some((rx, ry)) => u.orders.push_back(UnitOrder::Move { x: rx, y: ry }),
-                            None => u.orders.push_back(UnitOrder::Move {
-                                x: exit.0,
-                                y: (exit.1 + 4 * SCALE).min(self.size.1),
-                            }),
+                            None => u
+                                .orders
+                                .push_back(UnitOrder::Move { x: exit.0, y: (exit.1 + 4 * SCALE).min(self.size.1) }),
                         }
                     }
                 } else {
-                    if self.tick % 4 == 0 {
-                        self.emit_event(SimEvent::BuildSpark {
-                            pos: (pos.0, pos.1, 2 * SCALE),
-                            army,
-                        });
+                    if self.tick.is_multiple_of(4) {
+                        self.emit_event(SimEvent::BuildSpark { pos: (pos.0, pos.1, 2 * SCALE), army });
                     }
                     self.units.get_mut(&id).unwrap().build = Some(job);
                 }
@@ -6161,10 +6028,8 @@ impl Skirmish {
                         let Some(mut job) = self.units.get_mut(&id).unwrap().build.take() else {
                             continue;
                         };
-                        if Self::progress_job_with_rate(&mut self.armies, army, &mut job, assisted_rate)
-                        {
-                            if let Some(sid) = self.spawn_unit(army, &job.unit_type, (job.x, job.y))
-                            {
+                        if Self::progress_job_with_rate(&mut self.armies, army, &mut job, assisted_rate) {
+                            if let Some(sid) = self.spawn_unit(army, &job.unit_type, (job.x, job.y)) {
                                 self.armies[army as usize].units_built += 1;
                                 if let Some(i) = job.mass_point {
                                     self.mass_claims[i] = Some(sid);
@@ -6177,11 +6042,8 @@ impl Skirmish {
                             }
                             self.units.get_mut(&id).unwrap().orders.pop_front();
                         } else {
-                            if self.tick % 4 == 0 {
-                                self.emit_event(SimEvent::BuildSpark {
-                                    pos: (job.x, job.y, 2 * SCALE),
-                                    army,
-                                });
+                            if self.tick.is_multiple_of(4) {
+                                self.emit_event(SimEvent::BuildSpark { pos: (job.x, job.y, 2 * SCALE), army });
                             }
                             self.units.get_mut(&id).unwrap().build = Some(job);
                         }
@@ -6189,7 +6051,9 @@ impl Skirmish {
                     Some(UnitOrder::Reclaim { x, y }) => {
                         let reach = build_range + 4 * SCALE;
                         match self.reclaim_target((x, y)) {
-                            Some((ReclaimKind::Wreck, wid, wpos)) if dist_sq(pos, wpos) <= (reach as i128) * (reach as i128) => {
+                            Some((ReclaimKind::Wreck, wid, wpos))
+                                if dist_sq(pos, wpos) <= (reach as i128) * (reach as i128) =>
+                            {
                                 let gain = (build_rate.max(1) * 400).max(SCALE / 5);
                                 let w = self.wrecks.get_mut(&wid).unwrap();
                                 let harvested = w.mass_left.min(gain);
@@ -6200,11 +6064,17 @@ impl Skirmish {
                                     self.wrecks.remove(&wid);
                                 }
                             }
-                            Some((ReclaimKind::Unit, tid, tpos)) if tid != id && dist_sq(pos, tpos) <= (reach as i128) * (reach as i128) => {
+                            Some((ReclaimKind::Unit, tid, tpos))
+                                if tid != id && dist_sq(pos, tpos) <= (reach as i128) * (reach as i128) =>
+                            {
                                 // Phase 34: a live unit drains back into its mass cost; fully
                                 // reclaimed units vanish (no wreck, no kill credit).
                                 let gain = (build_rate.max(1) * 400).max(SCALE / 5);
-                                let cost = self.units.get(&tid).and_then(|t| self.catalog.get(&t.type_id)).map_or(SCALE, |t| t.cost_mass.max(SCALE));
+                                let cost = self
+                                    .units
+                                    .get(&tid)
+                                    .and_then(|t| self.catalog.get(&t.type_id))
+                                    .map_or(SCALE, |t| t.cost_mass.max(SCALE));
                                 let t = self.units.get_mut(&tid).unwrap();
                                 let hp_loss = ((t.max_hp as i128 * gain as i128) / cost as i128).max(1) as i64;
                                 let taken = hp_loss.min(t.hp);
@@ -6225,7 +6095,9 @@ impl Skirmish {
                                     }
                                 }
                             }
-                            Some((ReclaimKind::Prop, pid, ppos)) if dist_sq(pos, ppos) <= (reach as i128) * (reach as i128) => {
+                            Some((ReclaimKind::Prop, pid, ppos))
+                                if dist_sq(pos, ppos) <= (reach as i128) * (reach as i128) =>
+                            {
                                 // Phase 34: props drain mass and energy at the wreck rate
                                 // (energy ten times faster, matching its lower value).
                                 let gain = (build_rate.max(1) * 400).max(SCALE / 5);
@@ -6322,11 +6194,8 @@ impl Skirmish {
                             self.units.get_mut(&id).unwrap().orders.pop_front();
                             self.complete_enhancement(id, &name);
                         } else {
-                            if self.tick % 4 == 0 {
-                                self.emit_event(SimEvent::BuildSpark {
-                                    pos: (pos.0, pos.1, 2 * SCALE),
-                                    army,
-                                });
+                            if self.tick.is_multiple_of(4) {
+                                self.emit_event(SimEvent::BuildSpark { pos: (pos.0, pos.1, 2 * SCALE), army });
                             }
                             self.units.get_mut(&id).unwrap().build = Some(job);
                         }
@@ -6494,20 +6363,13 @@ impl Skirmish {
                         u.heading_init = true;
                     }
                     let close = d <= 30 * SCALE;
-                    let omega = if close {
-                        (u.motion.turn_rate_mrad * 4).max(500)
-                    } else {
-                        u.motion.turn_rate_mrad.max(1)
-                    };
+                    let omega =
+                        if close { (u.motion.turn_rate_mrad * 4).max(500) } else { u.motion.turn_rate_mrad.max(1) };
                     let diff = combat::wrap_mrad(desired - u.heading_mrad);
                     let delta_yaw = diff.clamp(-omega, omega);
                     u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
                     Self::update_air_bank(u, delta_yaw, 800);
-                    let target_v = if close {
-                        (max_v / 3).max(SCALE / 2).min(max_v)
-                    } else {
-                        max_v
-                    };
+                    let target_v = if close { (max_v / 3).max(SCALE / 2).min(max_v) } else { max_v };
                     if u.cur_speed < target_v {
                         u.cur_speed = (u.cur_speed + accel).min(target_v);
                     } else {
@@ -6542,11 +6404,7 @@ impl Skirmish {
                     let turn_r = (eff_v as i128) * 1_000 / (omega as i128);
                     let (_, sin_d) = Self::cos_sin_mrad(diff.abs());
                     let inside_circle = (d as i128) * (SCALE as i128) < 2 * turn_r * (sin_d as i128);
-                    let delta_yaw = if inside_circle && diff.abs() > 700 {
-                        0
-                    } else {
-                        diff.clamp(-omega, omega)
-                    };
+                    let delta_yaw = if inside_circle && diff.abs() > 700 { 0 } else { diff.clamp(-omega, omega) };
                     u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
                     Self::update_air_bank(u, delta_yaw, 800);
                     let target_v = if diff.abs() <= 500 || delta_yaw == 0 {
@@ -6565,10 +6423,7 @@ impl Skirmish {
                     u.pos.x = (u.pos.x + sx).clamp(0, max_x);
                     u.pos.y = (u.pos.y + sy).clamp(0, max_y);
                     if Self::reached_waypoint(u, goal)
-                        && matches!(
-                            u.orders.front(),
-                            Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
-                        )
+                        && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
                     {
                         u.orders.pop_front();
                     }
@@ -6591,19 +6446,13 @@ impl Skirmish {
                     let ahead = (tx as i128) * (sin_h as i128) + (ty as i128) * (cos_h as i128);
                     // Trigger break-off pass after dropping ordnance or overshooting target.
                     if u.air_breakoff_ticks == 0 {
-                        let trigger = u.motion.break_off_trigger.max(if is_bomber_run {
-                            18 * SCALE
-                        } else {
-                            12 * SCALE
-                        });
-                        let break_dist = u.motion.break_off_dist.max(if is_bomber_run {
-                            25 * SCALE
-                        } else {
-                            8 * SCALE
-                        });
+                        let trigger =
+                            u.motion.break_off_trigger.max(if is_bomber_run { 18 * SCALE } else { 12 * SCALE });
+                        let break_dist =
+                            u.motion.break_off_dist.max(if is_bomber_run { 25 * SCALE } else { 8 * SCALE });
                         let passed = ahead <= 0 || d <= u.cur_speed.max(3 * SCALE);
-                        let bomber_dropped = is_bomber_run
-                            && u.weapons.iter().any(|w| w.anti_surface && w.cooldown > 0);
+                        let bomber_dropped =
+                            is_bomber_run && u.weapons.iter().any(|w| w.anti_surface && w.cooldown > 0);
                         if d <= trigger && (passed || bomber_dropped) {
                             let min_t = if is_bomber_run { 14 } else { 5 };
                             let ticks = (break_dist / max_v.max(1)).clamp(min_t, 50) as u16;
@@ -6670,12 +6519,12 @@ impl Skirmish {
                 let (utx, uty) = (-ury * sign, urx * sign);
                 let steer = (
                     (goal.0
-                        + ((urx as i128 * orbit_r as i128 + utx as i128 * (orbit_r * 2 / 3) as i128)
-                            / SCALE as i128) as i64)
+                        + ((urx as i128 * orbit_r as i128 + utx as i128 * (orbit_r * 2 / 3) as i128) / SCALE as i128)
+                            as i64)
                         .clamp(0, max_x),
                     (goal.1
-                        + ((ury as i128 * orbit_r as i128 + uty as i128 * (orbit_r * 2 / 3) as i128)
-                            / SCALE as i128) as i64)
+                        + ((ury as i128 * orbit_r as i128 + uty as i128 * (orbit_r * 2 / 3) as i128) / SCALE as i128)
+                            as i64)
                         .clamp(0, max_y),
                 );
                 let dx = steer.0 - u.pos.x;
@@ -6726,10 +6575,7 @@ impl Skirmish {
             Self::approach(&mut u.pos, goal, u.cur_speed);
         }
         if (u.pos.x, u.pos.y) == goal
-            && matches!(
-                u.orders.front(),
-                Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
-            )
+            && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
         {
             u.orders.pop_front();
         }
@@ -6764,31 +6610,30 @@ impl Skirmish {
         let mut best_mobile: Option<(i128, UnitId)> = None;
         let mut best_struct: Option<(i128, UnitId)> = None;
         let mut best_wall: Option<(i128, UnitId)> = None;
-        spatial
-            .for_each_enemy_in_radius(p.0, p.1, radius + 6 * SCALE, team, |idx| {
-                let u = &snap[idx as usize];
-                if u.team == team || u.hidden_from(army) {
-                    return;
-                }
-                let is_air = u.domain == NavDomain::Air;
-                if (is_air && !can_aa) || (!is_air && !can_surface) {
-                    return;
-                }
-                let d = dist_sq(p, (u.x, u.y));
-                if d > lim {
-                    return;
-                }
-                let slot = if u.is_wall {
-                    &mut best_wall
-                } else if u.is_struct {
-                    &mut best_struct
-                } else {
-                    &mut best_mobile
-                };
-                if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && u.id < bid)) {
-                    *slot = Some((d, u.id));
-                }
-            });
+        spatial.for_each_enemy_in_radius(p.0, p.1, radius + 6 * SCALE, team, |idx| {
+            let u = &snap[idx as usize];
+            if u.team == team || u.hidden_from(army) {
+                return;
+            }
+            let is_air = u.domain == NavDomain::Air;
+            if (is_air && !can_aa) || (!is_air && !can_surface) {
+                return;
+            }
+            let d = dist_sq(p, (u.x, u.y));
+            if d > lim {
+                return;
+            }
+            let slot = if u.is_wall {
+                &mut best_wall
+            } else if u.is_struct {
+                &mut best_struct
+            } else {
+                &mut best_mobile
+            };
+            if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && u.id < bid)) {
+                *slot = Some((d, u.id));
+            }
+        });
         best_mobile.or(best_struct).or(best_wall).map(|(_, id)| id)
     }
 
@@ -6804,10 +6649,7 @@ impl Skirmish {
             .values()
             .filter(|u| u.alive && u.speed > 0 && u.carried_by.is_none() && u.max_range > 0)
             .filter(|u| {
-                u.orders
-                    .iter()
-                    .take(4)
-                    .any(|o| matches!(o, UnitOrder::AttackMove { .. } | UnitOrder::Patrol { .. }))
+                u.orders.iter().take(4).any(|o| matches!(o, UnitOrder::AttackMove { .. } | UnitOrder::Patrol { .. }))
             })
             .map(|u| {
                 let team = self.armies.get(u.army as usize).map(|a| a.team).unwrap_or(u.army);
@@ -6850,15 +6692,11 @@ impl Skirmish {
         pre_acquired: Option<&BTreeMap<UnitId, Option<UnitId>>>,
     ) -> Option<MoveIntent> {
         for _ in 0..4 {
-            let Some(u) = self.units.get(&id) else {
-                return None;
-            };
+            let u = self.units.get(&id)?;
             if !u.alive || u.speed <= 0 || u.carried_by.is_some() || u.stunned > 0 {
                 return None;
             }
-            let Some(head) = u.orders.front().cloned() else {
-                return None;
-            };
+            let head = u.orders.front().cloned()?;
             let army = u.army;
             let pos = (u.pos.x, u.pos.y);
             let can_aa = u.can_fire_aa;
@@ -6934,19 +6772,11 @@ impl Skirmish {
                     if in_r && domain != NavDomain::Air {
                         return None;
                     }
-                    return Some(MoveIntent::Engage {
-                        goal: tp,
-                        target_vel: tvel,
-                        target_air: tair,
-                    });
+                    return Some(MoveIntent::Engage { goal: tp, target_vel: tvel, target_air: tair });
                 }
                 UnitOrder::Build { unit_type, x, y } => {
                     let target_r = self.catalog.get(&unit_type).map(|t| t.radius).unwrap_or(0);
-                    let range = self
-                        .catalog
-                        .get(&u.type_id)
-                        .map(|t| t.build_range)
-                        .unwrap_or(0);
+                    let range = self.catalog.get(&u.type_id).map(|t| t.build_range).unwrap_or(0);
                     let reach = (range + target_r + u.radius) as i128;
                     if dist_sq(pos, (x, y)) <= reach * reach {
                         return None;
@@ -6958,11 +6788,7 @@ impl Skirmish {
                     });
                 }
                 UnitOrder::Reclaim { x, y } => {
-                    let range = self
-                        .catalog
-                        .get(&u.type_id)
-                        .map(|t| t.build_range)
-                        .unwrap_or(0);
+                    let range = self.catalog.get(&u.type_id).map(|t| t.build_range).unwrap_or(0);
                     let reach = range + 4 * SCALE;
                     let target = self.reclaim_target((x, y)).map(|(_, _, p)| p).unwrap_or((x, y));
                     if dist_sq(pos, target) <= (reach as i128) * (reach as i128) {
@@ -6979,11 +6805,7 @@ impl Skirmish {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
                         continue;
                     };
-                    let range = self
-                        .catalog
-                        .get(&u.type_id)
-                        .map(|ut| ut.build_range)
-                        .unwrap_or(0);
+                    let range = self.catalog.get(&u.type_id).map(|ut| ut.build_range).unwrap_or(0);
                     let reach = (range + t.radius + u.radius) as i128;
                     let tp = (t.pos.x, t.pos.y);
                     if dist_sq(pos, tp) <= reach * reach {
@@ -7027,11 +6849,7 @@ impl Skirmish {
                     if dist_sq(pos, (x, y)) <= reach * reach && !winged && !circling {
                         return None;
                     }
-                    return Some(MoveIntent::Engage {
-                        goal: (x, y),
-                        target_vel: (0, 0),
-                        target_air: false,
-                    });
+                    return Some(MoveIntent::Engage { goal: (x, y), target_vel: (0, 0), target_air: false });
                 }
                 UnitOrder::Guard(gid) => {
                     let Some(g) = self.unit(gid).filter(|g| g.alive && self.are_allies(army, g.army)) else {
@@ -7041,7 +6859,8 @@ impl Skirmish {
                     let gp = (g.pos.x, g.pos.y);
                     // Engage threats near the guarded unit (unless holding fire), else follow.
                     if u.max_range > 0 && u.fire_state == FireState::FireAtWill {
-                        let threat = self.nearest_enemy_filtered(army, gp, u.max_range + ACQUIRE_BONUS, can_aa, can_surf);
+                        let threat =
+                            self.nearest_enemy_filtered(army, gp, u.max_range + ACQUIRE_BONUS, can_aa, can_surf);
                         if let Some(e) = threat {
                             if self.in_weapon_range(&self.units[&id], e) && domain != NavDomain::Air {
                                 return None;
@@ -7072,11 +6891,8 @@ impl Skirmish {
                     let s = &self.units[&sid];
                     let sp = (s.pos.x, s.pos.y);
                     let reach = (s.radius + 3 * SCALE) as i128;
-                    let slots = self
-                        .catalog
-                        .get(&s.type_id)
-                        .and_then(|t| t.ext.staging)
-                        .map_or(0, |st| st.slots as usize);
+                    let slots =
+                        self.catalog.get(&s.type_id).and_then(|t| t.ext.staging).map_or(0, |st| st.slots as usize);
                     if pos == sp || (dist_sq(pos, sp) <= reach * reach && self.docked_at(sid).len() < slots) {
                         return None;
                     }
@@ -7091,7 +6907,10 @@ impl Skirmish {
     /// one such as the Fatboy, Atlantis or CZAR) owned by `army`.
     fn is_staging_of(&self, sid: UnitId, army: ArmyId) -> bool {
         self.unit(sid).is_some_and(|s| {
-            s.alive && s.army == army && s.carried_by.is_none() && self.catalog.get(&s.type_id).is_some_and(|t| t.ext.staging.is_some())
+            s.alive
+                && s.army == army
+                && s.carried_by.is_none()
+                && self.catalog.get(&s.type_id).is_some_and(|t| t.ext.staging.is_some())
         })
     }
 
@@ -7109,7 +6928,11 @@ impl Skirmish {
     fn docked_at(&self, sid: UnitId) -> Vec<UnitId> {
         self.units
             .values()
-            .filter(|u| u.alive && u.carried_by == Some(sid) && matches!(u.orders.front(), Some(UnitOrder::Dock(s)) if *s == sid))
+            .filter(|u| {
+                u.alive
+                    && u.carried_by == Some(sid)
+                    && matches!(u.orders.front(), Some(UnitOrder::Dock(s)) if *s == sid)
+            })
             .map(|u| u.id)
             .collect()
     }
@@ -7147,7 +6970,12 @@ impl Skirmish {
                 None => continue,
             };
             let u = self.units.get_mut(&id).unwrap();
-            if fuel_ticks == 0 || !u.alive || u.carried_by.is_some() || u.domain != NavDomain::Air || u.drone_of.is_some() {
+            if fuel_ticks == 0
+                || !u.alive
+                || u.carried_by.is_some()
+                || u.domain != NavDomain::Air
+                || u.drone_of.is_some()
+            {
                 continue;
             }
             u.fuel = u.fuel.saturating_sub(1);
@@ -7160,7 +6988,12 @@ impl Skirmish {
                 .units
                 .values()
                 .filter(|s| s.alive && s.carried_by.is_none())
-                .filter_map(|s| self.catalog.get(&s.type_id).and_then(|t| t.ext.staging).map(|sp| (s.id, s.army, (s.pos.x, s.pos.y), sp)))
+                .filter_map(|s| {
+                    self.catalog
+                        .get(&s.type_id)
+                        .and_then(|t| t.ext.staging)
+                        .map(|sp| (s.id, s.army, (s.pos.x, s.pos.y), sp))
+                })
                 .collect();
             if !platforms.is_empty() {
                 let mut load: BTreeMap<UnitId, u32> = BTreeMap::new();
@@ -7172,7 +7005,10 @@ impl Skirmish {
                 for &id in &ids {
                     let Some(u) = self.units.get(&id).filter(|u| u.domain == NavDomain::Air) else { continue };
                     let fuel_ticks = self.catalog.get(&u.type_id).map_or(0, |t| t.ext.fuel_ticks);
-                    if !u.alive || !u.auto_refuel || fuel_ticks == 0 || u.carried_by.is_some()
+                    if !u.alive
+                        || !u.auto_refuel
+                        || fuel_ticks == 0
+                        || u.carried_by.is_some()
                         || matches!(u.orders.front(), Some(UnitOrder::Dock(_)))
                         || u.fuel as u64 * 5 > fuel_ticks as u64
                     {
@@ -7205,17 +7041,16 @@ impl Skirmish {
             if !u.alive {
                 continue;
             }
-            let Some((spos, sradius, spec)) = self
-                .units
-                .get(&sid)
-                .and_then(|s| self.catalog.get(&s.type_id).and_then(|t| t.ext.staging).map(|sp| ((s.pos.x, s.pos.y), s.radius, sp)))
-            else {
+            let Some((spos, sradius, spec)) = self.units.get(&sid).and_then(|s| {
+                self.catalog.get(&s.type_id).and_then(|t| t.ext.staging).map(|sp| ((s.pos.x, s.pos.y), s.radius, sp))
+            }) else {
                 continue;
             };
             let (army, docked) = (u.army, u.carried_by == Some(sid));
             if !docked {
                 let reach = (sradius + 3 * SCALE) as i128;
-                if dist_sq((u.pos.x, u.pos.y), spos) > reach * reach || self.docked_at(sid).len() >= spec.slots as usize {
+                if dist_sq((u.pos.x, u.pos.y), spos) > reach * reach || self.docked_at(sid).len() >= spec.slots as usize
+                {
                     continue;
                 }
                 let u = self.units.get_mut(&id).unwrap();
@@ -7295,8 +7130,7 @@ impl Skirmish {
         // parallel WorkerPool A* per domain for small groups (< 6), direct flight for Air.
         drop(_pg);
         let _pf = crate::profiler::scope("move.route");
-        let mut astar_by_domain: [Vec<(UnitId, PathRequest, (i64, i64))>; 3] =
-            [Vec::new(), Vec::new(), Vec::new()];
+        let mut astar_by_domain: [Vec<AstarJob>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         let cur_tick = self.tick;
 
         // Flow fields depend only on (domain grid, goal cell): compute this tick's missing
@@ -7353,11 +7187,7 @@ impl Skirmish {
                     };
                     astar_by_domain[dom_idx].push((
                         id,
-                        PathRequest {
-                            id: id as u64,
-                            start: (u.pos.x, u.pos.y),
-                            goal,
-                        },
+                        PathRequest { id: id as u64, start: (u.pos.x, u.pos.y), goal },
                         goal,
                     ));
                 }
@@ -7380,17 +7210,12 @@ impl Skirmish {
             {
                 pathfinding::solve_paths_batch_pool(dgrid, Arc::new(reqs), pool)
             } else {
-                reqs.iter()
-                    .map(|req| pathfinding::find_path(dgrid, req))
-                    .collect()
+                reqs.iter().map(|req| pathfinding::find_path(dgrid, req)).collect()
             };
             self.paths_solved += results.len() as u64;
             for ((uid, _, goal), res) in batch.into_iter().zip(results) {
-                let mut path: VecDeque<(i64, i64)> = if res.found {
-                    res.waypoints.into_iter().collect()
-                } else {
-                    VecDeque::new()
-                };
+                let mut path: VecDeque<(i64, i64)> =
+                    if res.found { res.waypoints.into_iter().collect() } else { VecDeque::new() };
                 path.pop_back();
                 path.push_back(goal);
                 if let Some(u) = self.units.get_mut(&uid) {
@@ -7415,10 +7240,7 @@ impl Skirmish {
                     self.advance_air(id, intent);
                 } else if self.advance_along_path(id, intent.goal())
                     && let Some(u) = self.units.get_mut(&id)
-                    && matches!(
-                        u.orders.front(),
-                        Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
-                    )
+                    && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
                 {
                     u.orders.pop_front();
                 }
@@ -7446,8 +7268,7 @@ impl Skirmish {
                     u.cur_speed = (u.cur_speed - brake).max(target_v);
                 }
                 if !u.heading_init {
-                    u.heading_mrad =
-                        ((u.id as i64 * 1_103).rem_euclid(combat::TWO_PI_MRAD)) - combat::TWO_PI_MRAD / 2;
+                    u.heading_mrad = ((u.id as i64 * 1_103).rem_euclid(combat::TWO_PI_MRAD)) - combat::TWO_PI_MRAD / 2;
                     u.heading_init = true;
                 }
                 let omega = u.motion.turn_rate_mrad.max(1);
@@ -7482,13 +7303,8 @@ impl Skirmish {
 
     /// Deterministic parallel pairwise repulsion for crowded mobile units via `SpatialGrid`.
     fn step_separation(&mut self) {
-        let mobile_indices: Vec<usize> = self
-            .spatial_snap
-            .iter()
-            .enumerate()
-            .filter(|(_, u)| u.speed > 0 && !u.is_struct)
-            .map(|(i, _)| i)
-            .collect();
+        let mobile_indices: Vec<usize> =
+            self.spatial_snap.iter().enumerate().filter(|(_, u)| u.speed > 0 && !u.is_struct).map(|(i, _)| i).collect();
         if mobile_indices.is_empty() {
             return;
         }
@@ -7540,10 +7356,7 @@ impl Skirmish {
         } else {
             let snap = &self.spatial_snap;
             let grid = &self.spatial;
-            mobile_indices
-                .iter()
-                .map(|&idx| compute_delta(idx, snap, grid))
-                .collect()
+            mobile_indices.iter().map(|&idx| compute_delta(idx, snap, grid)).collect()
         };
 
         let (max_x, max_y) = self.size;
@@ -7618,12 +7431,8 @@ impl Skirmish {
             .map(|u| u.id)
             .collect();
         for tid in transports {
-            let alive_cargo: Vec<UnitId> = self.units[&tid]
-                .cargo
-                .iter()
-                .copied()
-                .filter(|c| self.units.get(c).is_some_and(|u| u.alive))
-                .collect();
+            let alive_cargo: Vec<UnitId> =
+                self.units[&tid].cargo.iter().copied().filter(|c| self.units.get(c).is_some_and(|u| u.alive)).collect();
             let (tpos, talt, head) = {
                 let t = self.units.get_mut(&tid).unwrap();
                 t.cargo = alive_cargo.clone();
@@ -7653,10 +7462,7 @@ impl Skirmish {
                 t.cargo.clear();
                 t.orders.pop_front();
                 if n > 0 {
-                    self.emit_event(SimEvent::BuildSpark {
-                        pos: (x, y, SCALE),
-                        army: self.units[&tid].army,
-                    });
+                    self.emit_event(SimEvent::BuildSpark { pos: (x, y, SCALE), army: self.units[&tid].army });
                 }
             }
         }
@@ -7801,7 +7607,13 @@ impl Skirmish {
         self.next_projectile_id += 1;
         let d = isqrt(dist_sq((start.x, start.y), (target.x, target.y))).max(1);
         let spd = speed.max(SCALE / 2);
-        let max_ticks = if is_nuke { 400 } else if is_missile { 250 } else { 120 };
+        let max_ticks = if is_nuke {
+            400
+        } else if is_missile {
+            250
+        } else {
+            120
+        };
         let total_ticks = ((d + spd - 1) / spd).clamp(1, max_ticks) as u32;
         let arc_height = if is_overcharge {
             0
@@ -7849,11 +7661,8 @@ impl Skirmish {
         attacker_unit: Option<UnitId>,
         shield_ids: &[UnitId],
     ) {
-        let Some((t_army, tx, ty, t_alt)) = self
-            .units
-            .get(&target_id)
-            .filter(|t| t.alive)
-            .map(|t| (t.army, t.pos.x, t.pos.y, t.altitude))
+        let Some((t_army, tx, ty, t_alt)) =
+            self.units.get(&target_id).filter(|t| t.alive).map(|t| (t.army, t.pos.x, t.pos.y, t.altitude))
         else {
             return;
         };
@@ -7872,8 +7681,7 @@ impl Skirmish {
                     && s.shield_radius > 0
                     && (!s.shield_personal || s.id == target_id)
                     && self.are_allies(s.army, t_army)
-                    && dist_sq((s.pos.x, s.pos.y), (tx, ty))
-                        <= (s.shield_radius as i128) * (s.shield_radius as i128)
+                    && dist_sq((s.pos.x, s.pos.y), (tx, ty)) <= (s.shield_radius as i128) * (s.shield_radius as i128)
             })
             .map(|s| s.id);
 
@@ -7906,18 +7714,10 @@ impl Skirmish {
 
     /// Live units with a shield radius, ascending (see [`Self::apply_shield_and_damage`]).
     fn shield_candidates(&self) -> Vec<UnitId> {
-        self.units
-            .values()
-            .filter(|s| s.alive && s.shield_radius > 0)
-            .map(|s| s.id)
-            .collect()
+        self.units.values().filter(|s| s.alive && s.shield_radius > 0).map(|s| s.id).collect()
     }
 
-    fn nearest_snap_target(
-        idx: usize,
-        snap: &[UnitSpatialSnap],
-        grid: &SpatialGrid,
-    ) -> (UnitId, Option<UnitId>) {
+    fn nearest_snap_target(idx: usize, snap: &[UnitSpatialSnap], grid: &SpatialGrid) -> (UnitId, Option<UnitId>) {
         let u = &snap[idx];
         let lim_r = u.max_range + 8 * SCALE;
         let lim_sq = (lim_r as i128) * (lim_r as i128);
@@ -7956,13 +7756,8 @@ impl Skirmish {
     fn step_weapons(&mut self) {
         // Pass A (Phase 16): Parallel deterministic target acquisition across armed units.
         let _pa = crate::profiler::scope("weapons.acquire");
-        let armed_snaps: Vec<usize> = self
-            .spatial_snap
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.max_range > 0)
-            .map(|(i, _)| i)
-            .collect();
+        let armed_snaps: Vec<usize> =
+            self.spatial_snap.iter().enumerate().filter(|(_, s)| s.max_range > 0).map(|(i, _)| i).collect();
 
         let acquired: Vec<(UnitId, Option<UnitId>)> = if armed_snaps.len() >= 128
             && let Some(ref pool) = self.pool
@@ -7972,17 +7767,12 @@ impl Skirmish {
             let grid_arc = Arc::clone(&self.spatial);
             pool.par_map_ordered_arc(
                 Arc::new(armed_snaps),
-                Arc::new(move |_: usize, &sidx: &usize| {
-                    Self::nearest_snap_target(sidx, &snap_arc, &grid_arc)
-                }),
+                Arc::new(move |_: usize, &sidx: &usize| Self::nearest_snap_target(sidx, &snap_arc, &grid_arc)),
             )
         } else {
             let snap = &self.spatial_snap;
             let grid = &self.spatial;
-            armed_snaps
-                .iter()
-                .map(|&sidx| Self::nearest_snap_target(sidx, snap, grid))
-                .collect()
+            armed_snaps.iter().map(|&sidx| Self::nearest_snap_target(sidx, snap, grid)).collect()
         };
 
         let mut target_map: BTreeMap<UnitId, UnitId> = BTreeMap::new();
@@ -8024,9 +7814,7 @@ impl Skirmish {
                 let tp = (t.pos.x, t.pos.y);
                 let t_alt = t.altitude;
                 let reach = (OVERCHARGE_RANGE + t.radius) as i128;
-                if dist_sq(pos, tp) <= reach * reach
-                    && self.armies[army as usize].energy >= OVERCHARGE_ENERGY_COST
-                {
+                if dist_sq(pos, tp) <= reach * reach && self.armies[army as usize].energy >= OVERCHARGE_ENERGY_COST {
                     self.armies[army as usize].energy -= OVERCHARGE_ENERGY_COST;
                     let tick = self.tick;
                     if let Some(me) = self.units.get_mut(&id) {
@@ -8070,20 +7858,17 @@ impl Skirmish {
                 let u = &self.units[&id];
                 (u.fire_state, u.last_hit_by_unit)
             };
-            let target = explicit
-                .filter(|t| self.in_weapon_range(&self.units[&id], *t))
-                .or_else(|| match fire_state {
-                    FireState::FireAtWill => target_map.get(&id).copied().filter(|t| self.unit(*t).is_some()),
-                    FireState::ReturnFire => last_attacker.filter(|t| {
-                        self.unit(*t).is_some_and(|e| e.alive && e.targetable_by(army) && !self.are_allies(army, e.army))
-                            && self.in_weapon_range(&self.units[&id], *t)
-                    }),
-                    FireState::HoldFire => None,
-                });
+            let target = explicit.filter(|t| self.in_weapon_range(&self.units[&id], *t)).or_else(|| match fire_state {
+                FireState::FireAtWill => target_map.get(&id).copied().filter(|t| self.unit(*t).is_some()),
+                FireState::ReturnFire => last_attacker.filter(|t| {
+                    self.unit(*t).is_some_and(|e| e.alive && e.targetable_by(army) && !self.are_allies(army, e.army))
+                        && self.in_weapon_range(&self.units[&id], *t)
+                }),
+                FireState::HoldFire => None,
+            });
             let tinfo = target.and_then(|t| {
-                self.unit(t).map(|u| {
-                    (t, (u.pos.x, u.pos.y), u.radius, u.altitude, u.domain == NavDomain::Air, u.height, u.vel)
-                })
+                self.unit(t)
+                    .map(|u| (t, (u.pos.x, u.pos.y), u.radius, u.altitude, u.domain == NavDomain::Air, u.height, u.vel))
             });
             let (my_height, my_heading, my_heading_init, my_breakoff, my_bomber) = {
                 let me = &self.units[&id];
@@ -8152,22 +7937,36 @@ impl Skirmish {
                     });
                     let stun = w.stun.or_else(|| {
                         w.emp
-                            .then(|| self.catalog.get(&self.units[&id].type_id).and_then(|t| t.ext.stun).filter(|s| s.2).map(|s| (s.0, s.1)))
+                            .then(|| {
+                                self.catalog
+                                    .get(&self.units[&id].type_id)
+                                    .and_then(|t| t.ext.stun)
+                                    .filter(|s| s.2)
+                                    .map(|s| (s.0, s.1))
+                            })
                             .flatten()
                     });
                     if w.kamikaze {
                         // Phase 33: detonate in place — damage enemies around, then die.
-                        self.splash_damage(army, pos, w.splash_radius.max(SCALE), w.damage, Some(id), false, &shield_ids);
+                        self.splash_damage(
+                            army,
+                            pos,
+                            w.splash_radius.max(SCALE),
+                            w.damage,
+                            Some(id),
+                            false,
+                            &shield_ids,
+                        );
                         self.units.get_mut(&id).unwrap().hp = 0;
-                        self.emit_event(SimEvent::Explosion { pos: (pos.0, pos.1, SCALE / 2), radius: w.splash_radius.max(2 * SCALE), is_nuke: false });
+                        self.emit_event(SimEvent::Explosion {
+                            pos: (pos.0, pos.1, SCALE / 2),
+                            radius: w.splash_radius.max(2 * SCALE),
+                            is_nuke: false,
+                        });
                         break;
                     }
                     if w.splash_radius > 0 {
-                        let spd = if w.muzzle_velocity > 0 {
-                            w.muzzle_velocity
-                        } else {
-                            14 * SCALE / TICK_HZ as i64
-                        };
+                        let spd = if w.muzzle_velocity > 0 { w.muzzle_velocity } else { 14 * SCALE / TICK_HZ as i64 };
                         self.spawn_projectile_full(
                             army,
                             Vec2 { x: pos.0, y: pos.1 },
@@ -8193,8 +7992,13 @@ impl Skirmish {
                         self.apply_shield_and_damage(tid, w.damage, army, Some(id), &shield_ids);
                     } else {
                         // Phase 29: surface direct fire from the muzzle to the target's centre.
-                        let muzzle = (pos.0, pos.1, self.terrain.height_at(pos.0, pos.1) + alt + (my_height * 3 / 4).max(SCALE / 2));
-                        let centre = |p: (i64, i64)| (p.0, p.1, self.terrain.height_at(p.0, p.1) + t_alt + t_height / 2);
+                        let muzzle = (
+                            pos.0,
+                            pos.1,
+                            self.terrain.height_at(pos.0, pos.1) + alt + (my_height * 3 / 4).max(SCALE / 2),
+                        );
+                        let centre =
+                            |p: (i64, i64)| (p.0, p.1, self.terrain.height_at(p.0, p.1) + t_alt + t_height / 2);
                         if w.beam {
                             // Instant beam: the terrain between muzzle and target soaks the shot.
                             let aim = centre(tp);
@@ -8233,7 +8037,9 @@ impl Skirmish {
 
     /// Phase 35: every ready weapon of `id` in range of ground point `g` fires at it.
     fn fire_at_ground(&mut self, id: UnitId, g: (i64, i64), shield_ids: &[UnitId]) {
-        let Some((army, pos, alt, height)) = self.units.get(&id).map(|u| (u.army, (u.pos.x, u.pos.y), u.altitude, u.height)) else {
+        let Some((army, pos, alt, height)) =
+            self.units.get(&id).map(|u| (u.army, (u.pos.x, u.pos.y), u.altitude, u.height))
+        else {
             return;
         };
         let _ = shield_ids;
@@ -8266,10 +8072,29 @@ impl Skirmish {
             });
             if w.splash_radius > 0 {
                 let spd = if w.muzzle_velocity > 0 { w.muzzle_velocity } else { 14 * SCALE / TICK_HZ as i64 };
-                self.spawn_projectile_full(army, Vec2 { x: pos.0, y: pos.1 }, Vec2 { x: g.0, y: g.1 }, spd, w.damage, w.splash_radius, false, false, false, false);
+                self.spawn_projectile_full(
+                    army,
+                    Vec2 { x: pos.0, y: pos.1 },
+                    Vec2 { x: g.0, y: g.1 },
+                    spd,
+                    w.damage,
+                    w.splash_radius,
+                    false,
+                    false,
+                    false,
+                    false,
+                );
             } else if !w.beam {
-                let muzzle = (pos.0, pos.1, self.terrain.height_at(pos.0, pos.1) + alt + (height * 3 / 4).max(SCALE / 2));
-                self.spawn_direct_projectile(army, id, muzzle, (g.0, g.1, gz), w.muzzle_velocity.max(SCALE / 2), w.damage);
+                let muzzle =
+                    (pos.0, pos.1, self.terrain.height_at(pos.0, pos.1) + alt + (height * 3 / 4).max(SCALE / 2));
+                self.spawn_direct_projectile(
+                    army,
+                    id,
+                    muzzle,
+                    (g.0, g.1, gz),
+                    w.muzzle_velocity.max(SCALE / 2),
+                    w.damage,
+                );
             }
         }
     }
@@ -8371,9 +8196,8 @@ impl Skirmish {
             hits.push((t, u.id));
         });
         hits.sort_unstable();
-        let best = hits
-            .into_iter()
-            .find(|&(_, id)| self.units.get(&id).is_some_and(|u| u.alive && u.carried_by.is_none()));
+        let best =
+            hits.into_iter().find(|&(_, id)| self.units.get(&id).is_some_and(|u| u.alive && u.carried_by.is_none()));
 
         match (best, ground) {
             (Some((tu, uid)), g) if g.is_none_or(|(tg, _)| tu <= tg) => {
@@ -8444,8 +8268,7 @@ impl Skirmish {
             let p = self.projectiles.get_mut(&pid).unwrap();
             p.ticks_lived += 1;
             let done = p.ticks_lived >= p.total_ticks
-                || dist_sq((p.pos.x, p.pos.y), (p.target.x, p.target.y))
-                    <= (p.speed as i128) * (p.speed as i128);
+                || dist_sq((p.pos.x, p.pos.y), (p.target.x, p.target.y)) <= (p.speed as i128) * (p.speed as i128);
             if done {
                 p.pos = p.target;
                 exploded.push(pid);
@@ -8491,9 +8314,7 @@ impl Skirmish {
                     d.silo_missiles = d.silo_missiles.saturating_sub(1);
                 }
             }
-            self.emit_event(SimEvent::MissileIntercepted {
-                pos: (px, py, 14 * SCALE),
-            });
+            self.emit_event(SimEvent::MissileIntercepted { pos: (px, py, 14 * SCALE) });
         }
 
         let mut cand = Vec::new();
@@ -8506,17 +8327,13 @@ impl Skirmish {
             });
             let r = p.splash_radius.max(SCALE);
             cand.clear();
-            self.spatial
-                .for_each_in_radius(p.target.x, p.target.y, r + 4 * SCALE, |idx| {
-                    cand.push(self.spatial_snap[idx as usize].id);
-                });
+            self.spatial.for_each_in_radius(p.target.x, p.target.y, r + 4 * SCALE, |idx| {
+                cand.push(self.spatial_snap[idx as usize].id);
+            });
             cand.sort_unstable();
             for &uid in &cand {
-                let Some((t_army, tx, ty, tr, t_alt)) = self
-                    .units
-                    .get(&uid)
-                    .filter(|t| t.alive)
-                    .map(|t| (t.army, t.pos.x, t.pos.y, t.radius, t.altitude))
+                let Some((t_army, tx, ty, tr, t_alt)) =
+                    self.units.get(&uid).filter(|t| t.alive).map(|t| (t.army, t.pos.x, t.pos.y, t.radius, t.altitude))
                 else {
                     continue;
                 };
@@ -8699,15 +8516,7 @@ impl Skirmish {
                     u.hp = 0;
                     u.alive = false;
                     self.kills += 1;
-                    (
-                        u.army,
-                        u.last_hit_by,
-                        u.last_hit_by_unit,
-                        u.role,
-                        u.pos,
-                        u.type_id.clone(),
-                        true,
-                    )
+                    (u.army, u.last_hit_by, u.last_hit_by_unit, u.role, u.pos, u.type_id.clone(), true)
                 } else {
                     (0, None, None, Role::Mobile, Vec2 { x: 0, y: 0 }, String::new(), false)
                 }
@@ -8728,14 +8537,9 @@ impl Skirmish {
                     && ku.alive
                 {
                     ku.vet_kills += 1;
-                    let thresholds = self
-                        .catalog
-                        .get(&ku.type_id)
-                        .map(|t| t.vet_thresholds)
-                        .unwrap_or([5, 10, 25, 50, 100]);
-                    while (ku.vet_level as usize) < 5
-                        && ku.vet_kills >= thresholds[ku.vet_level as usize]
-                    {
+                    let thresholds =
+                        self.catalog.get(&ku.type_id).map(|t| t.vet_thresholds).unwrap_or([5, 10, 25, 50, 100]);
+                    while (ku.vet_level as usize) < 5 && ku.vet_kills >= thresholds[ku.vet_level as usize] {
                         ku.vet_level += 1;
                         let boost = ku.max_hp / 10;
                         ku.max_hp += boost;
@@ -8743,10 +8547,7 @@ impl Skirmish {
                     }
                 }
                 if role == Role::Commander {
-                    self.emit_event(SimEvent::AcuDied {
-                        pos: (pos.x, pos.y, 2 * SCALE),
-                        army,
-                    });
+                    self.emit_event(SimEvent::AcuDied { pos: (pos.x, pos.y, 2 * SCALE), army });
                     if self.options.victory == VictoryCondition::Assassination {
                         dead_commanders.push(army);
                     }
@@ -8762,15 +8563,7 @@ impl Skirmish {
                         });
                     }
                     if mass_left > 0 {
-                        self.wrecks.insert(
-                            *id,
-                            Wreck {
-                                id: *id,
-                                type_id,
-                                pos,
-                                mass_left,
-                            },
-                        );
+                        self.wrecks.insert(*id, Wreck { id: *id, type_id, pos, mass_left });
                     }
                 }
             }
@@ -8782,7 +8575,11 @@ impl Skirmish {
             for (army, p, dmg, radius, stun) in death_fx {
                 if dmg > 0 {
                     self.splash_damage(army, p, radius, dmg, None, true, &shield_ids);
-                    self.emit_event(SimEvent::Explosion { pos: (p.0, p.1, SCALE), radius: radius.max(2 * SCALE), is_nuke: radius >= 15 * SCALE });
+                    self.emit_event(SimEvent::Explosion {
+                        pos: (p.0, p.1, SCALE),
+                        radius: radius.max(2 * SCALE),
+                        is_nuke: radius >= 15 * SCALE,
+                    });
                 }
                 if let Some((ticks, r)) = stun {
                     self.apply_stun(army, p, r, ticks);
@@ -8843,12 +8640,8 @@ impl Skirmish {
             }
         }
 
-        let alive_armies: Vec<(ArmyId, u8)> = self
-            .armies
-            .iter()
-            .filter(|a| !a.defeated)
-            .map(|a| (a.id, a.team))
-            .collect();
+        let alive_armies: Vec<(ArmyId, u8)> =
+            self.armies.iter().filter(|a| !a.defeated).map(|a| (a.id, a.team)).collect();
         let mut distinct_teams: Vec<u8> = alive_armies.iter().map(|&(_, t)| t).collect();
         distinct_teams.sort_unstable();
         distinct_teams.dedup();
@@ -9060,8 +8853,20 @@ pub(crate) mod tests {
                 Role::Hydro => 10_000,
                 _ => 0,
             },
-            storage_mass: if role == Role::Commander { 650 * SCALE } else if role == Role::MassStorage { 500 * SCALE } else { 0 },
-            storage_energy: if role == Role::Commander { 4000 * SCALE } else if role == Role::EnergyStorage { 5000 * SCALE } else { 0 },
+            storage_mass: if role == Role::Commander {
+                650 * SCALE
+            } else if role == Role::MassStorage {
+                500 * SCALE
+            } else {
+                0
+            },
+            storage_energy: if role == Role::Commander {
+                4000 * SCALE
+            } else if role == Role::EnergyStorage {
+                5000 * SCALE
+            } else {
+                0
+            },
             vision_radius: 26 * SCALE,
             radar_radius: if role == Role::Radar { 115 * SCALE } else { 0 },
             shield_max_hp: if role == Role::Shield { 500 * SCALE } else { 0 },
@@ -9078,7 +8883,12 @@ pub(crate) mod tests {
             intercept_radius: if role == Role::MissileDefense { 30 * SCALE } else { 0 },
             radius: match role {
                 Role::Wall | Role::PointDefense | Role::AntiAir => SCALE / 2,
-                Role::Extractor | Role::Generator | Role::MassStorage | Role::EnergyStorage | Role::Radar | Role::EngStation => SCALE,
+                Role::Extractor
+                | Role::Generator
+                | Role::MassStorage
+                | Role::EnergyStorage
+                | Role::Radar
+                | Role::EngStation => SCALE,
                 Role::MissileDefense => 3 * SCALE / 2,
                 Role::Hydro | Role::Shield | Role::MissileSilo | Role::AirStaging => 3 * SCALE,
                 Role::Factory | Role::AirFactory | Role::Orbital => 4 * SCALE,
@@ -9087,7 +8897,15 @@ pub(crate) mod tests {
             },
             size: [SCALE; 3],
             footprint_cells: match role {
-                Role::Wall | Role::PointDefense | Role::AntiAir | Role::Extractor | Role::Generator | Role::MassStorage | Role::EnergyStorage | Role::Radar | Role::EngStation => (1, 1),
+                Role::Wall
+                | Role::PointDefense
+                | Role::AntiAir
+                | Role::Extractor
+                | Role::Generator
+                | Role::MassStorage
+                | Role::EnergyStorage
+                | Role::Radar
+                | Role::EngStation => (1, 1),
                 Role::MissileDefense => (2, 2),
                 Role::Hydro | Role::Shield | Role::MissileSilo | Role::AirStaging => (3, 3),
                 Role::Factory | Role::AirFactory | Role::Orbital => (5, 5),
@@ -9096,7 +8914,12 @@ pub(crate) mod tests {
             },
             skirt_cells: match role {
                 Role::Wall | Role::PointDefense | Role::AntiAir => (1, 1),
-                Role::Extractor | Role::Generator | Role::MassStorage | Role::EnergyStorage | Role::Radar | Role::EngStation => (2, 2),
+                Role::Extractor
+                | Role::Generator
+                | Role::MassStorage
+                | Role::EnergyStorage
+                | Role::Radar
+                | Role::EngStation => (2, 2),
                 Role::MissileDefense => (3, 3),
                 Role::Hydro | Role::Shield | Role::MissileSilo | Role::AirStaging => (6, 6),
                 Role::Factory | Role::AirFactory | Role::Orbital => (8, 8),
@@ -9324,9 +9147,8 @@ pub(crate) mod tests {
 
         // A flow-field group (>= 6 movers) also respects a wall line built mid-route.
         let mut w = wall_world();
-        let group: Vec<UnitId> = (0..8)
-            .map(|i| w.spawn_unit(0, "RT", (90 * SCALE + i * 2 * SCALE, 120 * SCALE)).unwrap())
-            .collect();
+        let group: Vec<UnitId> =
+            (0..8).map(|i| w.spawn_unit(0, "RT", (90 * SCALE + i * 2 * SCALE, 120 * SCALE)).unwrap()).collect();
         w.issue(0, Command::Move { units: group.clone(), x: 170 * SCALE, y: 120 * SCALE, queue: false });
         w.run(5);
         for z in 60..180 {
@@ -9354,7 +9176,8 @@ pub(crate) mod tests {
         let _ = pd;
 
         // Annihilation: an army that only has walls left is defeated.
-        let mut w = wall_world().with_options(GameOptions { victory: VictoryCondition::Annihilation, ..GameOptions::default() });
+        let mut w = wall_world()
+            .with_options(GameOptions { victory: VictoryCondition::Annihilation, ..GameOptions::default() });
         w.spawn_unit(1, "RWALL", (200 * SCALE + SCALE / 2, 200 * SCALE + SCALE / 2)).unwrap();
         let blue_acu = w.commander_of(1).unwrap().id;
         w.units.get_mut(&blue_acu).unwrap().hp = 0;
@@ -9733,7 +9556,8 @@ pub(crate) mod tests {
     fn staging_slots_are_limited_and_dead_platforms_release_aircraft() {
         let mut w = staging_world();
         let st = w.spawn_unit(0, "RSTAGE", (60 * SCALE, 60 * SCALE)).unwrap();
-        let fs: Vec<UnitId> = (0..3).map(|i| w.spawn_unit(0, "RAIR", (60 * SCALE + i * SCALE, 70 * SCALE)).unwrap()).collect();
+        let fs: Vec<UnitId> =
+            (0..3).map(|i| w.spawn_unit(0, "RAIR", (60 * SCALE + i * SCALE, 70 * SCALE)).unwrap()).collect();
         for &f in &fs {
             w.units.get_mut(&f).unwrap().hp = 10 * SCALE;
         }
@@ -9741,7 +9565,10 @@ pub(crate) mod tests {
         w.run(10);
         let docked = fs.iter().filter(|f| w.unit(**f).unwrap().carried_by == Some(st)).count();
         assert_eq!(docked, 2, "only two docking slots");
-        assert!(!w.apply_command_direct(1, Command::Dock { units: vec![], staging: st, queue: false }), "enemy cannot dock");
+        assert!(
+            !w.apply_command_direct(1, Command::Dock { units: vec![], staging: st, queue: false }),
+            "enemy cannot dock"
+        );
 
         w.units.get_mut(&st).unwrap().hp = 0;
         w.run(2);
@@ -9843,7 +9670,10 @@ pub(crate) mod tests {
         assert!(flew, "pod flew out to the damaged PD");
         assert_eq!(w.unit(hurt).unwrap().hp, w.unit(hurt).unwrap().max_hp, "pod repaired it");
         let p = w.unit(pod).unwrap();
-        assert!(dist_sq((p.pos.x, p.pos.y), (100 * SCALE, 100 * SCALE)) <= (2 * SCALE as i128).pow(2), "pod returned home");
+        assert!(
+            dist_sq((p.pos.x, p.pos.y), (100 * SCALE, 100 * SCALE)) <= (2 * SCALE as i128).pow(2),
+            "pod returned home"
+        );
 
         // A destroyed pod is rebuilt (paid), the upgrade adds a second one.
         w.units.get_mut(&pod).unwrap().hp = 0;
@@ -9872,7 +9702,14 @@ pub(crate) mod tests {
         fat.build_rate = 40;
         fat.radius = 3 * SCALE;
         fat.ext.mobile_factory = true;
-        fat.ext.staging = Some(StagingSpec { slots: 2, refuel_multiplier: 1, repair_permille: 0, repair_energy: 0, repair_mass: 0, scan_radius: 300 * SCALE });
+        fat.ext.staging = Some(StagingSpec {
+            slots: 2,
+            refuel_multiplier: 1,
+            repair_permille: 0,
+            repair_energy: 0,
+            repair_mass: 0,
+            scan_radius: 300 * SCALE,
+        });
         let mut mega = ty("RMEGA", Role::Experimental, 5_000, 2, 0, 0);
         mega.build_rate = 40;
         mega.build_range = SCALE;
@@ -9906,7 +9743,10 @@ pub(crate) mod tests {
         }
         let (tank, fat_pos) = made.expect("the moving factory produced a tank");
         assert!(fat_pos.x > 60 * SCALE, "it was moving");
-        assert!(dist_sq((tank.x, tank.y), (fat_pos.x, fat_pos.y)) <= (8 * SCALE as i128).pow(2), "tank rolls off next to it");
+        assert!(
+            dist_sq((tank.x, tank.y), (fat_pos.x, fat_pos.y)) <= (8 * SCALE as i128).pow(2),
+            "tank rolls off next to it"
+        );
 
         // Mobile air staging: a docked fighter rides along.
         let f = w.spawn_unit(0, "RAIR", (fat_pos.x, fat_pos.y + 5 * SCALE)).unwrap();
@@ -9923,7 +9763,10 @@ pub(crate) mod tests {
         let mut w = mobile_factory_world();
         let mega = w.spawn_unit(0, "RMEGA", (80 * SCALE, 80 * SCALE)).unwrap();
         assert!(w.is_constructor(w.unit(mega).unwrap()));
-        assert!(w.apply_command_direct(0, Command::Build { builder: mega, unit_type: "REGG".into(), x: 84 * SCALE, y: 80 * SCALE, queue: false }));
+        assert!(w.apply_command_direct(
+            0,
+            Command::Build { builder: mega, unit_type: "REGG".into(), x: 84 * SCALE, y: 80 * SCALE, queue: false }
+        ));
         w.run(40);
         assert!(w.units().all(|u| u.type_id != "REGG"), "the egg never lingers as a structure");
         let hatched: Vec<&Unit> = w.units().filter(|u| u.type_id == "RENG" && u.army == 0).collect();
@@ -10054,8 +9897,14 @@ pub(crate) mod tests {
         let army = a.armies()[0].id;
         let unit = a.units().find(|u| u.army == army && !u.role.is_structure()).map(|u| u.id).unwrap();
         for k in 0..30 {
-            a.apply_command_direct(army, Command::Move { units: vec![unit], x: (100 + k) * SCALE, y: 100 * SCALE, queue: false });
-            b.apply_command_direct(army, Command::Move { units: vec![unit], x: (100 + k) * SCALE, y: 100 * SCALE, queue: false });
+            a.apply_command_direct(
+                army,
+                Command::Move { units: vec![unit], x: (100 + k) * SCALE, y: 100 * SCALE, queue: false },
+            );
+            b.apply_command_direct(
+                army,
+                Command::Move { units: vec![unit], x: (100 + k) * SCALE, y: 100 * SCALE, queue: false },
+            );
             a.step();
             b.step();
         }
@@ -10088,7 +9937,10 @@ pub(crate) mod tests {
         assert!(w.is_wall_cell((100 * SCALE, 100 * SCALE)));
         w.armies[0].mass = 0;
         let mut control = w.clone();
-        w.issue(0, Command::Reclaim { units: vec![eng], x: 100 * SCALE + SCALE / 2, y: 100 * SCALE + SCALE / 2, queue: false });
+        w.issue(
+            0,
+            Command::Reclaim { units: vec![eng], x: 100 * SCALE + SCALE / 2, y: 100 * SCALE + SCALE / 2, queue: false },
+        );
         w.run(30);
         control.run(30);
         assert!(w.unit(wall).is_none(), "wall reclaimed away");
@@ -10136,7 +9988,10 @@ pub(crate) mod tests {
         w.run(40);
         assert!(w.shots_fired() >= 1, "ground fire shoots");
         assert!(w.unit(target).is_none_or(|u| u.hp < u.max_hp), "the shell lands on the unit at the point");
-        assert!(matches!(w.unit(arty).unwrap().orders.front(), Some(UnitOrder::AttackGround { .. })), "ground fire persists");
+        assert!(
+            matches!(w.unit(arty).unwrap().orders.front(), Some(UnitOrder::AttackGround { .. })),
+            "ground fire persists"
+        );
     }
 
     #[test]
@@ -10174,19 +10029,36 @@ pub(crate) mod tests {
         let mut tr = ty("RTRANS", Role::Mobile, 300, 10, 0, 0);
         tr.domain = NavDomain::Air;
         tr.elevation = 8 * SCALE;
-        tr.ext.transport = Some(TransportSpec { small: 6, medium: 2, large: 1, class2_size: 2, class3_size: 4, carries_commander: false });
+        tr.ext.transport = Some(TransportSpec {
+            small: 6,
+            medium: 2,
+            large: 1,
+            class2_size: 2,
+            class3_size: 4,
+            carries_commander: false,
+        });
         w.catalog.types.insert("RTRANS".into(), tr);
         let t = w.spawn_unit(0, "RTRANS", (40 * SCALE, 40 * SCALE)).unwrap();
-        let pax: Vec<UnitId> = (0..3).map(|i| w.spawn_unit(0, "RT", (60 * SCALE + i * 2 * SCALE, 60 * SCALE)).unwrap()).collect();
+        let pax: Vec<UnitId> =
+            (0..3).map(|i| w.spawn_unit(0, "RT", (60 * SCALE + i * 2 * SCALE, 60 * SCALE)).unwrap()).collect();
         let busy = w.spawn_unit(0, "RT", (61 * SCALE, 62 * SCALE)).unwrap();
         w.issue(0, Command::Move { units: vec![busy], x: 30 * SCALE, y: 200 * SCALE, queue: false });
-        w.issue(0, Command::Ferry { transports: vec![t], from: (60 * SCALE, 60 * SCALE), to: (180 * SCALE, 160 * SCALE), queue: false });
+        w.issue(
+            0,
+            Command::Ferry {
+                transports: vec![t],
+                from: (60 * SCALE, 60 * SCALE),
+                to: (180 * SCALE, 160 * SCALE),
+                queue: false,
+            },
+        );
         let mut delivered = false;
         for _ in 0..400 {
             w.step();
             if pax.iter().all(|p| {
                 let u = w.unit(*p).unwrap();
-                u.carried_by.is_none() && dist_sq((u.pos.x, u.pos.y), (180 * SCALE, 160 * SCALE)) <= (10 * SCALE as i128).pow(2)
+                u.carried_by.is_none()
+                    && dist_sq((u.pos.x, u.pos.y), (180 * SCALE, 160 * SCALE)) <= (10 * SCALE as i128).pow(2)
             }) {
                 delivered = true;
                 break;
@@ -10247,7 +10119,10 @@ pub(crate) mod tests {
         let enemy_acu = w.commander_of(1).unwrap().id;
         w.issue(0, Command::Move { units: vec![enemy_acu], x: 0, y: 0, queue: false });
         w.issue(0, Command::Build { builder: enemy_acu, unit_type: "RF".into(), x: 0, y: 0, queue: false });
-        w.issue(0, Command::Build { builder: w.commander_of(0).unwrap().id, unit_type: "BF".into(), x: 0, y: 0, queue: false });
+        w.issue(
+            0,
+            Command::Build { builder: w.commander_of(0).unwrap().id, unit_type: "BF".into(), x: 0, y: 0, queue: false },
+        );
         w.step();
         assert_eq!(w.commands_rejected(), 3);
         assert_eq!(w.commands_applied(), 0);
@@ -10275,14 +10150,16 @@ pub(crate) mod tests {
         let fac = w.units().find(|u| u.role == Role::Factory && u.army == 0).unwrap().id;
         w.issue(0, Command::Produce { factory: fac, unit_type: "RENG".into(), count: 1 });
         w.run(200);
-        let eng = w
-            .units()
-            .find(|u| u.role == Role::Engineer && u.army == 0)
-            .expect("engineer produced")
-            .id;
+        let eng = w.units().find(|u| u.role == Role::Engineer && u.army == 0).expect("engineer produced").id;
 
-        w.issue(0, Command::Build { builder: eng, unit_type: "RPD".into(), x: 76 * SCALE, y: 50 * SCALE, queue: false });
-        w.issue(0, Command::Build { builder: eng, unit_type: "RRAD".into(), x: 52 * SCALE, y: 62 * SCALE, queue: true });
+        w.issue(
+            0,
+            Command::Build { builder: eng, unit_type: "RPD".into(), x: 76 * SCALE, y: 50 * SCALE, queue: false },
+        );
+        w.issue(
+            0,
+            Command::Build { builder: eng, unit_type: "RRAD".into(), x: 52 * SCALE, y: 62 * SCALE, queue: true },
+        );
         w.run(500);
         assert!(w.units().any(|u| u.role == Role::PointDefense));
         assert!(w.units().any(|u| u.role == Role::Radar));
@@ -10290,10 +10167,7 @@ pub(crate) mod tests {
         let enemy_acu = w.commander_of(1).unwrap().id;
         w.units.get_mut(&enemy_acu).unwrap().pos = Vec2 { x: 120 * SCALE, y: 50 * SCALE };
         w.rebuild_spatial();
-        assert_eq!(
-            w.intel_visibility(0, w.unit(enemy_acu).unwrap()),
-            IntelVisibility::RadarBlip
-        );
+        assert_eq!(w.intel_visibility(0, w.unit(enemy_acu).unwrap()), IntelVisibility::RadarBlip);
 
         let tank = w.spawn_unit(1, "BT", (82 * SCALE, 50 * SCALE)).unwrap();
         w.run(120);
@@ -10340,8 +10214,12 @@ pub(crate) mod tests {
                 w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
             }
             for i in 0..32i64 {
-                let u0 = w.spawn_unit(0, "RT", (20 * SCALE + (i % 8) * 3 * SCALE, 20 * SCALE + (i / 8) * 3 * SCALE)).unwrap();
-                let u1 = w.spawn_unit(1, "BT", (220 * SCALE + (i % 8) * 3 * SCALE, 220 * SCALE + (i / 8) * 3 * SCALE)).unwrap();
+                let u0 = w
+                    .spawn_unit(0, "RT", (20 * SCALE + (i % 8) * 3 * SCALE, 20 * SCALE + (i / 8) * 3 * SCALE))
+                    .unwrap();
+                let u1 = w
+                    .spawn_unit(1, "BT", (220 * SCALE + (i % 8) * 3 * SCALE, 220 * SCALE + (i / 8) * 3 * SCALE))
+                    .unwrap();
                 w.issue(0, Command::AttackMove { units: vec![u0], x: 200 * SCALE, y: 200 * SCALE, queue: false });
                 w.issue(1, Command::AttackMove { units: vec![u1], x: 50 * SCALE, y: 50 * SCALE, queue: false });
             }
@@ -10498,7 +10376,10 @@ pub(crate) mod tests {
         assert!(saw_breakoff, "bomber extended past target in a break-off pass");
         assert!(max_bank > 250, "bomber banked into its turn (max_bank={max_bank} mrad)");
         assert!(min_air_speed >= 900, "bomber kept flying instead of hovering (min={min_air_speed})");
-        assert!(hover_ticks <= 6, "bomber flew over rather than hovering (longest stay over target {hover_ticks} ticks)");
+        assert!(
+            hover_ticks <= 6,
+            "bomber flew over rather than hovering (longest stay over target {hover_ticks} ticks)"
+        );
         assert!(w.shots_fired() >= 2, "bomber completed multiple bombing runs (shots={})", w.shots_fired());
         assert!(w.unit(target).unwrap().hp < w.unit(target).unwrap().max_hp, "target damaged");
     }
@@ -10565,10 +10446,18 @@ pub(crate) mod tests {
             if dx * dx + dy * dy < (2 * SCALE) * (2 * SCALE) {
                 on_top_ticks += 1;
             }
-            if dx >= 0 && dy >= 0 { quadrants |= 1; }
-            if dx < 0 && dy >= 0 { quadrants |= 2; }
-            if dx < 0 && dy < 0 { quadrants |= 4; }
-            if dx >= 0 && dy < 0 { quadrants |= 8; }
+            if dx >= 0 && dy >= 0 {
+                quadrants |= 1;
+            }
+            if dx < 0 && dy >= 0 {
+                quadrants |= 2;
+            }
+            if dx < 0 && dy < 0 {
+                quadrants |= 4;
+            }
+            if dx >= 0 && dy < 0 {
+                quadrants |= 8;
+            }
         }
         assert!(quadrants.count_ones() >= 3, "gunship orbited around target (quadrants={quadrants:#b})");
         assert_eq!(on_top_ticks, 0, "gunship never parked dead on top of target");
@@ -10613,19 +10502,13 @@ pub(crate) mod tests {
         }
         let ticks = arrived.expect("synthetic interceptor crossed 1024x1024 map");
         // Expected FA time: 992 m / 15 m/s = 66.13 s = 661 ticks (±10% -> 595..=727).
-        assert!(
-            (595..=727).contains(&ticks),
-            "synthetic crossing took {ticks} ticks (expected 661 ± 10%)"
-        );
+        assert!((595..=727).contains(&ticks), "synthetic crossing took {ticks} ticks (expected 661 ± 10%)");
 
         // If real FA game data is installed, also verify real SCMP_001 + UEA0102 + full speed audit.
         let game_dir = crate::scd::default_game_dir();
         if crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file()
-            && let (Ok(roots), Ok(real_cat), Ok(map)) = (
-                Catalog::read_blueprints(&game_dir),
-                Catalog::load(&game_dir),
-                MapContext::load(&game_dir, "SCMP_001"),
-            )
+            && let (Ok(roots), Ok(real_cat), Ok(map)) =
+                (Catalog::read_blueprints(&game_dir), Catalog::load(&game_dir), MapContext::load(&game_dir, "SCMP_001"))
         {
             let audit = crate::roster::audit_speeds(&roots, &real_cat);
             let bad: Vec<_> = audit.iter().filter(|r| r.mismatch).map(|r| r.id.as_str()).collect();

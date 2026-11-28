@@ -23,8 +23,8 @@ use crate::scene::GpuVertex;
 use crate::scmap::ScMap;
 use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{
-    ArmyId, Command, FORMATION_SPACING, IntelVisibility, RectBox, Role, Skirmish, UnitId,
-    UnitOrder, is_adjacency_pair, snap_grid_axis,
+    ArmyId, Command, FORMATION_SPACING, IntelVisibility, RectBox, Role, Skirmish, UnitId, UnitOrder, is_adjacency_pair,
+    snap_grid_axis,
 };
 
 /// Max seconds between two taps/clicks to count as a double-tap/double-click.
@@ -247,13 +247,16 @@ fn round_i64(v: f64) -> i64 {
 /// short for one row, additional rows are stacked behind it (on the `back_hint` side, i.e. where
 /// the units come from). Returns `(slots, facing_dir)` where `facing_dir` is the unit normal the
 /// formation faces (perpendicular to the line). Returns `None` for degenerate input.
+/// Formation slots (world milli-units) plus the unit facing direction `(dx, dz)`.
+pub type FormationSlots = (Vec<(i64, i64)>, (f64, f64));
+
 pub fn line_formation_slots(
     a: (i64, i64),
     b: (i64, i64),
     n: usize,
     spacing: i64,
     back_hint: Option<(i64, i64)>,
-) -> Option<(Vec<(i64, i64)>, (f64, f64))> {
+) -> Option<FormationSlots> {
     if n == 0 {
         return None;
     }
@@ -297,7 +300,11 @@ pub fn line_formation_slots(
 
 /// Assigns `units` (id, position) to `slots` minimizing crossings along the line axis:
 /// both lists are sorted by their projection on `axis` (ties broken by id / index).
-pub fn assign_slots(units: &[(UnitId, (i64, i64))], slots: &[(i64, i64)], axis: (f64, f64)) -> Vec<(UnitId, (i64, i64))> {
+pub fn assign_slots(
+    units: &[(UnitId, (i64, i64))],
+    slots: &[(i64, i64)],
+    axis: (f64, f64),
+) -> Vec<(UnitId, (i64, i64))> {
     let proj = |p: (i64, i64)| p.0 as f64 * axis.0 + p.1 as f64 * axis.1;
     let mut us: Vec<_> = units.to_vec();
     us.sort_by(|x, y| proj(x.1).total_cmp(&proj(y.1)).then(x.0.cmp(&y.0)));
@@ -333,15 +340,9 @@ pub fn drag_box_sites(
     }
     let n = span.min(max_sites as i64 - 1);
     let step_axis = |d: i64, i: i64| -> i64 {
-        if d >= 0 {
-            (2 * d * i + span) / (2 * span)
-        } else {
-            -((2 * (-d) * i + span) / (2 * span))
-        }
+        if d >= 0 { (2 * d * i + span) / (2 * span) } else { -((2 * (-d) * i + span) / (2 * span)) }
     };
-    (0..=n)
-        .map(|i| (start.0 + step_axis(bx_steps, i) * bw, start.1 + step_axis(bz_steps, i) * bh))
-        .collect()
+    (0..=n).map(|i| (start.0 + step_axis(bx_steps, i) * bw, start.1 + step_axis(bz_steps, i) * bh)).collect()
 }
 
 /// Phase 36: build templates, hotbuild, waypoint dragging.
@@ -359,7 +360,8 @@ impl PlaySession {
             .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army))
             .collect();
         let n = self.templates_mut().len() + 1;
-        let Some(t) = crate::templates::BuildTemplate::from_structures(&self.world, &own, &format!("Template {n}")) else {
+        let Some(t) = crate::templates::BuildTemplate::from_structures(&self.world, &own, &format!("Template {n}"))
+        else {
             self.status_banner = "Template: select own structures first".to_string();
             return;
         };
@@ -425,7 +427,11 @@ impl PlaySession {
             .catalog()
             .build_options(&bt.to_ascii_uppercase())
             .iter()
-            .filter(|o| o.kind == crate::roster::BuildKind::Build && o.group == group && self.world.catalog().get(&o.id).is_some())
+            .filter(|o| {
+                o.kind == crate::roster::BuildKind::Build
+                    && o.group == group
+                    && self.world.catalog().get(&o.id).is_some()
+            })
             .map(|o| o.id.clone())
             .collect();
         if opts.is_empty() {
@@ -532,19 +538,12 @@ pub fn project_to_screen(camera: &OrbitCamera, p: [f32; 3], width: f32, height: 
 
 /// Sustained DPS of a unit (whole HP per second).
 pub fn unit_dps(u: &crate::skirmish::Unit) -> f64 {
-    u.weapons
-        .iter()
-        .map(|w| (w.damage as f64 / SCALE as f64) * TICK_HZ as f64 / w.reset.max(1) as f64)
-        .sum()
+    u.weapons.iter().map(|w| (w.damage as f64 / SCALE as f64) * TICK_HZ as f64 / w.reset.max(1) as f64).sum()
 }
 
 fn fmt_k(v: i64) -> String {
     let whole = v / SCALE;
-    if whole.abs() >= 10_000 {
-        format!("{}K", whole / 1000)
-    } else {
-        whole.to_string()
-    }
+    if whole.abs() >= 10_000 { format!("{}K", whole / 1000) } else { whole.to_string() }
 }
 
 /// Text lines for the hover / selection stats card (`header`, then details).
@@ -652,10 +651,7 @@ impl PlaySession {
     pub fn recall_control_group(&mut self, slot: usize, additive: bool, now: f64) -> bool {
         let world = &self.world;
         let army = self.human_army;
-        let (ids, double) = self
-            .ui
-            .groups
-            .recall(slot, |id| world.unit(id).is_some_and(|u| u.army == army), now);
+        let (ids, double) = self.ui.groups.recall(slot, |id| world.unit(id).is_some_and(|u| u.army == army), now);
         if ids.is_empty() {
             self.status_banner = format!("Group {slot} empty (Ctrl+{slot} to assign)");
             return false;
@@ -681,7 +677,15 @@ impl PlaySession {
     }
 
     /// Select all own, on-screen units sharing `unit`'s type.
-    pub fn select_same_type_visible(&mut self, unit: UnitId, camera: &OrbitCamera, scmap: &ScMap, width: f32, height: f32, additive: bool) {
+    pub fn select_same_type_visible(
+        &mut self,
+        unit: UnitId,
+        camera: &OrbitCamera,
+        scmap: &ScMap,
+        width: f32,
+        height: f32,
+        additive: bool,
+    ) {
         let Some(tid) = self.world.unit(unit).filter(|u| u.army == self.human_army).map(|u| u.type_id.clone()) else {
             return;
         };
@@ -720,6 +724,7 @@ impl PlaySession {
 
     /// Handles a plain LMB click (no active mode): double-click / Ctrl+click select-same-type,
     /// otherwise ordinary pick.
+    #[allow(clippy::too_many_arguments)] // click context: point, modifiers, time, camera and viewport for the screen-space pick
     pub fn click_select(
         &mut self,
         world_xz: (i64, i64),
@@ -751,7 +756,13 @@ impl PlaySession {
     pub fn idle_engineers(&self) -> Vec<UnitId> {
         self.world
             .units()
-            .filter(|u| u.army == self.human_army && u.role == Role::Engineer && u.drone_of.is_none() && u.orders.is_empty() && u.build.is_none())
+            .filter(|u| {
+                u.army == self.human_army
+                    && u.role == Role::Engineer
+                    && u.drone_of.is_none()
+                    && u.orders.is_empty()
+                    && u.build.is_none()
+            })
             .map(|u| u.id)
             .collect()
     }
@@ -788,12 +799,7 @@ impl PlaySession {
     }
 
     fn formation_spacing(&self, units: &[(UnitId, (i64, i64))]) -> i64 {
-        let max_r = units
-            .iter()
-            .filter_map(|(id, _)| self.world.unit(*id))
-            .map(|u| u.radius)
-            .max()
-            .unwrap_or(0);
+        let max_r = units.iter().filter_map(|(id, _)| self.world.unit(*id)).map(|u| u.radius).max().unwrap_or(0);
         (2 * max_r + SCALE).max(FORMATION_SPACING)
     }
 
@@ -803,10 +809,7 @@ impl PlaySession {
             return None;
         }
         let n = units.len() as i64;
-        let centroid = (
-            units.iter().map(|u| u.1.0).sum::<i64>() / n,
-            units.iter().map(|u| u.1.1).sum::<i64>() / n,
-        );
+        let centroid = (units.iter().map(|u| u.1.0).sum::<i64>() / n, units.iter().map(|u| u.1.1).sum::<i64>() / n);
         let spacing = self.formation_spacing(&units);
         let (slots, _facing) = line_formation_slots(a, b, units.len(), spacing, Some(centroid))?;
         let (dx, dy) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
@@ -817,10 +820,8 @@ impl PlaySession {
     /// Updates the live formation preview while RMB-dragging.
     pub fn update_formation_drag(&mut self, a: (i64, i64), b: (i64, i64)) {
         self.ui.formation_drag = Some((a, b));
-        self.ui.formation_preview = self
-            .formation_assignments(a, b)
-            .map(|v| v.into_iter().map(|(_, p)| p).collect())
-            .unwrap_or_default();
+        self.ui.formation_preview =
+            self.formation_assignments(a, b).map(|v| v.into_iter().map(|(_, p)| p).collect()).unwrap_or_default();
     }
 
     /// Commits the formation: one ordinary `Move` per unit to its slot.
@@ -833,23 +834,12 @@ impl PlaySession {
             return false;
         };
         let size = self.world.size();
-        let clamped: Vec<(UnitId, (i64, i64))> = assign
-            .iter()
-            .map(|&(id, (x, y))| (id, (x.clamp(0, size.0), y.clamp(0, size.1))))
-            .collect();
+        let clamped: Vec<(UnitId, (i64, i64))> =
+            assign.iter().map(|&(id, (x, y))| (id, (x.clamp(0, size.0), y.clamp(0, size.1)))).collect();
         let now = self.ui.now_secs();
-        self.pending
-            .record_formation_moves(&self.world, self.human_army, &clamped, queue, now);
+        self.pending.record_formation_moves(&self.world, self.human_army, &clamped, queue, now);
         for &(id, (x, y)) in &clamped {
-            self.world.issue(
-                self.human_army,
-                Command::Move {
-                    units: vec![id],
-                    x,
-                    y,
-                    queue,
-                },
-            );
+            self.world.issue(self.human_army, Command::Move { units: vec![id], x, y, queue });
         }
         self.status_banner = format!("Formation move ({} units)", clamped.len());
         true
@@ -862,7 +852,9 @@ impl PlaySession {
             .selected
             .iter()
             .copied()
-            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u)))
+            .filter(|id| {
+                self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u))
+            })
             .collect();
         if builders.is_empty() {
             self.status_banner = "Area reclaim/repair needs engineers".to_string();
@@ -1012,8 +1004,7 @@ impl PlaySession {
                 }
             }
         }
-        best.map(|(_, p)| p)
-            .unwrap_or_else(|| self.world.snap_build_pos(btype, world_xz.0, world_xz.1))
+        best.map(|(_, p)| p).unwrap_or_else(|| self.world.snap_build_pos(btype, world_xz.0, world_xz.1))
     }
 
     /// Phase 60: flush neighbour ring slots around `anchor_id` for `btype`, marking slots
@@ -1046,9 +1037,7 @@ impl PlaySession {
             .iter()
             .copied()
             .filter(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u))
+                self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u))
             })
             .collect();
         if builders.is_empty()
@@ -1087,11 +1076,7 @@ impl PlaySession {
         if builders.len() > 1 {
             self.world.issue(
                 self.human_army,
-                Command::Assist {
-                    units: builders[1..].to_vec(),
-                    target: primary,
-                    queue: true,
-                },
+                Command::Assist { units: builders[1..].to_vec(), target: primary, queue: true },
             );
         }
         self.status_banner = format!("Ring build: {placed}/{} x {btype} around #{anchor_id}", slots.len());
@@ -1125,11 +1110,7 @@ impl PlaySession {
                         && u.role.is_structure()
                         && u.carried_by.is_none()
                         && u.footprint_box().intersects_segment(a, b)
-                        && self
-                            .world
-                            .catalog()
-                            .get(&u.type_id)
-                            .is_some_and(|ut| is_adjacency_pair(ut, t))
+                        && self.world.catalog().get(&u.type_id).is_some_and(|ut| is_adjacency_pair(ut, t))
                 })
                 .map(|u| {
                     let dx = (u.pos.x - a.0) as i128;
@@ -1164,16 +1145,9 @@ impl PlaySession {
                 return out;
             }
         }
-        let max_sites = if t.role == Role::Wall {
-            MAX_DRAG_WALL_SITES
-        } else {
-            MAX_DRAG_LINE_SITES
-        };
+        let max_sites = if t.role == Role::Wall { MAX_DRAG_WALL_SITES } else { MAX_DRAG_LINE_SITES };
         let sites = drag_box_sites(a, b, t.footprint_cells, t.skirt_cells, max_sites);
-        sites
-            .into_iter()
-            .map(|p| (p, self.world.site_is_free(btype, p.0, p.1)))
-            .collect()
+        sites.into_iter().map(|p| (p, self.world.site_is_free(btype, p.0, p.1))).collect()
     }
 
     /// Commits a construction drag: valid sites are queued on the primary builder; any other
@@ -1192,7 +1166,9 @@ impl PlaySession {
             .selected
             .iter()
             .copied()
-            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u)))
+            .filter(|id| {
+                self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u))
+            })
             .collect();
         if builders.is_empty()
             && let Some(acu) = self.world.commander_of(self.human_army)
@@ -1211,9 +1187,13 @@ impl PlaySession {
             if !ok {
                 continue;
             }
-            self.issue_local(
-                Command::Build { builder: primary, unit_type: btype.clone(), x: p.0, y: p.1, queue: queue || placed > 0 },
-            );
+            self.issue_local(Command::Build {
+                builder: primary,
+                unit_type: btype.clone(),
+                x: p.0,
+                y: p.1,
+                queue: queue || placed > 0,
+            });
             placed += 1;
         }
         if placed > 0 && builders.len() > 1 {
@@ -1244,7 +1224,9 @@ impl PlaySession {
         let target = tick.min(fin);
         let cur = self.world.tick();
         let plan = seek_plan(cur, target);
-        if plan.restart && let Some(ref ui) = self.ui.replay {
+        if plan.restart
+            && let Some(ref ui) = self.ui.replay
+        {
             self.world = (*ui.origin).clone();
             if let Some((_, ref mut cursor)) = self.replay {
                 *cursor = 0;
@@ -1289,11 +1271,14 @@ impl PlaySession {
                 break;
             }
             n += 1;
-            if n % 16 == 0 && t0.elapsed() >= budget {
+            if n.is_multiple_of(16) && t0.elapsed() >= budget {
                 break;
             }
         }
-        if self.world.tick() >= target || self.world.result().is_some() || self.replay_progress().is_some_and(|(c, f)| c >= f) {
+        if self.world.tick() >= target
+            || self.world.result().is_some()
+            || self.replay_progress().is_some_and(|(c, f)| c >= f)
+        {
             if let Some(ref mut ui) = self.ui.replay {
                 ui.seek_target = None;
             }
@@ -1317,11 +1302,7 @@ impl PlaySession {
     }
 
     pub fn replay_bookmarks(&self) -> &[crate::vault::Bookmark] {
-        self.ui
-            .replay
-            .as_ref()
-            .map(|r| r.bookmarks.as_slice())
-            .unwrap_or(&[])
+        self.ui.replay.as_ref().map(|r| r.bookmarks.as_slice()).unwrap_or(&[])
     }
 
     /// Jumps the replay timeline to bookmark `idx` and queues a camera focus on its location.
@@ -1334,12 +1315,7 @@ impl PlaySession {
             ui.active_bookmark = Some(idx);
             ui.camera_jump = Some(bm.pos);
         }
-        self.status_banner = format!(
-            "[{}] {} — {}",
-            bm.kind.tag(),
-            fmt_ticks(bm.tick),
-            bm.label
-        );
+        self.status_banner = format!("[{}] {} — {}", bm.kind.tag(), fmt_ticks(bm.tick), bm.label);
         true
     }
 
@@ -1351,13 +1327,9 @@ impl PlaySession {
         }
         let cur = self.world.tick();
         let target_idx = if forward {
-            bms.iter()
-                .position(|b| b.tick > cur.saturating_add(5))
-                .unwrap_or(0)
+            bms.iter().position(|b| b.tick > cur.saturating_add(5)).unwrap_or(0)
         } else {
-            bms.iter()
-                .rposition(|b| b.tick < cur.saturating_sub(5))
-                .unwrap_or(bms.len() - 1)
+            bms.iter().rposition(|b| b.tick < cur.saturating_sub(5)).unwrap_or(bms.len() - 1)
         };
         self.jump_to_bookmark(target_idx)
     }
@@ -1407,11 +1379,7 @@ impl PlaySession {
         self.selected
             .iter()
             .copied()
-            .filter(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| u.army == self.human_army && self.world.is_producer(u))
-            })
+            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_producer(u)))
             .collect()
     }
 
@@ -1419,11 +1387,7 @@ impl PlaySession {
         self.selected
             .iter()
             .copied()
-            .filter(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| u.army == self.human_army && u.shield_max_hp > 0)
-            })
+            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.shield_max_hp > 0))
             .collect()
     }
 
@@ -1449,12 +1413,7 @@ impl PlaySession {
         }
         let transports = self.selected_transports();
         if !transports.is_empty() {
-            self.issue_local(Command::Unload {
-                transports,
-                x: world_xz.0,
-                y: world_xz.1,
-                queue,
-            });
+            self.issue_local(Command::Unload { transports, x: world_xz.0, y: world_xz.1, queue });
             self.status_banner = "Transport unload ordered".to_string();
         }
         if !queue {
@@ -1477,7 +1436,10 @@ impl PlaySession {
             .copied()
             .filter(|&id| {
                 self.world.unit(id).is_some_and(|u| {
-                    u.army == self.human_army && u.domain == crate::flowfield::NavDomain::Air && u.speed > 0 && u.carried_by.is_none()
+                    u.army == self.human_army
+                        && u.domain == crate::flowfield::NavDomain::Air
+                        && u.speed > 0
+                        && u.carried_by.is_none()
                 })
             })
             .collect();
@@ -1520,11 +1482,7 @@ impl PlaySession {
             return false;
         }
         let n = passengers.len();
-        self.issue_local(Command::Load {
-            units: passengers,
-            transport,
-            queue,
-        });
+        self.issue_local(Command::Load { units: passengers, transport, queue });
         self.status_banner = format!("Boarding {n} unit(s) onto #{transport}");
         true
     }
@@ -1543,16 +1501,11 @@ impl PlaySession {
             self.status_banner = "No factory selected or built".to_string();
             return;
         }
-        let any_on = factories
-            .iter()
-            .any(|id| self.world.unit(*id).is_some_and(|u| u.repeat_queue));
+        let any_on = factories.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.repeat_queue));
         let enabled = !any_on;
         self.issue_local(Command::SetRepeat { factories, enabled });
-        self.status_banner = if enabled {
-            "Factory repeat queue ON".to_string()
-        } else {
-            "Factory repeat queue OFF".to_string()
-        };
+        self.status_banner =
+            if enabled { "Factory repeat queue ON".to_string() } else { "Factory repeat queue OFF".to_string() };
     }
 
     pub fn available_enhancements_for_selected(&self) -> Option<(UnitId, Vec<crate::skirmish::EnhancementSpec>)> {
@@ -1563,13 +1516,8 @@ impl PlaySession {
             if u.army != self.human_army {
                 continue;
             }
-            let avail: Vec<_> = self
-                .world
-                .available_enhancements(id)
-                .into_iter()
-                .filter(|e| !e.is_removal())
-                .cloned()
-                .collect();
+            let avail: Vec<_> =
+                self.world.available_enhancements(id).into_iter().filter(|e| !e.is_removal()).cloned().collect();
             if !avail.is_empty() {
                 return Some((id, avail));
             }
@@ -1605,10 +1553,7 @@ impl PlaySession {
             return;
         }
         let spec = &avail[self.ui.enhance_choice % avail.len()];
-        self.issue_local(Command::Enhance {
-            unit: id,
-            name: spec.name.clone(),
-        });
+        self.issue_local(Command::Enhance { unit: id, name: spec.name.clone() });
         let label = if spec.display.is_empty() { &spec.name } else { &spec.display };
         self.status_banner = format!("Starting enhancement: {label}");
     }
@@ -1619,27 +1564,17 @@ impl PlaySession {
             self.status_banner = "No shielded units selected".to_string();
             return;
         }
-        let any_on = units
-            .iter()
-            .any(|id| self.world.unit(*id).is_some_and(|u| u.shield_on));
+        let any_on = units.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.shield_on));
         let enabled = !any_on;
         self.issue_local(Command::ToggleShield { units, enabled });
-        self.status_banner = if enabled {
-            "Shields toggled ON".to_string()
-        } else {
-            "Shields toggled OFF".to_string()
-        };
+        self.status_banner = if enabled { "Shields toggled ON".to_string() } else { "Shields toggled OFF".to_string() };
     }
 
     /// Test/snapshot hook: select the human army's ACU + mobile units so selection overlays
     /// (range rings, stats card) are visible in offscreen snapshots.
     pub fn preselect_army_for_snapshot(&mut self) {
-        let mut ids: Vec<UnitId> = self
-            .world
-            .units()
-            .filter(|u| u.army == self.human_army && !u.role.is_structure())
-            .map(|u| u.id)
-            .collect();
+        let mut ids: Vec<UnitId> =
+            self.world.units().filter(|u| u.army == self.human_army && !u.role.is_structure()).map(|u| u.id).collect();
         ids.sort_by_key(|&id| (self.world.unit(id).map(|u| u.role != Role::Commander), id));
         ids.truncate(24);
         self.selected = ids;
@@ -1663,11 +1598,7 @@ impl PlaySession {
         if let Some(h) = self.ui.hover_unit.filter(|&id| self.world.unit(id).is_some()) {
             return Some((h, 1));
         }
-        self.selected
-            .iter()
-            .copied()
-            .find(|&id| self.world.unit(id).is_some())
-            .map(|id| (id, self.selected.len()))
+        self.selected.iter().copied().find(|&id| self.world.unit(id).is_some()).map(|id| (id, self.selected.len()))
     }
 }
 
@@ -1762,14 +1693,30 @@ pub fn append_ui_overlays(
             let x = sx as f32 / scale;
             let z = sy as f32 / scale;
             let y = sample_terrain_y(scmap, x, z) + 0.35;
-            append_ring(verts, indices, [x, y, z], 1.0 * zoom_boost.sqrt(), 0.3 * zoom_boost.sqrt(), [0.35, 1.0, 0.55, 0.30], 12);
+            append_ring(
+                verts,
+                indices,
+                [x, y, z],
+                1.0 * zoom_boost.sqrt(),
+                0.3 * zoom_boost.sqrt(),
+                [0.35, 1.0, 0.55, 0.30],
+                12,
+            );
         }
     }
 
     // Area command circle
     if let Some((c, e)) = session.ui.area_drag {
         let r = ((e.0 - c.0) as f32).hypot((e.1 - c.1) as f32) / scale;
-        terrain_ring(verts, indices, scmap, (c.0 as f32 / scale, c.1 as f32 / scale), r, w * 1.4, [0.25, 0.90, 0.78, 0.30]);
+        terrain_ring(
+            verts,
+            indices,
+            scmap,
+            (c.0 as f32 / scale, c.1 as f32 / scale),
+            r,
+            w * 1.4,
+            [0.25, 0.90, 0.78, 0.30],
+        );
     }
 
     // Phase 23 map pings: pulsing ring + beacon in the ping colour.
@@ -1780,7 +1727,15 @@ pub fn append_ui_overlays(
         let a = (1.0 - age).clamp(0.15, 1.0);
         let pulse = (age * 8.0).fract();
         let col = [rgb[0], rgb[1], rgb[2], 0.55 * a];
-        terrain_ring(verts, indices, scmap, (x, z), 2.0 + 7.0 * pulse * zoom_boost.sqrt(), w * 1.6, [rgb[0], rgb[1], rgb[2], 0.5 * a * (1.0 - pulse)]);
+        terrain_ring(
+            verts,
+            indices,
+            scmap,
+            (x, z),
+            2.0 + 7.0 * pulse * zoom_boost.sqrt(),
+            w * 1.6,
+            [rgb[0], rgb[1], rgb[2], 0.5 * a * (1.0 - pulse)],
+        );
         terrain_ring(verts, indices, scmap, (x, z), 1.6 * zoom_boost.sqrt(), w * 1.4, col);
         append_beam(verts, indices, [x, y + 0.3, z], [x, y + 14.0 * zoom_boost.sqrt(), z], w * 1.5, col);
     }
@@ -1833,7 +1788,8 @@ mod tests {
     fn line_formation_spreads_evenly_and_stacks_rows() {
         let s = 3 * SCALE;
         // 4 units along a 30m line: evenly spaced 10m apart, one row.
-        let (slots, facing) = line_formation_slots((0, 0), (30 * SCALE, 0), 4, s, Some((15 * SCALE, -20 * SCALE))).unwrap();
+        let (slots, facing) =
+            line_formation_slots((0, 0), (30 * SCALE, 0), 4, s, Some((15 * SCALE, -20 * SCALE))).unwrap();
         assert_eq!(slots, vec![(0, 0), (10_000, 0), (20_000, 0), (30_000, 0)]);
         // Units came from -y, so the formation faces +y.
         assert!(facing.1 > 0.99);
@@ -1872,7 +1828,10 @@ mod tests {
         // Short drag → single snapped site.
         assert_eq!(drag_box_sites((100, 100), (200, 100), (4, 4), (4, 4), MAX_DRAG_LINE_SITES), vec![(0, 0)]);
         // Capped length.
-        assert_eq!(drag_box_sites((0, 0), (10_000 * SCALE, 0), (4, 4), (4, 4), MAX_DRAG_LINE_SITES).len(), MAX_DRAG_LINE_SITES);
+        assert_eq!(
+            drag_box_sites((0, 0), (10_000 * SCALE, 0), (4, 4), (4, 4), MAX_DRAG_LINE_SITES).len(),
+            MAX_DRAG_LINE_SITES
+        );
         // Non-square box (odd X=1 / skirt 2, even Z=2 / skirt 4) snaps to (.5, .0) and steps by (2m, 4m).
         let row_x = drag_box_sites((10_200, 20_300), (16_200, 20_300), (1, 2), (2, 4), MAX_DRAG_LINE_SITES);
         assert_eq!(row_x, vec![(10_500, 20_000), (12_500, 20_000), (14_500, 20_000), (16_500, 20_000)]);
@@ -1890,8 +1849,8 @@ mod tests {
 
     #[test]
     fn ring_click_and_shift_drag_place_four_storages_flush_around_mex() {
-        use crate::skirmish::{ArmySetup, Skirmish};
         use crate::pathfinding::PathGrid;
+        use crate::skirmish::{ArmySetup, Skirmish};
 
         let mut cat = crate::skirmish::tests::test_catalog();
         // Add a 2×2 mass storage and a 2×2 T1 mass fabricator to the red faction.
@@ -1994,7 +1953,10 @@ mod tests {
             assert_eq!(p[1].0 - p[0].0, -SCALE);
             assert!((0..=SCALE).contains(&(p[1].1 - p[0].1)));
         }
-        assert_eq!(drag_box_sites((0, 0), (500 * SCALE, 0), (1, 1), (1, 1), MAX_DRAG_WALL_SITES).len(), MAX_DRAG_WALL_SITES);
+        assert_eq!(
+            drag_box_sites((0, 0), (500 * SCALE, 0), (1, 1), (1, 1), MAX_DRAG_WALL_SITES).len(),
+            MAX_DRAG_WALL_SITES
+        );
         assert_eq!(drag_box_sites((10, 10), (20, 20), (1, 1), (1, 1), MAX_DRAG_WALL_SITES), vec![(500, 500)]);
     }
 
@@ -2099,12 +2061,16 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(sites, vec![("RF".into(), 150 * SCALE, 150 * SCALE, false), ("RP".into(), 160 * SCALE, 150 * SCALE, true)]);
+        assert_eq!(
+            sites,
+            vec![("RF".into(), 150 * SCALE, 150 * SCALE, false), ("RP".into(), 160 * SCALE, 150 * SCALE, true)]
+        );
         assert!(s.ui.template_mode.is_none());
 
         // Waypoint drag: grabbing the second queued move retargets it.
         let tank = s.world.spawn_unit(0, "RT", (40 * SCALE, 40 * SCALE)).unwrap();
-        s.world.apply_command_direct(0, Command::Move { units: vec![tank], x: 60 * SCALE, y: 40 * SCALE, queue: false });
+        s.world
+            .apply_command_direct(0, Command::Move { units: vec![tank], x: 60 * SCALE, y: 40 * SCALE, queue: false });
         s.world.apply_command_direct(0, Command::Move { units: vec![tank], x: 80 * SCALE, y: 40 * SCALE, queue: true });
         s.selected = vec![tank];
         assert_eq!(s.waypoint_at((80 * SCALE + 500, 40 * SCALE), 2 * SCALE), Some(1));
@@ -2112,7 +2078,10 @@ mod tests {
         let (_, cmd) = s.world.drain_pending().pop().unwrap();
         assert_eq!(cmd, Command::MoveWaypoint { units: vec![tank], index: 1, x: 80 * SCALE, y: 70 * SCALE });
         s.world.apply_command_direct(0, cmd);
-        assert_eq!(s.world.unit(tank).unwrap().orders[1], crate::skirmish::UnitOrder::Move { x: 80 * SCALE, y: 70 * SCALE });
+        assert_eq!(
+            s.world.unit(tank).unwrap().orders[1],
+            crate::skirmish::UnitOrder::Move { x: 80 * SCALE, y: 70 * SCALE }
+        );
         assert!(!s.finish_waypoint_drag((10 * SCALE, 10 * SCALE), (0, 0), 2 * SCALE), "no waypoint there");
     }
 

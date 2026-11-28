@@ -864,13 +864,45 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Arc H — Foundations & feel (58–62)
 
-### Phase 58 — CI green & clippy backlog (planned)
-- Get `ci.yml` green on all five runners (fix platform-specific test assumptions:
-  paths, line endings, temp dirs, socket timing on loaded runners).
-- Clear the ~97 pre-existing clippy warnings, then make CI run `-D warnings`;
-  add `cargo fmt --check` once the tree is formatted in one mechanical commit.
-- Exit: CI green on Linux x86_64/aarch64, Windows, macOS arm64/x86_64 with
-  `-D warnings`; aarch64 runner passes `golden_hashes_pin_cross_platform_determinism`.
+### Phase 58 — CI green & clippy backlog (done locally; CI run needs a push)
+- Clippy: 93 warnings (77 in the binary + 16 test-only) → 0 with `-D warnings`, also for
+  `x86_64-pc-windows-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin` and
+  `aarch64-unknown-linux-gnu` (`--all-targets`). Fixed in code (`is_multiple_of`, let
+  chains, `as_chunks`, type aliases, boxed `ClientPoll::Launch` / desync `Err`, …); 12
+  targeted `#[allow(clippy::…)]`s with a reason (HUD / render entry points with many
+  arguments, the single long-lived `ActiveMode`) and one test-only `dead_code` allow. Sim-side changes are exact equivalents only (unsigned
+  `%` → `is_multiple_of`, `let … else` → `?`, `loop`+`match` → `while let`).
+- Flake root cause: `late_rejoin_takes_control_back_from_the_ai_and_a_late_observer_follows`
+  synced on "rejoin thread is about to connect" plus a 300 ms sleep, and only passed when
+  the idle host (≈ 0.1 ms/tick) outran the reconnect to its tick-450 hold; under load the
+  rejoin was adopted at tick ~180–210 and `handback >= 450` failed (160/160 failures with
+  32 parallel copies + 20 CPU hogs). Now the harness wraps the host transport: at the hold
+  turn it releases the rejoiners and blocks until their requests are queued
+  (`LockstepHost::wait_for_late_joiners`, test-only), so adoption happens at exactly turn
+  150 (160/160 passes under the same load).
+- Audit of the other socket tests: ports are all `:0`, short timeouts are loopback
+  direct-connect attempts only, the adaptive-delay assertion is load-monotone. Two more
+  load-sensitive spots fixed: the 2,000-unit latency-probe test no longer asserts the
+  16.67 ms wall-clock budget in the parallel suite (`farust latency-probe --synthetic`
+  still enforces it; `FARUST_STRICT_PERF=1` restores the assert), and the fuzzer's panic
+  hook is installed once and only captures fuzzing threads (swapping the global hook per
+  run silenced panics of parallel tests and could leave it installed).
+- Platform: `.gitattributes` forces LF checkouts (Windows' `autocrlf` would bake CRLF
+  mission text into the binary via `include_str!`); Windows `home_dir()` ignores an MSYS
+  `HOME=/c/Users/…`; `macos-13` (retired) → `macos-15-intel`; job timeouts.
+- CI lint job: `cargo fmt --all --check`, clippy `-D warnings` on host and the three
+  cross targets. Tree formatted in one mechanical commit with `rustfmt.toml`
+  (`max_width = 120`, `use_small_heuristics = "Max"`: ~15k changed lines vs ~28k with
+  the defaults).
+- Persistent build ghosts (`pending_orders.rs`) draw the Phase 60 structure box outline
+  instead of rings (test: outline reaches all four box corners and stays inside the box).
+- Verified locally: clippy and fmt clean; `FA_PATH=/nonexistent cargo test --release`
+  400/400 three times sequentially, three suites concurrently, and 3 × 3 concurrent
+  suites with 20 CPU hogs and an empty `HOME`; golden hashes unchanged (AI
+  `7f12b2d32c968cc9`, Phase 4 `35db8f2bd7a6faf2`), rules v12 / protocol v18; workflow
+  YAML parses; `fuzz-parsers --no-real` 0 panics.
+- Exit pending: the five-runner CI run (no remote here; Windows tests can't be linked
+  locally without MinGW).
 
 ### Phase 59 — Movement speeds & flight model (done)
 - Every non-structure aircraft flies at `Air.MaxAirspeed` (was: air transports only; the

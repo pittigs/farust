@@ -27,13 +27,7 @@ pub enum DdsFormat {
     A8,
     L8,
     FourCc([u8; 4]),
-    Uncompressed {
-        bits: u32,
-        r_mask: u32,
-        g_mask: u32,
-        b_mask: u32,
-        a_mask: u32,
-    },
+    Uncompressed { bits: u32, r_mask: u32, g_mask: u32, b_mask: u32, a_mask: u32 },
 }
 
 impl fmt::Display for DdsFormat {
@@ -70,9 +64,7 @@ pub struct DdsHeader {
 }
 
 fn read_u32_le(data: &[u8], offset: usize) -> Result<u32, String> {
-    let end = offset
-        .checked_add(4)
-        .ok_or_else(|| format!("offset overflow reading u32 at {offset}"))?;
+    let end = offset.checked_add(4).ok_or_else(|| format!("offset overflow reading u32 at {offset}"))?;
     let bytes: [u8; 4] = data
         .get(offset..end)
         .and_then(|slice| slice.try_into().ok())
@@ -83,26 +75,18 @@ fn read_u32_le(data: &[u8], offset: usize) -> Result<u32, String> {
 /// Parses a DDS file header (and optional DX10 extension header) from raw bytes.
 pub fn parse_dds(data: &[u8]) -> Result<DdsHeader, String> {
     if data.len() < 4 {
-        return Err(format!(
-            "DDS data truncated: expected at least {DDS_HEADER_MIN_LEN} bytes, got {}",
-            data.len()
-        ));
+        return Err(format!("DDS data truncated: expected at least {DDS_HEADER_MIN_LEN} bytes, got {}", data.len()));
     }
     if &data[0..4] != DDS_MAGIC {
         return Err("invalid DDS magic: expected \"DDS \"".to_string());
     }
     if data.len() < DDS_HEADER_MIN_LEN {
-        return Err(format!(
-            "DDS header truncated: expected at least {DDS_HEADER_MIN_LEN} bytes, got {}",
-            data.len()
-        ));
+        return Err(format!("DDS header truncated: expected at least {DDS_HEADER_MIN_LEN} bytes, got {}", data.len()));
     }
 
     let header_size = read_u32_le(data, 4)?;
     if header_size != DDS_HEADER_SIZE {
-        return Err(format!(
-            "invalid DDS header size: expected {DDS_HEADER_SIZE}, got {header_size}"
-        ));
+        return Err(format!("invalid DDS header size: expected {DDS_HEADER_SIZE}, got {header_size}"));
     }
 
     let height = read_u32_le(data, 12)?;
@@ -114,9 +98,7 @@ pub fn parse_dds(data: &[u8]) -> Result<DdsHeader, String> {
 
     let pf_size = read_u32_le(data, 76)?;
     if pf_size != DDS_PF_SIZE {
-        return Err(format!(
-            "invalid DDS pixel format size: expected {DDS_PF_SIZE}, got {pf_size}"
-        ));
+        return Err(format!("invalid DDS pixel format size: expected {DDS_PF_SIZE}, got {pf_size}"));
     }
 
     let pf_flags = read_u32_le(data, 80)?;
@@ -155,26 +137,14 @@ pub fn parse_dds(data: &[u8]) -> Result<DdsHeader, String> {
             (32, 0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000) => DdsFormat::Bgra8,
             (32, 0x0000_00ff, 0x0000_ff00, 0x00ff_0000, 0xff00_0000) => DdsFormat::Rgba8,
             (24, 0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0) => DdsFormat::Bgr8,
-            _ => DdsFormat::Uncompressed {
-                bits: rgb_bits,
-                r_mask,
-                g_mask,
-                b_mask,
-                a_mask,
-            },
+            _ => DdsFormat::Uncompressed { bits: rgb_bits, r_mask, g_mask, b_mask, a_mask },
         }
     } else if pf_flags & DDPF_ALPHA != 0 && rgb_bits == 8 {
         DdsFormat::A8
     } else if pf_flags & DDPF_LUMINANCE != 0 && rgb_bits == 8 {
         DdsFormat::L8
     } else {
-        DdsFormat::Uncompressed {
-            bits: rgb_bits,
-            r_mask,
-            g_mask,
-            b_mask,
-            a_mask,
-        }
+        DdsFormat::Uncompressed { bits: rgb_bits, r_mask, g_mask, b_mask, a_mask }
     };
 
     let data_len = data.len() - data_offset;
@@ -389,13 +359,7 @@ mod tests {
         let h_565 = parse_dds(&rgb565).expect("RGB565 should parse");
         assert_eq!(
             h_565.format,
-            DdsFormat::Uncompressed {
-                bits: 16,
-                r_mask: 0xf800,
-                g_mask: 0x07e0,
-                b_mask: 0x001f,
-                a_mask: 0,
-            }
+            DdsFormat::Uncompressed { bits: 16, r_mask: 0xf800, g_mask: 0x07e0, b_mask: 0x001f, a_mask: 0 }
         );
         assert_eq!(h_565.format.to_string(), "RGB16");
 
@@ -407,13 +371,7 @@ mod tests {
         let h_l8a8 = parse_dds(&l8a8).expect("16-bit L8A8 fallback should parse");
         assert_eq!(
             h_l8a8.format,
-            DdsFormat::Uncompressed {
-                bits: 16,
-                r_mask: 0x00ff,
-                g_mask: 0,
-                b_mask: 0,
-                a_mask: 0xff00,
-            }
+            DdsFormat::Uncompressed { bits: 16, r_mask: 0x00ff, g_mask: 0, b_mask: 0, a_mask: 0xff00 }
         );
         assert_eq!(h_l8a8.format.to_string(), "RGB16");
     }

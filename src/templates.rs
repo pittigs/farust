@@ -17,11 +17,8 @@ pub struct BuildTemplate {
 impl BuildTemplate {
     /// Layout of the selected structures `ids` of `world`; the lowest id is the anchor.
     pub fn from_structures(world: &Skirmish, ids: &[UnitId], name: &str) -> Option<Self> {
-        let mut units: Vec<_> = ids
-            .iter()
-            .filter_map(|id| world.unit(*id))
-            .filter(|u| u.alive && u.role.is_structure())
-            .collect();
+        let mut units: Vec<_> =
+            ids.iter().filter_map(|id| world.unit(*id)).filter(|u| u.alive && u.role.is_structure()).collect();
         units.sort_by_key(|u| u.id);
         let anchor = units.first()?.pos;
         Some(Self {
@@ -50,7 +47,8 @@ impl BuildTemplate {
                 let t = p.next()?.trim();
                 let dx = p.next()?.trim().parse().ok()?;
                 let dz = p.next()?.trim().parse().ok()?;
-                (!t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| (t.to_string(), dx, dz))
+                (!t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+                    .then(|| (t.to_string(), dx, dz))
             })
             .collect::<Option<Vec<_>>>()?;
         (!items.is_empty()).then(|| Self { name: name.trim().to_string(), items })
@@ -93,7 +91,10 @@ mod tests {
 
     #[test]
     fn templates_round_trip_and_reject_garbage() {
-        let t = BuildTemplate { name: "Base A".into(), items: vec![("UEB0101".into(), 0, 0), ("UEB1101".into(), 9_000, -4_500)] };
+        let t = BuildTemplate {
+            name: "Base A".into(),
+            items: vec![("UEB0101".into(), 0, 0), ("UEB1101".into(), 9_000, -4_500)],
+        };
         let text = serialize(std::slice::from_ref(&t));
         assert_eq!(parse(&text), vec![t.clone()]);
         assert_eq!(t.sites((100, 200))[1], ("UEB1101".to_string(), (9_100, -4_300)));

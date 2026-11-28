@@ -8,10 +8,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use crate::flowfield::NavDomain;
 use crate::scene::GpuVertex;
 use crate::scmap::ScMap;
 use crate::skirmish::{Skirmish, UnitId};
-use crate::flowfield::NavDomain;
 
 /// Decal kinds (index into the per-kind arrays).
 pub const SCORCH: usize = 0;
@@ -104,9 +104,13 @@ impl DecalTracker {
             .filter(|p| p.splash_radius > 0)
             .map(|p| (p.id, (p.target.x as f32 / s, p.target.y as f32 / s, p.splash_radius as f32 / s)))
             .collect();
-        let landed: Vec<(u32, (f32, f32, f32))> = self.shells.iter().filter(|(id, _)| !now.contains_key(id)).map(|(id, v)| (*id, *v)).collect();
+        let landed: Vec<(u32, (f32, f32, f32))> =
+            self.shells.iter().filter(|(id, _)| !now.contains_key(id)).map(|(id, v)| (*id, *v)).collect();
         for (id, (x, z, splash)) in landed {
-            self.push(SCORCH, Mark { x, z, radius: (splash * 2.0).clamp(2.0, 30.0), yaw: (id % 628) as f32 / 100.0, born: tick });
+            self.push(
+                SCORCH,
+                Mark { x, z, radius: (splash * 2.0).clamp(2.0, 30.0), yaw: (id % 628) as f32 / 100.0, born: tick },
+            );
             changed = true;
         }
         self.shells = now;
@@ -119,7 +123,10 @@ impl DecalTracker {
             match self.tread_last.get(&u.id).copied() {
                 Some((px, pz)) if ((x - px).powi(2) + (z - pz).powi(2)).sqrt() >= TREAD_SPACING => {
                     let yaw = (x - px).atan2(z - pz);
-                    self.push(TREAD, Mark { x, z, radius: (u.radius as f32 / s * 1.6).clamp(0.6, 4.0), yaw, born: tick });
+                    self.push(
+                        TREAD,
+                        Mark { x, z, radius: (u.radius as f32 / s * 1.6).clamp(0.6, 4.0), yaw, born: tick },
+                    );
                     self.tread_last.insert(u.id, (x, z));
                     changed = true;
                 }
@@ -136,7 +143,13 @@ impl DecalTracker {
             .units()
             .filter(|u| u.alive && u.role.is_structure() && u.role != crate::skirmish::Role::Wall)
             .take(BUDGET[FOOTPRINT])
-            .map(|u| Mark { x: u.pos.x as f32 / s, z: u.pos.y as f32 / s, radius: (u.radius as f32 / s * 1.5).clamp(1.0, 14.0), yaw: 0.0, born: 0 })
+            .map(|u| Mark {
+                x: u.pos.x as f32 / s,
+                z: u.pos.y as f32 / s,
+                radius: (u.radius as f32 / s * 1.5).clamp(1.0, 14.0),
+                yaw: 0.0,
+                born: 0,
+            })
             .collect();
         if foot.len() != self.marks[FOOTPRINT].len() || foot.iter().zip(&self.marks[FOOTPRINT]).any(|(a, b)| a != b) {
             self.marks[FOOTPRINT] = foot.into();
@@ -187,7 +200,11 @@ impl DecalTracker {
                     let wx = m.x + lx * cy + lz * sy;
                     let wz = m.z - lx * sy + lz * cy;
                     v.push(GpuVertex {
-                        position: [wx, crate::scene::sample_scmap_height(scmap, wx, wz) + 0.06 + kind as f32 * 0.01, wz],
+                        position: [
+                            wx,
+                            crate::scene::sample_scmap_height(scmap, wx, wz) + 0.06 + kind as f32 * 0.01,
+                            wz,
+                        ],
                         normal: crate::scene::sample_scmap_normal(scmap, wx, wz),
                         uv: [u, vv],
                         color: [1.0, 1.0, 1.0, alpha],

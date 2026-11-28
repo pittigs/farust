@@ -8,6 +8,9 @@ use crate::blueprint;
 use crate::dds_decode::decode_dds_rgba8;
 use crate::scm::ScmMesh;
 
+/// A run of results starting at item index `.0` (workers report chunks out of order).
+type IndexedChunk<R> = (usize, Vec<R>);
+
 const FNV1A_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325;
 const FNV1A_PRIME: u64 = 0x0000_0100_0000_01B3;
 
@@ -22,9 +25,7 @@ fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
 
 /// Returns available hardware parallelism (minimum 1).
 pub fn default_thread_count() -> usize {
-    thread::available_parallelism()
-        .map(|n| n.get().max(1))
-        .unwrap_or(1)
+    thread::available_parallelism().map(|n| n.get().max(1)).unwrap_or(1)
 }
 
 /// Executes `f(index, &item)` across `threads.max(1)` scoped worker threads
@@ -42,11 +43,7 @@ where
 
     let worker_count = threads.max(1).min(items.len());
     if worker_count == 1 {
-        return items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| f(i, item))
-            .collect();
+        return items.iter().enumerate().map(|(i, item)| f(i, item)).collect();
     }
 
     let next = AtomicUsize::new(0);
@@ -67,8 +64,8 @@ where
                     }
                     let end = (start + batch_size).min(len);
                     let mut chunk_out = Vec::with_capacity(end - start);
-                    for idx in start..end {
-                        chunk_out.push(f_ref(idx, &items[idx]));
+                    for (idx, item) in (start..end).zip(&items[start..end]) {
+                        chunk_out.push(f_ref(idx, item));
                     }
                     local.push((start, chunk_out));
                 }
@@ -76,25 +73,19 @@ where
             }));
         }
 
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("worker thread panicked"))
-            .collect()
+        handles.into_iter().map(|h| h.join().expect("worker thread panicked")).collect()
     });
 
     let mut slots: Vec<Option<R>> = (0..len).map(|_| None).collect();
     for batch in worker_batches {
         for (start, chunk_out) in batch {
             for (offset, val) in chunk_out.into_iter().enumerate() {
-        slots[start + offset] = Some(val);
+                slots[start + offset] = Some(val);
             }
         }
     }
 
-    slots
-        .into_iter()
-        .map(|slot| slot.expect("all slots populated"))
-        .collect()
+    slots.into_iter().map(|slot| slot.expect("all slots populated")).collect()
 }
 
 struct ActiveJob {
@@ -124,9 +115,7 @@ pub struct WorkerPool {
 
 impl std::fmt::Debug for WorkerPool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkerPool")
-            .field("threads", &self.threads)
-            .finish()
+        f.debug_struct("WorkerPool").field("threads", &self.threads).finish()
     }
 }
 
@@ -134,14 +123,7 @@ impl WorkerPool {
     pub fn new(threads: usize) -> Self {
         let threads = threads.max(1);
         let extra_workers = threads.saturating_sub(1);
-        let queue = Arc::new((
-            Mutex::new(PoolQueue {
-                seq: 0,
-                shutdown: false,
-                job: None,
-            }),
-            Condvar::new(),
-        ));
+        let queue = Arc::new((Mutex::new(PoolQueue { seq: 0, shutdown: false, job: None }), Condvar::new()));
         let mut workers = Vec::with_capacity(extra_workers);
         for _ in 0..extra_workers {
             let q = Arc::clone(&queue);
@@ -170,12 +152,7 @@ impl WorkerPool {
                 }
             }));
         }
-        Self {
-            threads,
-            submit_lock: Mutex::new(()),
-            queue,
-            workers,
-        }
+        Self { threads, submit_lock: Mutex::new(()), queue, workers }
     }
 
     pub fn threads(&self) -> usize {
@@ -195,12 +172,7 @@ impl WorkerPool {
 
     /// Executes `f(start, end)` across `[0, len)` in contiguous chunks, utilizing the
     /// persistent worker threads plus the caller thread. Blocks until complete.
-    pub fn par_for_chunks(
-        &self,
-        len: usize,
-        min_chunk: usize,
-        f: Arc<dyn Fn(usize, usize) + Send + Sync>,
-    ) {
+    pub fn par_for_chunks(&self, len: usize, min_chunk: usize, f: Arc<dyn Fn(usize, usize) + Send + Sync>) {
         if len == 0 {
             return;
         }
@@ -252,13 +224,9 @@ impl WorkerPool {
             return Vec::new();
         }
         if self.workers.is_empty() || len <= 1 {
-            return items
-                .iter()
-                .enumerate()
-                .map(|(i, item)| f(i, item))
-                .collect();
+            return items.iter().enumerate().map(|(i, item)| f(i, item)).collect();
         }
-        let out_chunks: Arc<Mutex<Vec<(usize, Vec<R>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let out_chunks: Arc<Mutex<Vec<IndexedChunk<R>>>> = Arc::new(Mutex::new(Vec::new()));
         let items_ref = Arc::clone(&items);
         let f_ref = Arc::clone(&f);
         let out_ref = Arc::clone(&out_chunks);
@@ -267,8 +235,8 @@ impl WorkerPool {
             1,
             Arc::new(move |start, end| {
                 let mut local = Vec::with_capacity(end - start);
-                for idx in start..end {
-                    local.push(f_ref(idx, &items_ref[idx]));
+                for (idx, item) in (start..end).zip(&items_ref[start..end]) {
+                    local.push(f_ref(idx, item));
                 }
                 out_ref.lock().expect("out mutex").push((start, local));
             }),
@@ -358,13 +326,7 @@ pub fn decode_asset_entry(path: &str, bytes: &[u8]) -> Result<DecodedAssetInfo, 
         h = fnv1a_update(h, &(mesh.indices.len() as u64).to_le_bytes());
         h = fnv1a_update(h, &(mesh.bones.len() as u64).to_le_bytes());
 
-        Ok(DecodedAssetInfo {
-            path: path.to_string(),
-            kind: "scm",
-            primary_count,
-            secondary_count,
-            content_hash: h,
-        })
+        Ok(DecodedAssetInfo { path: path.to_string(), kind: "scm", primary_count, secondary_count, content_hash: h })
     } else if lower.ends_with(".dds") {
         let img = decode_dds_rgba8(bytes)?;
         let primary_count = (img.width as usize) * (img.height as usize);
@@ -379,26 +341,15 @@ pub fn decode_asset_entry(path: &str, bytes: &[u8]) -> Result<DecodedAssetInfo, 
             h = h.wrapping_mul(FNV1A_PRIME);
         }
 
-        Ok(DecodedAssetInfo {
-            path: path.to_string(),
-            kind: "dds",
-            primary_count,
-            secondary_count,
-            content_hash: h,
-        })
+        Ok(DecodedAssetInfo { path: path.to_string(), kind: "dds", primary_count, secondary_count, content_hash: h })
     } else {
         Err(format!("unsupported asset extension: {path}"))
     }
 }
 
-pub fn decode_assets_batch(
-    entries: &[(String, Vec<u8>)],
-    threads: usize,
-) -> Result<AssetBatchReport, String> {
+pub fn decode_assets_batch(entries: &[(String, Vec<u8>)], threads: usize) -> Result<AssetBatchReport, String> {
     let eff_threads = threads.max(1);
-    let results = par_map_ordered(entries, eff_threads, |_, (path, bytes)| {
-        decode_asset_entry(path, bytes)
-    });
+    let results = par_map_ordered(entries, eff_threads, |_, (path, bytes)| decode_asset_entry(path, bytes));
 
     let mut blueprints_parsed = 0usize;
     let mut meshes_parsed = 0usize;

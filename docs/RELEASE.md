@@ -37,7 +37,7 @@ same archive for the host (or a given `--target`).
 - [ ] Performance: `farust bench-render SCMP_001 --units 10000` p50 ≤ 16.6 ms on the
       reference GPU; `farust bench-scale` ≥ 60 ticks/s at 10k units.
 - [ ] Crash reporter: `farust crash-test` writes `<data>/crashes/…/crash.txt`.
-- [ ] Clippy backlog: decide whether 1.0 ships with the pre-existing warnings
+- [x] Clippy backlog cleared (Phase 58): CI runs clippy with `-D warnings` and `cargo fmt --check`
       (CI reports them without failing) or clears them and adds `-D warnings`.
 - [ ] README "getting started" reviewed; `FIRST-RUN.txt` in the archive is accurate.
 

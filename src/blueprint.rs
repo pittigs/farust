@@ -9,10 +9,7 @@ pub enum Value {
     Bool(bool),
     Number(f64),
     Str(String),
-    Table {
-        constructor: Option<String>,
-        entries: Vec<Entry>,
-    },
+    Table { constructor: Option<String>, entries: Vec<Entry> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,10 +21,7 @@ pub struct Entry {
 impl Value {
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self {
-            Value::Table { entries, .. } => entries
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key))
-                .map(|e| &e.value),
+            Value::Table { entries, .. } => entries.iter().find(|e| e.key.as_deref() == Some(key)).map(|e| &e.value),
             _ => None,
         }
     }
@@ -118,9 +112,7 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                 }
                 self.pos = (self.pos + 2).min(self.bytes.len());
-            } else if self.bytes[self.pos..].starts_with(b"--")
-                || self.bytes.get(self.pos) == Some(&b'#')
-            {
+            } else if self.bytes[self.pos..].starts_with(b"--") || self.bytes.get(self.pos) == Some(&b'#') {
                 while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
                     self.pos += 1;
                 }
@@ -237,8 +229,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
         let text = String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned();
-        text.parse::<f64>()
-            .map_err(|_| self.err(&format!("bad number '{text}'")))
+        text.parse::<f64>().map_err(|_| self.err(&format!("bad number '{text}'")))
     }
     fn parse_table(&mut self, constructor: Option<String>) -> Result<Value, String> {
         if self.depth >= MAX_PARSE_DEPTH {
@@ -286,17 +277,11 @@ impl<'a> Parser<'a> {
                 }
                 Some(b'}') => {}
                 other => {
-                    return Err(self.err(&format!(
-                        "expected ',' or '}}', got {:?}",
-                        other.map(|b| b as char)
-                    )));
+                    return Err(self.err(&format!("expected ',' or '}}', got {:?}", other.map(|b| b as char))));
                 }
             }
         }
-        Ok(Value::Table {
-            constructor,
-            entries,
-        })
+        Ok(Value::Table { constructor, entries })
     }
     fn parse_value(&mut self) -> Result<Value, String> {
         match self.peek() {
@@ -321,10 +306,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            other => Err(self.err(&format!(
-                "unexpected character {:?}",
-                other.map(|b| b as char)
-            ))),
+            other => Err(self.err(&format!("unexpected character {:?}", other.map(|b| b as char)))),
         }
     }
 }
@@ -343,11 +325,7 @@ pub fn parse_prop_blueprint(text: &str) -> Result<Value, String> {
 /// `TrailEmitterBlueprint`, `ProjectileBlueprint`, `UnitBlueprint`, etc.), returning
 /// `(constructor_name, root_value)`.
 pub fn parse_any_blueprint(text: &str) -> Result<(Option<String>, Value), String> {
-    let mut p = Parser {
-        bytes: text.as_bytes(),
-        pos: 0,
-        depth: 0,
-    };
+    let mut p = Parser { bytes: text.as_bytes(), pos: 0, depth: 0 };
     let value = p.parse_value()?;
     let ctor = match &value {
         Value::Table { constructor, .. } => constructor.clone(),
@@ -357,20 +335,12 @@ pub fn parse_any_blueprint(text: &str) -> Result<(Option<String>, Value), String
 }
 
 fn parse_blueprint_kind(text: &str, expected: &str) -> Result<Value, String> {
-    let mut p = Parser {
-        bytes: text.as_bytes(),
-        pos: 0,
-        depth: 0,
-    };
+    let mut p = Parser { bytes: text.as_bytes(), pos: 0, depth: 0 };
     let value = p.parse_value()?;
-    if let Value::Table {
-        constructor: Some(name),
-        ..
-    } = &value
+    if let Value::Table { constructor: Some(name), .. } = &value
+        && name != expected
     {
-        if name != expected {
-            return Err(format!("root constructor is '{name}', expected '{expected}'"));
-        }
+        return Err(format!("root constructor is '{name}', expected '{expected}'"));
     }
     Ok(value)
 }
@@ -403,12 +373,9 @@ pub fn summarize(id: &str, path: &str, root: &Value) -> UnitSummary {
     let economy = root.get("Economy");
     let physics = root.get("Physics");
     let air = root.get("Air");
-    let motion_type = physics
-        .and_then(|p| p.get_str("MotionType"))
-        .map(str::to_string);
+    let motion_type = physics.and_then(|p| p.get_str("MotionType")).map(str::to_string);
     let max_speed = if motion_type.as_deref() == Some("RULEUMT_Air") {
-        air.and_then(|a| a.get_f64("MaxAirspeed"))
-            .or_else(|| physics.and_then(|p| p.get_f64("MaxSpeed")))
+        air.and_then(|a| a.get_f64("MaxAirspeed")).or_else(|| physics.and_then(|p| p.get_f64("MaxSpeed")))
     } else {
         physics.and_then(|p| p.get_f64("MaxSpeed"))
     };
@@ -430,10 +397,7 @@ pub fn summarize(id: &str, path: &str, root: &Value) -> UnitSummary {
         id: id.to_string(),
         path: path.to_string(),
         description: root.get_str("Description").map(str::to_string),
-        categories: root
-            .get("Categories")
-            .map(|c| c.string_list())
-            .unwrap_or_default(),
+        categories: root.get("Categories").map(|c| c.string_list()).unwrap_or_default(),
         health: defense.and_then(|d| d.get_f64("MaxHealth").or_else(|| d.get_f64("Health"))),
         build_cost_mass: economy.and_then(|e| e.get_f64("BuildCostMass")),
         build_cost_energy: economy.and_then(|e| e.get_f64("BuildCostEnergy")),
@@ -509,7 +473,10 @@ fn merge_table(base: &mut Value, patch: &Value, top: bool) {
         let del = patch.get("DelCategories").map(Value::string_list).unwrap_or_default();
         if !add.is_empty() || !del.is_empty() {
             if !be.iter().any(|b| b.key.as_deref() == Some("Categories")) {
-                be.push(Entry { key: Some("Categories".into()), value: Value::Table { constructor: None, entries: Vec::new() } });
+                be.push(Entry {
+                    key: Some("Categories".into()),
+                    value: Value::Table { constructor: None, entries: Vec::new() },
+                });
             }
             if let Some(Entry { value: Value::Table { entries: ce, .. }, .. }) =
                 be.iter_mut().find(|b| b.key.as_deref() == Some("Categories"))
@@ -535,10 +502,7 @@ pub fn strip_control_keys(v: &mut Value) {
 /// Unit id from `units/UAL0001/UAL0001_unit.bp` -> `UAL0001`.
 pub fn unit_id_from_path(path: &str) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
-    file.strip_suffix("_unit.bp")
-        .or_else(|| file.strip_suffix(".bp"))
-        .unwrap_or(file)
-        .to_string()
+    file.strip_suffix("_unit.bp").or_else(|| file.strip_suffix(".bp")).unwrap_or(file).to_string()
 }
 
 #[cfg(test)]
@@ -563,10 +527,7 @@ UnitBlueprint {
     fn parses_nested_and_constructors() {
         let root = parse_blueprint(SAMPLE).unwrap();
         assert_eq!(root.get_str("Description"), Some("<LOC x>Test"));
-        assert_eq!(
-            root.get("Categories").unwrap().string_list(),
-            vec!["AEON", "MOBILE", "AIR"]
-        );
+        assert_eq!(root.get("Categories").unwrap().string_list(), vec!["AEON", "MOBILE", "AIR"]);
         let sound = root.get("Audio").unwrap().get("AmbientMove").unwrap();
         assert_eq!(sound.get_str("Bank"), Some("UAA"));
     }
@@ -584,14 +545,9 @@ UnitBlueprint {
 
     #[test]
     fn skips_hash_comments() {
-        let root = parse_blueprint(
-            "UnitBlueprint {\n Categories = {\n 'AEON',\n # 'IGNORED',\n 'AIR',\n },\n}\n",
-        )
-        .unwrap();
-        assert_eq!(
-            root.get("Categories").unwrap().string_list(),
-            vec!["AEON", "AIR"]
-        );
+        let root =
+            parse_blueprint("UnitBlueprint {\n Categories = {\n 'AEON',\n # 'IGNORED',\n 'AIR',\n },\n}\n").unwrap();
+        assert_eq!(root.get("Categories").unwrap().string_list(), vec!["AEON", "AIR"]);
     }
 
     #[test]

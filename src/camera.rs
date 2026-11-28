@@ -16,20 +16,9 @@ pub struct OrbitCamera {
 impl OrbitCamera {
     /// Frames an axis-aligned bounding box from a 3/4 hero angle (used for unit meshes).
     pub fn for_bounds(min: [f32; 3], max: [f32; 3], aspect: f32) -> Self {
-        let center = [
-            (min[0] + max[0]) * 0.5,
-            (min[1] + max[1]) * 0.5,
-            (min[2] + max[2]) * 0.5,
-        ];
-        let half_extents = [
-            (max[0] - min[0]) * 0.5,
-            (max[1] - min[1]) * 0.5,
-            (max[2] - min[2]) * 0.5,
-        ];
-        let radius = half_extents[0]
-            .hypot(half_extents[1])
-            .hypot(half_extents[2])
-            .max(0.25);
+        let center = [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5];
+        let half_extents = [(max[0] - min[0]) * 0.5, (max[1] - min[1]) * 0.5, (max[2] - min[2]) * 0.5];
+        let radius = half_extents[0].hypot(half_extents[1]).hypot(half_extents[2]).max(0.25);
 
         Self {
             target: center,
@@ -94,8 +83,7 @@ impl OrbitCamera {
     /// Adjusts `distance` exponentially by `wheel_steps` (positive zooms in, negative zooms out),
     /// clamping to `[min_distance, max_distance]`.
     pub fn zoom(&mut self, wheel_steps: f32) {
-        self.distance =
-            (self.distance * 0.85_f32.powf(wheel_steps)).clamp(self.min_distance, self.max_distance);
+        self.distance = (self.distance * 0.85_f32.powf(wheel_steps)).clamp(self.min_distance, self.max_distance);
     }
 
     /// Computes the world-space camera position (`+Y` up, right-handed).
@@ -170,11 +158,7 @@ impl OrbitCamera {
         if t <= 0.0 {
             return None;
         }
-        Some([
-            eye[0] + dir[0] * t,
-            plane_y,
-            eye[2] + dir[2] * t,
-        ])
+        Some([eye[0] + dir[0] * t, plane_y, eye[2] + dir[2] * t])
     }
 }
 
@@ -260,8 +244,8 @@ impl SmoothCamera {
         if wheel_steps == 0.0 {
             return;
         }
-        self.desired_distance = (self.desired_distance * 0.85_f32.powf(wheel_steps))
-            .clamp(cam.min_distance, cam.max_distance);
+        self.desired_distance =
+            (self.desired_distance * 0.85_f32.powf(wheel_steps)).clamp(cam.min_distance, cam.max_distance);
         // Immediate 1-frame kick (~26%, matching a 16.67ms step at ZOOM_LAMBDA=18) so
         // the very first rendered frame after a wheel notch already moves smoothly.
         let alpha = 1.0 - (-Self::ZOOM_LAMBDA * (1.0 / 60.0)).exp();
@@ -305,11 +289,8 @@ impl SmoothCamera {
         yaw_pitch: Option<(f32, f32)>,
         bounds: (f32, f32),
     ) {
-        self.desired_target = [
-            target[0].clamp(0.0, bounds.0.max(1.0)),
-            target[1],
-            target[2].clamp(0.0, bounds.1.max(1.0)),
-        ];
+        self.desired_target =
+            [target[0].clamp(0.0, bounds.0.max(1.0)), target[1], target[2].clamp(0.0, bounds.1.max(1.0))];
         if let Some(d) = distance {
             self.desired_distance = d.clamp(cam.min_distance, cam.max_distance);
         }
@@ -321,13 +302,7 @@ impl SmoothCamera {
 
     /// Updates a held pan/orbit key. On a fresh press, applies a small immediate impulse
     /// so frame 1 already responds without waiting for the next `about_to_wait`.
-    pub fn set_key(
-        &mut self,
-        key: CameraKey,
-        pressed: bool,
-        cam: &mut OrbitCamera,
-        bounds: (f32, f32),
-    ) -> bool {
+    pub fn set_key(&mut self, key: CameraKey, pressed: bool, cam: &mut OrbitCamera, bounds: (f32, f32)) -> bool {
         let slot = match key {
             CameraKey::PanLeft => &mut self.pan_left,
             CameraKey::PanRight => &mut self.pan_right,
@@ -355,12 +330,7 @@ impl SmoothCamera {
     }
 
     pub fn any_key_held(&self) -> bool {
-        self.pan_left
-            || self.pan_right
-            || self.pan_up
-            || self.pan_down
-            || self.orbit_left
-            || self.orbit_right
+        self.pan_left || self.pan_right || self.pan_up || self.pan_down || self.orbit_left || self.orbit_right
     }
 
     /// True while keys are held or `cam` is still gliding toward desired targets.
@@ -396,11 +366,7 @@ impl SmoothCamera {
         let pan_x = (if self.pan_right { 1.0 } else { 0.0 }) - (if self.pan_left { 1.0 } else { 0.0 });
         let pan_y = (if self.pan_up { 1.0 } else { 0.0 }) - (if self.pan_down { 1.0 } else { 0.0 });
         if pan_x != 0.0 || pan_y != 0.0 {
-            let norm = if pan_x != 0.0 && pan_y != 0.0 {
-                std::f32::consts::FRAC_1_SQRT_2
-            } else {
-                1.0
-            };
+            let norm = if pan_x != 0.0 && pan_y != 0.0 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
             let s = Self::KEY_PAN_SPEED * dt * norm;
             self.pan_smooth(cam, pan_x * s, pan_y * s, bounds);
         }
@@ -438,9 +404,7 @@ impl SmoothCamera {
         if (ln_dst - ln_cur).abs() < 1e-4 {
             cam.distance = self.desired_distance.clamp(cam.min_distance, cam.max_distance);
         } else {
-            cam.distance = (ln_cur + (ln_dst - ln_cur) * a_zoom)
-                .exp()
-                .clamp(cam.min_distance, cam.max_distance);
+            cam.distance = (ln_cur + (ln_dst - ln_cur) * a_zoom).exp().clamp(cam.min_distance, cam.max_distance);
         }
 
         let dy = self.desired_yaw - cam.yaw;
@@ -468,11 +432,7 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 fn normalize3_or(v: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
@@ -507,10 +467,8 @@ fn mul_mat4(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let mut out = [[0.0_f32; 4]; 4];
     for col in 0..4 {
         for row in 0..4 {
-            out[col][row] = a[0][row] * b[col][0]
-                + a[1][row] * b[col][1]
-                + a[2][row] * b[col][2]
-                + a[3][row] * b[col][3];
+            out[col][row] =
+                a[0][row] * b[col][0] + a[1][row] * b[col][1] + a[2][row] * b[col][2] + a[3][row] * b[col][3];
         }
     }
     out
@@ -524,10 +482,7 @@ mod tests {
         let mut clip = [0.0_f32; 4];
         let v = [p[0], p[1], p[2], 1.0];
         for row in 0..4 {
-            clip[row] = m[0][row] * v[0]
-                + m[1][row] * v[1]
-                + m[2][row] * v[2]
-                + m[3][row] * v[3];
+            clip[row] = m[0][row] * v[0] + m[1][row] * v[1] + m[2][row] * v[2] + m[3][row] * v[3];
         }
         assert!(clip[3] > 0.0, "expected positive clip.w, got {}", clip[3]);
         [clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]]
@@ -541,11 +496,7 @@ mod tests {
 
         assert!(ndc[0].abs() < 1e-5, "expected x_ndc ~ 0, got {}", ndc[0]);
         assert!(ndc[1].abs() < 1e-5, "expected y_ndc ~ 0, got {}", ndc[1]);
-        assert!(
-            ndc[2] > 0.0 && ndc[2] < 1.0,
-            "expected z_ndc in (0, 1), got {}",
-            ndc[2]
-        );
+        assert!(ndc[2] > 0.0 && ndc[2] < 1.0, "expected z_ndc in (0, 1), got {}", ndc[2]);
     }
 
     #[test]
@@ -553,11 +504,7 @@ mod tests {
         let cam = OrbitCamera::for_map(512.0, 512.0, 20.0, 1.6);
         let vp = cam.view_proj_matrix();
         let eye = cam.eye_position();
-        let midpoint = [
-            (eye[0] + cam.target[0]) * 0.5,
-            (eye[1] + cam.target[1]) * 0.5,
-            (eye[2] + cam.target[2]) * 0.5,
-        ];
+        let midpoint = [(eye[0] + cam.target[0]) * 0.5, (eye[1] + cam.target[1]) * 0.5, (eye[2] + cam.target[2]) * 0.5];
 
         let target_ndc = transform_point_ndc(vp, cam.target);
         let closer_ndc = transform_point_ndc(vp, midpoint);
@@ -578,16 +525,10 @@ mod tests {
         let cam = OrbitCamera::for_bounds([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0], 1.5);
         let eye = cam.eye_position();
         let forward = normalize3_or(sub3(cam.target, eye), [0.0, 0.0, -1.0]);
-        let near_pt = [
-            eye[0] + forward[0] * cam.z_near,
-            eye[1] + forward[1] * cam.z_near,
-            eye[2] + forward[2] * cam.z_near,
-        ];
-        let far_pt = [
-            eye[0] + forward[0] * cam.z_far,
-            eye[1] + forward[1] * cam.z_far,
-            eye[2] + forward[2] * cam.z_far,
-        ];
+        let near_pt =
+            [eye[0] + forward[0] * cam.z_near, eye[1] + forward[1] * cam.z_near, eye[2] + forward[2] * cam.z_near];
+        let far_pt =
+            [eye[0] + forward[0] * cam.z_far, eye[1] + forward[1] * cam.z_far, eye[2] + forward[2] * cam.z_far];
 
         let vp = cam.view_proj_matrix();
         let near_ndc = transform_point_ndc(vp, near_pt);
@@ -682,11 +623,7 @@ mod tests {
         let vp = cam.view_proj_matrix();
         for (nx, ny) in [(0.0, 0.0), (-0.6, 0.4), (0.75, -0.5)] {
             let (eye, dir) = cam.screen_ray(nx, ny);
-            let p = [
-                eye[0] + dir[0] * 120.0,
-                eye[1] + dir[1] * 120.0,
-                eye[2] + dir[2] * 120.0,
-            ];
+            let p = [eye[0] + dir[0] * 120.0, eye[1] + dir[1] * 120.0, eye[2] + dir[2] * 120.0];
             let ndc = transform_point_ndc(vp, p);
             assert!(
                 (ndc[0] - nx).abs() < 1e-4 && (ndc[1] - ny).abs() < 1e-4,
@@ -702,9 +639,7 @@ mod tests {
         let mut cam = OrbitCamera::for_map(512.0, 512.0, 26.0, 1.5);
         cam.yaw = 0.4;
         cam.pitch = 0.9;
-        let hit = cam
-            .ray_plane_y(0.0, 0.0, cam.target[1])
-            .expect("expected plane hit");
+        let hit = cam.ray_plane_y(0.0, 0.0, cam.target[1]).expect("expected plane hit");
         assert!((hit[0] - cam.target[0]).abs() < 1e-3);
         assert!((hit[1] - cam.target[1]).abs() < 1e-3);
         assert!((hit[2] - cam.target[2]).abs() < 1e-3);

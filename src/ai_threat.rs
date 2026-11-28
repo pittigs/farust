@@ -73,10 +73,7 @@ pub fn unit_power(u: &Unit) -> Power {
             a += d;
         }
     }
-    Power {
-        surface: power_of(s, u.hp),
-        aa: power_of(a, u.hp),
-    }
+    Power { surface: power_of(s, u.hp), aa: power_of(a, u.hp) }
 }
 
 /// Integer half-life decay: halves every `half_life` ticks, linear within a half-life.
@@ -158,10 +155,7 @@ impl ThreatMap {
     }
 
     pub fn cell_xy(&self, p: (i64, i64)) -> (i64, i64) {
-        (
-            (p.0 / self.cell).clamp(0, self.cols - 1),
-            (p.1 / self.cell).clamp(0, self.rows - 1),
-        )
+        ((p.0 / self.cell).clamp(0, self.cols - 1), (p.1 / self.cell).clamp(0, self.rows - 1))
     }
 
     pub fn index(&self, p: (i64, i64)) -> usize {
@@ -317,13 +311,7 @@ impl Reach {
     pub fn flood(grid: &PathGrid, from: (i64, i64)) -> Self {
         let (w, h) = (grid.width, grid.height);
         let n = (w as usize) * (h as usize);
-        let mut r = Self {
-            width: w,
-            height: h,
-            cell: grid.cell_size_milli,
-            bits: vec![0; n.div_ceil(64)],
-            count: 0,
-        };
+        let mut r = Self { width: w, height: h, cell: grid.cell_size_milli, bits: vec![0; n.div_ceil(64)], count: 0 };
         let (sx, sz) = grid.world_to_cell(from.0, from.1);
         let mut seed = None;
         'search: for ring in 0..=8i64 {

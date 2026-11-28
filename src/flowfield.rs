@@ -23,16 +23,8 @@ pub const FLOW_CACHE_BUDGET_BYTES: usize = 192 << 20;
 const GOAL_SEARCH_RADIUS: i32 = 6;
 const NAVAL_MIN_DEPTH_MILLI: i64 = 400;
 
-const DIRS: [(i8, i8, u32); 8] = [
-    (1, 0, 10),
-    (-1, 0, 10),
-    (0, 1, 10),
-    (0, -1, 10),
-    (1, 1, 14),
-    (1, -1, 14),
-    (-1, 1, 14),
-    (-1, -1, 14),
-];
+const DIRS: [(i8, i8, u32); 8] =
+    [(1, 0, 10), (-1, 0, 10), (0, 1, 10), (0, -1, 10), (1, 1, 14), (1, -1, 14), (-1, 1, 14), (-1, -1, 14)];
 
 /// Navigation domain derived from a unit's blueprint motion type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -52,9 +44,7 @@ impl NavDomain {
         match motion {
             "RULEUMT_Air" => Self::Air,
             "RULEUMT_Water" | "RULEUMT_SurfacingSub" => Self::Naval,
-            "RULEUMT_Amphibious" | "RULEUMT_AmphibiousFloating" | "RULEUMT_Hover" => {
-                Self::Amphibious
-            }
+            "RULEUMT_Amphibious" | "RULEUMT_AmphibiousFloating" | "RULEUMT_Hover" => Self::Amphibious,
             _ => Self::Land,
         }
     }
@@ -108,11 +98,7 @@ fn find_nearest_passable_goal(grid: &PathGrid, start: (u32, u32)) -> Option<(u32
                 }
                 let ncx_i = start.0 as i64 + i64::from(nox);
                 let ncz_i = start.1 as i64 + i64::from(noz);
-                if ncx_i < 0
-                    || ncz_i < 0
-                    || ncx_i >= grid.width as i64
-                    || ncz_i >= grid.height as i64
-                {
+                if ncx_i < 0 || ncz_i < 0 || ncx_i >= grid.width as i64 || ncz_i >= grid.height as i64 {
                     continue;
                 }
                 let v_idx = visited_idx(nox, noz);
@@ -162,14 +148,7 @@ impl FlowField {
         let mut dir = vec![(0i8, 0i8); total_cells];
 
         let Some(effective_goal) = find_nearest_passable_goal(grid, clamped_goal) else {
-            return Self {
-                width,
-                height,
-                cell_size_milli,
-                goal_cell: clamped_goal,
-                cost,
-                dir,
-            };
+            return Self { width, height, cell_size_milli, goal_cell: clamped_goal, cost, dir };
         };
 
         // Per-cell bitmask of valid moves (bit k = `DIRS[k]`), shared by both passes.
@@ -255,14 +234,7 @@ impl FlowField {
             dir[idx] = best_dir;
         }
 
-        Self {
-            width,
-            height,
-            cell_size_milli,
-            goal_cell: effective_goal,
-            cost,
-            dir,
-        }
+        Self { width, height, cell_size_milli, goal_cell: effective_goal, cost, dir }
     }
 
     /// Converts world milli-unit coordinates `(x_milli, z_milli)` to grid cell coordinates.
@@ -278,10 +250,7 @@ impl FlowField {
     #[allow(dead_code)]
     pub fn cell_to_world(&self, cx: u32, cz: u32) -> (i64, i64) {
         let half = self.cell_size_milli / 2;
-        (
-            (cx as i64) * self.cell_size_milli + half,
-            (cz as i64) * self.cell_size_milli + half,
-        )
+        ((cx as i64) * self.cell_size_milli + half, (cz as i64) * self.cell_size_milli + half)
     }
 
     /// Returns the next world-space waypoint from `pos` toward `final_goal`.
@@ -329,9 +298,7 @@ impl FlowFieldCache {
     /// Creates an empty [`FlowFieldCache`].
     #[allow(dead_code)]
     pub fn new() -> Self {
-        Self {
-            entries: BTreeMap::new(),
-        }
+        Self { entries: BTreeMap::new() }
     }
 
     /// Returns the number of currently cached flow fields.
@@ -363,11 +330,8 @@ impl FlowFieldCache {
 
     fn evict_to(&mut self, cap: usize) {
         while self.entries.len() > cap {
-            let Some(evict_key) = self
-                .entries
-                .iter()
-                .min_by_key(|&(&k, &(last_tick, _))| (last_tick, k))
-                .map(|(&k, _)| k)
+            let Some(evict_key) =
+                self.entries.iter().min_by_key(|&(&k, &(last_tick, _))| (last_tick, k)).map(|(&k, _)| k)
             else {
                 break;
             };
@@ -405,12 +369,7 @@ impl FlowFieldCache {
     /// `pool` when given — and marks all of them used at `tick`, so the following sequential
     /// [`Self::get_or_compute`] calls are pure cache hits. Results are identical to computing
     /// lazily because a field depends only on its grid and goal cell.
-    pub fn prefetch(
-        &mut self,
-        wanted: &[FlowRequest],
-        tick: u64,
-        pool: Option<&crate::jobs::WorkerPool>,
-    ) {
+    pub fn prefetch(&mut self, wanted: &[FlowRequest], tick: u64, pool: Option<&crate::jobs::WorkerPool>) {
         let _p = crate::profiler::scope("flowfield.prefetch");
         let mut missing: Vec<((NavDomain, u32, u32), FlowJob)> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
@@ -435,12 +394,8 @@ impl FlowFieldCache {
             }
             _ => missing.iter().map(|(_, (g, c))| FlowField::compute(g, *c)).collect(),
         };
-        let cap = wanted
-            .iter()
-            .map(|(_, g, _)| Self::capacity_for(g))
-            .min()
-            .unwrap_or(MAX_FLOW_FIELDS)
-            .max(seen.len() * 2);
+        let cap =
+            wanted.iter().map(|(_, g, _)| Self::capacity_for(g)).min().unwrap_or(MAX_FLOW_FIELDS).max(seen.len() * 2);
         for ((key, _), field) in missing.into_iter().zip(fields) {
             self.entries.insert(key, (tick, Arc::new(field)));
         }
@@ -450,11 +405,7 @@ impl FlowFieldCache {
 
 /// Builds `(land_grid, naval_grid, amphib_grid)` from a parsed [`ScMap`].
 #[allow(dead_code)]
-pub fn build_domain_grids(
-    scmap: &ScMap,
-    step: u32,
-    max_slope_milli: i64,
-) -> (PathGrid, PathGrid, PathGrid) {
+pub fn build_domain_grids(scmap: &ScMap, step: u32, max_slope_milli: i64) -> (PathGrid, PathGrid, PathGrid) {
     let land_grid = PathGrid::from_scmap(scmap, step, max_slope_milli, false);
     let amphib_grid = PathGrid::from_scmap(scmap, step, max_slope_milli, true);
 
@@ -567,14 +518,17 @@ mod tests {
             sky_cubemap_path: String::new(),
             cubemaps: vec![],
             lighting: ScMapLighting::default(),
-            water: WaterInfo {
-                has_water: true,
-                elevation: 10.0,
-                elevation_deep: 8.0,
-                elevation_abyss: 4.0,
-            },
-            unknown1: 0, unknown2: 0, unknown3: 0, unknown4: 0, post_heightmap_byte: 0,
-            shader_raw: Vec::new(), background_raw: Vec::new(), sky_raw: Vec::new(), cubemaps_raw: Vec::new(), tail_bytes: Vec::new(),
+            water: WaterInfo { has_water: true, elevation: 10.0, elevation_deep: 8.0, elevation_abyss: 4.0 },
+            unknown1: 0,
+            unknown2: 0,
+            unknown3: 0,
+            unknown4: 0,
+            post_heightmap_byte: 0,
+            shader_raw: Vec::new(),
+            background_raw: Vec::new(),
+            sky_raw: Vec::new(),
+            cubemaps_raw: Vec::new(),
+            tail_bytes: Vec::new(),
             terrain_textures: None,
         };
         let (land, naval, amphib) = build_domain_grids(&scmap, 1, 20_000);

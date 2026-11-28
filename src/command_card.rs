@@ -69,10 +69,7 @@ impl CardGroup {
             CardGroup::Air => ("air", "Air Units", "Filter aircraft and transports."),
             CardGroup::Naval => ("naval", "Naval Units", "Filter naval vessels."),
         };
-        (
-            crate::loc::tr(&format!("group.{key}.title"), fb_t),
-            crate::loc::tr(&format!("group.{key}.desc"), fb_d),
-        )
+        (crate::loc::tr(&format!("group.{key}.title"), fb_t), crate::loc::tr(&format!("group.{key}.desc"), fb_d))
     }
 }
 
@@ -104,7 +101,9 @@ pub fn structure_group(t: &UnitType) -> CardGroup {
         Role::Shield => CardGroup::Shields,
         Role::MissileSilo | Role::MissileDefense => CardGroup::Missiles,
         _ if t.intercept_radius > 0 || t.missile_range > 0 => CardGroup::Missiles,
-        _ if t.radar_radius > 0 || t.ext.intel.omni_radius > 0 || t.ext.intel.stealth_field_radius > 0 => CardGroup::Intel,
+        _ if t.radar_radius > 0 || t.ext.intel.omni_radius > 0 || t.ext.intel.stealth_field_radius > 0 => {
+            CardGroup::Intel
+        }
         _ if t.shield_max_hp > 0 => CardGroup::Shields,
         _ => CardGroup::Defense,
     }
@@ -146,12 +145,7 @@ fn sort_items(cat: &Catalog, items: &mut [CardItem]) {
         let ta = cat.get(&a.unit_type);
         let tb = cat.get(&b.unit_type);
         let key = |t: Option<&UnitType>, it: &CardItem| {
-            (
-                it.group,
-                it.tier,
-                t.map(|t| t.role.code()).unwrap_or(u8::MAX),
-                t.map(|t| t.cost_mass).unwrap_or(i64::MAX),
-            )
+            (it.group, it.tier, t.map(|t| t.role.code()).unwrap_or(u8::MAX), t.map(|t| t.cost_mass).unwrap_or(i64::MAX))
         };
         key(ta, a).cmp(&key(tb, b)).then_with(|| a.unit_type.cmp(&b.unit_type))
     });
@@ -276,12 +270,27 @@ pub struct CardModel {
 
 impl CardModel {
     pub fn empty() -> Self {
-        Self { source: None, tab_counts: [0; 4], tab: 1, groups: Vec::new(), group: None, items: Vec::new(), page: 0, pages: 1 }
+        Self {
+            source: None,
+            tab_counts: [0; 4],
+            tab: 1,
+            groups: Vec::new(),
+            group: None,
+            items: Vec::new(),
+            page: 0,
+            pages: 1,
+        }
     }
 
     /// Builds the visible card from all entries and the requested tab / group / page; an
     /// empty requested tab falls back to the first non-empty one, a missing group to "all".
-    pub fn build(all: Vec<CardItem>, source: CardSource, req_tab: u8, req_group: Option<CardGroup>, req_page: usize) -> Self {
+    pub fn build(
+        all: Vec<CardItem>,
+        source: CardSource,
+        req_tab: u8,
+        req_group: Option<CardGroup>,
+        req_page: usize,
+    ) -> Self {
         let mut tab_counts = [0usize; 4];
         for it in &all {
             tab_counts[(it.tier.clamp(1, 4) - 1) as usize] += 1;
@@ -341,10 +350,7 @@ pub fn item_tooltip(cat: &Catalog, unit_type: &str, build_rate: i64) -> Vec<Stri
         _ => role_name,
     };
     let tier = if t.tier >= 4 { "EXP".to_string() } else { format!("T{}", t.tier.max(1)) };
-    let mut out = vec![
-        format!("{display} ({tier})"),
-        format!("{}  {:?}", t.id, t.role),
-    ];
+    let mut out = vec![format!("{display} ({tier})"), format!("{}  {:?}", t.id, t.role)];
     let l_mass = crate::loc::tr("tt.mass", "Mass");
     let l_energy = crate::loc::tr("tt.energy", "Energy");
     let l_time = crate::loc::tr("tt.time", "Time");
@@ -354,11 +360,8 @@ pub fn item_tooltip(cat: &Catalog, unit_type: &str, build_rate: i64) -> Vec<Stri
         cost.push_str(&format!("  {l_time} {secs:.0}s"));
     }
     out.push(cost);
-    let dps: f64 = t
-        .weapons
-        .iter()
-        .map(|w| (w.damage as f64 / SCALE as f64) * TICK_HZ as f64 / w.reset.max(1) as f64)
-        .sum();
+    let dps: f64 =
+        t.weapons.iter().map(|w| (w.damage as f64 / SCALE as f64) * TICK_HZ as f64 / w.reset.max(1) as f64).sum();
     let l_hp = crate::loc::tr("tt.hp", "HP");
     if dps > 0.0 {
         let l_dps = crate::loc::tr("tt.dps", "DPS");
@@ -420,7 +423,10 @@ pub struct QueueEntry {
 
 /// Groups a factory queue into runs; the in-progress job (if any) leads and absorbs a
 /// following run of the same type.
-pub fn queue_entries<'a>(active: Option<(&str, i64)>, production: impl IntoIterator<Item = &'a String>) -> Vec<QueueEntry> {
+pub fn queue_entries<'a>(
+    active: Option<(&str, i64)>,
+    production: impl IntoIterator<Item = &'a String>,
+) -> Vec<QueueEntry> {
     let mut out: Vec<QueueEntry> = Vec::new();
     if let Some((t, p)) = active {
         out.push(QueueEntry { unit_type: t.to_string(), count: 1, progress: Some(p.clamp(0, 1000)) });
@@ -485,7 +491,11 @@ pub fn localized_slot_label(slot: &str) -> String {
 
 /// Enhancement rows (removals excluded), ordered by slot (LCH, RCH, Back, …), then by
 /// prerequisite depth, then name.
-pub fn enhancement_rows(specs: &[EnhancementSpec], installed: &[(String, String)], active: Option<(&str, i64)>) -> Vec<EnhRow> {
+pub fn enhancement_rows(
+    specs: &[EnhancementSpec],
+    installed: &[(String, String)],
+    active: Option<(&str, i64)>,
+) -> Vec<EnhRow> {
     let prereq = |n: &str| specs.iter().find(|s| s.name == n).and_then(|s| s.prerequisite.clone());
     let depth = |n: &str| {
         let mut d = 0;
@@ -517,7 +527,7 @@ pub fn enhancement_rows(specs: &[EnhancementSpec], installed: &[(String, String)
             let state = if let Some((an, p)) = active.filter(|(an, _)| *an == s.name) {
                 let _ = an;
                 EnhState::InProgress(p.clamp(0, 1000))
-            } else if chain.iter().any(|n| *n == s.name) {
+            } else if chain.contains(&s.name) {
                 EnhState::Installed
             } else {
                 match (cur, s.prerequisite.as_deref()) {
@@ -711,8 +721,12 @@ impl OrderKind {
 
     pub fn rgb(self) -> [f32; 3] {
         match self {
-            OrderKind::Attack | OrderKind::Overcharge | OrderKind::LaunchMissile | OrderKind::AttackGround => [1.0, 0.35, 0.28],
-            OrderKind::Move | OrderKind::Patrol | OrderKind::Load | OrderKind::Unload | OrderKind::Ferry => [0.40, 0.85, 1.0],
+            OrderKind::Attack | OrderKind::Overcharge | OrderKind::LaunchMissile | OrderKind::AttackGround => {
+                [1.0, 0.35, 0.28]
+            }
+            OrderKind::Move | OrderKind::Patrol | OrderKind::Load | OrderKind::Unload | OrderKind::Ferry => {
+                [0.40, 0.85, 1.0]
+            }
             OrderKind::Assist | OrderKind::Guard | OrderKind::Repair => [0.45, 1.0, 0.55],
             OrderKind::Reclaim => [1.0, 0.85, 0.35],
             _ => [0.9, 0.92, 0.96],
@@ -738,7 +752,8 @@ impl Bookmarks {
     pub fn save(&mut self, slot: usize, cam: &OrbitCamera) -> bool {
         match self.slots.get_mut(slot) {
             Some(s) => {
-                *s = Some(CameraBookmark { target: cam.target, yaw: cam.yaw, pitch: cam.pitch, distance: cam.distance });
+                *s =
+                    Some(CameraBookmark { target: cam.target, yaw: cam.yaw, pitch: cam.pitch, distance: cam.distance });
                 true
             }
             None => false,
@@ -771,8 +786,20 @@ pub fn edge_scroll_dir(x: f32, y: f32, w: f32, h: f32, margin: f32) -> (f32, f32
     if x < 0.0 || y < 0.0 || x >= w || y >= h {
         return (0.0, 0.0);
     }
-    let dx = if x <= margin { -1.0 } else if x >= w - 1.0 - margin { 1.0 } else { 0.0 };
-    let dy = if y <= margin { 1.0 } else if y >= h - 1.0 - margin { -1.0 } else { 0.0 };
+    let dx = if x <= margin {
+        -1.0
+    } else if x >= w - 1.0 - margin {
+        1.0
+    } else {
+        0.0
+    };
+    let dy = if y <= margin {
+        1.0
+    } else if y >= h - 1.0 - margin {
+        -1.0
+    } else {
+        0.0
+    };
     (dx, dy)
 }
 
@@ -809,9 +836,7 @@ pub fn load_icon_atlas(game_dir: &Path, ids: &[String]) -> Option<(RgbaImage, Ve
     let scd = crate::scd::gamedata_dir(game_dir).join("textures.scd");
     let files = crate::scd::read_scd_matching(&scd, |name| {
         let l = name.to_ascii_lowercase();
-        l.strip_prefix(prefix)
-            .and_then(|r| r.strip_suffix("_icon.dds"))
-            .is_some_and(|id| wanted.contains(id))
+        l.strip_prefix(prefix).and_then(|r| r.strip_suffix("_icon.dds")).is_some_and(|id| wanted.contains(id))
     })
     .ok()?;
     let mut decoded: HashMap<String, RgbaImage> = HashMap::with_capacity(files.len());
@@ -908,19 +933,13 @@ impl PlaySession {
             return CardModel::empty();
         };
         let cat = self.world.catalog();
-        let builders: Vec<&crate::skirmish::Unit> = self
-            .selected_builders()
-            .into_iter()
-            .filter_map(|id| self.world.unit(id))
-            .collect();
+        let builders: Vec<&crate::skirmish::Unit> =
+            self.selected_builders().into_iter().filter_map(|id| self.world.unit(id)).collect();
         let (all, source) = if !builders.is_empty() {
             (construction_options_for_units(cat, fi, &builders), CardSource::Construction)
         } else {
-            let facs: Vec<&crate::skirmish::Unit> = self
-                .selected_factories()
-                .into_iter()
-                .filter_map(|id| self.world.unit(id))
-                .collect();
+            let facs: Vec<&crate::skirmish::Unit> =
+                self.selected_factories().into_iter().filter_map(|id| self.world.unit(id)).collect();
             if facs.is_empty() {
                 return CardModel::empty();
             }
@@ -935,9 +954,9 @@ impl PlaySession {
             .iter()
             .filter_map(|id| self.world.unit(*id))
             .filter(|u| u.army == self.human_army && (self.world.is_constructor(u) || self.world.is_producer(u)))
-            .filter_map(|u| {
+            .map(|u| {
                 let base = self.world.catalog().get(&u.type_id).map(|t| t.build_rate).unwrap_or(0);
-                Some(if u.enh.build_rate > 0 { u.enh.build_rate } else { base })
+                if u.enh.build_rate > 0 { u.enh.build_rate } else { base }
             })
             .max()
             .unwrap_or(0)
@@ -1065,7 +1084,8 @@ impl PlaySession {
             .into_iter()
             .filter(|id| {
                 self.world.unit(*id).is_some_and(|u| {
-                    u.production.iter().any(|t| t == unit_type) || u.build.as_ref().is_some_and(|j| j.unit_type == unit_type)
+                    u.production.iter().any(|t| t == unit_type)
+                        || u.build.as_ref().is_some_and(|j| j.unit_type == unit_type)
                 })
             })
             .collect();
@@ -1100,11 +1120,7 @@ impl PlaySession {
             return Vec::new();
         };
         let upgrading = matches!(u.orders.front(), Some(UnitOrder::Upgrade(_)));
-        let active = u
-            .build
-            .as_ref()
-            .filter(|_| !upgrading)
-            .map(|j| (j.unit_type.as_str(), j.progress_permille()));
+        let active = u.build.as_ref().filter(|_| !upgrading).map(|j| (j.unit_type.as_str(), j.progress_permille()));
         queue_entries(active, u.production.iter())
     }
 
@@ -1209,7 +1225,8 @@ impl PlaySession {
         match row.state {
             EnhState::Available => {
                 self.issue_local(Command::Enhance { unit, name: row.name.clone() });
-                self.status_banner = format!("Installing {} (M{} E{})", row.display, row.cost_mass / SCALE, row.cost_energy / SCALE);
+                self.status_banner =
+                    format!("Installing {} (M{} E{})", row.display, row.cost_mass / SCALE, row.cost_energy / SCALE);
             }
             EnhState::Installed => self.status_banner = format!("{} already installed", row.display),
             EnhState::InProgress(p) => self.status_banner = format!("{} in progress ({}%)", row.display, p / 10),
@@ -1247,7 +1264,9 @@ impl PlaySession {
         self.selected
             .iter()
             .copied()
-            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.carried_by.is_none() && pred(u)))
+            .filter(|id| {
+                self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.carried_by.is_none() && pred(u))
+            })
             .collect()
     }
 
@@ -1460,7 +1479,8 @@ impl PlaySession {
                 let paused = !units.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.build_paused));
                 if !units.is_empty() {
                     self.issue_local(Command::SetBuildPaused { units, paused });
-                    self.status_banner = if paused { "Construction paused".into() } else { "Construction resumed".into() };
+                    self.status_banner =
+                        if paused { "Construction paused".into() } else { "Construction resumed".into() };
                 }
             }
             _ => {}
@@ -1498,16 +1518,19 @@ impl PlaySession {
         let enemy_at = self.world.unit_at(p, pick_radius, None, Some(army));
         let (cmd, banner): (Option<Command>, String) = match kind {
             OrderKind::Move => (
-                (!mobiles.is_empty()).then(|| Command::Move { units: mobiles, x: p.0, y: p.1, queue }),
+                (!mobiles.is_empty()).then_some(Command::Move { units: mobiles, x: p.0, y: p.1, queue }),
                 "Move ordered".into(),
             ),
             OrderKind::Patrol => (
-                (!mobiles.is_empty()).then(|| Command::Patrol { units: mobiles, x: p.0, y: p.1, queue }),
+                (!mobiles.is_empty()).then_some(Command::Patrol { units: mobiles, x: p.0, y: p.1, queue }),
                 "Patrol ordered".into(),
             ),
             OrderKind::AttackGround => {
                 let armed = self.selected_with(|u| u.can_fire_surface);
-                ((!armed.is_empty()).then_some(Command::AttackGround { units: armed, x: p.0, y: p.1, queue }), "Ground fire".into())
+                (
+                    (!armed.is_empty()).then_some(Command::AttackGround { units: armed, x: p.0, y: p.1, queue }),
+                    "Ground fire".into(),
+                )
             }
             OrderKind::Assist => match ally_at {
                 Some(t) if !builders.is_empty() => {
@@ -1515,7 +1538,10 @@ impl PlaySession {
                 }
                 _ => (None, "Assist: click a friendly factory or builder".into()),
             },
-            OrderKind::Guard => match ally_at.and_then(|t| self.world.unit(t)).map(|u| (u.id, u.role, (u.pos.x, u.pos.y))) {
+            OrderKind::Guard => match ally_at
+                .and_then(|t| self.world.unit(t))
+                .map(|u| (u.id, u.role, (u.pos.x, u.pos.y)))
+            {
                 Some((t, role, _)) if (role.is_factory() || role.is_builder()) && !builders.is_empty() => {
                     (Some(Command::Assist { units: builders, target: t, queue }), format!("Guarding #{t}"))
                 }
@@ -1534,7 +1560,7 @@ impl PlaySession {
             OrderKind::Reclaim => {
                 let at = self.world.wreck_at(p, pick_radius + 4 * SCALE).map(|(_, wp)| wp).unwrap_or(p);
                 (
-                    (!builders.is_empty()).then(|| Command::Reclaim { units: builders, x: at.0, y: at.1, queue }),
+                    (!builders.is_empty()).then_some(Command::Reclaim { units: builders, x: at.0, y: at.1, queue }),
                     "Reclaiming".into(),
                 )
             }
@@ -1546,7 +1572,10 @@ impl PlaySession {
                 match transport {
                     Some(t) => {
                         let pax: Vec<UnitId> = self.selected_passengers().into_iter().filter(|&id| id != t).collect();
-                        ((!pax.is_empty()).then(|| Command::Load { units: pax, transport: t, queue }), format!("Boarding #{t}"))
+                        (
+                            (!pax.is_empty()).then_some(Command::Load { units: pax, transport: t, queue }),
+                            format!("Boarding #{t}"),
+                        )
                     }
                     None => (None, "Load: click a friendly air transport".into()),
                 }
@@ -1554,7 +1583,9 @@ impl PlaySession {
             OrderKind::Overcharge => {
                 let acu = self.selected_with(|u| u.role == Role::Commander).first().copied();
                 match (acu, enemy_at) {
-                    (Some(unit), Some(target)) => (Some(Command::Overcharge { unit, target }), format!("OVERCHARGE -> #{target}")),
+                    (Some(unit), Some(target)) => {
+                        (Some(Command::Overcharge { unit, target }), format!("OVERCHARGE -> #{target}"))
+                    }
                     _ => (None, "Overcharge: click an enemy unit".into()),
                 }
             }
@@ -1586,9 +1617,7 @@ impl PlaySession {
         builders
             .iter()
             .copied()
-            .find(|id| {
-                t.is_some_and(|ut| self.world.unit(*id).is_some_and(|u| unit_can_build(cat, fi, u, ut)))
-            })
+            .find(|id| t.is_some_and(|ut| self.world.unit(*id).is_some_and(|u| unit_can_build(cat, fi, u, ut))))
             .or_else(|| builders.first().copied())
             .or_else(|| self.world.commander_of(self.human_army).map(|u| u.id))
     }
@@ -1710,7 +1739,10 @@ mod tests {
         let m = CardModel::build(t3.clone(), CardSource::Construction, 1, None, 0);
         assert_eq!(m.tab_counts, [6, 1, 0, 1]);
         assert_eq!(m.tab, 1);
-        assert_eq!(m.groups, vec![CardGroup::Factories, CardGroup::Economy, CardGroup::Defense, CardGroup::Intel, CardGroup::Shields]);
+        assert_eq!(
+            m.groups,
+            vec![CardGroup::Factories, CardGroup::Economy, CardGroup::Defense, CardGroup::Intel, CardGroup::Shields]
+        );
         assert_eq!(m.page_items().len(), 6);
         assert_eq!(m.next_tab(), 2);
         // Empty T3 tab falls back to T1; EXP tab holds the experimental.
@@ -1743,9 +1775,8 @@ mod tests {
         assert_eq!(both.len(), land1.len() + 1);
 
         // Paging: 17 items → 2 pages of 15.
-        let many: Vec<CardItem> = (0..17)
-            .map(|i| CardItem { unit_type: format!("U{i:02}"), tier: 1, group: CardGroup::Land })
-            .collect();
+        let many: Vec<CardItem> =
+            (0..17).map(|i| CardItem { unit_type: format!("U{i:02}"), tier: 1, group: CardGroup::Land }).collect();
         let p0 = CardModel::build(many.clone(), CardSource::Production, 1, None, 0);
         assert_eq!((p0.pages, p0.page_items().len()), (2, 15));
         let p1 = CardModel::build(many.clone(), CardSource::Production, 1, None, 1);
@@ -1794,7 +1825,11 @@ mod tests {
         ];
         let rows = enhancement_rows(&specs, &[], None);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, vec!["AdvEng", "T3Eng", "Gun", "Shield"], "slot order, then prerequisite depth; removals hidden");
+        assert_eq!(
+            names,
+            vec!["AdvEng", "T3Eng", "Gun", "Shield"],
+            "slot order, then prerequisite depth; removals hidden"
+        );
         assert_eq!(rows[0].state, EnhState::Available);
         assert_eq!(rows[1].state, EnhState::Locked);
         assert_eq!(rows[0].display, "AdvEng Suite");
@@ -1808,7 +1843,10 @@ mod tests {
         assert_eq!(st("Shield"), EnhState::Available);
         let inst = vec![("LCH".to_string(), "T3Eng".to_string())];
         let rows = enhancement_rows(&specs, &inst, None);
-        assert!(rows.iter().filter(|r| r.slot == "LCH").all(|r| r.state == EnhState::Installed), "whole chain installed");
+        assert!(
+            rows.iter().filter(|r| r.slot == "LCH").all(|r| r.state == EnhState::Installed),
+            "whole chain installed"
+        );
     }
 
     #[test]

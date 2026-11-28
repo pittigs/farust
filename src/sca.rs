@@ -16,10 +16,7 @@ pub struct ScaBonePose {
 
 impl Default for ScaBonePose {
     fn default() -> Self {
-        Self {
-            position: [0.0, 0.0, 0.0],
-            rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
-        }
+        Self { position: [0.0, 0.0, 0.0], rotation_wxyz: [1.0, 0.0, 0.0, 0.0] }
     }
 }
 
@@ -83,11 +80,7 @@ fn read_f32(data: &[u8], off: usize) -> Result<f32, String> {
 
 fn read_pose(data: &[u8], off: usize) -> Result<ScaBonePose, String> {
     Ok(ScaBonePose {
-        position: [
-            read_f32(data, off)?,
-            read_f32(data, off + 4)?,
-            read_f32(data, off + 8)?,
-        ],
+        position: [read_f32(data, off)?, read_f32(data, off + 4)?, read_f32(data, off + 8)?],
         rotation_wxyz: [
             read_f32(data, off + 12)?,
             read_f32(data, off + 16)?,
@@ -101,10 +94,7 @@ impl ScaAnimation {
     /// Parses a Supreme Commander `.sca` skeletal animation binary payload.
     pub fn parse(data: &[u8]) -> Result<Self, String> {
         if data.len() < HEADER_SIZE {
-            return Err(format!(
-                "SCA too short: expected >= {HEADER_SIZE} bytes, got {}",
-                data.len()
-            ));
+            return Err(format!("SCA too short: expected >= {HEADER_SIZE} bytes, got {}", data.len()));
         }
         if &data[0..4] != MAGIC {
             return Err(format!("invalid SCA magic: {:?}", &data[0..4]));
@@ -127,25 +117,15 @@ impl ScaAnimation {
             return Err("invalid SCA section offsets".to_string());
         }
         let min_frame_size = 8usize
-            .checked_add(
-                num_bones
-                    .checked_mul(BONE_POSE_SIZE)
-                    .ok_or_else(|| "SCA bone count overflow".to_string())?,
-            )
+            .checked_add(num_bones.checked_mul(BONE_POSE_SIZE).ok_or_else(|| "SCA bone count overflow".to_string())?)
             .ok_or_else(|| "SCA frame size overflow".to_string())?;
         if frame_size < min_frame_size {
-            return Err(format!(
-                "invalid SCA frame_size {frame_size} < {min_frame_size}"
-            ));
+            return Err(format!("invalid SCA frame_size {frame_size} < {min_frame_size}"));
         }
 
         // Every bone needs a 4-byte parent link inside the file: bounds `num_bones` by the input
         // size before anything is allocated per bone.
-        if num_bones
-            .checked_mul(4)
-            .and_then(|b| b.checked_add(links_off))
-            .is_none_or(|end| end > data.len())
-        {
+        if num_bones.checked_mul(4).and_then(|b| b.checked_add(links_off)).is_none_or(|end| end > data.len()) {
             return Err("SCA links section truncated".to_string());
         }
 
@@ -158,21 +138,13 @@ impl ScaAnimation {
                 bone_names.push(String::new());
                 continue;
             }
-            let rel_end = names_slice[cursor..]
-                .iter()
-                .position(|&b| b == 0)
-                .unwrap_or(names_slice.len() - cursor);
-            let s: String = names_slice[cursor..cursor + rel_end]
-                .iter()
-                .map(|&b| char::from(b))
-                .collect();
+            let rel_end = names_slice[cursor..].iter().position(|&b| b == 0).unwrap_or(names_slice.len() - cursor);
+            let s: String = names_slice[cursor..cursor + rel_end].iter().map(|&b| char::from(b)).collect();
             bone_names.push(s);
             cursor += rel_end + 1;
         }
 
-        let links_bytes = num_bones
-            .checked_mul(4)
-            .ok_or_else(|| "SCA links overflow".to_string())?;
+        let links_bytes = num_bones.checked_mul(4).ok_or_else(|| "SCA links overflow".to_string())?;
         if links_off + links_bytes > data.len() {
             return Err("SCA links section truncated".to_string());
         }
@@ -187,9 +159,8 @@ impl ScaAnimation {
         let root_delta = read_pose(data, anim_off)?;
 
         let frames_start = anim_off + BONE_POSE_SIZE;
-        let total_frame_bytes = num_frames
-            .checked_mul(frame_size)
-            .ok_or_else(|| "SCA frames size overflow".to_string())?;
+        let total_frame_bytes =
+            num_frames.checked_mul(frame_size).ok_or_else(|| "SCA frames size overflow".to_string())?;
         if frames_start + total_frame_bytes > data.len() {
             return Err("SCA frames data truncated".to_string());
         }
@@ -206,14 +177,7 @@ impl ScaAnimation {
             frames.push(ScaFrame { time, flags, bones });
         }
 
-        Ok(Self {
-            version,
-            duration,
-            bone_names,
-            parent_links,
-            root_delta,
-            frames,
-        })
+        Ok(Self { version, duration, bone_names, parent_links, root_delta, frames })
     }
 
     #[allow(dead_code)]
@@ -285,11 +249,7 @@ impl ScaAnimation {
     pub fn build_bone_remap(&self, target_bone_names: &[&str]) -> Vec<Option<usize>> {
         target_bone_names
             .iter()
-            .map(|tname| {
-                self.bone_names
-                    .iter()
-                    .position(|sname| sname.eq_ignore_ascii_case(tname))
-            })
+            .map(|tname| self.bone_names.iter().position(|sname| sname.eq_ignore_ascii_case(tname)))
             .collect()
     }
 }
@@ -297,11 +257,7 @@ impl ScaAnimation {
 #[inline]
 pub fn normalize_wxyz(q: [f32; 4]) -> [f32; 4] {
     let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n > 1e-6 {
-        [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
-    } else {
-        [1.0, 0.0, 0.0, 0.0]
-    }
+    if n > 1e-6 { [q[0] / n, q[1] / n, q[2] / n, q[3] / n] } else { [1.0, 0.0, 0.0, 0.0] }
 }
 
 /// Shortest-arc spherical linear interpolation for quaternions ordered `[w, x, y, z]`.
@@ -327,22 +283,12 @@ pub fn slerp_wxyz(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     let sin_theta_0 = theta_0.sin();
     let s0 = theta.cos() - dot * sin_theta / sin_theta_0;
     let s1 = sin_theta / sin_theta_0;
-    [
-        s0 * qa[0] + s1 * qb[0],
-        s0 * qa[1] + s1 * qb[1],
-        s0 * qa[2] + s1 * qb[2],
-        s0 * qa[3] + s1 * qb[3],
-    ]
+    [s0 * qa[0] + s1 * qb[0], s0 * qa[1] + s1 * qb[1], s0 * qa[2] + s1 * qb[2], s0 * qa[3] + s1 * qb[3]]
 }
 
 #[inline]
 pub fn mat4_identity() -> [[f32; 4]; 4] {
-    [
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]
+    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
 }
 
 /// Column-major 4x4 matrix multiply (`a * b`).
@@ -351,10 +297,7 @@ pub fn mat4_mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let mut out = [[0.0f32; 4]; 4];
     for c in 0..4 {
         for r in 0..4 {
-            out[c][r] = a[0][r] * b[c][0]
-                + a[1][r] * b[c][1]
-                + a[2][r] * b[c][2]
-                + a[3][r] * b[c][3];
+            out[c][r] = a[0][r] * b[c][0] + a[1][r] * b[c][1] + a[2][r] * b[c][2] + a[3][r] * b[c][3];
         }
     }
     out
@@ -384,34 +327,19 @@ pub fn mat4_from_trs_wxyz(pos: [f32; 3], rot_wxyz: [f32; 4]) -> [[f32; 4]; 4] {
 #[inline]
 pub fn mat4_rot_y(rad: f32) -> [[f32; 4]; 4] {
     let (s, c) = rad.sin_cos();
-    [
-        [c, 0.0, -s, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [s, 0.0, c, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]
+    [[c, 0.0, -s, 0.0], [0.0, 1.0, 0.0, 0.0], [s, 0.0, c, 0.0], [0.0, 0.0, 0.0, 1.0]]
 }
 
 #[inline]
 pub fn mat4_rot_x(rad: f32) -> [[f32; 4]; 4] {
     let (s, c) = rad.sin_cos();
-    [
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, c, s, 0.0],
-        [0.0, -s, c, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]
+    [[1.0, 0.0, 0.0, 0.0], [0.0, c, s, 0.0], [0.0, -s, c, 0.0], [0.0, 0.0, 0.0, 1.0]]
 }
 
 #[inline]
 pub fn mat4_rot_z(rad: f32) -> [[f32; 4]; 4] {
     let (s, c) = rad.sin_cos();
-    [
-        [c, s, 0.0, 0.0],
-        [-s, c, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]
+    [[c, s, 0.0, 0.0], [-s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
 }
 
 #[inline]
@@ -471,10 +399,7 @@ pub fn compute_skin_matrices(
     let mut local_mats = Vec::with_capacity(n);
 
     for (i, b) in bones.iter().enumerate() {
-        let bind = ScaBonePose {
-            position: b.position,
-            rotation_wxyz: b.rotation_wxyz,
-        };
+        let bind = ScaBonePose { position: b.position, rotation_wxyz: b.rotation_wxyz };
         let pose = match (anim, sampled.as_ref()) {
             (Some((_, remap, _)), Some(poses)) => match remap.get(i).copied() {
                 Some(Some(sca_bi)) => poses.get(sca_bi).copied().unwrap_or(bind),
@@ -547,11 +472,7 @@ fn skin_from_local_mats(
         resolve(i, bones, local_mats, &mut globals, &mut visited);
     }
 
-    let s = if norm_scale.is_finite() && norm_scale.abs() > 1e-6 {
-        norm_scale
-    } else {
-        1.0
-    };
+    let s = if norm_scale.is_finite() && norm_scale.abs() > 1e-6 { norm_scale } else { 1.0 };
     let inv_s = 1.0 / s;
     // N: p_norm = (p_raw - c) * s
     let norm_m = [
@@ -615,10 +536,7 @@ pub fn wrap_anim_time(t: f32, duration: f32) -> f32 {
 
 /// Maps every `target` bone name to the index of the same-named (case-insensitive) `source` bone.
 pub fn remap_bones_by_name(target: &[&str], source: &[&str]) -> Vec<Option<usize>> {
-    target
-        .iter()
-        .map(|t| source.iter().position(|s| s.eq_ignore_ascii_case(t)))
-        .collect()
+    target.iter().map(|t| source.iter().position(|s| s.eq_ignore_ascii_case(t))).collect()
 }
 
 /// Wraps an angle in radians into `(-PI, PI]`.
@@ -770,11 +688,7 @@ pub fn recoil_curve(t: f32, return_secs: f32) -> f32 {
 pub fn slew_angle(current: f32, target: f32, max_step: f32) -> f32 {
     let d = wrap_angle_pi(target - current);
     let step = max_step.max(0.0);
-    if d.abs() <= step {
-        wrap_angle_pi(target)
-    } else {
-        wrap_angle_pi(current + step * d.signum())
-    }
+    if d.abs() <= step { wrap_angle_pi(target) } else { wrap_angle_pi(current + step * d.signum()) }
 }
 
 /// Barrel elevation (radians, positive up) to hit a point `dy` above the muzzle at horizontal
@@ -871,13 +785,7 @@ impl UnitRig {
     /// Resolves weapon bone names (case-insensitive, deduplicated) onto rig bone indices.
     /// Recoil distances are clamped to 15% of `span_raw` (the mesh footprint in raw units).
     #[allow(dead_code)]
-    pub fn set_weapon_bones(
-        &mut self,
-        yaw: &[&str],
-        pitch: &[&str],
-        recoil: &[(&str, f32)],
-        span_raw: f32,
-    ) {
+    pub fn set_weapon_bones(&mut self, yaw: &[&str], pitch: &[&str], recoil: &[(&str, f32)], span_raw: f32) {
         self.set_weapon_bones_ex(yaw, pitch, recoil, &[], span_raw);
     }
 
@@ -948,14 +856,12 @@ impl UnitRig {
                 c.build_effect_bones.push(i);
             }
         }
-        c.build_attach_bone = attach_bone
-            .and_then(find)
-            .or_else(|| {
-                self.bones.iter().position(|b| {
-                    let l = b.name.to_ascii_lowercase();
-                    l == "attachpoint" || l == "build_point" || l == "buildpoint"
-                })
-            });
+        c.build_attach_bone = attach_bone.and_then(find).or_else(|| {
+            self.bones.iter().position(|b| {
+                let l = b.name.to_ascii_lowercase();
+                l == "attachpoint" || l == "build_point" || l == "buildpoint"
+            })
+        });
     }
 
     /// Scans skeleton bone names once at load time to populate procedural wheel, radar/spinner,
@@ -1159,10 +1065,7 @@ impl UnitRig {
 
     /// Bind-pose local transforms of every rig bone.
     pub fn bind_pose(&self) -> Vec<ScaBonePose> {
-        self.bones
-            .iter()
-            .map(|b| ScaBonePose { position: b.position, rotation_wxyz: b.rotation })
-            .collect()
+        self.bones.iter().map(|b| ScaBonePose { position: b.position, rotation_wxyz: b.rotation }).collect()
     }
 
     /// Local pose of every rig bone for `clip` at clip time `t` (bones the clip does not drive keep
@@ -1185,13 +1088,7 @@ impl UnitRig {
     /// Skinning palette for a local `pose` with weapon `aim` layered on top: yaw about the yaw
     /// bones' local Y, elevation about the pitch bones' local X, recoil along the racks' local Z.
     pub fn palette_from_pose(&self, pose: &[ScaBonePose], aim: AimPose) -> Vec<[[f32; 4]; 4]> {
-        self.palette_from_pose_ex(
-            pose,
-            ProceduralPose {
-                aim,
-                ..ProceduralPose::default()
-            },
-        )
+        self.palette_from_pose_ex(pose, ProceduralPose { aim, ..ProceduralPose::default() })
     }
 
     /// Extended skinning palette with procedural layers (alternating multi-barrel recoil, wheels,
@@ -1211,17 +1108,13 @@ impl UnitRig {
         let aim = pp.aim;
         let yaw = wrap_angle_pi(aim.yaw);
         let recoil_n = self.controls.recoil_bones.len();
-        let active_recoil_slot = if recoil_n > 1 {
-            Some((pp.shot_seq as usize) % recoil_n)
-        } else {
-            None
-        };
+        let active_recoil_slot = if recoil_n > 1 { Some((pp.shot_seq as usize) % recoil_n) } else { None };
         let locals: Vec<[[f32; 4]; 4]> = (0..self.bones.len())
             .map(|i| {
-                let p = pose.get(i).copied().unwrap_or(ScaBonePose {
-                    position: self.bones[i].position,
-                    rotation_wxyz: self.bones[i].rotation,
-                });
+                let p = pose
+                    .get(i)
+                    .copied()
+                    .unwrap_or(ScaBonePose { position: self.bones[i].position, rotation_wxyz: self.bones[i].rotation });
                 let mut m = mat4_from_trs_wxyz(p.position, p.rotation_wxyz);
                 if yaw.abs() > 1e-4 && self.controls.yaw_bones.contains(&i) {
                     m = mat4_mul(&m, &mat4_rot_y(yaw));
@@ -1231,12 +1124,8 @@ impl UnitRig {
                     m = mat4_mul(&m, &mat4_rot_x(-aim.pitch));
                 }
                 if aim.recoil.abs() > 1e-4
-                    && let Some((slot, (_, d))) = self
-                        .controls
-                        .recoil_bones
-                        .iter()
-                        .enumerate()
-                        .find(|(_, (b, _))| *b == i)
+                    && let Some((slot, (_, d))) =
+                        self.controls.recoil_bones.iter().enumerate().find(|(_, (b, _))| *b == i)
                 {
                     let scale = match active_recoil_slot {
                         Some(act) if act != slot => 0.15,
@@ -1411,50 +1300,31 @@ mod tests {
                 parent_index: -1,
                 position: [0.0, 1.0, 0.0],
                 rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
-                inv_bind_pose: [
-                    1.0, 0.0, 0.0, 0.0,
-                    0.0, 1.0, 0.0, 0.0,
-                    0.0, 0.0, 1.0, 0.0,
-                    0.0, -1.0, 0.0, 1.0,
-                ],
+                inv_bind_pose: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 1.0],
             },
             SkinBoneRef {
                 name: "Turret",
                 parent_index: 0,
                 position: [0.0, 1.0, 0.0],
                 rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
-                inv_bind_pose: [
-                    1.0, 0.0, 0.0, 0.0,
-                    0.0, 1.0, 0.0, 0.0,
-                    0.0, 0.0, 1.0, 0.0,
-                    0.0, -2.0, 0.0, 1.0,
-                ],
+                inv_bind_pose: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -2.0, 0.0, 1.0],
             },
             SkinBoneRef {
                 name: "Muzzle",
                 parent_index: 1,
                 position: [0.0, 0.0, 1.0],
                 rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
-                inv_bind_pose: [
-                    1.0, 0.0, 0.0, 0.0,
-                    0.0, 1.0, 0.0, 0.0,
-                    0.0, 0.0, 1.0, 0.0,
-                    0.0, -2.0, -1.0, 1.0,
-                ],
+                inv_bind_pose: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -2.0, -1.0, 1.0],
             },
         ];
 
         // Rest pose must be identity even with normalization offset & scale
         let rest = compute_skin_matrices(&bones, None, None, None, [1.0, 0.5, -2.0], 0.5);
         for (bi, m) in rest.iter().enumerate() {
-            for c in 0..4 {
-                for r in 0..4 {
+            for (c, col) in m.iter().enumerate() {
+                for (r, &v) in col.iter().enumerate() {
                     let expected = if c == r { 1.0 } else { 0.0 };
-                    assert!(
-                        (m[c][r] - expected).abs() < 1e-4,
-                        "bone {bi} [{c}][{r}] = {} != {expected}",
-                        m[c][r]
-                    );
+                    assert!((v - expected).abs() < 1e-4, "bone {bi} [{c}][{r}] = {v} != {expected}");
                 }
             }
         }
@@ -1501,10 +1371,7 @@ mod tests {
     fn bone_remap_by_name_is_case_insensitive() {
         let target = ["UEL0001", "Torso", "Head", "Missing"];
         let source = ["torso", "uel0001", "HEAD"];
-        assert_eq!(
-            remap_bones_by_name(&target, &source),
-            vec![Some(1), Some(0), Some(2), None]
-        );
+        assert_eq!(remap_bones_by_name(&target, &source), vec![Some(1), Some(0), Some(2), None]);
         let sca = ScaAnimation::parse(&build_synthetic_sca()).unwrap();
         assert!(AnimClip::new(sca.clone(), &["Nope"]).is_none());
         let clip = AnimClip::new(sca, &["turret", "root"]).unwrap();
@@ -1516,18 +1383,16 @@ mod tests {
         let id = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         let mk = |name: &str, parent: i32, pos: [f32; 3], inv_t: [f32; 3]| crate::scm::ScmBone {
             inv_bind_pose: [
-                id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7], id[8], id[9], id[10], id[11],
-                inv_t[0], inv_t[1], inv_t[2], 1.0,
+                id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7], id[8], id[9], id[10], id[11], inv_t[0],
+                inv_t[1], inv_t[2], 1.0,
             ],
             name: name.to_string(),
             parent_index: parent,
             position: pos,
             rotation: [1.0, 0.0, 0.0, 0.0],
         };
-        let bones = vec![
-            mk("Root", -1, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
-            mk("Turret", 0, [0.0, 2.0, 0.0], [0.0, -2.0, 0.0]),
-        ];
+        let bones =
+            vec![mk("Root", -1, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]), mk("Turret", 0, [0.0, 2.0, 0.0], [0.0, -2.0, 0.0])];
         let sca = ScaAnimation::parse(&build_synthetic_sca()).unwrap();
         let clip = AnimClip::new(sca, &["Root", "Turret"]).unwrap();
         let mut rig = UnitRig::new(bones, [0.0; 3], 1.0);
@@ -1561,9 +1426,7 @@ mod tests {
     /// Hull (root) -> Turret (yaw, at y=2) -> Barrel (pitch + recoil rack, at +z 1 from turret).
     fn turret_rig() -> UnitRig {
         let mk = |name: &str, parent: i32, pos: [f32; 3], g: [f32; 3]| crate::scm::ScmBone {
-            inv_bind_pose: [
-                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -g[0], -g[1], -g[2], 1.0,
-            ],
+            inv_bind_pose: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -g[0], -g[1], -g[2], 1.0],
             name: name.to_string(),
             parent_index: parent,
             position: pos,
@@ -1613,7 +1476,8 @@ mod tests {
         assert!((k[2] - 1.5).abs() < 1e-4 && (k[1] - 2.0).abs() < 1e-4);
 
         // Yaw +90 deg swings the barrel tip from +Z to +X.
-        let yawed = rig.palette_from_pose(&rig.bind_pose(), AimPose { yaw: std::f32::consts::FRAC_PI_2, ..AimPose::default() });
+        let yawed =
+            rig.palette_from_pose(&rig.bind_pose(), AimPose { yaw: std::f32::consts::FRAC_PI_2, ..AimPose::default() });
         let y = skin_point(&yawed[2], tip);
         assert!((y[0] - 3.0).abs() < 1e-3 && y[2].abs() < 1e-3);
     }
@@ -1706,9 +1570,7 @@ mod tests {
     #[test]
     fn bone_norm_pos_tracks_muzzle_through_yaw_pitch_and_recoil() {
         let mk = |name: &str, parent: i32, pos: [f32; 3], g: [f32; 3]| crate::scm::ScmBone {
-            inv_bind_pose: [
-                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -g[0], -g[1], -g[2], 1.0,
-            ],
+            inv_bind_pose: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -g[0], -g[1], -g[2], 1.0],
             name: name.to_string(),
             parent_index: parent,
             position: pos,
@@ -1740,9 +1602,7 @@ mod tests {
     #[test]
     fn procedural_bones_and_alternating_recoil_work() {
         let mk = |name: &str, parent: i32, pos: [f32; 3], g: [f32; 3]| crate::scm::ScmBone {
-            inv_bind_pose: [
-                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -g[0], -g[1], -g[2], 1.0,
-            ],
+            inv_bind_pose: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -g[0], -g[1], -g[2], 1.0],
             name: name.to_string(),
             parent_index: parent,
             position: pos,

@@ -94,15 +94,9 @@ pub enum ModConflict {
         mods: Vec<(String, String)>,
     },
     /// Two or more enabled mods declare the same UID.
-    DuplicateUid {
-        uid: String,
-        mods: Vec<String>,
-    },
+    DuplicateUid { uid: String, mods: Vec<String> },
     /// A mod failed to load or parse a blueprint.
-    LoadError {
-        spec: String,
-        error: String,
-    },
+    LoadError { spec: String, error: String },
 }
 
 impl std::fmt::Display for ModConflict {
@@ -284,10 +278,8 @@ fn find_ci(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn collect_bp(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) -> Result<(), String> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)
-        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
-        .flatten()
-        .collect();
+    let mut entries: Vec<_> =
+        std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -429,13 +421,7 @@ pub fn discover_in(root: &Path) -> Vec<(PathBuf, Result<Mod, String>)> {
     let mut dirs: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p.is_dir()
-                && !p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with('.'))
-        })
+        .filter(|p| p.is_dir() && !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')))
         .collect();
     dirs.sort();
     dirs.into_iter()
@@ -468,12 +454,7 @@ pub fn resolve(spec: &str) -> Result<Mod, String> {
 
 /// Searches `extra_mods`, optionally [`mods_dir`], and `cache_root` for a mod whose full
 /// [`ModIdentity`] (name, uid, version, content hash) matches `want`.
-pub fn find_local_mod(
-    want: &ModIdentity,
-    extra_mods: &[Mod],
-    cache_root: &Path,
-    search_mods_dir: bool,
-) -> Option<Mod> {
+pub fn find_local_mod(want: &ModIdentity, extra_mods: &[Mod], cache_root: &Path, search_mods_dir: bool) -> Option<Mod> {
     if let Some(m) = extra_mods.iter().find(|m| m.identity() == *want) {
         return Some(m.clone());
     }
@@ -551,19 +532,11 @@ pub fn encode_mod_bundle(m: &Mod) -> Result<Vec<u8>, String> {
         out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         out.extend_from_slice(bytes);
         if out.len() > MAX_MOD_BUNDLE_BYTES {
-            return Err(format!(
-                "mod '{}' bundle exceeds {} MiB limit",
-                m.name,
-                MAX_MOD_BUNDLE_BYTES / (1024 * 1024)
-            ));
+            return Err(format!("mod '{}' bundle exceeds {} MiB limit", m.name, MAX_MOD_BUNDLE_BYTES / (1024 * 1024)));
         }
     }
     if out.len() > MAX_MOD_BUNDLE_BYTES {
-        return Err(format!(
-            "mod '{}' bundle exceeds {} MiB limit",
-            m.name,
-            MAX_MOD_BUNDLE_BYTES / (1024 * 1024)
-        ));
+        return Err(format!("mod '{}' bundle exceeds {} MiB limit", m.name, MAX_MOD_BUNDLE_BYTES / (1024 * 1024)));
     }
     Ok(out)
 }
@@ -598,8 +571,8 @@ pub fn decode_mod_bundle(data: &[u8], expected: &ModIdentity) -> Result<Mod, Str
     let hdr_hash = crate::replay::read_u64(data, &mut pos)?;
 
     let info_bytes = read_bytes(data, &mut pos, MAX_MOD_BUNDLE_BYTES)?;
-    let mod_info = String::from_utf8(info_bytes.to_vec())
-        .map_err(|_| "mod bundle mod_info.lua is not valid UTF-8".to_string())?;
+    let mod_info =
+        String::from_utf8(info_bytes.to_vec()).map_err(|_| "mod bundle mod_info.lua is not valid UTF-8".to_string())?;
 
     let file_count = crate::replay::read_u32(data, &mut pos)? as usize;
     if file_count > MAX_MOD_BUNDLE_FILES {
@@ -631,11 +604,7 @@ pub fn decode_mod_bundle(data: &[u8], expected: &ModIdentity) -> Result<Mod, Str
         || hdr_uid != expected.uid
         || hdr_version != expected.version
     {
-        return Err(format!(
-            "mod identity mismatch: expected {}, got {}",
-            expected,
-            decoded.identity()
-        ));
+        return Err(format!("mod identity mismatch: expected {}, got {}", expected, decoded.identity()));
     }
     // Also verify blueprints parse cleanly before installing.
     decoded.blueprints()?;
@@ -643,11 +612,8 @@ pub fn decode_mod_bundle(data: &[u8], expected: &ModIdentity) -> Result<Mod, Str
 }
 
 fn sanitize_cache_segment(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .take(40)
-        .collect();
+    let cleaned: String =
+        raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(40).collect();
     let trimmed = cleaned.trim_matches('_');
     if trimmed.is_empty() { "mod".to_string() } else { trimmed.to_string() }
 }
@@ -668,25 +634,21 @@ pub fn install_cached_mod(m: &Mod, cache_root: &Path) -> Result<PathBuf, String>
 
     let tmp = cache_root.join(format!(".{folder}.tmp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp)
-        .map_err(|e| format!("cannot create temp mod dir {}: {e}", tmp.display()))?;
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create temp mod dir {}: {e}", tmp.display()))?;
     std::fs::write(tmp.join("mod_info.lua"), m.mod_info.as_bytes())
         .map_err(|e| format!("cannot write mod_info.lua: {e}"))?;
     for (rel, text) in &m.files {
         validate_bundle_rel_path(rel)?;
         let target = tmp.join(rel);
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
-        std::fs::write(&target, text.as_bytes())
-            .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+        std::fs::write(&target, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
     }
     if dest.exists() {
         let _ = std::fs::remove_dir_all(&dest);
     }
-    std::fs::rename(&tmp, &dest)
-        .map_err(|e| format!("cannot finalize cached mod {}: {e}", dest.display()))?;
+    std::fs::rename(&tmp, &dest).map_err(|e| format!("cannot finalize cached mod {}: {e}", dest.display()))?;
     let reloaded = Mod::load_dir(&dest)?;
     if reloaded.hash != m.hash {
         let _ = std::fs::remove_dir_all(&dest);
@@ -721,6 +683,7 @@ pub fn set_enabled(specs: Vec<String>) {
 
 /// Sets the process-wide enabled mod specs explicitly (even when empty, e.g. from the Mod
 /// Manager screen when the user disables all mods).
+#[cfg_attr(test, allow(dead_code))] // only the non-test Mod Manager save path calls it
 pub fn set_runtime_enabled(specs: Vec<String>) {
     if let Ok(mut g) = RUNTIME.write() {
         g.cli_specs = Some(specs);
@@ -755,12 +718,7 @@ pub fn enabled_specs() -> Vec<String> {
         return v.clone();
     }
     if let Ok(s) = std::env::var("FARUST_MODS") {
-        return s
-            .split([',', ':'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
+        return s.split([',', ':']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
     }
     if let Some(s) = crate::settings::active() {
         return s.mods;
@@ -923,9 +881,7 @@ pub fn cmd_mods(args: &[String]) -> Result<(), String> {
     if let Some(sub) = args.get(2).map(String::as_str) {
         match sub {
             "enable" => {
-                let spec = args
-                    .get(3)
-                    .ok_or_else(|| "usage: farust mods enable <SPEC>".to_string())?;
+                let spec = args.get(3).ok_or_else(|| "usage: farust mods enable <SPEC>".to_string())?;
                 let sp = crate::settings::settings_path()
                     .ok_or_else(|| "cannot determine settings.ini path (set HOME or XDG_CONFIG_HOME)".to_string())?;
                 let (m, conflicts) = enable_in_settings(spec, &sp)?;
@@ -939,9 +895,7 @@ pub fn cmd_mods(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             "disable" => {
-                let spec = args
-                    .get(3)
-                    .ok_or_else(|| "usage: farust mods disable <SPEC>".to_string())?;
+                let spec = args.get(3).ok_or_else(|| "usage: farust mods disable <SPEC>".to_string())?;
                 let sp = crate::settings::settings_path()
                     .ok_or_else(|| "cannot determine settings.ini path (set HOME or XDG_CONFIG_HOME)".to_string())?;
                 if disable_in_settings(spec, &sp)? {
@@ -1020,11 +974,7 @@ pub fn cmd_mods(args: &[String]) -> Result<(), String> {
             m.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default()
         );
         if !m.author.is_empty() || !m.description.is_empty() {
-            println!(
-                "      author: {}  {}",
-                if m.author.is_empty() { "-" } else { &m.author },
-                m.description
-            );
+            println!("      author: {}  {}", if m.author.is_empty() { "-" } else { &m.author }, m.description);
         }
         let Some(stock) = &stock else {
             continue;
@@ -1033,10 +983,8 @@ pub fn cmd_mods(args: &[String]) -> Result<(), String> {
         match apply(&mut roots, std::slice::from_ref(m)) {
             Ok(rep) => {
                 let rep = &rep[0];
-                let infos: BTreeMap<String, crate::roster::BpInfo> = roots
-                    .iter()
-                    .map(|(id, r)| (id.clone(), crate::roster::BpInfo::from_blueprint(id, r)))
-                    .collect();
+                let infos: BTreeMap<String, crate::roster::BpInfo> =
+                    roots.iter().map(|(id, r)| (id.clone(), crate::roster::BpInfo::from_blueprint(id, r))).collect();
                 let r = crate::roster::derive(&infos, &BTreeMap::new());
                 let st = |id: &String| match r.entries.get(id).map(|e| &e.status) {
                     Some(crate::roster::Status::Playable) => format!("{id} (playable)"),
@@ -1045,7 +993,11 @@ pub fn cmd_mods(args: &[String]) -> Result<(), String> {
                 };
                 println!(
                     "      added: {}  merged: {}  replaced: {}",
-                    if rep.added.is_empty() { "-".into() } else { rep.added.iter().map(st).collect::<Vec<_>>().join(", ") },
+                    if rep.added.is_empty() {
+                        "-".into()
+                    } else {
+                        rep.added.iter().map(st).collect::<Vec<_>>().join(", ")
+                    },
                     if rep.merged.is_empty() { "-".into() } else { rep.merged.join(", ") },
                     if rep.replaced.is_empty() { "-".into() } else { rep.replaced.join(", ") },
                 );
@@ -1123,7 +1075,11 @@ mod tests {
         assert_eq!(w0.get_str("Label"), Some("Gun"));
         assert!(roots["UEL0106"].get("BlueprintId").is_none());
         // Re-adding replaces wholesale.
-        let m2 = Mod::from_memory("name='r'", vec![("units/x/UEL0201_unit.bp".into(), "UnitBlueprint { Categories = {'UEF'} }".into())], "r");
+        let m2 = Mod::from_memory(
+            "name='r'",
+            vec![("units/x/UEL0201_unit.bp".into(), "UnitBlueprint { Categories = {'UEF'} }".into())],
+            "r",
+        );
         let rep = apply(&mut roots, &[m2]).unwrap();
         assert_eq!(rep[0].replaced, vec!["UEL0201"]);
         assert!(roots["UEL0201"].get("Defense").is_none());
@@ -1168,7 +1124,7 @@ mod tests {
         encode_identities(&mut buf, &[a.clone(), c.clone()]);
         let mut pos = 0;
         assert_eq!(decode_identities(&buf, &mut pos).unwrap(), vec![a.clone(), c.clone()]);
-        assert!(check_match(&[a.clone()], &[a.clone()], "replay").is_ok());
+        assert!(check_match(std::slice::from_ref(&a), std::slice::from_ref(&a), "replay").is_ok());
         let e = check_match(&[a], &[], "replay").unwrap_err();
         assert!(e.contains("Heavy Tanks") && e.contains("no mods"), "{e}");
     }
@@ -1244,7 +1200,10 @@ mod tests {
     fn conflict_detection_catches_overrides_duplicate_uids_and_parse_errors() {
         let a = Mod::from_memory(
             "name = 'Mod A'\nuid = 'mod-a'\nversion = 1\n",
-            vec![("units/UEL0201/UEL0201_unit.bp".into(), "UnitBlueprint { Merge = true, Defense = { MaxHealth = 400 } }".into())],
+            vec![(
+                "units/UEL0201/UEL0201_unit.bp".into(),
+                "UnitBlueprint { Merge = true, Defense = { MaxHealth = 400 } }".into(),
+            )],
             "a",
         );
         let b = Mod::from_memory(
