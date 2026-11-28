@@ -1449,7 +1449,7 @@ fn fmt_opt(v: Option<f64>) -> String {
     }
 }
 
-fn load_units(scd_path: &PathBuf) -> Result<Vec<blueprint::UnitSummary>, String> {
+fn load_units(scd_path: &Path) -> Result<Vec<blueprint::UnitSummary>, String> {
     let files = scd::read_scd_matching(scd_path, |n| n.ends_with("_unit.bp"))
         .map_err(|e| format!("{}: {e}", scd_path.display()))?;
     let mut out = Vec::with_capacity(files.len());

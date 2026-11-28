@@ -709,12 +709,11 @@ impl MenuState {
         self.draft.mods = specs.clone();
         #[cfg(not(test))]
         {
-            if let Some(p) = settings::settings_path() {
-                if let Err(e) = self.settings.save_to(&p) {
+            if let Some(p) = settings::settings_path()
+                && let Err(e) = self.settings.save_to(&p) {
                     self.set_status(format!("Failed to save settings.ini: {e}"), true);
                     return;
                 }
-            }
             settings::set_active(Some(self.settings.clone()));
             crate::mods::set_runtime_enabled(specs);
         }
@@ -2793,6 +2792,7 @@ enum MenuEvent {
 // Single winit event loop hosting Menu + PlayApp
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::large_enum_variant)] // a single long-lived value; the menu's GPU state stays inline
 enum ActiveMode {
     Menu(Option<WindowGpu>),
     Match(Box<PlayApp>),
@@ -2914,7 +2914,7 @@ impl ShellApp {
                 ClientPoll::Idle => {}
                 ClientPoll::Changed => dirty = true,
                 ClientPoll::Launch(hs, transport) => {
-                    client_launch = Some((hs, transport));
+                    client_launch = Some((hs, *transport));
                     dirty = true;
                 }
                 ClientPoll::Closed(e) => {

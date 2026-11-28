@@ -958,6 +958,13 @@ struct BuilderFx {
     faction: crate::effects::Faction,
 }
 
+/// Strategic icon anchor: world position, atlas UV rect, tint, size in pixels.
+type IconAnchor = ([f32; 3], [f32; 4], [f32; 4], f32);
+/// Tracer streak: tail, head, width, rgba.
+type Streak = ([f32; 3], [f32; 3], f32, [f32; 4]);
+/// Active shield bubble: owner, center, radius, army, rgb.
+type ShieldSphere = (u32, [f32; 3], f32, crate::skirmish::ArmyId, [f32; 3]);
+
 #[derive(Default)]
 struct LivingFrame {
     time: f32,
@@ -969,7 +976,7 @@ struct LivingFrame {
     palette: Vec<[[f32; 4]; 4]>,
     vfx: crate::vfx::VfxSystem,
     spark_accum: f32,
-    icons: Vec<([f32; 3], [f32; 4], [f32; 4], f32)>,
+    icons: Vec<IconAnchor>,
     fow_digest: Option<u64>,
     icons_uploaded: bool,
     vfx_tex_uploaded: bool,
@@ -985,7 +992,7 @@ struct LivingFrame {
     shields: Vec<GpuUnitInstance>,
     /// Immediate (this frame only) glow billboards `(pos, size, rgba)` and streaks `(a, b, width, rgba)`.
     glows: Vec<([f32; 3], f32, [f32; 4])>,
-    streaks: Vec<([f32; 3], [f32; 3], f32, [f32; 4])>,
+    streaks: Vec<Streak>,
     /// Immediate FA `BeamBlueprint` ribbons drawn through `vfx_pipeline`.
     beams: Vec<BeamDraw>,
     /// Immediate FA `TrailEmitterBlueprint` projectile ribbons `(tail, head, trail, width_scale)`.
@@ -2038,7 +2045,7 @@ impl LivingBattlefield {
         }
 
         // Active shields: (owner, center, radius, army, rgb).
-        let shields: Vec<(u32, [f32; 3], f32, crate::skirmish::ArmyId, [f32; 3])> = world
+        let shields: Vec<ShieldSphere> = world
             .units()
             .filter(|u| u.alive && u.shield_on && u.shield_hp > 0 && u.shield_radius > 0)
             .map(|u| {
@@ -3768,7 +3775,7 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
 
 /// Projects world-space icon anchors to NDC quads (`px` pixels wide) for the HUD pass.
 fn build_icon_quads(
-    icons: &[([f32; 3], [f32; 4], [f32; 4], f32)],
+    icons: &[IconAnchor],
     vp: &[[f32; 4]; 4],
     width: u32,
     height: u32,

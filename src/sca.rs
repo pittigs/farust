@@ -1447,14 +1447,10 @@ mod tests {
         // Rest pose must be identity even with normalization offset & scale
         let rest = compute_skin_matrices(&bones, None, None, None, [1.0, 0.5, -2.0], 0.5);
         for (bi, m) in rest.iter().enumerate() {
-            for c in 0..4 {
-                for r in 0..4 {
+            for (c, col) in m.iter().enumerate() {
+                for (r, &v) in col.iter().enumerate() {
                     let expected = if c == r { 1.0 } else { 0.0 };
-                    assert!(
-                        (m[c][r] - expected).abs() < 1e-4,
-                        "bone {bi} [{c}][{r}] = {} != {expected}",
-                        m[c][r]
-                    );
+                    assert!((v - expected).abs() < 1e-4, "bone {bi} [{c}][{r}] = {v} != {expected}");
                 }
             }
         }

@@ -10,7 +10,6 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::Mutex;
 
 /// Parser families exercised by the fuzzer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -276,7 +275,36 @@ pub fn exercise(kind: Kind, data: &[u8]) -> bool {
     }
 }
 
-static LAST_PANIC: Mutex<Option<String>> = Mutex::new(None);
+thread_local! {
+    /// Set while this thread exercises a parser in [`run`]: its panics are findings.
+    static FUZZING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Message of this thread's last caught panic.
+    static LAST_PANIC: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Installs (once per process) a panic hook that records panics of fuzzing threads and
+/// hands every other panic to the previous hook. Swapping the global hook per run instead
+/// raced with parallel tests: their panics went silent, and two overlapping runs could
+/// restore each other's hook and leave panics silenced for good.
+fn install_fuzz_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !FUZZING.with(std::cell::Cell::get) {
+                return prev(info);
+            }
+            let loc = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
+            let msg = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".to_string());
+            LAST_PANIC.with(|p| *p.borrow_mut() = Some(format!("{msg}{loc}")));
+        }));
+    });
+}
 
 /// Runs `iters` mutation iterations over `seeds` (round-robin), starting at `seed`.
 /// `check` is invoked after every successful-or-failing run to enforce extra invariants
@@ -290,19 +318,7 @@ pub fn run(seeds: &[Seed], iters: u64, seed: u64, check: &mut dyn FnMut(Kind, &[
     if seeds.is_empty() {
         return report;
     }
-    let prev_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|info| {
-        let loc = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
-        let msg = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "panic".to_string());
-        if let Ok(mut g) = LAST_PANIC.lock() {
-            *g = Some(format!("{msg}{loc}"));
-        }
-    }));
+    install_fuzz_panic_hook();
     let trace = std::env::var_os("FARUST_FUZZ_TRACE").is_some();
     let mut rng = Rng::new(seed);
     // Unmutated seeds first.
@@ -315,7 +331,9 @@ pub fn run(seeds: &[Seed], iters: u64, seed: u64, check: &mut dyn FnMut(Kind, &[
         if trace {
             eprintln!("fuzz {it}: {} [{}] {mutation}", s.kind.name(), s.label);
         }
+        FUZZING.with(|f| f.set(true));
         let res = catch_unwind(AssertUnwindSafe(|| exercise(s.kind, &data)));
+        FUZZING.with(|f| f.set(false));
         let st = &mut report.stats.iter_mut().find(|(k, _)| *k == s.kind).expect("kind").1;
         st.runs += 1;
         match res {
@@ -323,7 +341,7 @@ pub fn run(seeds: &[Seed], iters: u64, seed: u64, check: &mut dyn FnMut(Kind, &[
             Ok(false) => st.err += 1,
             Err(_) => {
                 st.panics += 1;
-                let message = LAST_PANIC.lock().ok().and_then(|mut g| g.take()).unwrap_or_default();
+                let message = LAST_PANIC.with(|p| p.borrow_mut().take()).unwrap_or_default();
                 if report.findings.len() < 64 {
                     report.findings.push(Finding {
                         kind: s.kind,
@@ -347,7 +365,6 @@ pub fn run(seeds: &[Seed], iters: u64, seed: u64, check: &mut dyn FnMut(Kind, &[
             });
         }
     }
-    std::panic::set_hook(prev_hook);
     report
 }
 
@@ -785,6 +802,20 @@ mod tests {
     /// DXT1 8x (+ RGBA), so allow 64x the input plus a fixed 32 MiB floor.
     fn alloc_budget(len: usize) -> usize {
         (32 << 20) + len.saturating_mul(64)
+    }
+
+    #[test]
+    fn panic_hook_records_panics_of_fuzzing_threads_only() {
+        install_fuzz_panic_hook();
+        FUZZING.with(|f| f.set(true));
+        let r = catch_unwind(|| panic!("boom {}", 7));
+        FUZZING.with(|f| f.set(false));
+        assert!(r.is_err());
+        let msg = LAST_PANIC.with(|p| p.borrow_mut().take()).expect("panic recorded");
+        assert!(msg.starts_with("boom 7 at ") && msg.contains("fuzz.rs"), "{msg}");
+        // Not fuzzing: an ordinary panic goes to the previous hook, not into the findings.
+        assert!(catch_unwind(|| panic!("ordinary")).is_err());
+        assert!(LAST_PANIC.with(|p| p.borrow().is_none()), "ordinary panics are not findings");
     }
 
     #[test]

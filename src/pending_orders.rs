@@ -22,12 +22,12 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use crate::flowfield::NavDomain;
-use crate::play::{PlaySession, append_beam, append_ring, sample_terrain_y};
+use crate::play::{PlaySession, append_beam, append_box_outline, append_ring, sample_terrain_y};
 use crate::profiler;
 use crate::scene::GpuVertex;
 use crate::scmap::ScMap;
 use crate::sim::SCALE;
-use crate::skirmish::{ArmyId, Command, Role, Skirmish, UnitId, UnitOrder};
+use crate::skirmish::{ArmyId, Command, RectBox, Role, Skirmish, UnitId, UnitOrder};
 
 /// Maximum animated order markers active at once.
 const MAX_MARKERS: usize = 64;
@@ -1273,31 +1273,24 @@ pub fn append_pending_overlays(
         }
     }
 
-    // 2. Persistent build ghosts (stay visible from click/lockstep until the site starts).
+    // 2. Persistent build ghosts (stay visible from click/lockstep until the site starts),
+    // drawn as the structure's Phase 60 rectangular box (same box as the queued-build checks).
     for ghost in session.pending.persistent_build_ghosts(world, session.human_army) {
         let gx = ghost.x as f32 / scale;
         let gz = ghost.y as f32 / scale;
         let gy = sample_terrain_y(scmap, gx, gz) + 0.26;
-        let radius = world
+        let half = world
             .catalog()
             .get(&ghost.unit_type)
-            .map(|t| (t.radius as f32 / scale).max(0.8))
-            .unwrap_or(2.0);
+            .map(|t| t.box_half())
+            .unwrap_or((2 * SCALE, 2 * SCALE));
         let col = if ghost.in_flight {
             [0.32, 0.96, 0.88, 0.42]
         } else {
             [0.24, 0.86, 0.62, 0.34]
         };
-        append_ring(verts, indices, [gx, gy, gz], radius, 0.38 * zb_sqrt, col, 16);
-        append_ring(
-            verts,
-            indices,
-            [gx, gy + 0.05, gz],
-            (radius * 0.45).max(0.35),
-            0.18 * zb_sqrt,
-            col,
-            8,
-        );
+        let width = (0.14 * zb_sqrt).clamp(0.08, 0.45);
+        append_box_outline(verts, indices, scmap, RectBox::from_center(ghost.x, ghost.y, half), width, 0.26, col);
         // Subtle link from the builder to its queued ghost if not already selected.
         if let Some(b) = world.unit(ghost.builder)
             && !session.selected.contains(&ghost.builder)

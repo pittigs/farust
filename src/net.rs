@@ -1061,6 +1061,22 @@ impl LockstepHost {
         &self.rejoin.rejoins
     }
 
+    /// Test hook: blocks until `n` late-join requests are queued for the next
+    /// [`Self::adopt_late_joiners`] (or `timeout` passes) and returns how many are. Lets a
+    /// test pin the turn they are adopted at instead of racing the accept thread.
+    #[cfg(test)]
+    fn wait_for_late_joiners(&mut self, n: usize, timeout: Duration) -> usize {
+        let deadline = Instant::now() + timeout;
+        while self.rejoin.deferred.len() < n {
+            let Some(rx) = &self.rejoin.rx else { break };
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(req) => self.rejoin.deferred.push(req),
+                Err(_) => break,
+            }
+        }
+        self.rejoin.deferred.len()
+    }
+
     /// Sends a rejoining peer its handshake (`join_turn`) and the full turn history.
     fn send_rejoin_state(&self, mut stream: TcpStream, army: ArmyId, join_turn: u64) -> Result<PeerStream, String> {
         let hs = self.rejoin.hs.as_ref().ok_or("rejoin disabled")?;
@@ -2254,7 +2270,7 @@ impl LockstepCore {
     }
 
     /// Verifies a received bundle against the hash this peer submitted for that turn.
-    pub fn receive(&mut self, bundle: TurnBundle) -> Result<(), DesyncReport> {
+    pub fn receive(&mut self, bundle: TurnBundle) -> Result<(), Box<DesyncReport>> {
         // Disconnect notices first: a dropped army's hash is absent from this very bundle.
         for (from, c) in &bundle.controls {
             if let (SYSTEM_SENDER, NetControl::Dropped(a)) = (*from, c)
@@ -2287,10 +2303,10 @@ impl LockstepCore {
                 bundle.hashes.len(),
                 if own_ok { "" } else { " (own hash altered)" }
             );
-            return Err(self.report(bundle.turn, tick, local_hash, mismatches, bundle.hashes.clone(), summary));
+            return Err(Box::new(self.report(bundle.turn, tick, local_hash, mismatches, bundle.hashes.clone(), summary)));
         }
         if !mismatches.is_empty() {
-            return Err(self.report(bundle.turn, tick, local_hash, mismatches, bundle.hashes.clone(), summary));
+            return Err(Box::new(self.report(bundle.turn, tick, local_hash, mismatches, bundle.hashes.clone(), summary)));
         }
         // Drop hash records that are verified.
         while self.sent.front().is_some_and(|s| s.turn <= bundle.turn) {
@@ -2477,7 +2493,7 @@ impl LockstepCore {
                 .extend(world.pending_view().iter().map(|(a, c)| (t, *a, c.clone())));
             world.step();
             let t = world.tick();
-            if t % crate::replay::CHECKPOINT_INTERVAL == 0 && self.checkpoints.last().is_none_or(|c| c.0 < t) {
+            if t.is_multiple_of(crate::replay::CHECKPOINT_INTERVAL) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
                 self.checkpoints.push((t, world.state_hash()));
             }
         }
@@ -2944,7 +2960,7 @@ impl NetHandle {
                         let mut summaries = BTreeMap::new();
                         summaries.insert(n.core.local_army, d.summary.clone());
                         n.desync = Some(DesyncState {
-                            report: d,
+                            report: *d,
                             until,
                             summaries,
                             started: Instant::now(),
@@ -3459,11 +3475,34 @@ mod tests {
         assert!(is_observer(OBSERVER_ARMY_BASE) && !is_observer(7));
     }
 
+    /// Host transport for [`run_rejoin`]: at turn `hold_turn` it releases the late joiners
+    /// (`go`) and blocks until all `want` of their requests are queued, so they are adopted
+    /// at exactly that turn however slow the machine is.
+    struct HoldForJoiners {
+        host: LockstepHost,
+        hold_turn: Option<u64>,
+        want: usize,
+        go: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl TurnTransport for HoldForJoiners {
+        fn exchange(&mut self, pkt: TurnPacket) -> Result<TurnBundle, String> {
+            if self.hold_turn == Some(pkt.turn) {
+                *self.go.0.lock().unwrap() = true;
+                self.go.1.notify_all();
+                let queued = self.host.wait_for_late_joiners(self.want, Duration::from_secs(60));
+                assert_eq!(queued, self.want, "late joiners never reached the host");
+            }
+            self.host.exchange(pkt)
+        }
+    }
+
     /// Phase 45 harness: host (rejoin enabled with `grace`) + `players - 1` clients; client
     /// `leaver` quits at tick `leave_at`, then reconnects as `rejoin_as` (and optionally a
-    /// late observer joins). The host holds at tick `host_wait_at` until the rejoiner has
-    /// asked (so late adoption happens mid-match). Returns `(army, final hash, end tick)`
-    /// for host, staying clients and rejoiners, plus the host core's hand-backs.
+    /// late observer joins). With `host_wait_at`, the reconnects only start once the host
+    /// reaches the turn of that tick, and the host holds that turn until they arrived (so
+    /// late adoption happens mid-match, at a known turn). Returns `(army, final hash, end
+    /// tick)` for host, staying clients and rejoiners, plus the host core's hand-backs.
     #[allow(clippy::type_complexity)]
     fn run_rejoin(
         players: usize,
@@ -3473,41 +3512,34 @@ mod tests {
         host_wait_at: Option<u64>,
         late_observer: bool,
     ) -> (Vec<(ArmyId, u64, u64)>, Vec<(u64, ArmyId)>) {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         let hs = handshake(players, players, 4242, ticks);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let spare = listener.try_clone().unwrap();
-        let asked = Arc::new(AtomicUsize::new(0));
-        let want_asks = 1 + usize::from(late_observer);
+        // Without a hold the reconnects start right away (released from the beginning).
+        let go = Arc::new((Mutex::new(host_wait_at.is_none()), std::sync::Condvar::new()));
+        let want = 1 + usize::from(late_observer);
         let hs_host = hs.clone();
-        let host_asked = asked.clone();
+        let host_go = go.clone();
         let host = std::thread::spawn(move || {
-            let mut t = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
-            t.enable_rejoin(Some(spare), &hs_host, grace).unwrap();
+            let mut host = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
+            host.enable_rejoin(Some(spare), &hs_host, grace).unwrap();
+            let mut t = HoldForJoiners {
+                host,
+                hold_turn: host_wait_at.map(|at| at.div_ceil(TURN_TICKS)),
+                want,
+                go: host_go,
+            };
             let mut w = world(&hs_host.setups, hs_host.seed);
             let mut core = LockstepCore::from_handshake(&w, &hs_host);
-            let mut waited = false;
-            let h = run_headless_with(&mut t, &mut core, &mut w, hs_host.tick_limit, &mut |_, w| {
-                if !waited && host_wait_at.is_some_and(|at| w.tick() >= at) {
-                    waited = true;
-                    let t0 = Instant::now();
-                    while host_asked.load(Ordering::SeqCst) < want_asks && t0.elapsed() < Duration::from_secs(20) {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    // The request is read by the accept thread after the connect.
-                    std::thread::sleep(Duration::from_millis(300));
-                }
-                true
-            })
-            .unwrap();
+            let h = run_headless(&mut t, &mut core, &mut w, hs_host.tick_limit).unwrap();
             (h, w.tick(), core.handbacks().to_vec())
         });
         let leaver = (players - 1) as ArmyId;
         let mut handles = Vec::new();
         for _ in 1..players {
             let addr = addr.clone();
-            let asked = asked.clone();
+            let go = go.clone();
             handles.push(std::thread::spawn(move || {
                 let (mut c, hs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
                 let mut w = world(&hs.setups, hs.seed);
@@ -3528,10 +3560,15 @@ mod tests {
                     .into_iter()
                     .map(|want| {
                         let addr = addr.clone();
-                        let asked = asked.clone();
+                        let go = go.clone();
                         std::thread::spawn(move || {
-                            asked.fetch_add(1, Ordering::SeqCst);
-                            let (mut c, hs) = LockstepClient::connect_rejoin_retry(&addr, want, Duration::from_secs(10)).unwrap();
+                            let (lock, cv) = &*go;
+                            let released = cv
+                                .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(60), |go| !*go)
+                                .unwrap();
+                            assert!(*released.0, "the host never reached its hold turn");
+                            drop(released);
+                            let (mut c, hs) = LockstepClient::connect_rejoin_retry(&addr, want, Duration::from_secs(30)).unwrap();
                             assert!(hs.join_turn > 0);
                             let mut w = world(&hs.setups, hs.seed);
                             let mut core = LockstepCore::from_handshake(&w, &hs);

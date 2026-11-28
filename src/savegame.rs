@@ -168,7 +168,7 @@ impl MatchRecorder {
     /// Hash checkpoint every [`CHECKPOINT_INTERVAL`] ticks (call after each step).
     pub fn after_step(&mut self, world: &Skirmish) {
         let t = world.tick();
-        if t > 0 && t % CHECKPOINT_INTERVAL == 0 && self.checkpoints.last().is_none_or(|c| c.0 < t) {
+        if t > 0 && t.is_multiple_of(CHECKPOINT_INTERVAL) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
             self.checkpoints.push((t, world.state_hash()));
         }
     }
@@ -558,7 +558,7 @@ impl PlaySession {
             let counts = job.step(&mut self.world);
             self.stats.observe(&self.world, &counts);
             n += 1;
-            if n % 32 == 0 && t0.elapsed() >= budget {
+            if n.is_multiple_of(32) && t0.elapsed() >= budget {
                 break;
             }
         }

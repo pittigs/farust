@@ -830,13 +830,11 @@ mod tests {
         set_active(None);
         assert_eq!(shadow_quality(), ShadowQuality::Medium);
         assert_eq!(shadow_quality().map_size(), 2048);
-        let mut low = Settings::default();
-        low.shadow_quality = ShadowQuality::Low;
+        let low = Settings { shadow_quality: ShadowQuality::Low, ..Settings::default() };
         set_active(Some(low));
         assert_eq!(shadow_quality(), ShadowQuality::Low);
         assert_eq!(shadow_quality().map_size(), 1024);
-        let mut off = Settings::default();
-        off.shadow_quality = ShadowQuality::Off;
+        let off = Settings { shadow_quality: ShadowQuality::Off, ..Settings::default() };
         set_active(Some(off));
         assert_eq!(shadow_quality().map_size(), 0);
         set_active(prev);
@@ -846,9 +844,7 @@ mod tests {
     fn save_and_load_file() {
         let dir = std::env::temp_dir().join(format!("farust-settings-{}", std::process::id()));
         let path = dir.join("sub").join(FILE_NAME);
-        let mut s = Settings::default();
-        s.player_name = "Saver".into();
-        s.sfx_volume = 12;
+        let s = Settings { player_name: "Saver".into(), sfx_volume: 12, ..Settings::default() };
         s.save_to(&path).unwrap();
         let (back, w) = Settings::load_from(&path);
         assert!(w.is_empty());

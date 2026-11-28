@@ -1483,6 +1483,7 @@ struct HudBufs<'a> {
     pal: Option<crate::ui_kit::ClassicPalette>,
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 fn push_brackets(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -1509,6 +1510,7 @@ fn push_brackets(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 fn push_classic_chrome(
     v: &mut Vec<HudVertex>,
     i: &mut Vec<u32>,
@@ -2144,6 +2146,7 @@ pub(crate) fn to_ndc(px: f32, py: f32, w: f32, h: f32) -> [f32; 2] {
     [(2.0 * px / w) - 1.0, 1.0 - (2.0 * py / h)]
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 fn push_quad_uv(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2165,6 +2168,7 @@ fn push_quad_uv(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn push_rect(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2179,6 +2183,7 @@ pub(crate) fn push_rect(
     push_quad_uv(verts, indices, x, y, rw, rh, color, w, h);
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn push_line(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2210,6 +2215,7 @@ pub(crate) fn push_line(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn push_rect_outline(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2228,6 +2234,7 @@ pub(crate) fn push_rect_outline(
     push_rect(verts, indices, x + rw - t, y, t, rh, color, w, h);
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn draw_text(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2242,8 +2249,7 @@ pub(crate) fn draw_text(
     let mut cx = x;
     for ch in text.chars() {
         let g = glyph_3x5_char(ch);
-        for row in 0..5usize {
-            let bits = g[row];
+        for (row, &bits) in g.iter().enumerate() {
             for col in 0..3usize {
                 if (bits >> (2 - col)) & 1 != 0 {
                     push_rect(

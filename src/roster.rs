@@ -1214,7 +1214,8 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
         });
         let start = w.armies()[0].start;
         // Candidate land / water spots on a lattice around the start, nearest first.
-        let (mut land, mut water): (Vec<(i64, i64)>, Vec<(i64, i64)>) = (Vec::new(), Vec::new());
+        let mut land: Vec<(i64, i64)> = Vec::new();
+        let mut water: Vec<(i64, i64)> = Vec::new();
         let step = 26 * SCALE;
         for ring in 1..40i64 {
             for dx in -ring..=ring {

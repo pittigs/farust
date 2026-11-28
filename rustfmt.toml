@@ -1,0 +1,4 @@
+# Phase 58: matches the existing style (wide lines, one-line if/else), halving the
+# one-off formatting diff compared with the defaults.
+max_width = 120
+use_small_heuristics = "Max"

@@ -388,17 +388,14 @@ impl World {
         // then applies one mutation, so no borrow is held across the map.
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for id in ids {
-            loop {
-                let (alive, pos, speed, head, ranges) = match self.units.get(&id) {
-                    Some(u) => (
-                        u.alive,
-                        u.pos,
-                        u.speed_per_tick,
-                        u.orders.front().cloned(),
-                        u.weapons.iter().map(|w| w.range_sq).collect::<Vec<_>>(),
-                    ),
-                    None => break,
-                };
+            while let Some(u) = self.units.get(&id) {
+                let (alive, pos, speed, head, ranges) = (
+                    u.alive,
+                    u.pos,
+                    u.speed_per_tick,
+                    u.orders.front().cloned(),
+                    u.weapons.iter().map(|w| w.range_sq).collect::<Vec<_>>(),
+                );
                 if !alive {
                     break;
                 }
@@ -623,7 +620,7 @@ pub fn run_selftest(ticks: u64, seed: u64) -> (World, SelfTestReport) {
         speed_per_tick: 5 * SCALE / TICK_HZ as i64,
         weapons: vec![SimWeapon {
             damage: 100 * SCALE,
-            range_sq: (22 * SCALE as i64) as i128 * (22 * SCALE as i64) as i128,
+            range_sq: (22 * SCALE) as i128 * (22 * SCALE) as i128,
             cooldown: 0,
             reset: combat::cooldown_reset_ticks(TICK_HZ, SCALE),
         }],

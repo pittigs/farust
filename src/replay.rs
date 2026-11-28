@@ -138,7 +138,7 @@ impl ReplayRecorder {
     }
 
     pub fn maybe_checkpoint(&mut self, tick: u64, hash: u64) {
-        if tick > 0 && tick % CHECKPOINT_INTERVAL == 0 {
+        if tick > 0 && tick.is_multiple_of(CHECKPOINT_INTERVAL) {
             self.checkpoints.push(HashCheckpoint { tick, hash });
         }
     }
@@ -630,7 +630,7 @@ impl Replay {
         let map_id = read_str(data, &mut pos)?;
         let seed = read_u64(data, &mut pos)?;
         let n_armies = read_u32(data, &mut pos)? as usize;
-        if n_armies < 2 || n_armies > 8 {
+        if !(2..=8).contains(&n_armies) {
             return Err(format!("invalid replay army count {n_armies}"));
         }
         let mut setups = Vec::with_capacity(n_armies);

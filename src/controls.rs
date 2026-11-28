@@ -247,13 +247,16 @@ fn round_i64(v: f64) -> i64 {
 /// short for one row, additional rows are stacked behind it (on the `back_hint` side, i.e. where
 /// the units come from). Returns `(slots, facing_dir)` where `facing_dir` is the unit normal the
 /// formation faces (perpendicular to the line). Returns `None` for degenerate input.
+/// Formation slots (world milli-units) plus the unit facing direction `(dx, dz)`.
+pub type FormationSlots = (Vec<(i64, i64)>, (f64, f64));
+
 pub fn line_formation_slots(
     a: (i64, i64),
     b: (i64, i64),
     n: usize,
     spacing: i64,
     back_hint: Option<(i64, i64)>,
-) -> Option<(Vec<(i64, i64)>, (f64, f64))> {
+) -> Option<FormationSlots> {
     if n == 0 {
         return None;
     }
@@ -720,6 +723,7 @@ impl PlaySession {
 
     /// Handles a plain LMB click (no active mode): double-click / Ctrl+click select-same-type,
     /// otherwise ordinary pick.
+    #[allow(clippy::too_many_arguments)] // click context: point, modifiers, time, camera and viewport for the screen-space pick
     pub fn click_select(
         &mut self,
         world_xz: (i64, i64),
@@ -1289,7 +1293,7 @@ impl PlaySession {
                 break;
             }
             n += 1;
-            if n % 16 == 0 && t0.elapsed() >= budget {
+            if n.is_multiple_of(16) && t0.elapsed() >= budget {
                 break;
             }
         }

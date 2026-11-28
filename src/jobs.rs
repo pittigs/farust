@@ -8,6 +8,9 @@ use crate::blueprint;
 use crate::dds_decode::decode_dds_rgba8;
 use crate::scm::ScmMesh;
 
+/// A run of results starting at item index `.0` (workers report chunks out of order).
+type IndexedChunk<R> = (usize, Vec<R>);
+
 const FNV1A_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325;
 const FNV1A_PRIME: u64 = 0x0000_0100_0000_01B3;
 
@@ -67,8 +70,8 @@ where
                     }
                     let end = (start + batch_size).min(len);
                     let mut chunk_out = Vec::with_capacity(end - start);
-                    for idx in start..end {
-                        chunk_out.push(f_ref(idx, &items[idx]));
+                    for (idx, item) in (start..end).zip(&items[start..end]) {
+                        chunk_out.push(f_ref(idx, item));
                     }
                     local.push((start, chunk_out));
                 }
@@ -258,7 +261,7 @@ impl WorkerPool {
                 .map(|(i, item)| f(i, item))
                 .collect();
         }
-        let out_chunks: Arc<Mutex<Vec<(usize, Vec<R>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let out_chunks: Arc<Mutex<Vec<IndexedChunk<R>>>> = Arc::new(Mutex::new(Vec::new()));
         let items_ref = Arc::clone(&items);
         let f_ref = Arc::clone(&f);
         let out_ref = Arc::clone(&out_chunks);
@@ -267,8 +270,8 @@ impl WorkerPool {
             1,
             Arc::new(move |start, end| {
                 let mut local = Vec::with_capacity(end - start);
-                for idx in start..end {
-                    local.push(f_ref(idx, &items_ref[idx]));
+                for (idx, item) in (start..end).zip(&items_ref[start..end]) {
+                    local.push(f_ref(idx, item));
                 }
                 out_ref.lock().expect("out mutex").push((start, local));
             }),

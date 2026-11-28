@@ -3221,6 +3221,9 @@ fn dist_sq(a: (i64, i64), b: (i64, i64)) -> i128 {
     combat::dist_sq(a.0, a.1, b.0, b.1)
 }
 
+/// A small-group A* job: the unit, its path request and the goal it routes to.
+type AstarJob = (UnitId, PathRequest, (i64, i64));
+
 #[allow(dead_code)]
 impl Skirmish {
     pub fn new(
@@ -5425,7 +5428,7 @@ impl Skirmish {
         for u in self.units.values_mut() {
             u.stunned = u.stunned.saturating_sub(1);
         }
-        if self.tick == 1 || self.tick % 10 == 0 {
+        if self.tick == 1 || self.tick.is_multiple_of(10) {
             let _p = scope("sim.adjacency");
             self.recompute_adjacency();
         }
@@ -6095,7 +6098,7 @@ impl Skirmish {
                         }
                     }
                 } else {
-                    if self.tick % 4 == 0 {
+                    if self.tick.is_multiple_of(4) {
                         self.emit_event(SimEvent::BuildSpark {
                             pos: (pos.0, pos.1, 2 * SCALE),
                             army,
@@ -6177,7 +6180,7 @@ impl Skirmish {
                             }
                             self.units.get_mut(&id).unwrap().orders.pop_front();
                         } else {
-                            if self.tick % 4 == 0 {
+                            if self.tick.is_multiple_of(4) {
                                 self.emit_event(SimEvent::BuildSpark {
                                     pos: (job.x, job.y, 2 * SCALE),
                                     army,
@@ -6322,7 +6325,7 @@ impl Skirmish {
                             self.units.get_mut(&id).unwrap().orders.pop_front();
                             self.complete_enhancement(id, &name);
                         } else {
-                            if self.tick % 4 == 0 {
+                            if self.tick.is_multiple_of(4) {
                                 self.emit_event(SimEvent::BuildSpark {
                                     pos: (pos.0, pos.1, 2 * SCALE),
                                     army,
@@ -6850,15 +6853,11 @@ impl Skirmish {
         pre_acquired: Option<&BTreeMap<UnitId, Option<UnitId>>>,
     ) -> Option<MoveIntent> {
         for _ in 0..4 {
-            let Some(u) = self.units.get(&id) else {
-                return None;
-            };
+            let u = self.units.get(&id)?;
             if !u.alive || u.speed <= 0 || u.carried_by.is_some() || u.stunned > 0 {
                 return None;
             }
-            let Some(head) = u.orders.front().cloned() else {
-                return None;
-            };
+            let head = u.orders.front().cloned()?;
             let army = u.army;
             let pos = (u.pos.x, u.pos.y);
             let can_aa = u.can_fire_aa;
@@ -7295,7 +7294,7 @@ impl Skirmish {
         // parallel WorkerPool A* per domain for small groups (< 6), direct flight for Air.
         drop(_pg);
         let _pf = crate::profiler::scope("move.route");
-        let mut astar_by_domain: [Vec<(UnitId, PathRequest, (i64, i64))>; 3] =
+        let mut astar_by_domain: [Vec<AstarJob>; 3] =
             [Vec::new(), Vec::new(), Vec::new()];
         let cur_tick = self.tick;
 

@@ -996,7 +996,7 @@ impl Smart {
         }
         let tick = w.tick();
         let think = Profile::of(self.eff).think;
-        if (tick + self.army as u64 * 3) % think != 0 {
+        if !(tick + self.army as u64 * 3).is_multiple_of(think) {
             return Vec::new();
         }
         let Some(me) = w.army(self.army) else {
@@ -1441,7 +1441,7 @@ impl Smart {
                 } else {
                     Task::AirDef
                 }
-            } else if u.domain == NavDomain::Naval || naval_types.iter().any(|t| *t == u.type_id) {
+            } else if u.domain == NavDomain::Naval || naval_types.contains(&u.type_id) {
                 Task::Naval
             } else if u.role == Role::Experimental {
                 Task::Army
@@ -1600,7 +1600,7 @@ impl Smart {
         ])
     }
 
-    fn step_type<'a>(f: &'a Faction, s: Step) -> &'a str {
+    fn step_type(f: &Faction, s: Step) -> &str {
         match s {
             Step::Mex => &f.extractor,
             Step::Pgen => &f.generator,
@@ -2316,7 +2316,7 @@ impl Smart {
         let tm = self.tm();
         let hard = v.p.micro;
         let mut cands: Vec<((i64, i64), i64)> = Vec::new();
-        for (_, &(p, t)) in &self.enemy_acu {
+        for &(p, t) in self.enemy_acu.values() {
             if v.tick < t + 1_200 {
                 cands.push((p, if hard { 3_000 } else { 1_500 }));
             }

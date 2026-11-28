@@ -65,7 +65,7 @@ impl LegacyAi {
 
     pub fn decide(&mut self, w: &Skirmish) -> Vec<Command> {
         let mut out = Vec::new();
-        if w.result().is_some() || (w.tick() + self.army as u64) % LEGACY_THINK_INTERVAL != 0 {
+        if w.result().is_some() || !(w.tick() + self.army as u64).is_multiple_of(LEGACY_THINK_INTERVAL) {
             return out;
         }
         let Some(me) = w.army(self.army) else {
@@ -195,7 +195,7 @@ impl LegacyAi {
                             unit_type: faction.engineer.clone(),
                             count: 1,
                         });
-                    } else if f.tier >= 3 && !faction.t3_land_units.is_empty() && self.produced % 3 != 0
+                    } else if f.tier >= 3 && !faction.t3_land_units.is_empty() && !self.produced.is_multiple_of(3)
                     {
                         let idx = (self.produced as usize) % faction.t3_land_units.len();
                         self.produced += 1;
@@ -239,8 +239,8 @@ impl LegacyAi {
                         });
                     }
                 }
-                Role::NavalFactory => {
-                    if !faction.naval_units.is_empty() {
+                Role::NavalFactory
+                    if !faction.naval_units.is_empty() => {
                         let idx = (self.produced as usize) % faction.naval_units.len();
                         self.produced += 1;
                         out.push(Command::Produce {
@@ -249,7 +249,6 @@ impl LegacyAi {
                             count: 1,
                         });
                     }
-                }
                 _ => {}
             }
         }

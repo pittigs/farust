@@ -152,7 +152,7 @@ impl ScoreSampler {
             t.energy_wasted += we;
             t.prev = Some((a.mass, a.energy));
         }
-        if tick % self.interval == 0 {
+        if tick.is_multiple_of(self.interval) {
             self.sample(world);
         }
     }

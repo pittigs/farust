@@ -263,12 +263,8 @@ fn decode_ms_adpcm(raw: &[u8], channels: usize, block_bytes: usize) -> Result<Ve
             s1[c] = rd(3 * channels + 2 * c);
             s2[c] = rd(5 * channels + 2 * c);
         }
-        for c in 0..channels {
-            out.push(s2[c] as f32 / 32768.0);
-        }
-        for c in 0..channels {
-            out.push(s1[c] as f32 / 32768.0);
-        }
+        out.extend(s2[..channels].iter().map(|&s| s as f32 / 32768.0));
+        out.extend(s1[..channels].iter().map(|&s| s as f32 / 32768.0));
         let mut c = 0usize;
         for &byte in &block[header..] {
             for nib in [byte >> 4, byte & 0x0F] {
@@ -439,7 +435,7 @@ impl WaveBank {
         if e.format_tag == FORMAT_PCM && e.bits_per_sample == 16 {
             let raw = self.read_entry(entry_idx, None).ok()?;
             let pcm: Vec<i16> = raw
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|b| i16::from_le_bytes([b[0], b[1]]))
                 .collect();
             return Some(wav_bytes_i16(e.sample_rate, e.channels, &pcm));
@@ -490,14 +486,13 @@ fn extract_sound_tracks(data: &[u8], sound_off: usize, nwb: usize) -> Vec<Vec<(u
     }
     let chunk = &data[sound_off..sound_off + slen];
     if (sflags & 1) == 0 {
-        if chunk.len() >= 12 {
-            if let Ok(wi) = read_u16(chunk, 9) {
+        if chunk.len() >= 12
+            && let Ok(wi) = read_u16(chunk, 9) {
                 let wbi = chunk[11];
                 if usize::from(wbi) < nwb {
                     return vec![vec![(wbi, wi)]];
                 }
             }
-        }
         return Vec::new();
     }
 
@@ -1008,7 +1003,7 @@ impl PcmStream {
         }
         self.buf.clear();
         self.buf.extend(
-            raw.chunks_exact(2)
+            raw.as_chunks::<2>().0.iter()
                 .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0),
         );
         self.buf_start = idx;

@@ -193,7 +193,7 @@ fn parse_header(data: &[u8]) -> Result<ScmHeader, String> {
 fn parse_bones(data: &[u8], offset: u32, count: u32) -> Result<Vec<ScmBone>, String> {
     let bytes = checked_slice(data, offset, count, BONE_SIZE, "bones")?;
     let mut bones = Vec::with_capacity(bytes.len() / BONE_SIZE);
-    for chunk in bytes.chunks_exact(BONE_SIZE) {
+    for chunk in bytes.as_chunks::<BONE_SIZE>().0 {
         // 0..64 holds the 16-f32 inverse bind pose matrix; 100..108 is reserved.
         let inv_bind_pose = read_f32_array::<16>(chunk, 0)?;
         let position = read_f32_array::<3>(chunk, 64)?;
@@ -221,7 +221,7 @@ fn read_f32_name_off_or_u32(chunk: &[u8]) -> Result<u32, String> {
 fn parse_vertices(data: &[u8], offset: u32, count: u32) -> Result<Vec<ScmVertex>, String> {
     let bytes = checked_slice(data, offset, count, VERTEX_SIZE, "vertices")?;
     let mut vertices = Vec::with_capacity(bytes.len() / VERTEX_SIZE);
-    for chunk in bytes.chunks_exact(VERTEX_SIZE) {
+    for chunk in bytes.as_chunks::<VERTEX_SIZE>().0 {
         vertices.push(ScmVertex {
             position: read_f32_array::<3>(chunk, 0)?,
             normal: read_f32_array::<3>(chunk, 12)?,
@@ -238,7 +238,7 @@ fn parse_vertices(data: &[u8], offset: u32, count: u32) -> Result<Vec<ScmVertex>
 fn parse_indices(data: &[u8], offset: u32, count: u32) -> Result<Vec<u16>, String> {
     let bytes = checked_slice(data, offset, count, INDEX_SIZE, "indices")?;
     let mut indices = Vec::with_capacity(bytes.len() / INDEX_SIZE);
-    for chunk in bytes.chunks_exact(INDEX_SIZE) {
+    for chunk in bytes.as_chunks::<INDEX_SIZE>().0 {
         indices.push(read_u16(chunk, 0)?);
     }
     Ok(indices)

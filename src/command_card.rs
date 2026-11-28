@@ -517,7 +517,7 @@ pub fn enhancement_rows(specs: &[EnhancementSpec], installed: &[(String, String)
             let state = if let Some((an, p)) = active.filter(|(an, _)| *an == s.name) {
                 let _ = an;
                 EnhState::InProgress(p.clamp(0, 1000))
-            } else if chain.iter().any(|n| *n == s.name) {
+            } else if chain.contains(&s.name) {
                 EnhState::Installed
             } else {
                 match (cur, s.prerequisite.as_deref()) {
@@ -935,9 +935,9 @@ impl PlaySession {
             .iter()
             .filter_map(|id| self.world.unit(*id))
             .filter(|u| u.army == self.human_army && (self.world.is_constructor(u) || self.world.is_producer(u)))
-            .filter_map(|u| {
+            .map(|u| {
                 let base = self.world.catalog().get(&u.type_id).map(|t| t.build_rate).unwrap_or(0);
-                Some(if u.enh.build_rate > 0 { u.enh.build_rate } else { base })
+                if u.enh.build_rate > 0 { u.enh.build_rate } else { base }
             })
             .max()
             .unwrap_or(0)
@@ -1498,11 +1498,11 @@ impl PlaySession {
         let enemy_at = self.world.unit_at(p, pick_radius, None, Some(army));
         let (cmd, banner): (Option<Command>, String) = match kind {
             OrderKind::Move => (
-                (!mobiles.is_empty()).then(|| Command::Move { units: mobiles, x: p.0, y: p.1, queue }),
+                (!mobiles.is_empty()).then_some(Command::Move { units: mobiles, x: p.0, y: p.1, queue }),
                 "Move ordered".into(),
             ),
             OrderKind::Patrol => (
-                (!mobiles.is_empty()).then(|| Command::Patrol { units: mobiles, x: p.0, y: p.1, queue }),
+                (!mobiles.is_empty()).then_some(Command::Patrol { units: mobiles, x: p.0, y: p.1, queue }),
                 "Patrol ordered".into(),
             ),
             OrderKind::AttackGround => {
@@ -1534,7 +1534,7 @@ impl PlaySession {
             OrderKind::Reclaim => {
                 let at = self.world.wreck_at(p, pick_radius + 4 * SCALE).map(|(_, wp)| wp).unwrap_or(p);
                 (
-                    (!builders.is_empty()).then(|| Command::Reclaim { units: builders, x: at.0, y: at.1, queue }),
+                    (!builders.is_empty()).then_some(Command::Reclaim { units: builders, x: at.0, y: at.1, queue }),
                     "Reclaiming".into(),
                 )
             }
@@ -1546,7 +1546,7 @@ impl PlaySession {
                 match transport {
                     Some(t) => {
                         let pax: Vec<UnitId> = self.selected_passengers().into_iter().filter(|&id| id != t).collect();
-                        ((!pax.is_empty()).then(|| Command::Load { units: pax, transport: t, queue }), format!("Boarding #{t}"))
+                        ((!pax.is_empty()).then_some(Command::Load { units: pax, transport: t, queue }), format!("Boarding #{t}"))
                     }
                     None => (None, "Load: click a friendly air transport".into()),
                 }

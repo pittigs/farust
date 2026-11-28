@@ -12,6 +12,9 @@ pub const SPATIAL_CELL_MILLI: i64 = 6 * SCALE;
 /// Cell buckets in insertion (ascending `UnitId`) order plus optional per-team layers so
 /// "enemies of team T" queries skip friendly units entirely. Rebuilds clear only the cells
 /// touched by the previous rebuild, so their cost is O(units), independent of the map size.
+/// One team's cell grid plus the cells it touched since the last clear.
+type TeamLayer = (Vec<Vec<u32>>, Vec<u32>);
+
 #[derive(Debug, Clone)]
 pub struct SpatialGrid {
     width: usize,
@@ -22,7 +25,7 @@ pub struct SpatialGrid {
     /// Distinct teams present after the last [`Self::rebuild_with_teams`] (ascending).
     teams: Vec<u8>,
     /// Per team value: lazily allocated cell grid + its touched cells.
-    team_layers: Vec<Option<(Vec<Vec<u32>>, Vec<u32>)>>,
+    team_layers: Vec<Option<TeamLayer>>,
 }
 
 impl SpatialGrid {

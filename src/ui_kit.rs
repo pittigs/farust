@@ -865,7 +865,7 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(w: f32, h: f32) -> Self {
-        let cw = (w - 48.0).min(1500.0).max(200.0);
+        let cw = (w - 48.0).clamp(200.0, 1500.0);
         let cx = ((w - cw) * 0.5).round();
         Self {
             header: Rect::new(0.0, 0.0, w, HEADER_H),

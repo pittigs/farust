@@ -937,7 +937,7 @@ struct Writer {
 pub enum ClientPoll {
     Idle,
     Changed,
-    Launch(Handshake, LockstepClient),
+    Launch(Handshake, Box<LockstepClient>),
     Closed(String),
 }
 
@@ -1109,7 +1109,7 @@ impl NetLobbyClient {
                     });
                     self.done = true;
                     return match stream {
-                        Some(s) => ClientPoll::Launch(hs.clone(), LockstepClient::from_lobby(s, &hs)),
+                        Some(s) => ClientPoll::Launch(hs.clone(), Box::new(LockstepClient::from_lobby(s, &hs))),
                         None => ClientPoll::Closed("connection lost at start".into()),
                     };
                 }
@@ -1396,7 +1396,7 @@ mod tests {
                 assert!(t0.elapsed() < Duration::from_secs(10));
                 match c.poll() {
                     ClientPoll::Launch(hs, t) => {
-                        got.push((hs, t));
+                        got.push((hs, *t));
                         break;
                     }
                     ClientPoll::Closed(e) => panic!("{e}"),
@@ -1519,7 +1519,7 @@ mod tests {
                     assert!(t0.elapsed() < Duration::from_secs(10));
                     match c.poll() {
                         ClientPoll::Launch(hs, t) => {
-                            clients.push((hs, t));
+                            clients.push((hs, *t));
                             break;
                         }
                         ClientPoll::Closed(e) => panic!("{e}"),

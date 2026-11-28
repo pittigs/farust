@@ -2141,7 +2141,7 @@ pub fn battle_snapshot_camera(world: &Skirmish, scmap: &ScMap, aspect: f32) -> O
                 }
             }
             // Also check active combat near this unit vs nearest enemy distance.
-            let closeness = (5000 - (min_enemy_d2.sqrt() as u64).min(5000)) as u64;
+            let closeness = 5000 - (min_enemy_d2.sqrt() as u64).min(5000);
             let score = (u64::from(recent_shot) << 44)
                 | (enemies_near.min(63) << 36)
                 | (allies_near.min(63) << 28)
@@ -2257,6 +2257,7 @@ pub(crate) fn upload_unit_templates(
     templates
 }
 
+#[allow(clippy::too_many_arguments)] // established render entry point: device, resources and per-frame inputs
 pub(crate) fn upload_frame_resources(
     device: &wgpu::Device,
     resources: &mut GpuSceneResources,
@@ -2349,6 +2350,7 @@ pub(crate) fn upload_hud_icons(
 // Offscreen PNG snapshot renderer
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)] // established offscreen render entry point used by several CLI commands
 pub fn render_skirmish_snapshot(
     game_dir: Option<&Path>,
     session: &PlaySession,
@@ -4328,7 +4330,7 @@ mod tests {
             bounds_min: [0.0; 3],
             bounds_max: [1.0; 3],
         };
-        let out = super::filter_reclaimed_props(&[batch.clone()], &[(10.5f32.to_bits(), 20.25f32.to_bits())]);
+        let out = super::filter_reclaimed_props(std::slice::from_ref(&batch), &[(10.5f32.to_bits(), 20.25f32.to_bits())]);
         assert_eq!(out[0].instances.len(), 1);
         assert_eq!(out[0].instances[0].row0[3], 30.0);
         assert_eq!(super::filter_reclaimed_props(&[batch], &[])[0].instances.len(), 2);
@@ -4523,5 +4525,55 @@ mod tests {
         sess.hover_world = Some([100.5, 20.0, 100.5]);
         let ring = ghost(&sess);
         assert!(ring.len() > part.len() * 3, "4 ring slot boxes ({} vs single {})", ring.len(), part.len());
+    }
+
+    #[test]
+    fn persistent_build_ghost_draws_the_structure_box_outline() {
+        let w = Skirmish::new(
+            crate::skirmish::tests::test_catalog(),
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (60 * SCALE, 60 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (220 * SCALE, 220 * SCALE), team: 1 },
+            ],
+            105,
+        )
+        .unwrap();
+        let acu = w.commander_of(0).unwrap().id;
+        let site = (90 * SCALE, 70 * SCALE);
+        let half = w.catalog().get("RP").unwrap().box_half();
+        let scmap = test_scmap();
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let cmd = Command::Build { builder: acu, unit_type: "RP".into(), x: site.0, y: site.1, queue: false };
+        // Recorded "in the future" so the click marker is not animating: only the ghost draws.
+        sess.pending.record_command(&sess.world, 0, &cmd, 1.0e6);
+        assert_eq!(sess.pending.persistent_build_ghosts(&sess.world, 0).len(), 1);
+
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        crate::pending_orders::append_pending_overlays(&sess, &scmap, &mut v, &mut i, 1.0);
+        assert!(!v.is_empty() && i.iter().all(|&ix| (ix as usize) < v.len()));
+        let s = SCALE as f32;
+        let (x0, x1) = ((site.0 - half.0) as f32 / s, (site.0 + half.0) as f32 / s);
+        let (z0, z1) = ((site.1 - half.1) as f32 / s, (site.1 + half.1) as f32 / s);
+        // A box outline reaches all four corners of the structure box (a ring would not).
+        for (cx, cz) in [(x0, z0), (x0, z1), (x1, z0), (x1, z1)] {
+            assert!(
+                v.iter().any(|p| (p.position[0] - cx).abs() < 0.16 && (p.position[2] - cz).abs() < 0.16),
+                "no outline vertex at box corner ({cx}, {cz})"
+            );
+        }
+        // ...and never leaves it. The builder link only runs west (toward the ACU), so the
+        // east half must stay inside the box plus the line width.
+        let cx = site.0 as f32 / s;
+        for p in v.iter().filter(|p| p.position[0] > cx) {
+            assert!(
+                p.position[0] <= x1 + 0.3 && p.position[2] >= z0 - 0.3 && p.position[2] <= z1 + 0.3,
+                "vertex ({}, {}) outside the {x0}..{x1} x {z0}..{z1} box",
+                p.position[0],
+                p.position[2]
+            );
+        }
     }
 }

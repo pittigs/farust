@@ -1022,7 +1022,7 @@ mod tests {
         let mut has_glow = false;
         let mut has_smoke = false;
         let mut has_ring = false;
-        for chunk in verts.chunks_exact(4) {
+        for chunk in verts.as_chunks::<4>().0 {
             match chunk[0].mode as i32 {
                 0 => has_glow = true,
                 1 => has_smoke = true,
@@ -1046,7 +1046,7 @@ mod tests {
         assert_eq!(vfx.active_count(), 4);
         vfx.step(0.5);
         let (verts, _) = vfx.build_billboards([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        let foam: Vec<_> = verts.chunks_exact(4).filter(|c| c[0].mode == 3.0).collect();
+        let foam: Vec<_> = verts.as_chunks::<4>().0.iter().filter(|c| c[0].mode == 3.0).collect();
         assert_eq!(foam.len(), 1);
         // Foam lies flat on the water and drifted downstream (+X).
         assert!(foam[0].iter().all(|v| (v.position[1] - 1.0).abs() < 1e-4));

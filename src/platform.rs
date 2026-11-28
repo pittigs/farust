@@ -25,7 +25,12 @@ fn env_abs(var: &str) -> Option<PathBuf> {
 
 /// The user's home directory (`HOME`, or `USERPROFILE` on Windows).
 pub fn home_dir() -> Option<PathBuf> {
-    env_path("HOME").or_else(|| if cfg!(windows) { env_path("USERPROFILE") } else { None })
+    if cfg!(windows) {
+        // Git Bash / MSYS export `HOME=/c/Users/x`, which is not an absolute Windows path.
+        env_abs("HOME").or_else(|| env_path("USERPROFILE"))
+    } else {
+        env_path("HOME")
+    }
 }
 
 /// Base directory for configuration (`farust/` is appended by callers).

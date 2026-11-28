@@ -721,6 +721,7 @@ pub fn set_enabled(specs: Vec<String>) {
 
 /// Sets the process-wide enabled mod specs explicitly (even when empty, e.g. from the Mod
 /// Manager screen when the user disables all mods).
+#[cfg_attr(test, allow(dead_code))] // only the non-test Mod Manager save path calls it
 pub fn set_runtime_enabled(specs: Vec<String>) {
     if let Ok(mut g) = RUNTIME.write() {
         g.cli_specs = Some(specs);
@@ -1168,7 +1169,7 @@ mod tests {
         encode_identities(&mut buf, &[a.clone(), c.clone()]);
         let mut pos = 0;
         assert_eq!(decode_identities(&buf, &mut pos).unwrap(), vec![a.clone(), c.clone()]);
-        assert!(check_match(&[a.clone()], &[a.clone()], "replay").is_ok());
+        assert!(check_match(std::slice::from_ref(&a), std::slice::from_ref(&a), "replay").is_ok());
         let e = check_match(&[a], &[], "replay").unwrap_err();
         assert!(e.contains("Heavy Tanks") && e.contains("no mods"), "{e}");
     }

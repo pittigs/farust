@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn test_dxt3_explicit_alpha_and_non_multiple_of_4() {
         let mut payload = [0u8; 32];
-        let alpha0: u64 = (0x0u64) | (0xFu64 << 4) | (0x8u64 << 8) | (0x5u64 << (4 * 11));
+        let alpha0: u64 = (0xFu64 << 4) | (0x8u64 << 8) | (0x5u64 << (4 * 11));
         payload[0..8].copy_from_slice(&alpha0.to_le_bytes());
         payload[8..10].copy_from_slice(&0x001Fu16.to_le_bytes());
         payload[10..12].copy_from_slice(&0xF800u16.to_le_bytes());
@@ -601,7 +601,7 @@ mod tests {
 
         let hdr = make_header(4, 2, 0, DdsFormat::Dxt5);
         let img_hi = decode_payload_rgba8(&hdr, &block_hi).expect("decode DXT5 a0 > a1");
-        let alphas_hi: Vec<u8> = img_hi.pixels.chunks_exact(4).map(|p| p[3]).collect();
+        let alphas_hi: Vec<u8> = img_hi.pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
         assert_eq!(alphas_hi, vec![210, 0, 180, 150, 120, 90, 60, 30]);
 
         let mut block_lo = [0u8; 16];
@@ -611,7 +611,7 @@ mod tests {
         block_lo[8..10].copy_from_slice(&0xFFFFu16.to_le_bytes());
 
         let img_lo = decode_payload_rgba8(&hdr, &block_lo).expect("decode DXT5 a0 <= a1");
-        let alphas_lo: Vec<u8> = img_lo.pixels.chunks_exact(4).map(|p| p[3]).collect();
+        let alphas_lo: Vec<u8> = img_lo.pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
         assert_eq!(alphas_lo, vec![50, 200, 80, 110, 140, 170, 0, 255]);
     }
 

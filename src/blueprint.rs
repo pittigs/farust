@@ -367,11 +367,9 @@ fn parse_blueprint_kind(text: &str, expected: &str) -> Result<Value, String> {
         constructor: Some(name),
         ..
     } = &value
-    {
-        if name != expected {
+        && name != expected {
             return Err(format!("root constructor is '{name}', expected '{expected}'"));
         }
-    }
     Ok(value)
 }
 

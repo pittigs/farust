@@ -1548,6 +1548,10 @@ impl DynamicMeshBuf {
     }
 }
 
+/// One uploaded prop batch: vertex / index buffers, index count, material bind group,
+/// instance buffer, instance count and the batch's world-space bounds (min, max).
+type PropBatchGpu = (wgpu::Buffer, wgpu::Buffer, u32, wgpu::BindGroup, wgpu::Buffer, u32, [f32; 3], [f32; 3]);
+
 pub(crate) struct GpuSceneResources {
     scene_pipes: ScenePipelines,
     shadow_pipeline: wgpu::RenderPipeline,
@@ -1642,16 +1646,7 @@ pub(crate) struct GpuSceneResources {
     dyn_decal_geo: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>>,
     pub dyn_decal_rev: u64,
     static_overlay: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
-    prop_batches: Vec<(
-        wgpu::Buffer,
-        wgpu::Buffer,
-        u32,
-        wgpu::BindGroup,
-        wgpu::Buffer,
-        u32,
-        [f32; 3],
-        [f32; 3],
-    )>,
+    prop_batches: Vec<PropBatchGpu>,
     unit_batches: Vec<(wgpu::Buffer, wgpu::Buffer, u32, wgpu::BindGroup, wgpu::Buffer, u32)>,
     shield_mesh: (wgpu::Buffer, wgpu::Buffer, u32),
     shield_instances: Option<(wgpu::Buffer, u32)>,
@@ -5147,6 +5142,7 @@ impl GpuSceneResources {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // one bind group from its separately decoded terrain textures
 fn upload_terrain_bind_group(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

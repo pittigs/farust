@@ -651,9 +651,9 @@ pub fn load_unit_scene_posed(
             .min(spec_img.pixels.len() / 4);
         for i in 0..pixel_count {
             let mask = (spec_img.pixels[i * 4 + 3] as f32 / 255.0) * 0.85;
-            for c in 0..3 {
+            for (c, &team) in team_rgb.iter().enumerate() {
                 let base_c = albedo.pixels[i * 4 + c] as f32;
-                let team_c = team_rgb[c] as f32;
+                let team_c = team as f32;
                 let blended = base_c + (team_c - base_c) * mask;
                 albedo.pixels[i * 4 + c] = blended.round().clamp(0.0, 255.0) as u8;
             }
@@ -1182,9 +1182,7 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
         opt.as_deref().and_then(|b| decode_dds_rgba8(b).ok())
     });
 
-    if layers.first().and_then(|o| o.as_ref()).is_none() {
-        return None;
-    }
+    layers.first()?.as_ref()?;
 
     let size = out_size.max(64);
     let map_span = scmap.map_width.max(scmap.map_height).max(256.0);
@@ -1331,7 +1329,7 @@ fn normalize_tangent_normal_image(mut img: RgbaImage) -> RgbaImage {
     let avg_b = sum_b / samples.max(1);
     if avg_b < 80 {
         // FA DXT5/DXT3 normal map convention stores tangent X in Alpha and Y in Green.
-        for px in img.pixels.chunks_exact_mut(4) {
+        for px in img.pixels.as_chunks_mut::<4>().0 {
             let nx = (f32::from(px[3]) / 255.0) * 2.0 - 1.0;
             let ny = (f32::from(px[1]) / 255.0) * 2.0 - 1.0;
             let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
@@ -1341,7 +1339,7 @@ fn normalize_tangent_normal_image(mut img: RgbaImage) -> RgbaImage {
             px[3] = 255;
         }
     } else {
-        for px in img.pixels.chunks_exact_mut(4) {
+        for px in img.pixels.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }
@@ -1393,9 +1391,7 @@ pub fn load_terrain_splat_data(game_dir: &Path, scmap: &ScMap) -> Option<Terrain
         }
     });
 
-    if decoded[0].is_none() {
-        return None;
-    }
+    decoded[0].as_ref()?;
 
     let neutral_albedo = RgbaImage {
         width: 512,
@@ -2194,7 +2190,7 @@ pub fn load_strategic_icon_atlas(
     let pad_u = 0.5 / atlas_w as f32;
     let pad_v = 0.5 / atlas_h as f32;
 
-    for (idx, ((_, _, key, _), tile)) in slots_meta.into_iter().zip(tiles.into_iter()).enumerate() {
+    for (idx, ((_, _, key, _), tile)) in slots_meta.into_iter().zip(tiles).enumerate() {
         let idx_u32 = idx as u32;
         let col = idx_u32 % COLS;
         let row = idx_u32 / COLS;
@@ -2781,7 +2777,7 @@ mod tests {
         let atlas = load_strategic_icon_atlas(None, &custom);
 
         assert_eq!(atlas.image.width, 16 * 32);
-        assert!(atlas.image.height >= 32 && atlas.image.height % 32 == 0);
+        assert!(atlas.image.height >= 32 && atlas.image.height.is_multiple_of(32));
         assert_eq!(
             atlas.image.pixels.len(),
             (atlas.image.width * atlas.image.height * 4) as usize

@@ -1064,12 +1064,11 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                     },
                 );
             }
-            if let Ok(mut w) = ctrl_writer.lock() {
-                if send_msg(&mut w, &RvMsg::Registered { code: norm.clone(), addrs }).is_err() {
+            if let Ok(mut w) = ctrl_writer.lock()
+                && send_msg(&mut w, &RvMsg::Registered { code: norm.clone(), addrs }).is_err() {
                     state.remove_room_if_token(&norm, token);
                     return;
                 }
-            }
             // Control stream stays open until the host closes it or disconnects.
             let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
             loop {
@@ -1536,12 +1535,11 @@ impl HostRegistration {
         if let Some(mux) = self.udp_mux.take() {
             mux.clear_rendezvous_keepalive();
         }
-        if !self.stop.swap(true, Ordering::Relaxed) {
-            if let Ok(mut w) = self.ctrl_writer.lock() {
+        if !self.stop.swap(true, Ordering::Relaxed)
+            && let Ok(mut w) = self.ctrl_writer.lock() {
                 let _ = send_msg(&mut w, &RvMsg::Unregister { code: self.code.clone(), token: self.token });
                 let _ = w.shutdown(Shutdown::Both);
             }
-        }
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
