@@ -4,7 +4,7 @@
   <name>FARust</name>
   <summary>Deterministic RTS engine for Forged Alliance game data</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <!-- TODO before 1.0: set project_license once the project has a LICENSE (docs/RELEASE.md). -->
+  <project_license>GPL-3.0-or-later</project_license>
   <description>
     <p>
       A clean-room engine that plays skirmishes, missions and lockstep multiplayer matches

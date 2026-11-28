@@ -6,14 +6,12 @@ same archive for the host (or a given `--target`).
 
 ## Decisions only the maintainer can make
 
-- [ ] **License.** The repository has no `LICENSE` yet. Pick one, add `LICENSE`, set
-      `license = "…"` in `Cargo.toml` and `<project_license>` in
-      `packaging/linux/org.farust.Farust.metainfo.xml`. Packaging copies `LICENSE`
-      automatically once it exists.
+- [x] **License.** GPL-3.0-or-later (`LICENSE`, `license` in `Cargo.toml`,
+      `<project_license>` in the metainfo); packaging ships `LICENSE`.
 - [ ] **App id / names.** `org.farust.Farust` is a placeholder id used by the desktop
       file, AppStream metadata and Flatpak manifest; change it if you own a domain or
       GitHub org, and add a `<url type="homepage">` to the metainfo (AppStream warns without one).
-- [ ] **Remote + CI.** Push the branch to a GitHub repository; CI (`ci.yml`) runs on push.
+- [x] **Remote + CI.** `roadmap-28-57` is pushed to `github.com/pittigs/farust`; CI (`ci.yml`) runs on push.
 - [ ] **Steam (Phase 46)** stays out of 1.0 until a Steam App ID exists.
 
 ## Before tagging

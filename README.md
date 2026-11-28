@@ -367,3 +367,8 @@ cargo check --release --target x86_64-pc-windows-gnu    # also *-apple-darwin, a
 cargo run --release -- version
 bash packaging/package.sh            # -> dist/farust-<version>-<os>-<arch>.tar.gz
 ```
+
+## License
+
+FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).
+It contains no Forged Alliance assets; an installed copy of the game is required and is only read.
