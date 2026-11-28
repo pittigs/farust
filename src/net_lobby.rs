@@ -32,8 +32,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::net::{
-    DEFAULT_INPUT_DELAY, Handshake, LockstepClient, LockstepHost, PROTOCOL_VERSION, TURN_TICKS,
-    lobby_finish_handshake, lobby_is_handshake, lobby_read_frame, lobby_write_frame,
+    DEFAULT_INPUT_DELAY, Handshake, LockstepClient, LockstepHost, PROTOCOL_VERSION, TURN_TICKS, lobby_finish_handshake,
+    lobby_is_handshake, lobby_read_frame, lobby_write_frame,
 };
 use crate::replay::{read_str, read_u8, read_u32, read_u64, write_str};
 use crate::settings::FACTION_KEYS;
@@ -102,7 +102,15 @@ pub struct ChatLine {
 }
 
 impl NetLobbyState {
-    pub fn new(map_id: &str, map_name: &str, spots: usize, seed: u64, max_players: u8, host_name: &str, host_faction: u8) -> Self {
+    pub fn new(
+        map_id: &str,
+        map_name: &str,
+        spots: usize,
+        seed: u64,
+        max_players: u8,
+        host_name: &str,
+        host_faction: u8,
+    ) -> Self {
         let mut s = Self {
             map_id: map_id.to_string(),
             map_name: map_name.to_string(),
@@ -129,7 +137,8 @@ impl NetLobbyState {
             if let NetSlotKind::Peer(id) = s.kind
                 && let Some(free) = self.first_free()
             {
-                self.slots[free] = NetSlot { kind: NetSlotKind::Peer(id), faction: s.faction, team: self.slots[free].team };
+                self.slots[free] =
+                    NetSlot { kind: NetSlotKind::Peer(id), faction: s.faction, team: self.slots[free].team };
             }
         }
     }
@@ -288,7 +297,8 @@ impl NetLobbyState {
         let mut peers = Vec::new();
         for (army, &slot) in order.iter().enumerate() {
             let s = self.slots[slot];
-            let (name, start) = starts.get(slot).cloned().ok_or_else(|| format!("map has no start spot {}", slot + 1))?;
+            let (name, start) =
+                starts.get(slot).cloned().ok_or_else(|| format!("map has no start spot {}", slot + 1))?;
             let key = FACTION_KEYS[s.faction as usize % FACTION_KEYS.len()];
             let faction = FACTION_TABLE
                 .iter()
@@ -492,11 +502,7 @@ fn push_chat(log: &mut Vec<ChatLine>, line: ChatLine) {
 // ---------------------------------------------------------------------------
 
 enum HostEvent {
-    Accepted {
-        stream: TcpStream,
-        addr: SocketAddr,
-        relayed: bool,
-    },
+    Accepted { stream: TcpStream, addr: SocketAddr, relayed: bool },
     Frame(u8, LobbyMsg),
     Gone(u8, String),
     Acked(u8),
@@ -579,7 +585,9 @@ impl NetLobbyHost {
                             return;
                         }
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20))
+                    }
                     Err(_) => std::thread::sleep(Duration::from_millis(100)),
                 }
             }
@@ -810,7 +818,8 @@ impl NetLobbyHost {
                     self.drop_conn(id, Some(&format!("protocol mismatch: host v{PROTOCOL_VERSION}, you v{version}")));
                     return;
                 }
-                let name = crate::settings::validate_name(&clean_text(&name, 40)).unwrap_or_else(|_| format!("Player {id}"));
+                let name =
+                    crate::settings::validate_name(&clean_text(&name, 40)).unwrap_or_else(|_| format!("Player {id}"));
                 match self.state.add_peer(id, &name) {
                     Ok(_) => {
                         if let Some(c) = self.conns.iter_mut().find(|c| c.id == id) {
@@ -956,10 +965,7 @@ pub struct NetLobbyClient {
 }
 
 fn connect_any(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
-    let addrs: Vec<SocketAddr> = addr
-        .to_socket_addrs()
-        .map_err(|e| format!("cannot resolve {addr}: {e}"))?
-        .collect();
+    let addrs: Vec<SocketAddr> = addr.to_socket_addrs().map_err(|e| format!("cannot resolve {addr}: {e}"))?.collect();
     let mut last = format!("no address for {addr}");
     for a in addrs {
         match TcpStream::connect_timeout(&a, timeout) {
@@ -1332,7 +1338,11 @@ mod tests {
         assert!(s.start_check().unwrap_err().contains("one team"));
     }
 
-    fn pump(host: &mut NetLobbyHost, clients: &mut [&mut NetLobbyClient], mut done: impl FnMut(&NetLobbyHost, &[&mut NetLobbyClient]) -> bool) {
+    fn pump(
+        host: &mut NetLobbyHost,
+        clients: &mut [&mut NetLobbyClient],
+        mut done: impl FnMut(&NetLobbyHost, &[&mut NetLobbyClient]) -> bool,
+    ) {
         let t0 = Instant::now();
         while !done(host, clients) {
             assert!(t0.elapsed() < Duration::from_secs(10), "lobby pump timed out");
@@ -1369,8 +1379,7 @@ mod tests {
             h.state.start_check().is_ok()
                 && h.state.slot_of(bob).is_some_and(|i| h.state.slots[i].faction == 2)
                 && cs.iter().all(|c| {
-                    c.state.as_ref() == Some(&h.state)
-                        && c.chat.iter().any(|l| l.from == "Alice" && l.text == "gl hf")
+                    c.state.as_ref() == Some(&h.state) && c.chat.iter().any(|l| l.from == "Alice" && l.text == "gl hf")
                 })
         });
         assert_eq!(a.state, b.state);
@@ -1418,7 +1427,11 @@ mod tests {
         // The handed-over streams carry lockstep turns.
         let workers: Vec<_> = got
             .into_iter()
-            .map(|(_, mut t)| std::thread::spawn(move || t.exchange(TurnPacket { turn: 0, hash: 9, commands: vec![], controls: vec![] }).unwrap()))
+            .map(|(_, mut t)| {
+                std::thread::spawn(move || {
+                    t.exchange(TurnPacket { turn: 0, hash: 9, commands: vec![], controls: vec![] }).unwrap()
+                })
+            })
             .collect();
         let hb = t_host.exchange(TurnPacket { turn: 0, hash: 9, commands: vec![], controls: vec![] }).unwrap();
         assert_eq!(hb.hashes.len(), 3);

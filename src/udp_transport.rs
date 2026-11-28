@@ -62,10 +62,7 @@ const RV_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 static CONN_ID_SEQ: AtomicU32 = AtomicU32::new(1);
 
 fn next_conn_id() -> u32 {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
     let seq = CONN_ID_SEQ.fetch_add(1, Ordering::Relaxed) as u64;
     let pid = std::process::id() as u64;
     let mut x = nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (pid << 13);
@@ -111,19 +108,8 @@ fn decode_chan_header(buf: &[u8]) -> Option<(ChanHeader, &[u8])> {
     let conn_id = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
     let seq = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
     let ack = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
-    let ack_bits = u64::from_le_bytes([
-        buf[16], buf[17], buf[18], buf[19], buf[20], buf[21], buf[22], buf[23],
-    ]);
-    Some((
-        ChanHeader {
-            kind,
-            conn_id,
-            seq,
-            ack,
-            ack_bits,
-        },
-        &buf[HEADER_LEN..],
-    ))
+    let ack_bits = u64::from_le_bytes([buf[16], buf[17], buf[18], buf[19], buf[20], buf[21], buf[22], buf[23]]);
+    Some((ChanHeader { kind, conn_id, seq, ack, ack_bits }, &buf[HEADER_LEN..]))
 }
 
 /// Encodes a NAT hole-punch probe or confirmation datagram.
@@ -147,9 +133,7 @@ pub fn decode_punch_packet(buf: &[u8]) -> Option<(bool, u64, u8)> {
         PKT_PUNCH_ACK => true,
         _ => return None,
     };
-    let token = u64::from_le_bytes([
-        buf[4], buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11],
-    ]);
+    let token = u64::from_le_bytes([buf[4], buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11]]);
     Some((ack, token, buf[12]))
 }
 
@@ -174,9 +158,7 @@ pub fn decode_rv_reg(buf: &[u8]) -> Option<(u8, u64, String)> {
         return None;
     }
     let role = buf[4];
-    let token = u64::from_le_bytes([
-        buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11], buf[12],
-    ]);
+    let token = u64::from_le_bytes([buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11], buf[12]]);
     let clen = buf[13] as usize;
     if buf.len() != 14 + clen {
         return None;
@@ -212,9 +194,7 @@ pub fn decode_rv_ack(buf: &[u8]) -> Option<(u64, SocketAddr)> {
     if buf.len() < 13 || buf[0..2] != UDP_MAGIC || buf[2] != UDP_PROTO_VERSION || buf[3] != PKT_RV_ACK {
         return None;
     }
-    let token = u64::from_le_bytes([
-        buf[4], buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11],
-    ]);
+    let token = u64::from_le_bytes([buf[4], buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11]]);
     match buf[12] {
         4 if buf.len() == 19 => {
             let ip = Ipv4Addr::new(buf[13], buf[14], buf[15], buf[16]);
@@ -254,24 +234,13 @@ pub struct NetemConfig {
 
 impl Default for NetemConfig {
     fn default() -> Self {
-        Self {
-            loss_pct: 0.0,
-            dup_pct: 0.0,
-            reorder_window: 0,
-            delay_ms: 0,
-            jitter_ms: 0,
-            seed: 0x5EED_4400,
-        }
+        Self { loss_pct: 0.0, dup_pct: 0.0, reorder_window: 0, delay_ms: 0, jitter_ms: 0, seed: 0x5EED_4400 }
     }
 }
 
 impl NetemConfig {
     pub fn is_active(&self) -> bool {
-        self.loss_pct > 0.0
-            || self.dup_pct > 0.0
-            || self.reorder_window > 0
-            || self.delay_ms > 0
-            || self.jitter_ms > 0
+        self.loss_pct > 0.0 || self.dup_pct > 0.0 || self.reorder_window > 0 || self.delay_ms > 0 || self.jitter_ms > 0
     }
 
     /// Parses a comma-separated spec such as `loss=5,dup=2,reorder=3,delay=40,jitter=10,seed=1`.
@@ -352,13 +321,7 @@ struct NetemSocket {
 impl NetemSocket {
     fn new(sock: UdpSocket, cfg: NetemConfig, stats: Arc<Mutex<NetemStats>>) -> Self {
         let rng = if cfg.seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { cfg.seed };
-        Self {
-            sock,
-            cfg,
-            rng,
-            delayed: Vec::new(),
-            stats,
-        }
+        Self { sock, cfg, rng, delayed: Vec::new(), stats }
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -426,8 +389,7 @@ impl NetemSocket {
             if wait_ms == 0 {
                 let _ = self.sock.send_to(buf, addr);
             } else {
-                self.delayed
-                    .push((now + Duration::from_millis(wait_ms), addr, buf.to_vec()));
+                self.delayed.push((now + Duration::from_millis(wait_ms), addr, buf.to_vec()));
             }
         }
         if let Ok(mut st) = self.stats.lock() {
@@ -465,11 +427,7 @@ impl Default for RttEstimator {
 
 impl RttEstimator {
     pub fn new() -> Self {
-        Self {
-            srtt_ms: None,
-            rttvar_ms: 0.0,
-            rto_ms: INITIAL_RTO_MS,
-        }
+        Self { srtt_ms: None, rttvar_ms: 0.0, rto_ms: INITIAL_RTO_MS }
     }
 
     /// Updates SRTT/RTTVAR/RTO with a fresh RTT sample (caller enforces Karn's rule:
@@ -756,12 +714,7 @@ impl PeerState {
     fn process_acks(&mut self, ack: u32, ack_bits: u64, sock: &mut NetemSocket, now: Instant) {
         let mut highest_acked = ack;
         // Cumulative ACKs: seq <= ack
-        let cum_seqs: Vec<u32> = self
-            .send_unacked
-            .keys()
-            .copied()
-            .filter(|&s| s <= ack)
-            .collect();
+        let cum_seqs: Vec<u32> = self.send_unacked.keys().copied().filter(|&s| s <= ack).collect();
         for seq in cum_seqs {
             if let Some(seg) = self.send_unacked.remove(&seq)
                 && seg.send_count == 1
@@ -959,13 +912,7 @@ impl PeerState {
             }
             if now.duration_since(self.last_syn) >= SYN_RETRY_INTERVAL {
                 let syn = encode_chan_packet(
-                    ChanHeader {
-                        kind: PKT_SYN,
-                        conn_id: self.conn_id,
-                        seq: 0,
-                        ack: 0,
-                        ack_bits: 0,
-                    },
+                    ChanHeader { kind: PKT_SYN, conn_id: self.conn_id, seq: 0, ack: 0, ack_bits: 0 },
                     &[],
                 );
                 let _ = sock.send_to(&syn, self.remote);
@@ -980,18 +927,9 @@ impl PeerState {
         }
 
         // Idle timeout check.
-        let timeout = self
-            .idle_timeout
-            .lock()
-            .ok()
-            .and_then(|g| *g)
-            .unwrap_or(DEFAULT_IDLE_TIMEOUT);
+        let timeout = self.idle_timeout.lock().ok().and_then(|g| *g).unwrap_or(DEFAULT_IDLE_TIMEOUT);
         if now.duration_since(self.last_recv) >= timeout {
-            let _ = self.in_tx.send(Err(format!(
-                "udp peer {} timed out after {}ms",
-                self.remote,
-                timeout.as_millis()
-            )));
+            let _ = self.in_tx.send(Err(format!("udp peer {} timed out after {}ms", self.remote, timeout.as_millis())));
             self.closed = true;
             return;
         }
@@ -1127,20 +1065,14 @@ impl UdpMux {
 
     pub fn from_socket(sock: UdpSocket, netem: NetemConfig) -> Result<Arc<Self>, String> {
         let local_addr = sock.local_addr().map_err(|e| format!("udp local_addr: {e}"))?;
-        sock.set_read_timeout(Some(Duration::from_millis(4)))
-            .map_err(|e| format!("udp set_read_timeout: {e}"))?;
+        sock.set_read_timeout(Some(Duration::from_millis(4))).map_err(|e| format!("udp set_read_timeout: {e}"))?;
         let wake_ip = match local_addr.ip() {
             ip if ip.is_unspecified() && local_addr.is_ipv4() => IpAddr::V4(Ipv4Addr::LOCALHOST),
             ip if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
             ip => ip,
         };
         let wake_addr = SocketAddr::new(wake_ip, local_addr.port());
-        let wake_sock = UdpSocket::bind(if wake_addr.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        })
-        .ok();
+        let wake_sock = UdpSocket::bind(if wake_addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok();
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<MuxCmd>();
         let (accept_tx, accept_rx) = mpsc::channel::<UdpChannel>();
@@ -1192,9 +1124,7 @@ impl UdpMux {
     pub fn accept(&self, timeout: Option<Duration>) -> Result<UdpChannel, String> {
         let rx = self.accept_rx.lock().map_err(|_| "udp accept lock poisoned".to_string())?;
         match timeout {
-            Some(t) => rx
-                .recv_timeout(t)
-                .map_err(|e| format!("udp accept timed out: {e}")),
+            Some(t) => rx.recv_timeout(t).map_err(|e| format!("udp accept timed out: {e}")),
             None => rx.recv().map_err(|_| "udp mux closed".to_string()),
         }
     }
@@ -1221,14 +1151,7 @@ impl UdpMux {
             .map_err(|_| "udp mux closed".to_string())?;
         self.wake();
         match rep_rx.recv_timeout(timeout + Duration::from_millis(250)) {
-            Ok(Ok(())) => Ok(UdpChannel::new(
-                self.clone(),
-                remote,
-                out_tx,
-                in_rx,
-                stats,
-                idle_timeout,
-            )),
+            Ok(Ok(())) => Ok(UdpChannel::new(self.clone(), remote, out_tx, in_rx, stats, idle_timeout)),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(format!("udp connect to {remote} timed out")),
         }
@@ -1244,13 +1167,7 @@ impl UdpMux {
         timeout: Duration,
     ) -> Receiver<Result<SocketAddr, String>> {
         let (tx, rx) = mpsc::channel();
-        let _ = self.cmd_tx.send(MuxCmd::StartPunch {
-            token,
-            role,
-            targets,
-            timeout,
-            reply: tx,
-        });
+        let _ = self.cmd_tx.send(MuxCmd::StartPunch { token, role, targets, timeout, reply: tx });
         self.wake();
         rx
     }
@@ -1283,15 +1200,7 @@ impl UdpMux {
     ) -> Result<SocketAddr, String> {
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
-            .send(MuxCmd::RegisterRv {
-                rv_addr,
-                role,
-                token,
-                code,
-                timeout,
-                keepalive,
-                reply: tx,
-            })
+            .send(MuxCmd::RegisterRv { rv_addr, role, token, code, timeout, keepalive, reply: tx })
             .map_err(|_| "udp mux closed".to_string())?;
         self.wake();
         match rx.recv_timeout(timeout + Duration::from_millis(250)) {
@@ -1351,26 +1260,14 @@ impl UdpChannel {
         stats: Arc<Mutex<ChannelStats>>,
         idle_timeout: Arc<Mutex<Option<Duration>>>,
     ) -> Self {
-        let guard = Arc::new(ChannelCloseGuard {
-            mux,
-            out_tx: out_tx.clone(),
-        });
-        Self {
-            guard,
-            remote,
-            out_tx,
-            in_rx: Arc::new(Mutex::new(in_rx)),
-            stats,
-            idle_timeout,
-        }
+        let guard = Arc::new(ChannelCloseGuard { mux, out_tx: out_tx.clone() });
+        Self { guard, remote, out_tx, in_rx: Arc::new(Mutex::new(in_rx)), stats, idle_timeout }
     }
 
     /// Connects directly to `addr` on a fresh ephemeral UDP socket (with optional `netem`).
     pub fn connect(addr: &str, netem: NetemConfig, timeout: Duration) -> Result<Self, String> {
-        let addrs: Vec<SocketAddr> = addr
-            .to_socket_addrs()
-            .map_err(|e| format!("cannot resolve UDP {addr}: {e}"))?
-            .collect();
+        let addrs: Vec<SocketAddr> =
+            addr.to_socket_addrs().map_err(|e| format!("cannot resolve UDP {addr}: {e}"))?.collect();
         let mut last = format!("no address for UDP {addr}");
         for sa in addrs {
             let bind_local = match sa {
@@ -1415,9 +1312,7 @@ impl UdpChannel {
         if payload.is_empty() || payload.len() > MAX_FRAME_BYTES {
             return Err(format!("invalid udp frame length {}", payload.len()));
         }
-        self.out_tx
-            .send(OutCmd::Frame(payload.to_vec()))
-            .map_err(|_| "udp channel closed".to_string())?;
+        self.out_tx.send(OutCmd::Frame(payload.to_vec())).map_err(|_| "udp channel closed".to_string())?;
         self.guard.mux.wake();
         Ok(())
     }
@@ -1426,12 +1321,8 @@ impl UdpChannel {
         let timeout = self.idle_timeout.lock().ok().and_then(|g| *g);
         let rx = self.in_rx.lock().map_err(|_| "udp recv lock poisoned".to_string())?;
         match timeout {
-            Some(t) => rx
-                .recv_timeout(t)
-                .map_err(|e| format!("udp read frame: {e}"))?,
-            None => rx
-                .recv()
-                .map_err(|_| "udp channel closed".to_string())?,
+            Some(t) => rx.recv_timeout(t).map_err(|e| format!("udp read frame: {e}"))?,
+            None => rx.recv().map_err(|_| "udp channel closed".to_string())?,
         }
     }
 
@@ -1479,16 +1370,7 @@ fn mux_loop(
         // 1. Drain control commands.
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
-                MuxCmd::Connect {
-                    conn_id,
-                    remote,
-                    timeout,
-                    out_rx,
-                    in_tx,
-                    stats,
-                    idle_timeout,
-                    reply,
-                } => {
+                MuxCmd::Connect { conn_id, remote, timeout, out_rx, in_tx, stats, idle_timeout, reply } => {
                     let peer = PeerState::new(
                         conn_id,
                         remote,
@@ -1503,13 +1385,7 @@ fn mux_loop(
                     peers.insert(conn_id, peer);
                 }
                 MuxCmd::SetAccepting(a) => accepting = a,
-                MuxCmd::StartPunch {
-                    token,
-                    role,
-                    targets,
-                    timeout,
-                    reply,
-                } => {
+                MuxCmd::StartPunch { token, role, targets, timeout, reply } => {
                     punches.push(ActivePunch {
                         token,
                         local_role: role,
@@ -1520,23 +1396,9 @@ fn mux_loop(
                         linger_until: None,
                     });
                 }
-                MuxCmd::RegisterRv {
-                    rv_addr,
-                    role,
-                    token,
-                    code,
-                    timeout,
-                    keepalive,
-                    reply,
-                } => {
+                MuxCmd::RegisterRv { rv_addr, role, token, code, timeout, keepalive, reply } => {
                     if keepalive {
-                        rv_keepalive = Some(RvKeepalive {
-                            role,
-                            token,
-                            code: code.clone(),
-                            rv_addr,
-                            last_send: now,
-                        });
+                        rv_keepalive = Some(RvKeepalive { role, token, code: code.clone(), rv_addr, last_send: now });
                     }
                     rv_regs.push(PendingRvReg {
                         role,
@@ -1626,26 +1488,13 @@ fn mux_loop(
                             );
                             // Reply SYN_ACK immediately.
                             let syn_ack = encode_chan_packet(
-                                ChanHeader {
-                                    kind: PKT_SYN_ACK,
-                                    conn_id: hdr.conn_id,
-                                    seq: 0,
-                                    ack: 0,
-                                    ack_bits: 0,
-                                },
+                                ChanHeader { kind: PKT_SYN_ACK, conn_id: hdr.conn_id, seq: 0, ack: 0, ack_bits: 0 },
                                 &[],
                             );
                             let _ = sock.send_to(&syn_ack, src);
                             peer.last_send = now;
                             peers.insert(hdr.conn_id, peer);
-                            let ch = UdpChannel::new(
-                                mux_arc,
-                                src,
-                                out_tx,
-                                in_rx,
-                                stats,
-                                idle_timeout,
-                            );
+                            let ch = UdpChannel::new(mux_arc, src, out_tx, in_rx, stats, idle_timeout);
                             let _ = accept_tx.send(ch);
                         }
                     }
@@ -1697,10 +1546,7 @@ fn mux_loop(
         while j < rv_regs.len() {
             if now >= rv_regs[j].deadline {
                 let reg = rv_regs.swap_remove(j);
-                let _ = reg.reply.send(Err(format!(
-                    "rendezvous UDP registration to {} timed out",
-                    reg.rv_addr
-                )));
+                let _ = reg.reply.send(Err(format!("rendezvous UDP registration to {} timed out", reg.rv_addr)));
             } else {
                 if now.duration_since(rv_regs[j].last_send) >= RV_REG_RETRY_INTERVAL {
                     let pkt = encode_rv_reg(rv_regs[j].role, rv_regs[j].token, &rv_regs[j].code);
@@ -1722,9 +1568,7 @@ fn mux_loop(
             let now = Instant::now();
             let dl = *shutdown_deadline.get_or_insert(now + GRACEFUL_CLOSE_TIMEOUT);
             let pending = !sock.delayed.is_empty()
-                || peers
-                    .values()
-                    .any(|p| p.established && (p.has_unsent_or_unacked() || p.ack_dirty));
+                || peers.values().any(|p| p.established && (p.has_unsent_or_unacked() || p.ack_dirty));
             if !pending || now >= dl {
                 for peer in peers.values_mut() {
                     if peer.established && !peer.closed {
@@ -1741,10 +1585,7 @@ fn mux_loop(
 /// Generates a random non-zero 64-bit punch token.
 pub fn next_punch_token() -> u64 {
     static SEQ: AtomicU64 = AtomicU64::new(1);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
     let s = SEQ.fetch_add(1, Ordering::Relaxed);
     let mut z = nanos ^ s.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((std::process::id() as u64) << 19);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -1758,13 +1599,7 @@ mod tests {
 
     #[test]
     fn packet_codecs_round_trip_and_reject_corrupt() {
-        let h = ChanHeader {
-            kind: PKT_DATA,
-            conn_id: 0x1234_5678,
-            seq: 42,
-            ack: 40,
-            ack_bits: 0x00FF_00AA_5500_0001,
-        };
+        let h = ChanHeader { kind: PKT_DATA, conn_id: 0x1234_5678, seq: 42, ack: 40, ack_bits: 0x00FF_00AA_5500_0001 };
         let enc = encode_chan_packet(h, b"hello-udp");
         let (h2, p2) = decode_chan_header(&enc).unwrap();
         assert_eq!(h2, h);
@@ -1781,10 +1616,7 @@ mod tests {
         assert!(decode_punch_packet(&p[..12]).is_none());
 
         let reg = encode_rv_reg(ROLE_HOST, 98765, "ABCD-2345");
-        assert_eq!(
-            decode_rv_reg(&reg),
-            Some((ROLE_HOST, 98765, "ABCD-2345".to_string()))
-        );
+        assert_eq!(decode_rv_reg(&reg), Some((ROLE_HOST, 98765, "ABCD-2345".to_string())));
         assert!(decode_rv_reg(&reg[..10]).is_none());
 
         let sa: SocketAddr = "203.0.113.7:41234".parse().unwrap();
@@ -1831,22 +1663,10 @@ mod tests {
 
     #[test]
     fn udp_reliable_ordered_fragmentation_survives_loss_dup_reorder() {
-        let host_netem = NetemConfig {
-            loss_pct: 10.0,
-            dup_pct: 5.0,
-            reorder_window: 4,
-            delay_ms: 0,
-            jitter_ms: 0,
-            seed: 1001,
-        };
-        let client_netem = NetemConfig {
-            loss_pct: 10.0,
-            dup_pct: 5.0,
-            reorder_window: 4,
-            delay_ms: 0,
-            jitter_ms: 0,
-            seed: 2002,
-        };
+        let host_netem =
+            NetemConfig { loss_pct: 10.0, dup_pct: 5.0, reorder_window: 4, delay_ms: 0, jitter_ms: 0, seed: 1001 };
+        let client_netem =
+            NetemConfig { loss_pct: 10.0, dup_pct: 5.0, reorder_window: 4, delay_ms: 0, jitter_ms: 0, seed: 2002 };
         let host_mux = UdpMux::bind("127.0.0.1:0", host_netem).unwrap();
         host_mux.set_accepting(true);
         let addr = host_mux.local_addr();
@@ -1900,9 +1720,7 @@ mod tests {
         let token = next_punch_token();
 
         let rx_a = a.start_punch(token, ROLE_HOST, vec![addr_b], Duration::from_secs(2));
-        let punched_host = b
-            .punch(token, ROLE_CLIENT, vec![addr_a], Duration::from_secs(2))
-            .unwrap();
+        let punched_host = b.punch(token, ROLE_CLIENT, vec![addr_a], Duration::from_secs(2)).unwrap();
         let punched_client = rx_a.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
         assert_eq!(punched_host, addr_a);
         assert_eq!(punched_client, addr_b);

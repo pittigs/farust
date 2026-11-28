@@ -138,7 +138,8 @@ pub const BOOKMARKS: usize = 4;
 pub const CARD_SLOTS: usize = 15;
 
 /// Default card slot keys (FA grid layout).
-pub const CARD_GRID_KEYS: [&str; CARD_SLOTS] = ["Q", "W", "E", "R", "T", "A", "S", "D", "F", "G", "Z", "X", "C", "V", "B"];
+pub const CARD_GRID_KEYS: [&str; CARD_SLOTS] =
+    ["Q", "W", "E", "R", "T", "A", "S", "D", "F", "G", "Z", "X", "C", "V", "B"];
 
 const BOOKMARK_KEYS: [&str; BOOKMARKS] = ["F7", "F8", "F10", "F11"];
 
@@ -406,10 +407,7 @@ pub fn parse_key_name(s: &str) -> Option<KeyCode> {
     } else {
         alias
     };
-    NAMED_KEYS
-        .iter()
-        .find(|(n, _)| n.eq_ignore_ascii_case(alias))
-        .map(|(_, k)| *k)
+    NAMED_KEYS.iter().find(|(n, _)| n.eq_ignore_ascii_case(alias)).map(|(_, k)| *k)
 }
 
 /// `Ctrl+Shift+K` style chord parser.
@@ -545,11 +543,7 @@ impl KeyMap {
 
     /// `(settings key, value)` for every action, in table order.
     pub fn to_settings(&self) -> Vec<(String, String)> {
-        actions()
-            .iter()
-            .zip(&self.binds)
-            .map(|(a, b)| (format!("key.{}", a.id), chords_to_string(b)))
-            .collect()
+        actions().iter().zip(&self.binds).map(|(a, b)| (format!("key.{}", a.id), chords_to_string(b))).collect()
     }
 
     /// First chord of `action` as a short HUD label.

@@ -101,10 +101,7 @@ impl OrderFeedbackKind {
     }
 
     pub fn is_hostile(self) -> bool {
-        matches!(
-            self,
-            Self::Attack | Self::AttackMove | Self::AttackGround | Self::Overcharge | Self::LaunchMissile
-        )
+        matches!(self, Self::Attack | Self::AttackMove | Self::AttackGround | Self::Overcharge | Self::LaunchMissile)
     }
 }
 
@@ -165,9 +162,19 @@ struct InFlightBuild {
 enum PendingTarget {
     Point(i64, i64),
     Unit(UnitId),
-    Ferry { from: (i64, i64), to: (i64, i64) },
-    MoveWaypoint { index: u32, x: i64, y: i64 },
-    Rally { x: i64, y: i64 },
+    Ferry {
+        from: (i64, i64),
+        to: (i64, i64),
+    },
+    MoveWaypoint {
+        index: u32,
+        x: i64,
+        y: i64,
+    },
+    Rally {
+        x: i64,
+        y: i64,
+    },
     /// Formation drag: one slot per unit, parallel to the order's sorted `units`.
     Formation(Vec<(i64, i64)>),
     Stop,
@@ -228,11 +235,7 @@ impl PendingOrderTracker {
     pub fn active_markers(&self, now: f64) -> impl Iterator<Item = (&OrderMarker, f32)> {
         self.markers.iter().filter_map(move |m| {
             let age = now - m.created_at;
-            if age < 0.0 || age > m.duration {
-                None
-            } else {
-                Some((m, (age / m.duration.max(1e-3)) as f32))
-            }
+            if age < 0.0 || age > m.duration { None } else { Some((m, (age / m.duration.max(1e-3)) as f32)) }
         })
     }
 
@@ -265,14 +268,7 @@ impl PendingOrderTracker {
         self.next_seq
     }
 
-    fn push_marker(
-        &mut self,
-        kind: OrderFeedbackKind,
-        x: i64,
-        y: i64,
-        target_unit: Option<UnitId>,
-        now: f64,
-    ) {
+    fn push_marker(&mut self, kind: OrderFeedbackKind, x: i64, y: i64, target_unit: Option<UnitId>, now: f64) {
         let seq = self.alloc_seq();
         if self.markers.len() >= MAX_MARKERS {
             self.markers.pop_front();
@@ -302,14 +298,7 @@ impl PendingOrderTracker {
         if self.acks.len() >= MAX_ACKS {
             self.acks.pop_front();
         }
-        self.acks.push_back(PendingAck {
-            seq,
-            army,
-            kind,
-            lead_unit,
-            world_pos,
-            load_onto_full,
-        });
+        self.acks.push_back(PendingAck { seq, army, kind, lead_unit, world_pos, load_onto_full });
     }
 
     fn push_order(&mut self, order: InFlightOrder) {
@@ -381,8 +370,7 @@ impl PendingOrderTracker {
         };
 
         let clear_builders = |this: &mut Self, units: &[UnitId]| {
-            let unit_set: Option<HashSet<UnitId>> =
-                (units.len() > 16).then(|| units.iter().copied().collect());
+            let unit_set: Option<HashSet<UnitId>> = (units.len() > 16).then(|| units.iter().copied().collect());
             let has = |id: UnitId| match &unit_set {
                 Some(s) => s.contains(&id),
                 None => units.contains(&id),
@@ -859,10 +847,7 @@ impl PendingOrderTracker {
                 return false;
             }
             // Active construction job already started at this site.
-            if u.build
-                .as_ref()
-                .is_some_and(|j| j.x == b.x && j.y == b.y && j.unit_type == b.unit_type)
-            {
+            if u.build.as_ref().is_some_and(|j| j.x == b.x && j.y == b.y && j.unit_type == b.unit_type) {
                 landed.push(b.builder);
                 return false;
             }
@@ -927,14 +912,11 @@ impl PendingOrderTracker {
     /// whose builder has not yet started construction (`Unit::build`).
     ///
     /// Any ghost renderer (ring or Phase 60 rectangular footprint) can read this list directly.
-    pub fn persistent_build_ghosts(
-        &self,
-        world: &Skirmish,
-        human_army: ArmyId,
-    ) -> Vec<PendingBuildGhost> {
+    pub fn persistent_build_ghosts(&self, world: &Skirmish, human_army: ArmyId) -> Vec<PendingBuildGhost> {
         let mut started_sites: HashSet<(&str, i64, i64)> = HashSet::new();
         for u in world.units() {
-            if u.alive && u.army == human_army
+            if u.alive
+                && u.army == human_army
                 && let Some(ref job) = u.build
             {
                 started_sites.insert((job.unit_type.as_str(), job.x, job.y));
@@ -997,12 +979,7 @@ impl PendingOrderTracker {
 
     /// Computes the effective visible order path waypoints `((x, y), color)` for unit `u`,
     /// merging committed `u.orders` with any in-flight pending orders targeting `u.id`.
-    fn effective_unit_path(
-        &self,
-        world: &Skirmish,
-        u: &crate::skirmish::Unit,
-        out: &mut Vec<((i64, i64), [f32; 4])>,
-    ) {
+    fn effective_unit_path(&self, world: &Skirmish, u: &crate::skirmish::Unit, out: &mut Vec<((i64, i64), [f32; 4])>) {
         out.clear();
         // Check whether any in-flight order clears existing committed orders for `u.id`.
         let mut cleared_by_pending = false;
@@ -1098,18 +1075,15 @@ fn order_reflected_in_world(world: &Skirmish, o: &InFlightOrder) -> bool {
             | UnitOrder::Dock(t) => *t == tid,
             _ => false,
         }),
-        PendingTarget::Ferry { from, to } => u
-            .orders
-            .iter()
-            .any(|ord| matches!(ord, UnitOrder::Ferry { from: f, to: t } if *f == from && *t == to)),
-        PendingTarget::MoveWaypoint { index, x, y } => {
-            u.orders.get(index as usize).is_some_and(|ord| match ord {
-                UnitOrder::Move { x: ox, y: oy }
-                | UnitOrder::AttackMove { x: ox, y: oy }
-                | UnitOrder::Patrol { x: ox, y: oy } => *ox == x && *oy == y,
-                _ => false,
-            })
+        PendingTarget::Ferry { from, to } => {
+            u.orders.iter().any(|ord| matches!(ord, UnitOrder::Ferry { from: f, to: t } if *f == from && *t == to))
         }
+        PendingTarget::MoveWaypoint { index, x, y } => u.orders.get(index as usize).is_some_and(|ord| match ord {
+            UnitOrder::Move { x: ox, y: oy }
+            | UnitOrder::AttackMove { x: ox, y: oy }
+            | UnitOrder::Patrol { x: ox, y: oy } => *ox == x && *oy == y,
+            _ => false,
+        }),
         PendingTarget::Point(x, y) => {
             // Note: formation moves offset individual slots around `(x, y)`, so check proximity.
             let n = o.units.len().max(1);
@@ -1137,11 +1111,7 @@ fn order_reflected_in_world(world: &Skirmish, o: &InFlightOrder) -> bool {
     }
 }
 
-fn unit_order_dest(
-    world: &Skirmish,
-    u: &crate::skirmish::Unit,
-    ord: &UnitOrder,
-) -> Option<((i64, i64), [f32; 4])> {
+fn unit_order_dest(world: &Skirmish, u: &crate::skirmish::Unit, ord: &UnitOrder) -> Option<((i64, i64), [f32; 4])> {
     match ord {
         UnitOrder::Move { x, y } => Some(((*x, *y), [0.25, 0.95, 0.45, 0.28])),
         UnitOrder::AttackMove { x, y } => Some(((*x, *y), [1.0, 0.55, 0.15, 0.28])),
@@ -1151,10 +1121,7 @@ fn unit_order_dest(
         UnitOrder::Reclaim { x, y } => Some(((*x, *y), [0.25, 0.90, 0.78, 0.28])),
         UnitOrder::Unload { x, y } => Some(((*x, *y), [0.85, 0.80, 0.30, 0.28])),
         UnitOrder::AttackGround { x, y } => Some(((*x, *y), [1.0, 0.45, 0.10, 0.28])),
-        UnitOrder::Ferry { from, to } => Some((
-            if u.cargo.is_empty() { *from } else { *to },
-            [0.85, 0.80, 0.30, 0.28],
-        )),
+        UnitOrder::Ferry { from, to } => Some((if u.cargo.is_empty() { *from } else { *to }, [0.85, 0.80, 0.30, 0.28])),
         UnitOrder::Guard(tid) => world.unit(*tid).map(|t| ((t.pos.x, t.pos.y), [0.45, 1.0, 0.55, 0.28])),
         UnitOrder::Dock(tid) => world.unit(*tid).map(|t| ((t.pos.x, t.pos.y), [0.40, 0.85, 1.0, 0.28])),
         UnitOrder::Attack(tid) | UnitOrder::Overcharge(tid) => {
@@ -1187,15 +1154,7 @@ fn pick_lead_unit(world: &Skirmish, army: ArmyId, units: &[UnitId]) -> Option<Ac
         }
         let r = ack_rank(u.role);
         if best.as_ref().is_none_or(|(br, _)| r > *br) {
-            best = Some((
-                r,
-                AckUnitInfo {
-                    type_id: u.type_id.clone(),
-                    role: u.role,
-                    domain: u.domain,
-                    tier: u.tier,
-                },
-            ));
+            best = Some((r, AckUnitInfo { type_id: u.type_id.clone(), role: u.role, domain: u.domain, tier: u.tier }));
             if r == 5 {
                 break;
             }
@@ -1279,16 +1238,8 @@ pub fn append_pending_overlays(
         let gx = ghost.x as f32 / scale;
         let gz = ghost.y as f32 / scale;
         let gy = sample_terrain_y(scmap, gx, gz) + 0.26;
-        let half = world
-            .catalog()
-            .get(&ghost.unit_type)
-            .map(|t| t.box_half())
-            .unwrap_or((2 * SCALE, 2 * SCALE));
-        let col = if ghost.in_flight {
-            [0.32, 0.96, 0.88, 0.42]
-        } else {
-            [0.24, 0.86, 0.62, 0.34]
-        };
+        let half = world.catalog().get(&ghost.unit_type).map(|t| t.box_half()).unwrap_or((2 * SCALE, 2 * SCALE));
+        let col = if ghost.in_flight { [0.32, 0.96, 0.88, 0.42] } else { [0.24, 0.86, 0.62, 0.34] };
         let width = (0.14 * zb_sqrt).clamp(0.08, 0.45);
         append_box_outline(verts, indices, scmap, RectBox::from_center(ghost.x, ghost.y, half), width, 0.26, col);
         // Subtle link from the builder to its queued ghost if not already selected.
@@ -1311,11 +1262,7 @@ pub fn append_pending_overlays(
 
     // 3. Animated order confirmation markers (contracting ring + target ticks).
     for (m, frac) in session.pending.active_markers(now) {
-        let (mx, my) = m
-            .target_unit
-            .and_then(|tid| world.unit(tid))
-            .map(|u| (u.pos.x, u.pos.y))
-            .unwrap_or((m.x, m.y));
+        let (mx, my) = m.target_unit.and_then(|tid| world.unit(tid)).map(|u| (u.pos.x, u.pos.y)).unwrap_or((m.x, m.y));
         let cx = mx as f32 / scale;
         let cz = my as f32 / scale;
         let cy = sample_terrain_y(scmap, cx, cz) + 0.32;
@@ -1506,12 +1453,8 @@ impl LatencyProbe {
         let pending = std::mem::take(&mut self.open);
         for st in pending {
             let total_ms = presented_at.duration_since(st.started_at).as_secs_f64() * 1000.0;
-            let input_ms = st
-                .input_done_at
-                .unwrap_or(presented_at)
-                .duration_since(st.started_at)
-                .as_secs_f64()
-                * 1000.0;
+            let input_ms =
+                st.input_done_at.unwrap_or(presented_at).duration_since(st.started_at).as_secs_f64() * 1000.0;
             let frames = frame_index.saturating_sub(st.issued_frame).max(1) as u32;
             self.record_sample(LatencySample {
                 kind: st.kind,
@@ -1595,11 +1538,7 @@ impl LatencyProbe {
         }
         let s = self.summary();
         let ok = s.samples == 0 || s.passes_60fps_one_frame();
-        let accent = if ok {
-            [0.32, 0.94, 0.52, 1.0]
-        } else {
-            [0.98, 0.36, 0.24, 1.0]
-        };
+        let accent = if ok { [0.32, 0.94, 0.52, 1.0] } else { [0.98, 0.36, 0.24, 1.0] };
         push_rect(bg_v, bg_i, x0, y0, pw, ph, [0.02, 0.04, 0.07, 0.86], w, h);
         push_rect(bg_v, bg_i, x0, y0, 3.0, ph, accent, w, h);
         let line1 = match self.last_sample() {
@@ -1638,12 +1577,7 @@ mod tests {
         let mut tracker = PendingOrderTracker::default();
 
         // Issue Move at tick 0 (lockstep: sim does NOT step yet).
-        let mv = Command::Move {
-            units: vec![acu0],
-            x: 120 * SCALE,
-            y: 130 * SCALE,
-            queue: false,
-        };
+        let mv = Command::Move { units: vec![acu0], x: 120 * SCALE, y: 130 * SCALE, queue: false };
         tracker.record_command(&w, 0, &mv, 1.0);
         assert_eq!(tracker.active_markers(1.05).count(), 1);
         assert_eq!(tracker.acks_since(0).count(), 1);
@@ -1652,11 +1586,7 @@ mod tests {
         assert_eq!(ack.lead_unit.as_ref().map(|u| u.role), Some(Role::Commander));
 
         // Shift-queue Attack on enemy ACU before sim executes either command.
-        let atk = Command::Attack {
-            units: vec![acu0],
-            target: acu1,
-            queue: true,
-        };
+        let atk = Command::Attack { units: vec![acu0], target: acu1, queue: true };
         tracker.record_command(&w, 0, &atk, 1.1);
         assert_eq!(tracker.active_markers(1.15).count(), 2);
         assert_eq!(tracker.acks_since(0).count(), 2);
@@ -1695,20 +1625,8 @@ mod tests {
         let site2 = (acu_pos.x + 40 * SCALE, acu_pos.y);
 
         let mut tracker = PendingOrderTracker::default();
-        let b1 = Command::Build {
-            builder: acu,
-            unit_type: "RP".into(),
-            x: site1.0,
-            y: site1.1,
-            queue: false,
-        };
-        let b2 = Command::Build {
-            builder: acu,
-            unit_type: "RP".into(),
-            x: site2.0,
-            y: site2.1,
-            queue: true,
-        };
+        let b1 = Command::Build { builder: acu, unit_type: "RP".into(), x: site1.0, y: site1.1, queue: false };
+        let b2 = Command::Build { builder: acu, unit_type: "RP".into(), x: site2.0, y: site2.1, queue: true };
         tracker.record_command(&w, 0, &b1, 2.0);
         tracker.record_command(&w, 0, &b2, 2.05);
 
@@ -1750,15 +1668,11 @@ mod tests {
     #[test]
     fn formation_drag_shows_each_units_own_slot_during_lockstep_delay() {
         let mut w = test_world(6203);
-        let ids: Vec<UnitId> = (0..3)
-            .map(|i| w.spawn_unit(0, "RT", ((60 + i * 4) * SCALE, 60 * SCALE)).unwrap())
-            .collect();
+        let ids: Vec<UnitId> =
+            (0..3).map(|i| w.spawn_unit(0, "RT", ((60 + i * 4) * SCALE, 60 * SCALE)).unwrap()).collect();
         w.rebuild_spatial();
-        let assign: Vec<(UnitId, (i64, i64))> = ids
-            .iter()
-            .enumerate()
-            .map(|(i, &id)| (id, ((100 + i as i64 * 6) * SCALE, 120 * SCALE)))
-            .collect();
+        let assign: Vec<(UnitId, (i64, i64))> =
+            ids.iter().enumerate().map(|(i, &id)| (id, ((100 + i as i64 * 6) * SCALE, 120 * SCALE))).collect();
         let mut tracker = PendingOrderTracker::default();
         // Issued in reverse order: slots must still map to the right unit.
         let rev: Vec<_> = assign.iter().rev().copied().collect();

@@ -22,8 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::replay::{REPLAY_MAGIC, Replay, read_str, read_u8, read_u32, read_u64, write_str};
 use crate::udp_transport::{
-    NetemConfig, ROLE_CLIENT, ROLE_HOST, UdpChannel, UdpMux, decode_rv_reg, encode_rv_ack,
-    next_punch_token,
+    NetemConfig, ROLE_CLIENT, ROLE_HOST, UdpChannel, UdpMux, decode_rv_reg, encode_rv_ack, next_punch_token,
 };
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:15050";
@@ -79,10 +78,7 @@ fn mix64(mut x: u64) -> u64 {
 }
 
 fn next_entropy() -> u64 {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
     let seq = RNG_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id() as u64;
     mix64(nanos ^ seq.wrapping_mul(0x517C_C1B7_2722_0A95) ^ (pid << 17))
@@ -111,12 +107,8 @@ pub fn generate_token() -> u64 {
 
 /// Validates and canonicalizes a typed invite code (`xxxx xxxx` / `XXXX-XXXX` → `XXXX-XXXX`).
 pub fn normalize_code(raw: &str) -> Option<String> {
-    let clean: Vec<u8> = raw
-        .trim()
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace() && *b != b'-')
-        .map(|b| b.to_ascii_uppercase())
-        .collect();
+    let clean: Vec<u8> =
+        raw.trim().bytes().filter(|b| !b.is_ascii_whitespace() && *b != b'-').map(|b| b.to_ascii_uppercase()).collect();
     if clean.len() != 8 || !clean.iter().all(|b| ALPHABET.contains(b)) {
         return None;
     }
@@ -440,16 +432,10 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             host_name: read_str(data, &mut pos)?,
             map_id: read_str(data, &mut pos)?,
         },
-        MSG_REGISTERED => RvMsg::Registered {
-            code: read_str(data, &mut pos)?,
-            addrs: read_addrs(data, &mut pos)?,
-        },
+        MSG_REGISTERED => RvMsg::Registered { code: read_str(data, &mut pos)?, addrs: read_addrs(data, &mut pos)? },
         MSG_PING => RvMsg::Ping,
         MSG_PONG => RvMsg::Pong,
-        MSG_UNREGISTER => RvMsg::Unregister {
-            code: read_str(data, &mut pos)?,
-            token: read_u64(data, &mut pos)?,
-        },
+        MSG_UNREGISTER => RvMsg::Unregister { code: read_str(data, &mut pos)?, token: read_u64(data, &mut pos)? },
         MSG_LOOKUP => RvMsg::Lookup { code: read_str(data, &mut pos)? },
         MSG_FOUND => RvMsg::Found {
             code: read_str(data, &mut pos)?,
@@ -458,10 +444,9 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             map_id: read_str(data, &mut pos)?,
         },
         MSG_CLIENT_RELAY => RvMsg::ClientRelay { code: read_str(data, &mut pos)? },
-        MSG_OPEN_TUNNEL => RvMsg::OpenTunnel {
-            tunnel_id: read_u64(data, &mut pos)?,
-            client_addr: read_addr(data, &mut pos)?,
-        },
+        MSG_OPEN_TUNNEL => {
+            RvMsg::OpenTunnel { tunnel_id: read_u64(data, &mut pos)?, client_addr: read_addr(data, &mut pos)? }
+        }
         MSG_HOST_TUNNEL => RvMsg::HostTunnel {
             code: read_str(data, &mut pos)?,
             token: read_u64(data, &mut pos)?,
@@ -481,13 +466,10 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             punch_token: read_u64(data, &mut pos)?,
             client_udp_addrs: read_addrs(data, &mut pos)?,
         },
-        MSG_HOST_PUNCH => RvMsg::HostPunch {
-            punch_token: read_u64(data, &mut pos)?,
-            client_udp_addrs: read_addrs(data, &mut pos)?,
-        },
-        MSG_PUNCH_INFO => RvMsg::PunchInfo {
-            host_udp_addrs: read_addrs(data, &mut pos)?,
-        },
+        MSG_HOST_PUNCH => {
+            RvMsg::HostPunch { punch_token: read_u64(data, &mut pos)?, client_udp_addrs: read_addrs(data, &mut pos)? }
+        }
+        MSG_PUNCH_INFO => RvMsg::PunchInfo { host_udp_addrs: read_addrs(data, &mut pos)? },
         MSG_REPLAY_UPLOAD => {
             let len = read_u32(data, &mut pos)? as usize;
             let end = pos
@@ -503,9 +485,7 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             size: read_u64(data, &mut pos)?,
             content_hash: read_u64(data, &mut pos)?,
         },
-        MSG_REPLAY_DOWNLOAD => RvMsg::ReplayDownload {
-            code: read_str(data, &mut pos)?,
-        },
+        MSG_REPLAY_DOWNLOAD => RvMsg::ReplayDownload { code: read_str(data, &mut pos)? },
         MSG_REPLAY_DATA => {
             let code = read_str(data, &mut pos)?;
             let len = read_u32(data, &mut pos)? as usize;
@@ -541,9 +521,7 @@ enum ReadFrameErr {
 
 fn rv_read_frame_checked(stream: &mut TcpStream) -> Result<Vec<u8>, ReadFrameErr> {
     let mut len_buf = [0u8; 4];
-    stream
-        .read_exact(&mut len_buf)
-        .map_err(|e| ReadFrameErr::Other(format!("net read len: {e}")))?;
+    stream.read_exact(&mut len_buf).map_err(|e| ReadFrameErr::Other(format!("net read len: {e}")))?;
     let len = u32::from_le_bytes(len_buf) as usize;
     if len == 0 {
         return Err(ReadFrameErr::Other("invalid empty rendezvous frame".into()));
@@ -552,9 +530,7 @@ fn rv_read_frame_checked(stream: &mut TcpStream) -> Result<Vec<u8>, ReadFrameErr
         return Err(ReadFrameErr::TooLarge(len));
     }
     let mut buf = vec![0u8; len];
-    stream
-        .read_exact(&mut buf)
-        .map_err(|e| ReadFrameErr::Other(format!("net read payload: {e}")))?;
+    stream.read_exact(&mut buf).map_err(|e| ReadFrameErr::Other(format!("net read payload: {e}")))?;
     Ok(buf)
 }
 
@@ -565,18 +541,16 @@ fn send_msg(stream: &mut TcpStream, m: &RvMsg) -> Result<(), String> {
 fn recv_msg(stream: &mut TcpStream) -> Result<RvMsg, String> {
     match rv_read_frame_checked(stream) {
         Ok(raw) => decode_msg(&raw),
-        Err(ReadFrameErr::TooLarge(n)) => Err(format!(
-            "frame size {n} exceeds limit ({MAX_REPLAY_UPLOAD_BYTES} bytes)"
-        )),
+        Err(ReadFrameErr::TooLarge(n)) => {
+            Err(format!("frame size {n} exceeds limit ({MAX_REPLAY_UPLOAD_BYTES} bytes)"))
+        }
         Err(ReadFrameErr::Other(e)) => Err(e),
     }
 }
 
 fn connect_with_timeout(addr: &str, timeout: Duration) -> Result<(TcpStream, SocketAddr), String> {
-    let addrs: Vec<SocketAddr> = addr
-        .to_socket_addrs()
-        .map_err(|e| format!("cannot resolve rendezvous {addr}: {e}"))?
-        .collect();
+    let addrs: Vec<SocketAddr> =
+        addr.to_socket_addrs().map_err(|e| format!("cannot resolve rendezvous {addr}: {e}"))?.collect();
     let mut last = format!("no address for rendezvous {addr}");
     for sa in addrs {
         match TcpStream::connect_timeout(&sa, timeout) {
@@ -684,11 +658,7 @@ impl ReplayStore {
             return Err("replay upload is empty".into());
         }
         if data.len() > self.cfg.max_replay_bytes {
-            return Err(format!(
-                "replay size {} exceeds maximum {} bytes",
-                data.len(),
-                self.cfg.max_replay_bytes
-            ));
+            return Err(format!("replay size {} exceeds maximum {} bytes", data.len(), self.cfg.max_replay_bytes));
         }
         if data.len() < REPLAY_MAGIC.len() || &data[0..REPLAY_MAGIC.len()] != REPLAY_MAGIC {
             return Err("invalid replay: missing FARPL1 magic".into());
@@ -716,8 +686,7 @@ impl ReplayStore {
             chosen = Some((code, path, false));
             break;
         }
-        let (code, path, already_present) =
-            chosen.ok_or_else(|| "unable to allocate replay share code".to_string())?;
+        let (code, path, already_present) = chosen.ok_or_else(|| "unable to allocate replay share code".to_string())?;
 
         if !already_present {
             let need = cur_total.saturating_add(data.len() as u64);
@@ -729,13 +698,10 @@ impl ReplayStore {
                     self.cfg.max_total_bytes
                 ));
             }
-            fs::create_dir_all(&self.cfg.dir)
-                .map_err(|e| format!("failed to create replay storage dir: {e}"))?;
+            fs::create_dir_all(&self.cfg.dir).map_err(|e| format!("failed to create replay storage dir: {e}"))?;
             let tmp = path.with_extension("tmp");
             // Extra belt-and-suspenders check: never write outside storage dir.
-            if tmp.parent() != Some(self.cfg.dir.as_path())
-                || path.parent() != Some(self.cfg.dir.as_path())
-            {
+            if tmp.parent() != Some(self.cfg.dir.as_path()) || path.parent() != Some(self.cfg.dir.as_path()) {
                 return Err("refusing to write outside replay storage directory".into());
             }
             fs::write(&tmp, data).map_err(|e| format!("failed to write replay temp file: {e}"))?;
@@ -743,16 +709,12 @@ impl ReplayStore {
             self.total_bytes = Some(need);
         }
 
-        Ok(UploadedReplay {
-            code,
-            size: data.len() as u64,
-            content_hash,
-        })
+        Ok(UploadedReplay { code, size: data.len() as u64, content_hash })
     }
 
     fn load(&self, raw_code: &str) -> Result<(String, Vec<u8>), String> {
-        let code = normalize_code(raw_code)
-            .ok_or_else(|| format!("invalid replay share code '{}'", raw_code.trim()))?;
+        let code =
+            normalize_code(raw_code).ok_or_else(|| format!("invalid replay share code '{}'", raw_code.trim()))?;
         let path = safe_replay_path(&self.cfg.dir, &code)?;
         if !path.is_file() {
             return Err(format!("replay code '{code}' not found"));
@@ -853,8 +815,7 @@ impl RendezvousServer {
         let (listener, udp_sock, local_addr) = {
             let mut bound = None;
             for _ in 0..5 {
-                let l = TcpListener::bind(addr)
-                    .map_err(|e| format!("cannot bind rendezvous server on {addr}: {e}"))?;
+                let l = TcpListener::bind(addr).map_err(|e| format!("cannot bind rendezvous server on {addr}: {e}"))?;
                 let la = l.local_addr().map_err(|e| format!("local_addr: {e}"))?;
                 match UdpSocket::bind(la) {
                     Ok(u) => {
@@ -875,12 +836,8 @@ impl RendezvousServer {
                 None => return Err(last_err),
             }
         };
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("set_nonblocking: {e}"))?;
-        udp_sock
-            .set_read_timeout(Some(Duration::from_millis(50)))
-            .map_err(|e| format!("udp set_read_timeout: {e}"))?;
+        listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking: {e}"))?;
+        udp_sock.set_read_timeout(Some(Duration::from_millis(50))).map_err(|e| format!("udp set_read_timeout: {e}"))?;
         let state = Arc::new(ServerState::new(replay_cfg));
         let stop = Arc::new(AtomicBool::new(false));
         let (st, sp) = (state.clone(), stop.clone());
@@ -938,13 +895,7 @@ impl RendezvousServer {
                 }
             }
         });
-        Ok(Self {
-            local_addr,
-            replay_dir,
-            stop,
-            accept_thread: Some(accept_thread),
-            udp_thread: Some(udp_thread),
-        })
+        Ok(Self { local_addr, replay_dir, stop, accept_thread: Some(accept_thread), udp_thread: Some(udp_thread) })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -965,9 +916,7 @@ impl RendezvousServer {
     pub fn shutdown(&mut self) {
         if !self.stop.swap(true, Ordering::Relaxed) {
             let wake_ip = match self.local_addr.ip() {
-                ip if ip.is_unspecified() && self.local_addr.is_ipv4() => {
-                    IpAddr::V4(Ipv4Addr::LOCALHOST)
-                }
+                ip if ip.is_unspecified() && self.local_addr.is_ipv4() => IpAddr::V4(Ipv4Addr::LOCALHOST),
                 ip if ip.is_unspecified() => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
                 ip => ip,
             };
@@ -1065,10 +1014,11 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 );
             }
             if let Ok(mut w) = ctrl_writer.lock()
-                && send_msg(&mut w, &RvMsg::Registered { code: norm.clone(), addrs }).is_err() {
-                    state.remove_room_if_token(&norm, token);
-                    return;
-                }
+                && send_msg(&mut w, &RvMsg::Registered { code: norm.clone(), addrs }).is_err()
+            {
+                state.remove_room_if_token(&norm, token);
+                return;
+            }
             // Control stream stays open until the host closes it or disconnects.
             let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
             loop {
@@ -1138,25 +1088,14 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 let rooms = state.rooms.lock().unwrap();
                 let Some(r) = rooms.get(&norm) else {
                     drop(rooms);
-                    let _ = send_msg(
-                        &mut stream,
-                        &RvMsg::Error(format!("unknown or expired invite code '{norm}'")),
-                    );
+                    let _ = send_msg(&mut stream, &RvMsg::Error(format!("unknown or expired invite code '{norm}'")));
                     return;
                 };
-                (
-                    r.token,
-                    r.ctrl_writer.clone(),
-                    r.addrs.first().copied().unwrap_or(peer),
-                )
+                (r.token, r.ctrl_writer.clone(), r.addrs.first().copied().unwrap_or(peer))
             };
             let tunnel_id = state.next_tunnel.fetch_add(1, Ordering::Relaxed);
             let (tx, rx) = mpsc::sync_channel::<TcpStream>(1);
-            state
-                .tunnels
-                .lock()
-                .unwrap()
-                .insert((norm.clone(), tunnel_id), PendingTunnel { token, tx });
+            state.tunnels.lock().unwrap().insert((norm.clone(), tunnel_id), PendingTunnel { token, tx });
             let ask_res = ctrl_writer
                 .lock()
                 .map_err(|_| "host control poisoned".to_string())
@@ -1214,10 +1153,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 let rooms = state.rooms.lock().unwrap();
                 let Some(r) = rooms.get(&norm) else {
                     drop(rooms);
-                    let _ = send_msg(
-                        &mut stream,
-                        &RvMsg::Error(format!("unknown or expired invite code '{norm}'")),
-                    );
+                    let _ = send_msg(&mut stream, &RvMsg::Error(format!("unknown or expired invite code '{norm}'")));
                     return;
                 };
                 let mut h_addrs: Vec<SocketAddr> = Vec::new();
@@ -1234,20 +1170,13 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 }
                 if h_addrs.is_empty() {
                     drop(rooms);
-                    let _ = send_msg(
-                        &mut stream,
-                        &RvMsg::Error("host does not support UDP hole punching".into()),
-                    );
+                    let _ = send_msg(&mut stream, &RvMsg::Error("host does not support UDP hole punching".into()));
                     return;
                 }
                 (r.ctrl_writer.clone(), h_addrs)
             };
-            let client_observed = state
-                .client_udp
-                .lock()
-                .ok()
-                .and_then(|mut m| m.remove(&(norm.clone(), punch_token)))
-                .map(|(sa, _)| sa);
+            let client_observed =
+                state.client_udp.lock().ok().and_then(|mut m| m.remove(&(norm.clone(), punch_token))).map(|(sa, _)| sa);
             let mut client_targets: Vec<SocketAddr> = Vec::new();
             if let Some(obs) = client_observed
                 && !obs.ip().is_unspecified()
@@ -1265,18 +1194,9 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             }
             // Trigger both peers simultaneously: host via control channel, client via reply.
-            let host_res = ctrl_writer
-                .lock()
-                .map_err(|_| "host control poisoned".to_string())
-                .and_then(|mut w| {
-                    send_msg(
-                        &mut w,
-                        &RvMsg::HostPunch {
-                            punch_token,
-                            client_udp_addrs: client_targets,
-                        },
-                    )
-                });
+            let host_res = ctrl_writer.lock().map_err(|_| "host control poisoned".to_string()).and_then(|mut w| {
+                send_msg(&mut w, &RvMsg::HostPunch { punch_token, client_udp_addrs: client_targets })
+            });
             if host_res.is_err() {
                 let _ = send_msg(&mut stream, &RvMsg::Error("host control connection lost".into()));
                 return;
@@ -1286,11 +1206,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         RvMsg::ReplayUpload { data } => {
             let reply = match state.replays.lock() {
                 Ok(mut store) => match store.store(&data) {
-                    Ok(up) => RvMsg::ReplayUploaded {
-                        code: up.code,
-                        size: up.size,
-                        content_hash: up.content_hash,
-                    },
+                    Ok(up) => RvMsg::ReplayUploaded { code: up.code, size: up.size, content_hash: up.content_hash },
                     Err(e) => RvMsg::Error(e),
                 },
                 Err(_) => RvMsg::Error("replay store unavailable".into()),
@@ -1360,15 +1276,7 @@ impl HostRegistration {
         connect_timeout: Duration,
         on_tunnel: Box<dyn Fn(TcpStream, SocketAddr) + Send + Sync + 'static>,
     ) -> Result<Self, String> {
-        Self::register_inner(
-            rendezvous_addr,
-            bound,
-            host_name,
-            map_id,
-            connect_timeout,
-            Arc::from(on_tunnel),
-            None,
-        )
+        Self::register_inner(rendezvous_addr, bound, host_name, map_id, connect_timeout, Arc::from(on_tunnel), None)
     }
 
     /// Registers a host supporting both UDP NAT hole punching (`udp_mux` + `on_punch`) and
@@ -1447,11 +1355,7 @@ impl HostRegistration {
                                 let udp_local_addrs = discover_local_addrs(mux.local_addr());
                                 if send_msg(
                                     &mut ctrl,
-                                    &RvMsg::RegisterUdp {
-                                        code: assigned.clone(),
-                                        token,
-                                        udp_local_addrs,
-                                    },
+                                    &RvMsg::RegisterUdp { code: assigned.clone(), token, udp_local_addrs },
                                 )
                                 .is_ok()
                                 {
@@ -1463,9 +1367,7 @@ impl HostRegistration {
                         None => (None, None),
                     };
 
-                    let ctrl_writer = Arc::new(Mutex::new(
-                        ctrl.try_clone().map_err(|e| format!("ctrl clone: {e}"))?,
-                    ));
+                    let ctrl_writer = Arc::new(Mutex::new(ctrl.try_clone().map_err(|e| format!("ctrl clone: {e}"))?));
                     let stop = Arc::new(AtomicBool::new(false));
                     let _ = ctrl.set_read_timeout(Some(Duration::from_millis(400)));
 
@@ -1483,7 +1385,8 @@ impl HostRegistration {
                                             let _ = s.set_nodelay(true);
                                             let _ = s.set_read_timeout(Some(RELAY_HANDSHAKE_TIMEOUT));
                                             let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
-                                            if send_msg(&mut s, &RvMsg::HostTunnel { code: t_code, token, tunnel_id }).is_ok()
+                                            if send_msg(&mut s, &RvMsg::HostTunnel { code: t_code, token, tunnel_id })
+                                                .is_ok()
                                                 && matches!(recv_msg(&mut s), Ok(RvMsg::TunnelGo))
                                             {
                                                 let _ = s.set_read_timeout(None);
@@ -1536,10 +1439,11 @@ impl HostRegistration {
             mux.clear_rendezvous_keepalive();
         }
         if !self.stop.swap(true, Ordering::Relaxed)
-            && let Ok(mut w) = self.ctrl_writer.lock() {
-                let _ = send_msg(&mut w, &RvMsg::Unregister { code: self.code.clone(), token: self.token });
-                let _ = w.shutdown(Shutdown::Both);
-            }
+            && let Ok(mut w) = self.ctrl_writer.lock()
+        {
+            let _ = send_msg(&mut w, &RvMsg::Unregister { code: self.code.clone(), token: self.token });
+            let _ = w.shutdown(Shutdown::Both);
+        }
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
@@ -1651,14 +1555,7 @@ fn try_udp_hole_punch(
         false,
     )?;
     let client_udp_addrs = discover_local_addrs(client_mux.local_addr());
-    send_msg(
-        &mut q,
-        &RvMsg::ClientPunch {
-            code: code.to_string(),
-            punch_token,
-            client_udp_addrs,
-        },
-    )?;
+    send_msg(&mut q, &RvMsg::ClientPunch { code: code.to_string(), punch_token, client_udp_addrs })?;
     let host_udp_addrs = match recv_msg(&mut q)? {
         RvMsg::PunchInfo { host_udp_addrs } => host_udp_addrs,
         RvMsg::Error(e) => return Err(e),
@@ -1726,11 +1623,7 @@ pub fn connect_via_code(
 
 /// Uploads a validated `.farust-replay` byte buffer to a rendezvous server and returns
 /// its short share code (`XXXX-XXXX`).
-pub fn upload_replay(
-    rendezvous_addr: &str,
-    data: &[u8],
-    timeout: Duration,
-) -> Result<UploadedReplay, String> {
+pub fn upload_replay(rendezvous_addr: &str, data: &[u8], timeout: Duration) -> Result<UploadedReplay, String> {
     if data.is_empty() {
         return Err("replay file is empty".into());
     }
@@ -1761,16 +1654,9 @@ pub fn upload_replay(
 
 /// Downloads a replay by share code from a rendezvous server and validates its size,
 /// `FARPL1` magic, and binary structure before returning.
-pub fn download_replay(
-    rendezvous_addr: &str,
-    code_raw: &str,
-    timeout: Duration,
-) -> Result<DownloadedReplay, String> {
+pub fn download_replay(rendezvous_addr: &str, code_raw: &str, timeout: Duration) -> Result<DownloadedReplay, String> {
     let code = normalize_code(code_raw).ok_or_else(|| {
-        format!(
-            "invalid replay share code '{}' (expected 8 characters like XXXX-XXXX)",
-            code_raw.trim()
-        )
+        format!("invalid replay share code '{}' (expected 8 characters like XXXX-XXXX)", code_raw.trim())
     })?;
     let (mut s, _) = connect_with_timeout(rendezvous_addr, timeout)?;
     let _ = s.set_nodelay(true);
@@ -1789,13 +1675,8 @@ pub fn download_replay(
             if data.len() < REPLAY_MAGIC.len() || &data[0..REPLAY_MAGIC.len()] != REPLAY_MAGIC {
                 return Err("downloaded payload is not a FARPL1 replay".into());
             }
-            let replay = Replay::from_bytes(&data)
-                .map_err(|e| format!("downloaded replay failed validation: {e}"))?;
-            Ok(DownloadedReplay {
-                code: resp_code,
-                bytes: data,
-                replay,
-            })
+            let replay = Replay::from_bytes(&data).map_err(|e| format!("downloaded replay failed validation: {e}"))?;
+            Ok(DownloadedReplay { code: resp_code, bytes: data, replay })
         }
         RvMsg::Error(e) => Err(e),
         other => Err(format!("unexpected download reply {other:?}")),
@@ -1821,8 +1702,7 @@ pub fn download_replay_into_vault(
         .collect();
     let map_part = if safe_map.is_empty() { "map" } else { &safe_map };
     let file_name = format!("shared_{clean_code}_{map_part}.{}", crate::savegame::REPLAY_EXT);
-    fs::create_dir_all(vault_dir)
-        .map_err(|e| format!("failed to create vault {}: {e}", vault_dir.display()))?;
+    fs::create_dir_all(vault_dir).map_err(|e| format!("failed to create vault {}: {e}", vault_dir.display()))?;
     let target = vault_dir.join(&file_name);
     if target.parent() != Some(vault_dir) {
         return Err("refusing to write downloaded replay outside vault dir".into());
@@ -1889,8 +1769,7 @@ mod tests {
         assert_eq!(lobby_read_frame(&mut hs_direct).unwrap(), b"ping-direct");
 
         // 2. Forced-relay path splices frames cleanly in both directions through the server.
-        let (mut cs_relay, via_r) =
-            connect_via_code(&rv_addr, &code, true, Duration::from_millis(200)).unwrap();
+        let (mut cs_relay, via_r) = connect_via_code(&rv_addr, &code, true, Duration::from_millis(200)).unwrap();
         assert!(via_r.is_relayed());
         let (mut hs_relay, _) = tunnel_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         lobby_write_frame(&mut cs_relay, b"ping-relay").unwrap();
@@ -2056,13 +1935,9 @@ mod tests {
         assert_eq!(up1_dup.code, up1.code);
 
         // 2. Download by code into another vault validates and reproduces exact bytes.
-        let (saved_path, dl) = download_replay_into_vault(
-            &rv_addr,
-            &up1.code.to_ascii_lowercase(),
-            &vault_b,
-            Duration::from_secs(3),
-        )
-        .unwrap();
+        let (saved_path, dl) =
+            download_replay_into_vault(&rv_addr, &up1.code.to_ascii_lowercase(), &vault_b, Duration::from_secs(3))
+                .unwrap();
         assert!(saved_path.is_file());
         assert_eq!(dl.bytes, bytes1);
         assert_eq!(dl.replay, rep1);

@@ -141,7 +141,12 @@ impl SpatialGrid {
     }
 
     #[inline]
-    fn sweep<F: FnMut(u32)>(cells: &[Vec<u32>], width: usize, (x0, y0, x1, y1): (usize, usize, usize, usize), mut f: F) {
+    fn sweep<F: FnMut(u32)>(
+        cells: &[Vec<u32>],
+        width: usize,
+        (x0, y0, x1, y1): (usize, usize, usize, usize),
+        mut f: F,
+    ) {
         for gy in y0..=y1 {
             let row = &cells[gy * width + x0..=gy * width + x1];
             for cell in row {

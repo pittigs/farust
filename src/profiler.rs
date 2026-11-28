@@ -128,10 +128,7 @@ pub fn scope(name: &'static str) -> Span {
         return Span { start: None, name };
     }
     TL.with(|t| t.borrow_mut().depth += 1);
-    Span {
-        start: Some(Instant::now()),
-        name,
-    }
+    Span { start: Some(Instant::now()), name }
 }
 
 impl Drop for Span {
@@ -144,12 +141,7 @@ impl Drop for Span {
         let flush = TL.with(|t| {
             let mut t = t.borrow_mut();
             t.depth = t.depth.saturating_sub(1);
-            let ev = Event {
-                name: self.name,
-                dur_ns,
-                depth: t.depth,
-                thread: t.id,
-            };
+            let ev = Event { name: self.name, dur_ns, depth: t.depth, thread: t.id };
             t.events.push(ev);
             (t.depth == 0 || t.events.len() >= 4096).then(|| std::mem::take(&mut t.events))
         });
@@ -170,10 +162,7 @@ const MAX_PENDING: usize = 1 << 18;
 
 fn fold_into_totals(s: &mut Sink, events: &[Event]) {
     for (name, st) in fold(events) {
-        let t = s.totals.entry(name).or_insert_with(|| SpanStat {
-            depth: st.depth,
-            ..SpanStat::default()
-        });
+        let t = s.totals.entry(name).or_insert_with(|| SpanStat { depth: st.depth, ..SpanStat::default() });
         t.total_ms += st.total_ms;
         t.calls += st.calls;
         t.max_ms = t.max_ms.max(st.max_ms);
@@ -188,12 +177,7 @@ pub fn record_ms(name: &'static str, ms: f64) {
         return;
     }
     let thread = TL.with(|t| t.borrow().id);
-    lock().pending.push(Event {
-        name,
-        dur_ns: (ms * 1e6) as u64,
-        depth: 0,
-        thread,
-    });
+    lock().pending.push(Event { name, dur_ns: (ms * 1e6) as u64, depth: 0, thread });
 }
 
 fn fold(events: &[Event]) -> Vec<(&'static str, SpanStat)> {
@@ -203,10 +187,7 @@ fn fold(events: &[Event]) -> Vec<(&'static str, SpanStat)> {
         let ms = e.dur_ns as f64 / 1e6;
         let s = map.entry(e.name).or_insert_with(|| {
             order.push(e.name);
-            SpanStat {
-                depth: e.depth,
-                ..SpanStat::default()
-            }
+            SpanStat { depth: e.depth, ..SpanStat::default() }
         });
         s.total_ms += ms;
         s.calls += 1;
@@ -224,18 +205,12 @@ pub fn end_frame(frame_ms: Option<f64>) {
     }
     let now = Instant::now();
     let mut s = lock();
-    let measured = s
-        .last_frame
-        .map(|t| now.duration_since(t).as_secs_f64() * 1000.0)
-        .unwrap_or(0.0);
+    let measured = s.last_frame.map(|t| now.duration_since(t).as_secs_f64() * 1000.0).unwrap_or(0.0);
     s.last_frame = Some(now);
     let events = std::mem::take(&mut s.pending);
     let spans = fold(&events);
     for (name, st) in &spans {
-        let t = s.totals.entry(name).or_insert_with(|| SpanStat {
-            depth: st.depth,
-            ..SpanStat::default()
-        });
+        let t = s.totals.entry(name).or_insert_with(|| SpanStat { depth: st.depth, ..SpanStat::default() });
         t.total_ms += st.total_ms;
         t.calls += st.calls;
         t.max_ms = t.max_ms.max(st.total_ms);
@@ -246,10 +221,7 @@ pub fn end_frame(frame_ms: Option<f64>) {
     if s.ring.len() == RING_FRAMES {
         s.ring.pop_front();
     }
-    s.ring.push_back(FrameRecord {
-        frame_ms: frame_ms.unwrap_or(measured) as f32,
-        spans,
-    });
+    s.ring.push_back(FrameRecord { frame_ms: frame_ms.unwrap_or(measured) as f32, spans });
 }
 
 /// Clears the ring buffer and the running totals.
@@ -283,10 +255,8 @@ pub fn top_spans(frames: usize, n: usize) -> Vec<(&'static str, f64, f64)> {
             e.1 = e.1.max(st.total_ms);
         }
     }
-    let mut v: Vec<(&'static str, f64, f64)> = acc
-        .into_iter()
-        .map(|(k, (sum, mx))| (k, sum / take.max(1) as f64, mx))
-        .collect();
+    let mut v: Vec<(&'static str, f64, f64)> =
+        acc.into_iter().map(|(k, (sum, mx))| (k, sum / take.max(1) as f64, mx)).collect();
     v.sort_by(|a, b| b.1.total_cmp(&a.1));
     v.truncate(n);
     v
@@ -297,10 +267,7 @@ pub fn top_spans(frames: usize, n: usize) -> Vec<(&'static str, f64, f64)> {
 pub fn report_table(per: Option<u64>) -> String {
     let (spans, frames) = totals();
     let frames = per.unwrap_or(frames).max(1) as f64;
-    let mut out = format!(
-        "{:<34} {:>10} {:>10} {:>10} {:>4}\n",
-        "span", "avg ms", "max ms", "calls/f", "thr"
-    );
+    let mut out = format!("{:<34} {:>10} {:>10} {:>10} {:>4}\n", "span", "avg ms", "max ms", "calls/f", "thr");
     for (name, st) in spans {
         out.push_str(&format!(
             "{:<34} {:>10.3} {:>10.3} {:>10.1} {:>4}\n",

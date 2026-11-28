@@ -23,8 +23,8 @@ use crate::settings::{
 use crate::skirmish::{Catalog, GameOptions, MapContext, VictoryCondition};
 use crate::skirmish_ai::{Difficulty, ScriptedAi};
 use crate::ui_kit::{
-    Align, Canvas, ClassicPalette, Fonts, Frame, ImageStore, Rect, WState, WindowGpu, body, bold, render_png,
-    theme, title,
+    Align, Canvas, ClassicPalette, Fonts, Frame, ImageStore, Rect, WState, WindowGpu, body, bold, render_png, theme,
+    title,
 };
 use crate::vault::{self, Bookmark, VaultEntry, VaultIndex, VaultQuery};
 
@@ -91,16 +91,13 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         return Ok(());
     }
 
-    if opts.autostart && state.screen == ScreenId::Skirmish
+    if opts.autostart
+        && state.screen == ScreenId::Skirmish
         && let Some(ref mut lob) = state.lobby
         && let Ok(launch) = lob.launch()
     {
-        let (mut session, map, meshes) = build_skirmish_from_menu(
-            game_dir,
-            &launch,
-            state.ai_difficulty,
-            state.game_options,
-        )?;
+        let (mut session, map, meshes) =
+            build_skirmish_from_menu(game_dir, &launch, state.ai_difficulty, state.game_options)?;
         let (w, h) = opts.size.unwrap_or(state.settings.resolution);
         session.muted = state.settings.master_volume == 0;
         return crate::play::run_play_window(Some(game_dir), session, map, meshes, w, h);
@@ -117,9 +114,7 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         modifiers: ModifiersState::empty(),
         lmb_down: false,
     };
-    event_loop
-        .run_app(&mut app)
-        .map_err(|e| format!("menu event loop error: {e}"))?;
+    event_loop.run_app(&mut app).map_err(|e| format!("menu event loop error: {e}"))?;
     if let Some(err) = app.init_err {
         return Err(err);
     }
@@ -291,9 +286,7 @@ impl MenuState {
     fn new(game_dir: &Path, opts: &MenuOptions) -> Result<Self, String> {
         #[cfg(not(test))]
         let settings = {
-            let s = settings::settings_path()
-                .map(|p| Settings::load_from(&p).0)
-                .unwrap_or_default();
+            let s = settings::settings_path().map(|p| Settings::load_from(&p).0).unwrap_or_default();
             settings::set_active(Some(s.clone()));
             s
         };
@@ -321,14 +314,7 @@ impl MenuState {
         let seed = opts.seed.unwrap_or(crate::sim::DEFAULT_SEED);
         let initial_map = opts.initial_map.as_deref().unwrap_or("SCMP_001");
         let lobby = lobby::scan_maps(game_dir).ok().map(|maps| {
-            LobbyState::with_maps(
-                game_dir,
-                maps,
-                initial_map,
-                seed,
-                &settings.player_name,
-                settings.default_faction,
-            )
+            LobbyState::with_maps(game_dir, maps, initial_map, seed, &settings.player_name, settings.default_faction)
         });
         let map_count = lobby.as_ref().map(|l| l.maps.len()).unwrap_or(0);
         let vault_dir = vault::default_vault_dir();
@@ -384,11 +370,7 @@ impl MenuState {
                 st.set_status(e, true);
             }
         } else if st.screen == ScreenId::MpLobby {
-            let bind_addr = if opts.snapshot.is_some() {
-                "127.0.0.1:0"
-            } else {
-                &st.mp_host_addr.clone()
-            };
+            let bind_addr = if opts.snapshot.is_some() { "127.0.0.1:0" } else { &st.mp_host_addr.clone() };
             if let Err(e) = st.start_host_lobby(bind_addr) {
                 st.status = e;
                 st.status_err = true;
@@ -430,15 +412,9 @@ impl MenuState {
     }
 
     fn available_maps(&self) -> Vec<LobbyMap> {
-        self.lobby
-            .as_ref()
-            .map(|l| l.maps.clone())
-            .unwrap_or_else(|| vec![LobbyMap {
-                id: "SCMP_001".into(),
-                name: "Burial Mounds".into(),
-                size: (256, 256),
-                armies: 2,
-            }])
+        self.lobby.as_ref().map(|l| l.maps.clone()).unwrap_or_else(|| {
+            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }]
+        })
     }
 
     fn start_host_lobby(&mut self, addr: &str) -> Result<(), String> {
@@ -475,8 +451,7 @@ impl MenuState {
     fn start_join_lobby(&mut self) -> Result<(), String> {
         let raw = self.mp_join_addr.trim().to_string();
         if crate::rendezvous::looks_like_code(&raw) {
-            let code = crate::rendezvous::normalize_code(&raw)
-                .ok_or_else(|| format!("invalid invite code '{raw}'"))?;
+            let code = crate::rendezvous::normalize_code(&raw).ok_or_else(|| format!("invalid invite code '{raw}'"))?;
             let rv = if !self.mp_rendezvous.trim().is_empty() {
                 self.mp_rendezvous.trim().to_string()
             } else {
@@ -515,11 +490,7 @@ impl MenuState {
         let _ = self.vault_index.sync(
             &self.vault_dir,
             game_opt,
-            vault::SyncOptions {
-                run_sim: full_index,
-                generate_thumbs: full_index,
-                force_rebuild: false,
-            },
+            vault::SyncOptions { run_sim: full_index, generate_thumbs: full_index, force_rebuild: false },
         );
         self.apply_replay_filter();
         if full_index {
@@ -529,10 +500,7 @@ impl MenuState {
 
     fn apply_replay_filter(&mut self) {
         let q = VaultQuery::parse(&self.replay_search);
-        let selected_name = self
-            .replays
-            .get(self.replay_selected)
-            .map(|r| r.entry.file_name.clone());
+        let selected_name = self.replays.get(self.replay_selected).map(|r| r.entry.file_name.clone());
         self.replays = self
             .vault_index
             .search(&q)
@@ -560,10 +528,7 @@ impl MenuState {
             if self.images.contains(&it.thumb_key) {
                 continue;
             }
-            let loaded = it
-                .entry
-                .thumb_path_in(&self.vault_dir)
-                .and_then(|p| vault::load_rgba_png(&p).ok());
+            let loaded = it.entry.thumb_path_in(&self.vault_dir).and_then(|p| vault::load_rgba_png(&p).ok());
             let img = loaded.unwrap_or_else(|| {
                 vault::render_thumbnail(
                     game_opt,
@@ -583,10 +548,8 @@ impl MenuState {
         let mut matched_specs: Vec<bool> = vec![false; enabled_specs.len()];
 
         for (dir, res) in crate::mods::discover() {
-            let folder = dir
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| dir.display().to_string());
+            let folder =
+                dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
             match res {
                 Ok(m) => {
                     let mut is_enabled = false;
@@ -684,11 +647,7 @@ impl MenuState {
                 continue;
             }
             if let Some(ref e) = it.error {
-                let label = it
-                    .loaded
-                    .as_ref()
-                    .map(|m| m.name.clone())
-                    .unwrap_or_else(|| it.spec.clone());
+                let label = it.loaded.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| it.spec.clone());
                 conflicts.push(crate::mods::ModConflict::LoadError { spec: label, error: e.clone() });
             } else if let Some(ref m) = it.loaded {
                 enabled_loaded.push(m.clone());
@@ -699,21 +658,17 @@ impl MenuState {
     }
 
     fn persist_mods_selection(&mut self) {
-        let specs: Vec<String> = self
-            .mods_items
-            .iter()
-            .filter(|it| it.enabled)
-            .map(|it| it.spec.clone())
-            .collect();
+        let specs: Vec<String> = self.mods_items.iter().filter(|it| it.enabled).map(|it| it.spec.clone()).collect();
         self.settings.mods = specs.clone();
         self.draft.mods = specs.clone();
         #[cfg(not(test))]
         {
             if let Some(p) = settings::settings_path()
-                && let Err(e) = self.settings.save_to(&p) {
-                    self.set_status(format!("Failed to save settings.ini: {e}"), true);
-                    return;
-                }
+                && let Err(e) = self.settings.save_to(&p)
+            {
+                self.set_status(format!("Failed to save settings.ini: {e}"), true);
+                return;
+            }
             settings::set_active(Some(self.settings.clone()));
             crate::mods::set_runtime_enabled(specs);
         }
@@ -723,10 +678,7 @@ impl MenuState {
             self.set_status(format!("{enabled_n} mod(s) enabled (saved to settings.ini)"), false);
         } else {
             self.set_status(
-                format!(
-                    "{enabled_n} mod(s) enabled - {} CONFLICT(S) DETECTED",
-                    self.mods_conflicts.len()
-                ),
+                format!("{enabled_n} mod(s) enabled - {} CONFLICT(S) DETECTED", self.mods_conflicts.len()),
                 true,
             );
         }
@@ -758,11 +710,7 @@ impl MenuState {
                 #[cfg(test)]
                 self.apply_replay_filter();
                 self.set_status(
-                    format!(
-                        "{} replay(s) in vault ({})",
-                        self.replays.len(),
-                        self.vault_dir.display()
-                    ),
+                    format!("{} replay(s) in vault ({})", self.replays.len(), self.vault_dir.display()),
                     false,
                 );
             }
@@ -777,7 +725,11 @@ impl MenuState {
                     self.set_status(format!("{en} enabled mod(s) - {cf} conflict(s) detected"), true);
                 } else {
                     self.set_status(
-                        format!("{} mod(s) discovered ({en} enabled) in {}", self.mods_items.len(), crate::mods::mods_dir().display()),
+                        format!(
+                            "{} mod(s) discovered ({en} enabled) in {}",
+                            self.mods_items.len(),
+                            crate::mods::mods_dir().display()
+                        ),
                         false,
                     );
                 }
@@ -905,11 +857,7 @@ impl MenuState {
             tr("ui.quit_desktop", "QUIT TO DESKTOP"),
         ];
         for (i, (r, _)) in self.main_widgets(w, h).into_iter().enumerate() {
-            let st = WState {
-                hover: c.is_hover(r),
-                primary: i == 0,
-                ..Default::default()
-            };
+            let st = WState { hover: c.is_hover(r), primary: i == 0, ..Default::default() };
             c.button(r, &labels[i], st);
         }
 
@@ -934,7 +882,13 @@ impl MenuState {
                 ("Audio Volume", format!("{}%", self.settings.master_volume)),
             ] {
                 c.text(inner.x, y, bold(14.0), k, theme::DIM);
-                c.text_in(Rect::new(inner.x + 150.0, y - 2.0, inner.w - 150.0, 22.0), body(15.0), &v, theme::TEXT, Align::Right);
+                c.text_in(
+                    Rect::new(inner.x + 150.0, y - 2.0, inner.w - 150.0, 22.0),
+                    body(15.0),
+                    &v,
+                    theme::TEXT,
+                    Align::Right,
+                );
                 y += 30.0;
             }
             c.text(inner.x, inner.bottom() - 44.0, body(13.0), "In-match: F6 Quicksave | F9 Quickload", theme::DIM);
@@ -949,10 +903,8 @@ impl MenuState {
             let f = Frame::new(w, h);
             return vec![(f.footer_button(0, false, 160.0), Action::BackToMain)];
         };
-        let mut out: Vec<(Rect, Action)> = lobby::widgets(lob, w, h)
-            .into_iter()
-            .map(|(r, a)| (r, Action::Skirmish(a)))
-            .collect();
+        let mut out: Vec<(Rect, Action)> =
+            lobby::widgets(lob, w, h).into_iter().map(|(r, a)| (r, Action::Skirmish(a))).collect();
         // Extra cyclers placed neatly in the info block above the seed bar
         let c = Frame::new(w, h).content;
         let list_w = (c.w * 0.32).clamp(300.0, 430.0);
@@ -981,7 +933,11 @@ impl MenuState {
             let f = Frame::new(c.w, c.h);
             c.chrome(&f, "SKIRMISH", "No maps found");
             c.text_in(f.content, bold(18.0), "Install Forged Alliance maps or set FA_PATH", theme::BAD, Align::Center);
-            c.button(f.footer_button(0, false, 160.0), "BACK", WState { hover: c.is_hover(f.footer_button(0, false, 160.0)), ..Default::default() });
+            c.button(
+                f.footer_button(0, false, 160.0),
+                "BACK",
+                WState { hover: c.is_hover(f.footer_button(0, false, 160.0)), ..Default::default() },
+            );
             return;
         };
         lobby::draw(c, lob);
@@ -1044,17 +1000,41 @@ impl MenuState {
 
         let left_r = Rect::new(left_x, py, col_w, ph);
         let lin = c.titled_panel(left_r, "HOST LOBBY");
-        c.text(lin.x + 12.0, lin.y + 4.0, body(15.0), &format!("Host player: {}", self.settings.player_name), theme::TEXT);
+        c.text(
+            lin.x + 12.0,
+            lin.y + 4.0,
+            body(15.0),
+            &format!("Host player: {}", self.settings.player_name),
+            theme::TEXT,
+        );
         c.text(lin.x + 12.0, lin.y + 34.0, bold(13.0), "BIND ADDRESS (IP:PORT)", theme::DIM);
         c.text(lin.x + 12.0, lin.y + 102.0, bold(13.0), "INVITE CODE RELAY", theme::DIM);
         c.text(lin.x + 12.0, lin.y + 132.0, bold(13.0), "RENDEZVOUS SERVER (HOST:PORT)", theme::DIM);
 
         let right_r = Rect::new(right_x, py, col_w, ph);
         let rin = c.titled_panel(right_r, "JOIN GAME");
-        c.text(rin.x + 12.0, rin.y + 4.0, body(15.0), "Join by invite code (XXXX-XXXX) or direct IP:port.", theme::TEXT);
+        c.text(
+            rin.x + 12.0,
+            rin.y + 4.0,
+            body(15.0),
+            "Join by invite code (XXXX-XXXX) or direct IP:port.",
+            theme::TEXT,
+        );
         c.text(rin.x + 12.0, rin.y + 34.0, bold(13.0), "HOST ADDRESS OR INVITE CODE", theme::DIM);
-        c.text(rin.x + 12.0, rin.y + 106.0, body(13.0), "Direct TCP tried first; relays through rendezvous if NAT blocks.", theme::DIM);
-        c.text(rin.x + 12.0, rin.y + 128.0, body(13.0), "Self-host relay: `farust rendezvous 0.0.0.0:15050`", theme::ACCENT);
+        c.text(
+            rin.x + 12.0,
+            rin.y + 106.0,
+            body(13.0),
+            "Direct TCP tried first; relays through rendezvous if NAT blocks.",
+            theme::DIM,
+        );
+        c.text(
+            rin.x + 12.0,
+            rin.y + 128.0,
+            body(13.0),
+            "Self-host relay: `farust rendezvous 0.0.0.0:15050`",
+            theme::ACCENT,
+        );
 
         for (r, act) in self.mp_hub_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
@@ -1064,11 +1044,23 @@ impl MenuState {
                 }
                 Action::ToggleMpUseCode => c.checkbox(r, self.mp_use_code, st),
                 Action::Focus(FocusField::MpRendezvous) => {
-                    c.text_field(r, &self.mp_rendezvous, self.focus == FocusField::MpRendezvous, crate::rendezvous::DEFAULT_ADDR, st);
+                    c.text_field(
+                        r,
+                        &self.mp_rendezvous,
+                        self.focus == FocusField::MpRendezvous,
+                        crate::rendezvous::DEFAULT_ADDR,
+                        st,
+                    );
                 }
                 Action::HostLobby => c.button(r, "OPEN MULTIPLAYER LOBBY", WState { primary: true, ..st }),
                 Action::Focus(FocusField::MpJoinAddr) => {
-                    c.text_field(r, &self.mp_join_addr, self.focus == FocusField::MpJoinAddr, "XXXX-XXXX or 127.0.0.1:15000", st);
+                    c.text_field(
+                        r,
+                        &self.mp_join_addr,
+                        self.focus == FocusField::MpJoinAddr,
+                        "XXXX-XXXX or 127.0.0.1:15000",
+                        st,
+                    );
                 }
                 Action::JoinLobby => c.button(r, "CONNECT TO HOST", WState { primary: true, ..st }),
                 Action::BackToMain => c.button(r, "BACK", st),
@@ -1192,7 +1184,13 @@ impl MenuState {
             for (i, slot) in st.slots.iter().enumerate() {
                 let y = cnt.y + 116.0 + i as f32 * 32.0;
                 c.rect(Rect::new(cnt.x + 14.0, y + 4.0, 18.0, 18.0), theme::SLOT_COLORS[i % 8]);
-                c.text_in(Rect::new(cnt.x + 14.0, y, 18.0, 26.0), bold(12.0), &format!("{}", i + 1), [0.0, 0.0, 0.0, 1.0], Align::Center);
+                c.text_in(
+                    Rect::new(cnt.x + 14.0, y, 18.0, 26.0),
+                    bold(12.0),
+                    &format!("{}", i + 1),
+                    [0.0, 0.0, 0.0, 1.0],
+                    Align::Center,
+                );
 
                 if !is_host {
                     let sx = cnt.x + 48.0;
@@ -1208,8 +1206,20 @@ impl MenuState {
                         }
                     };
                     c.text_in(Rect::new(sx, y, sw * 0.36, 26.0), body(14.0), &who, theme::TEXT, Align::Left);
-                    c.text_in(Rect::new(sx + sw * 0.38, y, sw * 0.24, 26.0), body(14.0), &faction_label(slot.faction as usize), theme::TEXT, Align::Center);
-                    c.text_in(Rect::new(sx + sw * 0.64, y, sw * 0.16, 26.0), body(14.0), &format!("T{}", slot.team + 1), theme::DIM, Align::Center);
+                    c.text_in(
+                        Rect::new(sx + sw * 0.38, y, sw * 0.24, 26.0),
+                        body(14.0),
+                        &faction_label(slot.faction as usize),
+                        theme::TEXT,
+                        Align::Center,
+                    );
+                    c.text_in(
+                        Rect::new(sx + sw * 0.64, y, sw * 0.16, 26.0),
+                        body(14.0),
+                        &format!("T{}", slot.team + 1),
+                        theme::DIM,
+                        Align::Center,
+                    );
                     let _ = my_id;
                 }
             }
@@ -1228,17 +1238,33 @@ impl MenuState {
                 let col = if p.ready { theme::GOOD } else { theme::GOLD };
                 let relay_tag = match &self.mp_session {
                     MpSession::Host(h) if p.id != HOST_ID => {
-                        if h.peer_is_relayed(p.id) == Some(true) { " [R]" } else { " [D]" }
+                        if h.peer_is_relayed(p.id) == Some(true) {
+                            " [R]"
+                        } else {
+                            " [D]"
+                        }
                     }
                     _ => "",
                 };
                 let shown = format!("{}{}", p.name, relay_tag);
                 c.text(right_x + 168.0, py, body(14.0), &c.fonts.fit(body(14.0), &shown, right_w - 235.0), theme::TEXT);
-                c.text_in(Rect::new(right_x + right_w - 64.0, py - 2.0, 52.0, 20.0), bold(12.0), tag, col, Align::Right);
+                c.text_in(
+                    Rect::new(right_x + right_w - 64.0, py - 2.0, 52.0, 20.0),
+                    bold(12.0),
+                    tag,
+                    col,
+                    Align::Right,
+                );
                 py += 22.0;
             }
         } else {
-            c.text_in(Rect::new(cnt.x, cnt.y + 120.0, left_w, 40.0), bold(16.0), "Connecting to host lobby...", theme::ACCENT, Align::Center);
+            c.text_in(
+                Rect::new(cnt.x, cnt.y + 120.0, left_w, 40.0),
+                bold(16.0),
+                "Connecting to host lobby...",
+                theme::ACCENT,
+                Align::Center,
+            );
         }
 
         // Right bottom: Chat panel
@@ -1248,11 +1274,8 @@ impl MenuState {
         let lines = chat_log.iter().rev().take(7).collect::<Vec<_>>();
         for (idx, line) in lines.into_iter().rev().enumerate() {
             let y = cin.y + idx as f32 * 20.0;
-            let text = if line.from.is_empty() {
-                format!("* {}", line.text)
-            } else {
-                format!("{}: {}", line.from, line.text)
-            };
+            let text =
+                if line.from.is_empty() { format!("* {}", line.text) } else { format!("{}: {}", line.from, line.text) };
             let col = if line.from.is_empty() { theme::GOLD } else { theme::TEXT };
             let fit = c.fonts.fit(body(13.0), &text, cin.w);
             c.text(cin.x, y, body(13.0), &fit, col);
@@ -1348,15 +1371,9 @@ impl MenuState {
         let has_search = !self.replay_search.is_empty();
         let clear_w = if has_search { 56.0 } else { 0.0 };
         let search_w = (list_w - 24.0 - if has_search { clear_w + 6.0 } else { 0.0 }).max(120.0);
-        out.push((
-            Rect::new(c.x + 12.0, search_y, search_w, 28.0),
-            Action::Focus(FocusField::ReplaySearch),
-        ));
+        out.push((Rect::new(c.x + 12.0, search_y, search_w, 28.0), Action::Focus(FocusField::ReplaySearch)));
         if has_search {
-            out.push((
-                Rect::new(c.x + 12.0 + search_w + 6.0, search_y, clear_w, 28.0),
-                Action::ClearReplaySearch,
-            ));
+            out.push((Rect::new(c.x + 12.0 + search_w + 6.0, search_y, clear_w, 28.0), Action::ClearReplaySearch));
         }
 
         // Scrollable replay rows (each 56px tall with 48x48 thumbnail).
@@ -1372,10 +1389,7 @@ impl MenuState {
             if ry + 56.0 > c.bottom() - 6.0 {
                 break;
             }
-            out.push((
-                Rect::new(c.x + 12.0, ry, list_w - 24.0, 56.0),
-                Action::SelectReplay(idx),
-            ));
+            out.push((Rect::new(c.x + 12.0, ry, list_w - 24.0, 56.0), Action::SelectReplay(idx)));
         }
 
         // Right panel: bookmark buttons + bottom Share / Download bar.
@@ -1396,10 +1410,7 @@ impl MenuState {
                 if by + 22.0 > max_bm_y {
                     break;
                 }
-                out.push((
-                    Rect::new(det_x, by, det_w, 21.0),
-                    Action::WatchReplayBookmark(bi),
-                ));
+                out.push((Rect::new(det_x, by, det_w, 21.0), Action::WatchReplayBookmark(bi)));
                 by += 24.0;
             }
         }
@@ -1414,14 +1425,8 @@ impl MenuState {
             sx += share_btn_w + gap;
         }
         let code_w = (det_x + det_w - sx - dl_btn_w - gap).max(90.0);
-        out.push((
-            Rect::new(sx, share_bar_y, code_w, 30.0),
-            Action::Focus(FocusField::ReplayDownloadCode),
-        ));
-        out.push((
-            Rect::new(sx + code_w + gap, share_bar_y, dl_btn_w, 30.0),
-            Action::DownloadReplay,
-        ));
+        out.push((Rect::new(sx, share_bar_y, code_w, 30.0), Action::Focus(FocusField::ReplayDownloadCode)));
+        out.push((Rect::new(sx + code_w + gap, share_bar_y, dl_btn_w, 30.0), Action::DownloadReplay));
 
         // Footer buttons.
         out.push((f.footer_button(0, false, 150.0), Action::BackToMain));
@@ -1502,7 +1507,11 @@ impl MenuState {
                     match &e.mission_name {
                         Some(m) => format!("Mission: {m}"),
                         None if !e.mods.is_empty() => format!("{} · {} mod(s)", e.victory.label(), e.mods.len()),
-                        None => format!("{} · Cap {}", e.victory.label(), if e.unit_cap == 0 { "Unlim".into() } else { e.unit_cap.to_string() }),
+                        None => format!(
+                            "{} · Cap {}",
+                            e.victory.label(),
+                            if e.unit_cap == 0 { "Unlim".into() } else { e.unit_cap.to_string() }
+                        ),
                     },
                     theme::TEXT,
                 ),
@@ -1558,7 +1567,13 @@ impl MenuState {
                 c.text(det_in.x, bm_y + 22.0, body(13.0), hint, theme::DIM);
             }
         } else {
-            c.text(det_in.x, det_in.y + 12.0, body(15.0), "Select a replay on the left, or download by share code below.", theme::DIM);
+            c.text(
+                det_in.x,
+                det_in.y + 12.0,
+                body(15.0),
+                "Select a replay on the left, or download by share code below.",
+                theme::DIM,
+            );
         }
 
         // Paint interactive widgets (search box, list rows with thumbnails, bookmarks, share/download, footer).
@@ -1710,15 +1725,9 @@ impl MenuState {
             return true;
         };
         self.mods_conflicts.iter().any(|c| match c {
-            crate::mods::ModConflict::BlueprintOverride { mods, .. } => {
-                mods.iter().any(|(n, _)| n == &m.name)
-            }
-            crate::mods::ModConflict::DuplicateUid { uid, .. } => {
-                uid.eq_ignore_ascii_case(&m.uid)
-            }
-            crate::mods::ModConflict::LoadError { spec, .. } => {
-                spec == &m.name || spec == &it.spec
-            }
+            crate::mods::ModConflict::BlueprintOverride { mods, .. } => mods.iter().any(|(n, _)| n == &m.name),
+            crate::mods::ModConflict::DuplicateUid { uid, .. } => uid.eq_ignore_ascii_case(&m.uid),
+            crate::mods::ModConflict::LoadError { spec, .. } => spec == &m.name || spec == &it.spec,
         })
     }
 
@@ -1728,12 +1737,8 @@ impl MenuState {
         let conflict_n = self.mods_conflicts.len();
         // The mods folder is shown per mod in the details panel (a long path would run into
         // the screen title here).
-        let subtitle = format!(
-            "{} installed · {} enabled · {} conflict(s)",
-            self.mods_items.len(),
-            enabled_n,
-            conflict_n
-        );
+        let subtitle =
+            format!("{} installed · {} enabled · {} conflict(s)", self.mods_items.len(), enabled_n, conflict_n);
         c.chrome(&f, "MOD MANAGER", &subtitle);
         let cnt = f.content;
         let list_w = (cnt.w * 0.48).clamp(360.0, 580.0);
@@ -1760,28 +1765,45 @@ impl MenuState {
         let conflict_top = (det_in.bottom() - 190.0).max(det_in.y + 180.0);
         if let Some(it) = self.mods_items.get(self.mods_selected) {
             let mut my = det_in.y + 4.0;
-            let title_str = it
-                .loaded
-                .as_ref()
-                .map(|m| format!("{}  v{}", m.name, m.version))
-                .unwrap_or_else(|| it.spec.clone());
+            let title_str =
+                it.loaded.as_ref().map(|m| format!("{}  v{}", m.name, m.version)).unwrap_or_else(|| it.spec.clone());
             c.text(det_in.x, my, bold(16.0), &c.fonts.fit(bold(16.0), &title_str, det_in.w), theme::GOLD);
             my += 24.0;
 
             let rows: Vec<(&str, String, [f32; 4])> = if let Some(ref m) = it.loaded {
                 vec![
-                    ("Status", if it.enabled { "Enabled (persisted)".into() } else { "Disabled".into() }, if it.enabled { theme::GOOD } else { theme::DIM }),
+                    (
+                        "Status",
+                        if it.enabled { "Enabled (persisted)".into() } else { "Disabled".into() },
+                        if it.enabled { theme::GOOD } else { theme::DIM },
+                    ),
                     ("UID", m.uid.clone(), theme::TEXT),
                     ("Author", if m.author.is_empty() { "-".into() } else { m.author.clone() }, theme::TEXT),
-                    ("Blueprints", format!("{} file(s): {}", m.files.len(), if it.blueprint_ids.is_empty() { "-".into() } else { it.blueprint_ids.join(", ") }), theme::ACCENT),
+                    (
+                        "Blueprints",
+                        format!(
+                            "{} file(s): {}",
+                            m.files.len(),
+                            if it.blueprint_ids.is_empty() { "-".into() } else { it.blueprint_ids.join(", ") }
+                        ),
+                        theme::ACCENT,
+                    ),
                     ("Content Hash", format!("#{:016x}", m.hash), theme::DIM),
-                    ("Path", it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "(in-memory)".into()), theme::DIM),
+                    (
+                        "Path",
+                        it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "(in-memory)".into()),
+                        theme::DIM,
+                    ),
                 ]
             } else {
                 vec![
                     ("Status", "Load Error".into(), theme::BAD),
                     ("Spec", it.spec.clone(), theme::TEXT),
-                    ("Path", it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "-".into()), theme::DIM),
+                    (
+                        "Path",
+                        it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "-".into()),
+                        theme::DIM,
+                    ),
                 ]
             };
 
@@ -1813,7 +1835,13 @@ impl MenuState {
                 c.text(det_in.x, my, body(13.0), &err_fit, theme::BAD);
             }
         } else {
-            c.text(det_in.x, det_in.y + 8.0, body(14.0), "Select a mod on the left to inspect its blueprints and metadata.", theme::DIM);
+            c.text(
+                det_in.x,
+                det_in.y + 8.0,
+                body(14.0),
+                "Select a mod on the left to inspect its blueprints and metadata.",
+                theme::DIM,
+            );
         }
 
         // Right panel bottom: Conflicts list
@@ -1876,7 +1904,11 @@ impl MenuState {
                             format!("{} v{}", m.name, m.version),
                             badge,
                             format!("uid: {} · by {author}", m.uid),
-                            if m.description.is_empty() { "(no description)".to_string() } else { m.description.clone() },
+                            if m.description.is_empty() {
+                                "(no description)".to_string()
+                            } else {
+                                m.description.clone()
+                            },
                         )
                     } else {
                         (
@@ -1897,7 +1929,13 @@ impl MenuState {
                         Align::Right,
                     );
                     let fit_mid = c.fonts.fit(body(12.0), &mid, tw);
-                    c.text(tx, r.y + 22.0, body(12.0), &fit_mid, if it.loaded.is_none() { theme::BAD } else { theme::DIM });
+                    c.text(
+                        tx,
+                        r.y + 22.0,
+                        body(12.0),
+                        &fit_mid,
+                        if it.loaded.is_none() { theme::BAD } else { theme::DIM },
+                    );
                     if !bot.is_empty() {
                         let fit_bot = c.fonts.fit(body(11.5), &bot, tw);
                         c.text(tx, r.y + 38.0, body(11.5), &fit_bot, theme::FAINT);
@@ -1905,11 +1943,7 @@ impl MenuState {
                 }
                 Action::ToggleMod(idx) => {
                     let on = self.mods_items[idx].enabled;
-                    c.button(
-                        r,
-                        if on { "ON" } else { "OFF" },
-                        WState { primary: on, active: on, ..st },
-                    );
+                    c.button(r, if on { "ON" } else { "OFF" }, WState { primary: on, active: on, ..st });
                 }
                 Action::BackToMain => c.button(r, "BACK", st),
                 Action::RefreshMods => c.button(r, "REFRESH", st),
@@ -1979,9 +2013,8 @@ impl MenuState {
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
         let f = Frame::new(c.w, c.h);
-        let path_lbl = settings::settings_path()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "settings.ini".to_string());
+        let path_lbl =
+            settings::settings_path().map(|p| p.display().to_string()).unwrap_or_else(|| "settings.ini".to_string());
         c.chrome(&f, &tr("ui.options", "OPTIONS"), &path_lbl);
         let cnt = f.content;
         let col_w = ((cnt.w - 24.0) * 0.5).max(320.0);
@@ -2062,7 +2095,13 @@ impl MenuState {
                 }
                 Action::Focus(FocusField::OptLastHost) => {
                     label(&tr("ui.default_host", "Default Host"));
-                    c.text_field(r, &self.draft.last_host, self.focus == FocusField::OptLastHost, "127.0.0.1:15000", st);
+                    c.text_field(
+                        r,
+                        &self.draft.last_host,
+                        self.focus == FocusField::OptLastHost,
+                        "127.0.0.1:15000",
+                        st,
+                    );
                 }
                 Action::ToggleCardHotkeys => {
                     label(&tr("ui.card_hotkeys", "Card Grid Keys"));
@@ -2094,7 +2133,9 @@ impl MenuState {
                 }
                 Action::BackToMain => c.button(r, &tr("ui.back", "BACK"), st),
                 Action::ResetOptions => c.button(r, &tr("ui.defaults", "DEFAULTS"), st),
-                Action::SaveOptions => c.button(r, &tr("ui.save_apply", "SAVE & APPLY"), WState { primary: true, ..st }),
+                Action::SaveOptions => {
+                    c.button(r, &tr("ui.save_apply", "SAVE & APPLY"), WState { primary: true, ..st })
+                }
                 _ => {}
             }
         }
@@ -2154,10 +2195,7 @@ impl MenuState {
             Action::CycleAiDiff => {
                 let i = Difficulty::ALL.iter().position(|d| *d == self.ai_difficulty).unwrap_or(0);
                 self.ai_difficulty = Difficulty::ALL[(i + 1) % Difficulty::ALL.len()];
-                self.set_status(
-                    format!("AI {}: {}", self.ai_difficulty.name(), self.ai_difficulty.describe()),
-                    false,
-                );
+                self.set_status(format!("AI {}: {}", self.ai_difficulty.name(), self.ai_difficulty.describe()), false);
             }
             Action::CycleVictory => {
                 let i = VictoryCondition::ALL.iter().position(|v| *v == self.game_options.victory).unwrap_or(0);
@@ -2304,7 +2342,12 @@ impl MenuState {
                     });
                     match res {
                         Ok(r) => self.set_status(
-                            format!("VERIFIED OK ({:.0}ms): {} ticks, hash {:016x}", t0.elapsed().as_secs_f64() * 1000.0, r.ticks, r.final_hash),
+                            format!(
+                                "VERIFIED OK ({:.0}ms): {} ticks, hash {:016x}",
+                                t0.elapsed().as_secs_f64() * 1000.0,
+                                r.ticks,
+                                r.final_hash
+                            ),
                             false,
                         ),
                         Err(e) => self.set_status(format!("Verify failed: {e}"), true),
@@ -2409,20 +2452,14 @@ impl MenuState {
             Action::CycleUiTheme => {
                 let i = UiTheme::ALL.iter().position(|t| *t == self.draft.ui_theme).unwrap_or(0);
                 self.draft.ui_theme = UiTheme::ALL[(i + 1) % UiTheme::ALL.len()];
-                self.set_status(
-                    format!("Theme: {} (click SAVE & APPLY to keep)", self.draft.ui_theme.label()),
-                    false,
-                );
+                self.set_status(format!("Theme: {} (click SAVE & APPLY to keep)", self.draft.ui_theme.label()), false);
             }
             Action::CycleLanguage => {
                 let langs = crate::loc::available_languages();
                 let i = langs.iter().position(|(c, _)| c == &self.draft.language).unwrap_or(0);
                 let (next_code, next_name) = &langs[(i + 1) % langs.len()];
                 self.draft.language = next_code.clone();
-                self.set_status(
-                    format!("Language: {next_name} (click SAVE & APPLY to keep)"),
-                    false,
-                );
+                self.set_status(format!("Language: {next_name} (click SAVE & APPLY to keep)"), false);
             }
             Action::SliderMaster(_) | Action::SliderMusic(_) | Action::SliderSfx(_) => {
                 let track_w = (rect.w - 56.0).max(20.0);
@@ -2551,12 +2588,19 @@ impl MenuState {
 
     fn draw_keys(&self, c: &mut Canvas) {
         let f = Frame::new(c.w, c.h);
-        c.chrome(&f, "KEY BINDINGS", "Click a binding, press a key - Shift+click adds - Del unbinds - Backspace default");
+        c.chrome(
+            &f,
+            "KEY BINDINGS",
+            "Click a binding, press a key - Shift+click adds - Del unbinds - Backspace default",
+        );
         let cnt = f.content;
         let col_w = ((cnt.w - 24.0) * 0.5).max(300.0);
         let total = crate::keymap::actions().len();
         let conflicts = self.draft.keys.conflicts();
-        c.titled_panel(Rect::new(cnt.x, cnt.y, cnt.w, cnt.h), &format!("{total} ACTIONS - {} CONFLICTS", conflicts.len()));
+        c.titled_panel(
+            Rect::new(cnt.x, cnt.y, cnt.w, cnt.h),
+            &format!("{total} ACTIONS - {} CONFLICTS", conflicts.len()),
+        );
         for (r, act) in self.keys_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
@@ -2693,12 +2737,7 @@ impl MenuState {
         } else {
             settings::effective_rendezvous(Some(&self.settings))
         };
-        match crate::rendezvous::download_replay_into_vault(
-            &rv,
-            &code,
-            &self.vault_dir,
-            Duration::from_secs(10),
-        ) {
+        match crate::rendezvous::download_replay_into_vault(&rv, &code, &self.vault_dir, Duration::from_secs(10)) {
             Ok((saved, dl)) => {
                 self.replay_download_code.clear();
                 self.refresh_replays(true);
@@ -2744,28 +2783,16 @@ fn cnt_right_x(cx: f32, list_w: f32) -> f32 {
 
 fn replay_bookmarks_top(cnt_y: f32, e: &VaultEntry) -> f32 {
     let det_top = cnt_y + 40.0;
-    let army_rows = if e.armies.len() > 2 {
-        e.armies.len().div_ceil(2)
-    } else {
-        e.armies.len()
-    };
+    let army_rows = if e.armies.len() > 2 { e.armies.len().div_ceil(2) } else { e.armies.len() };
     det_top + 162.0 + 20.0 + army_rows as f32 * 20.0 + 10.0
 }
 
 fn copy_to_clipboard(text: &str) -> bool {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    for (bin, args) in [
-        ("wl-copy", &[][..]),
-        ("xclip", &["-selection", "clipboard"][..]),
-        ("xsel", &["-b"][..]),
-    ] {
-        if let Ok(mut child) = Command::new(bin)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+    for (bin, args) in [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..]), ("xsel", &["-b"][..])] {
+        if let Ok(mut child) =
+            Command::new(bin).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
         {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(text.as_bytes());
@@ -2816,7 +2843,13 @@ impl ShellApp {
         Ok(())
     }
 
-    fn enter_match(&mut self, event_loop: &ActiveEventLoop, session: PlaySession, map: MapContext, meshes: UnitMeshCache) {
+    fn enter_match(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        session: PlaySession,
+        map: MapContext,
+        meshes: UnitMeshCache,
+    ) {
         let sz = match &self.active {
             ActiveMode::Menu(Some(gpu)) => (gpu.config.width, gpu.config.height),
             _ => self.size,
@@ -2846,8 +2879,7 @@ impl ShellApp {
                 if let ActiveMode::Menu(Some(ref mut gpu)) = self.active {
                     gpu.reconfigure();
                     let _ = gpu.window.request_inner_size(winit::dpi::PhysicalSize::new(self.size.0, self.size.1));
-                    let fs = self.state.settings.fullscreen
-                        .then_some(winit::window::Fullscreen::Borderless(None));
+                    let fs = self.state.settings.fullscreen.then_some(winit::window::Fullscreen::Borderless(None));
                     gpu.window.set_fullscreen(fs);
                 }
             }
@@ -3201,9 +3233,7 @@ impl ApplicationHandler for ShellApp {
             _ => {}
         }
 
-        if redraw
-            && let ActiveMode::Menu(Some(ref g)) = self.active
-        {
+        if redraw && let ActiveMode::Menu(Some(ref g)) = self.active {
             g.window.request_redraw();
         }
     }
@@ -3382,11 +3412,7 @@ mod tests {
 
     #[test]
     fn all_menu_screens_draw_and_hit_test_cleanly() {
-        let mut st = MenuState::new(
-            Path::new("/nonexistent"),
-            &MenuOptions::default(),
-        )
-        .unwrap();
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         let entry = sample_vault_entry("test.farust-replay", "SCMP_001");
         st.vault_index.entries.push(entry.clone());
         st.replays.push(ReplayItem {
@@ -3478,7 +3504,15 @@ mod tests {
         let v0 = st.game_options.victory;
         st.click(1280.0, 800.0, wx, wy);
         assert_ne!(st.game_options.victory, v0);
-        let _ = ReplayHeader { map_id: "A".into(), seed: 1, setups: vec![], options: st.game_options, mods: vec![], rules: crate::skirmish::RULES_VERSION, mission: None };
+        let _ = ReplayHeader {
+            map_id: "A".into(),
+            seed: 1,
+            setups: vec![],
+            options: st.game_options,
+            mods: vec![],
+            rules: crate::skirmish::RULES_VERSION,
+            mission: None,
+        };
     }
 
     #[test]
@@ -3610,10 +3644,8 @@ mod tests {
     #[test]
     fn replays_screen_filters_and_exposes_bookmarks_and_share_controls() {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
-        st.vault_index.entries = vec![
-            sample_vault_entry("a.farust-replay", "SCMP_001"),
-            sample_vault_entry("b.farust-replay", "SCMP_009"),
-        ];
+        st.vault_index.entries =
+            vec![sample_vault_entry("a.farust-replay", "SCMP_001"), sample_vault_entry("b.farust-replay", "SCMP_009")];
         st.navigate(ScreenId::Replays);
         assert_eq!(st.replays.len(), 2);
 
@@ -3641,12 +3673,18 @@ mod tests {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         let mod_a = crate::mods::Mod::from_memory(
             "name = 'Mod Alpha'\nuid = 'mod-alpha'\nversion = 1\nauthor = 'Alice'\ndescription = 'Overrides Striker'\n",
-            vec![("units/UEL0201/UEL0201_unit.bp".into(), "UnitBlueprint { Merge = true, Defense = { MaxHealth = 500 } }".into())],
+            vec![(
+                "units/UEL0201/UEL0201_unit.bp".into(),
+                "UnitBlueprint { Merge = true, Defense = { MaxHealth = 500 } }".into(),
+            )],
             "alpha",
         );
         let mod_b = crate::mods::Mod::from_memory(
             "name = 'Mod Beta'\nuid = 'mod-beta'\nversion = 2\nauthor = 'Bob'\ndescription = 'Also overrides Striker'\n",
-            vec![("units/UEL0201/UEL0201_unit.bp".into(), "UnitBlueprint { Merge = true, Defense = { MaxHealth = 700 } }".into())],
+            vec![(
+                "units/UEL0201/UEL0201_unit.bp".into(),
+                "UnitBlueprint { Merge = true, Defense = { MaxHealth = 700 } }".into(),
+            )],
             "beta",
         );
         st.mods_items = vec![

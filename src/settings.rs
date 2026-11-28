@@ -253,10 +253,7 @@ fn parse_bool(v: &str) -> Result<bool, String> {
 }
 
 pub fn parse_gamma_x100(v: &str) -> Result<u16, String> {
-    let f: f32 = v
-        .trim()
-        .parse()
-        .map_err(|_| format!("'{}' is not a gamma number 0.8..1.4", v.trim()))?;
+    let f: f32 = v.trim().parse().map_err(|_| format!("'{}' is not a gamma number 0.8..1.4", v.trim()))?;
     if !f.is_finite() || !(0.8..=1.4).contains(&f) {
         return Err(format!("{f} is out of gamma range 0.8..1.4"));
     }
@@ -277,10 +274,7 @@ fn parse_percent(v: &str) -> Result<u8, String> {
 }
 
 pub fn parse_resolution(v: &str) -> Result<(u32, u32), String> {
-    let (w, h) = v
-        .trim()
-        .split_once(['x', 'X'])
-        .ok_or_else(|| format!("'{}' is not WIDTHxHEIGHT", v.trim()))?;
+    let (w, h) = v.trim().split_once(['x', 'X']).ok_or_else(|| format!("'{}' is not WIDTHxHEIGHT", v.trim()))?;
     let w: u32 = w.trim().parse().map_err(|_| format!("bad width '{w}'"))?;
     let h: u32 = h.trim().parse().map_err(|_| format!("bad height '{h}'"))?;
     if !(640..=7680).contains(&w) || !(480..=4320).contains(&h) {
@@ -307,9 +301,7 @@ pub fn validate_name(v: &str) -> Result<String, String> {
 /// `host:port` with a non-empty host and a valid non-zero port.
 pub fn validate_host_addr(v: &str) -> Result<String, String> {
     let t = v.trim();
-    let (host, port) = t
-        .rsplit_once(':')
-        .ok_or_else(|| format!("'{t}' must be HOST:PORT"))?;
+    let (host, port) = t.rsplit_once(':').ok_or_else(|| format!("'{t}' must be HOST:PORT"))?;
     if host.is_empty() || host.contains(char::is_whitespace) {
         return Err(format!("'{t}' has an empty or invalid host"));
     }
@@ -326,9 +318,7 @@ pub fn faction_index(key: &str) -> Option<usize> {
 /// Validates a localization language code (`us`, `de`, `fr`, `en_US`, ...).
 pub fn validate_language(v: &str) -> Result<String, String> {
     let t = v.trim();
-    if !(2..=12).contains(&t.len())
-        || !t.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'-')
-    {
+    if !(2..=12).contains(&t.len()) || !t.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'-') {
         return Err(format!("'{t}' is not a valid language code (e.g. us, de, fr)"));
     }
     let norm = crate::loc::normalize_lang(t);
@@ -380,20 +370,14 @@ impl Settings {
             "edge_scroll" => self.edge_scroll = parse_bool(v)?,
             "last_host" => self.last_host = validate_host_addr(v)?,
             "card_hotkeys" => self.card_hotkeys = parse_bool(v)?,
-            "ui_theme" => {
-                self.ui_theme =
-                    UiTheme::parse(v).ok_or_else(|| format!("'{v}' is not modern/classic"))?
-            }
+            "ui_theme" => self.ui_theme = UiTheme::parse(v).ok_or_else(|| format!("'{v}' is not modern/classic"))?,
             "language" => self.language = validate_language(v)?,
             "rendezvous_server" => self.rendezvous_server = validate_host_addr(v)?,
             "colorblind" => self.colorblind = parse_bool(v)?,
             "mouse_swap" => self.mouse_swap = parse_bool(v)?,
             "subtitles" => self.subtitles = parse_bool(v)?,
             "bloom" => self.bloom = parse_bool(v)?,
-            "aa" => {
-                self.aa =
-                    AaMode::parse(v).ok_or_else(|| format!("'{v}' is not off/fxaa/msaa4"))?
-            }
+            "aa" => self.aa = AaMode::parse(v).ok_or_else(|| format!("'{v}' is not off/fxaa/msaa4"))?,
             "gamma" => self.gamma_x100 = parse_gamma_x100(v)?,
             "mods" => self.mods = parse_mod_list(v)?,
             other => match other.strip_prefix("key.") {
@@ -504,11 +488,7 @@ impl Settings {
     /// `(master, music, sfx)` as linear gains `0.0..=1.0`.
     #[allow(dead_code)]
     pub fn volume_gains(&self) -> (f32, f32, f32) {
-        (
-            self.master_volume as f32 / 100.0,
-            self.music_volume as f32 / 100.0,
-            self.sfx_volume as f32 / 100.0,
-        )
+        (self.master_volume as f32 / 100.0, self.music_volume as f32 / 100.0, self.sfx_volume as f32 / 100.0)
     }
 }
 
@@ -559,14 +539,8 @@ fn render_post_packed() -> u32 {
         return p;
     }
     let s = input_settings();
-    let bloom = std::env::var("FARUST_BLOOM")
-        .ok()
-        .and_then(|v| parse_bool(&v).ok())
-        .unwrap_or(s.bloom);
-    let aa = std::env::var("FARUST_AA")
-        .ok()
-        .and_then(|v| AaMode::parse(&v))
-        .unwrap_or(s.aa);
+    let bloom = std::env::var("FARUST_BLOOM").ok().and_then(|v| parse_bool(&v).ok()).unwrap_or(s.bloom);
+    let aa = std::env::var("FARUST_AA").ok().and_then(|v| AaMode::parse(&v)).unwrap_or(s.aa);
     let gamma_x100 = std::env::var("FARUST_GAMMA")
         .ok()
         .and_then(|v| parse_gamma_x100(&v).ok())
@@ -667,8 +641,7 @@ pub fn input_settings() -> Settings {
     #[cfg(not(test))]
     {
         static FILE: std::sync::OnceLock<Settings> = std::sync::OnceLock::new();
-        FILE.get_or_init(|| settings_path().map(|p| Settings::load_from(&p).0).unwrap_or_default())
-            .clone()
+        FILE.get_or_init(|| settings_path().map(|p| Settings::load_from(&p).0).unwrap_or_default()).clone()
     }
 }
 
@@ -721,9 +694,7 @@ pub fn effective_rendezvous(override_s: Option<&Settings>) -> String {
             return t.to_string();
         }
     }
-    override_s
-        .map(|s| s.rendezvous_server.clone())
-        .unwrap_or_else(|| input_settings().rendezvous_server)
+    override_s.map(|s| s.rendezvous_server.clone()).unwrap_or_else(|| input_settings().rendezvous_server)
 }
 
 #[cfg(test)]

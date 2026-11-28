@@ -108,9 +108,7 @@ pub fn resolve_vfs_path(game_dir: &Path, vfs_path: &str) -> Option<PathBuf> {
 /// folders of [`user_map_dirs`] (loose folders and `.scd` / `.zip` archives). Ids are unique
 /// case-insensitively; the first source wins. Sorted by id.
 pub fn list_maps(game_dir: &Path) -> Result<Vec<MapFiles>, String> {
-    let maps_dir = resolve_vfs_path(game_dir, "maps")
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| game_dir.join("maps"));
+    let maps_dir = resolve_vfs_path(game_dir, "maps").filter(|p| p.is_dir()).unwrap_or_else(|| game_dir.join("maps"));
     let mut maps = list_maps_in(&maps_dir, game_dir, MapSource::Stock, None)?;
     let cache = map_cache_dir();
     // Unit tests must not see the developer's real user map folders.
@@ -139,8 +137,7 @@ pub fn map_cache_dir() -> PathBuf {
     crate::platform::cache_home().join("farust").join("maps")
 }
 
-const FA_USER_MAPS: &str =
-    "compatdata/9420/pfx/drive_c/users/steamuser/Documents/My Games/Gas Powered Games/Supreme Commander Forged Alliance/Maps";
+const FA_USER_MAPS: &str = "compatdata/9420/pfx/drive_c/users/steamuser/Documents/My Games/Gas Powered Games/Supreme Commander Forged Alliance/Maps";
 
 /// User map folders in discovery order: FA's user folder (Proton prefix next to the
 /// install's `steamapps`, and under `~/.local/share/Steam`), `$XDG_DATA_HOME/farust/maps`,
@@ -168,15 +165,19 @@ pub fn user_map_dirs(game_dir: &Path) -> Vec<(MapSource, PathBuf)> {
 
 /// Maps directly inside `root`: every sub-folder holding a `*_scenario.lua`, and (when
 /// `cache` is given) every `.scd` / `.zip` archive, extracted once into `cache`.
-pub fn list_maps_in(root: &Path, game_dir: &Path, source: MapSource, cache: Option<&Path>) -> Result<Vec<MapFiles>, String> {
-    let entries = std::fs::read_dir(root)
-        .map_err(|e| format!("failed to read maps directory {}: {e}", root.display()))?;
+pub fn list_maps_in(
+    root: &Path,
+    game_dir: &Path,
+    source: MapSource,
+    cache: Option<&Path>,
+) -> Result<Vec<MapFiles>, String> {
+    let entries =
+        std::fs::read_dir(root).map_err(|e| format!("failed to read maps directory {}: {e}", root.display()))?;
 
     let mut subdirs = Vec::new();
     let mut archives = Vec::new();
     for entry in entries {
-        let entry = entry
-            .map_err(|e| format!("failed to read entry in {}: {e}", root.display()))?;
+        let entry = entry.map_err(|e| format!("failed to read entry in {}: {e}", root.display()))?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
@@ -214,10 +215,7 @@ pub fn list_maps_in(root: &Path, game_dir: &Path, source: MapSource, cache: Opti
         let local = |vfs: &str| -> Option<PathBuf> {
             let base = vfs.replace('\\', "/");
             let base = base.rsplit('/').next().unwrap_or("");
-            files
-                .iter()
-                .find(|(n, _)| !base.is_empty() && n.eq_ignore_ascii_case(base))
-                .map(|(_, p)| p.clone())
+            files.iter().find(|(n, _)| !base.is_empty() && n.eq_ignore_ascii_case(base)).map(|(_, p)| p.clone())
         };
         let vfs = |vfs: &str| resolve_vfs_path(game_dir, vfs).filter(|p| p.is_file());
 
@@ -238,14 +236,7 @@ pub fn list_maps_in(root: &Path, game_dir: &Path, source: MapSource, cache: Opti
             )
         };
 
-        maps.push(MapFiles {
-            id,
-            dir,
-            scenario_path,
-            save_path,
-            scmap_path,
-            source,
-        });
+        maps.push(MapFiles { id, dir, scenario_path, save_path, scmap_path, source });
     }
 
     maps.sort_by(|a, b| a.id.cmp(&b.id));
@@ -335,8 +326,7 @@ pub fn find_map(game_dir: &Path, name: &str) -> Result<MapFiles, String> {
 }
 
 pub fn parse_scenario_file(path: &Path, id: &str) -> Result<ScenarioMeta, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!("failed to read scenario file {}: {e}", path.display()))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("failed to read scenario file {}: {e}", path.display()))?;
     let text = String::from_utf8_lossy(&bytes);
     parse_scenario(&text, id)
 }
@@ -349,51 +339,25 @@ pub fn parse_scenario(text: &str, id: &str) -> Result<ScenarioMeta, String> {
         .and_then(|v| v.as_table())
         .ok_or_else(|| format!("missing ScenarioInfo table for scenario '{id}'"))?;
 
-    let name = info
-        .get("name")
-        .and_then(|v| v.as_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| id.to_string());
+    let name = info.get("name").and_then(|v| v.as_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| id.to_string());
 
-    let description = info
-        .get("description")
-        .and_then(|v| v.as_string())
-        .unwrap_or_default();
+    let description = info.get("description").and_then(|v| v.as_string()).unwrap_or_default();
 
-    let scenario_type = info
-        .get("type")
-        .and_then(|v| v.as_string())
-        .unwrap_or_default();
+    let scenario_type = info.get("type").and_then(|v| v.as_string()).unwrap_or_default();
 
     let size = extract_size(info.get("size"));
 
-    let map_vfs_path = info
-        .get("map")
-        .and_then(|v| v.as_string())
-        .unwrap_or_default();
+    let map_vfs_path = info.get("map").and_then(|v| v.as_string()).unwrap_or_default();
 
-    let save_vfs_path = info
-        .get("save")
-        .and_then(|v| v.as_string())
-        .unwrap_or_default();
+    let save_vfs_path = info.get("save").and_then(|v| v.as_string()).unwrap_or_default();
 
     let armies = extract_armies(info);
 
-    Ok(ScenarioMeta {
-        id: id.to_string(),
-        name,
-        description,
-        scenario_type,
-        size,
-        map_vfs_path,
-        save_vfs_path,
-        armies,
-    })
+    Ok(ScenarioMeta { id: id.to_string(), name, description, scenario_type, size, map_vfs_path, save_vfs_path, armies })
 }
 
 pub fn parse_save_markers_file(path: &Path, armies: &[String]) -> Result<SaveMarkers, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!("failed to read save file {}: {e}", path.display()))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("failed to read save file {}: {e}", path.display()))?;
     let text = String::from_utf8_lossy(&bytes);
     parse_save_markers(&text, armies)
 }
@@ -431,39 +395,20 @@ pub fn parse_save_markers(text: &str, armies: &[String]) -> Result<SaveMarkers, 
             continue;
         };
 
-        let marker_type = marker_table
-            .get("type")
-            .and_then(|v| v.as_string())
-            .unwrap_or_default();
+        let marker_type = marker_table.get("type").and_then(|v| v.as_string()).unwrap_or_default();
 
-        let position = marker_table
-            .get("position")
-            .and_then(|v| v.as_vec3())
-            .unwrap_or([0.0, 0.0, 0.0]);
+        let position = marker_table.get("position").and_then(|v| v.as_vec3()).unwrap_or([0.0, 0.0, 0.0]);
 
         total_markers += 1;
 
-        let is_start =
-            marker_name.starts_with("ARMY_") || armies.iter().any(|a| a == marker_name);
+        let is_start = marker_name.starts_with("ARMY_") || armies.iter().any(|a| a == marker_name);
 
         if is_start {
-            start_spots.push(Marker {
-                name: marker_name.clone(),
-                marker_type,
-                position,
-            });
+            start_spots.push(Marker { name: marker_name.clone(), marker_type, position });
         } else if marker_type == "Mass" {
-            mass_points.push(Marker {
-                name: marker_name.clone(),
-                marker_type,
-                position,
-            });
+            mass_points.push(Marker { name: marker_name.clone(), marker_type, position });
         } else if marker_type == "Hydrocarbon" {
-            hydro_points.push(Marker {
-                name: marker_name.clone(),
-                marker_type,
-                position,
-            });
+            hydro_points.push(Marker { name: marker_name.clone(), marker_type, position });
         }
     }
 
@@ -471,17 +416,11 @@ pub fn parse_save_markers(text: &str, armies: &[String]) -> Result<SaveMarkers, 
     mass_points.sort_by(|a, b| a.name.cmp(&b.name));
     hydro_points.sort_by(|a, b| a.name.cmp(&b.name));
 
-    Ok(SaveMarkers {
-        start_spots,
-        mass_points,
-        hydro_points,
-        total_markers,
-    })
+    Ok(SaveMarkers { start_spots, mass_points, hydro_points, total_markers })
 }
 
 pub fn parse_save_mission_data_file(path: &Path) -> Result<SaveMissionData, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!("failed to read save file {}: {e}", path.display()))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("failed to read save file {}: {e}", path.display()))?;
     let text = String::from_utf8_lossy(&bytes);
     parse_save_mission_data(&text)
 }
@@ -558,12 +497,7 @@ pub fn rewrite_map_id(text: &str, old_id: &str, new_id: &str) -> String {
 
 /// Rewrites a `_scenario.lua` file for a cloned/edited map under `new_id`,
 /// updating VFS paths (`map`, `save`, `script`) and optionally the display `name`.
-pub fn rewrite_scenario_for_clone(
-    text: &str,
-    old_id: &str,
-    new_id: &str,
-    new_name: Option<&str>,
-) -> String {
+pub fn rewrite_scenario_for_clone(text: &str, old_id: &str, new_id: &str, new_name: Option<&str>) -> String {
     let mut out = rewrite_map_id(text, old_id, new_id);
     // Normalize `map = '...'`, `save = '...'`, `script = '...'` lines in case the
     // source scenario referenced differently named files.
@@ -626,10 +560,8 @@ fn scan_matching_brace(bytes: &[u8], open: usize) -> Option<usize> {
                         j += 1;
                     }
                     if bytes.get(j) == Some(&b'[') {
-                        let close: Vec<u8> = std::iter::once(b']')
-                            .chain(std::iter::repeat_n(b'=', eq))
-                            .chain(*b"]")
-                            .collect();
+                        let close: Vec<u8> =
+                            std::iter::once(b']').chain(std::iter::repeat_n(b'=', eq)).chain(*b"]").collect();
                         let mut k = j + 1;
                         let mut found = None;
                         while k + close.len() <= bytes.len() {
@@ -691,10 +623,8 @@ fn skip_ws_and_lua_comments(bytes: &[u8], mut i: usize, end: usize) -> usize {
                     j += 1;
                 }
                 if j < end && bytes[j] == b'[' {
-                    let close: Vec<u8> = std::iter::once(b']')
-                        .chain(std::iter::repeat_n(b'=', eq))
-                        .chain(*b"]")
-                        .collect();
+                    let close: Vec<u8> =
+                        std::iter::once(b']').chain(std::iter::repeat_n(b'=', eq)).chain(*b"]").collect();
                     let mut k = j + 1;
                     let mut found = end;
                     while k + close.len() <= end {
@@ -758,20 +688,18 @@ pub fn rewrite_save_markers(
     let mc_open = Lexer::new(src)
         .find_table_value_start("MasterChain")?
         .ok_or_else(|| "missing MasterChain in save text".to_string())?;
-    let mc_close = scan_matching_brace(bytes, mc_open)
-        .ok_or_else(|| "unterminated MasterChain table".to_string())?;
+    let mc_close = scan_matching_brace(bytes, mc_open).ok_or_else(|| "unterminated MasterChain table".to_string())?;
     let inner_open = Lexer::new(&src[mc_open + 1..mc_close])
         .find_table_value_start("_MASTERCHAIN_")?
         .map(|p| mc_open + 1 + p)
         .ok_or_else(|| "missing '_MASTERCHAIN_' in MasterChain".to_string())?;
-    let inner_close = scan_matching_brace(bytes, inner_open)
-        .ok_or_else(|| "unterminated '_MASTERCHAIN_' table".to_string())?;
+    let inner_close =
+        scan_matching_brace(bytes, inner_open).ok_or_else(|| "unterminated '_MASTERCHAIN_' table".to_string())?;
     let open = Lexer::new(&src[inner_open + 1..inner_close])
         .find_table_value_start("Markers")?
         .map(|p| inner_open + 1 + p)
         .ok_or_else(|| "missing Markers in '_MASTERCHAIN_'".to_string())?;
-    let close = scan_matching_brace(bytes, open)
-        .ok_or_else(|| "unterminated Markers table".to_string())?;
+    let close = scan_matching_brace(bytes, open).ok_or_else(|| "unterminated Markers table".to_string())?;
 
     // Split the interior into top-level `['name'] = { ... },` or `name = { ... },` entries.
     let mut kept: Vec<String> = Vec::new();
@@ -871,22 +799,14 @@ pub fn rewrite_save_markers(
         interior.push_str(&k);
     }
     interior.push_str("            ");
-    Ok(format!(
-        "{}{}{}{}",
-        &text[..prefix_len],
-        &src[..=open],
-        interior,
-        &src[close..]
-    ))
+    Ok(format!("{}{}{}{}", &text[..prefix_len], &src[..=open], interior, &src[close..]))
 }
 
 fn list_dir_files_sorted(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| format!("failed to read directory {}: {e}", dir.display()))?;
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("failed to read directory {}: {e}", dir.display()))?;
     let mut files = Vec::new();
     for entry in entries {
-        let entry = entry
-            .map_err(|e| format!("failed to read entry in {}: {e}", dir.display()))?;
+        let entry = entry.map_err(|e| format!("failed to read entry in {}: {e}", dir.display()))?;
         let path = entry.path();
         if path.is_file() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -898,13 +818,11 @@ fn list_dir_files_sorted(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 }
 
 fn find_file_by_suffix(files: &[(String, PathBuf)], suffix: &str) -> Option<PathBuf> {
-    files.iter().find_map(|(name, path)| {
-        if ends_with_ignore_ascii_case(name, suffix) {
-            Some(path.clone())
-        } else {
-            None
-        }
-    })
+    files.iter().find_map(
+        |(name, path)| {
+            if ends_with_ignore_ascii_case(name, suffix) { Some(path.clone()) } else { None }
+        },
+    )
 }
 
 fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
@@ -972,13 +890,10 @@ struct LuaTable {
 
 impl LuaTable {
     fn get(&self, key: &str) -> Option<&LuaVal> {
-        self.entries
-            .iter()
-            .rev()
-            .find_map(|(k, v)| match k.as_deref() {
-                Some(name) if name == key => Some(v),
-                _ => None,
-            })
+        self.entries.iter().rev().find_map(|(k, v)| match k.as_deref() {
+            Some(name) if name == key => Some(v),
+            _ => None,
+        })
     }
 }
 
@@ -998,9 +913,7 @@ impl LuaVal {
     fn as_string(&self) -> Option<String> {
         match self {
             LuaVal::Str(s) => Some(s.clone()),
-            LuaVal::Call(name, args) if name.eq_ignore_ascii_case("STRING") => {
-                args.first().and_then(|v| v.as_string())
-            }
+            LuaVal::Call(name, args) if name.eq_ignore_ascii_case("STRING") => args.first().and_then(|v| v.as_string()),
             _ => None,
         }
     }
@@ -1008,9 +921,7 @@ impl LuaVal {
     fn as_f64(&self) -> Option<f64> {
         match self {
             LuaVal::Num(n) => Some(*n),
-            LuaVal::Call(name, args) if name.eq_ignore_ascii_case("FLOAT") => {
-                args.first().and_then(|v| v.as_f64())
-            }
+            LuaVal::Call(name, args) if name.eq_ignore_ascii_case("FLOAT") => args.first().and_then(|v| v.as_f64()),
             _ => None,
         }
     }
@@ -1025,14 +936,8 @@ impl LuaVal {
 
     fn as_vec3(&self) -> Option<[f32; 3]> {
         match self {
-            LuaVal::Call(name, args)
-                if name.eq_ignore_ascii_case("VECTOR3") && args.len() >= 3 =>
-            {
-                Some([
-                    args[0].as_f64()? as f32,
-                    args[1].as_f64()? as f32,
-                    args[2].as_f64()? as f32,
-                ])
+            LuaVal::Call(name, args) if name.eq_ignore_ascii_case("VECTOR3") && args.len() >= 3 => {
+                Some([args[0].as_f64()? as f32, args[1].as_f64()? as f32, args[2].as_f64()? as f32])
             }
             LuaVal::Table(t) => {
                 let mut nums = Vec::with_capacity(3);
@@ -1053,16 +958,12 @@ impl LuaVal {
     fn as_rect4(&self) -> Option<[f32; 4]> {
         let norm = |a: f32, b: f32, c: f32, d: f32| [a.min(c), b.min(d), a.max(c), b.max(d)];
         match self {
-            LuaVal::Call(name, args)
-                if name.eq_ignore_ascii_case("RECTANGLE") && args.len() >= 4 =>
-            {
-                Some(norm(
-                    args[0].as_f64()? as f32,
-                    args[1].as_f64()? as f32,
-                    args[2].as_f64()? as f32,
-                    args[3].as_f64()? as f32,
-                ))
-            }
+            LuaVal::Call(name, args) if name.eq_ignore_ascii_case("RECTANGLE") && args.len() >= 4 => Some(norm(
+                args[0].as_f64()? as f32,
+                args[1].as_f64()? as f32,
+                args[2].as_f64()? as f32,
+                args[3].as_f64()? as f32,
+            )),
             LuaVal::Table(t) => {
                 let mut nums = Vec::with_capacity(4);
                 for (_, v) in &t.entries {
@@ -1109,11 +1010,7 @@ struct Lexer<'a> {
 impl<'a> Lexer<'a> {
     fn new(input: &'a str) -> Self {
         let src = input.strip_prefix('\u{FEFF}').unwrap_or(input);
-        Self {
-            src,
-            bytes: src.as_bytes(),
-            pos: 0,
-        }
+        Self { src, bytes: src.as_bytes(), pos: 0 }
     }
 
     fn parse_long_bracket(&self, start: usize) -> Option<(usize, usize)> {
@@ -1124,11 +1021,7 @@ impl<'a> Lexer<'a> {
         while self.bytes.get(i) == Some(&b'=') {
             i += 1;
         }
-        if self.bytes.get(i) == Some(&b'[') {
-            Some((i - start - 1, i + 1))
-        } else {
-            None
-        }
+        if self.bytes.get(i) == Some(&b'[') { Some((i - start - 1, i + 1)) } else { None }
     }
 
     fn scan_long_bracket_end(&self, content_start: usize, eq_count: usize) -> Option<(usize, usize)> {
@@ -1293,9 +1186,7 @@ impl<'a> Lexer<'a> {
 
     fn read_number(&mut self) -> Result<f64, String> {
         let start = self.pos;
-        if self.bytes[self.pos] == b'0'
-            && matches!(self.bytes.get(self.pos + 1), Some(b'x' | b'X'))
-        {
+        if self.bytes[self.pos] == b'0' && matches!(self.bytes.get(self.pos + 1), Some(b'x' | b'X')) {
             self.pos += 2;
             let hex_start = self.pos;
             while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_hexdigit() {
@@ -1305,8 +1196,7 @@ impl<'a> Lexer<'a> {
                 return Err("invalid hex literal in Lua".to_string());
             }
             let hex_str = &self.src[hex_start..self.pos];
-            let val = u64::from_str_radix(hex_str, 16)
-                .map_err(|e| format!("invalid hex literal '{hex_str}': {e}"))?;
+            let val = u64::from_str_radix(hex_str, 16).map_err(|e| format!("invalid hex literal '{hex_str}': {e}"))?;
             return Ok(val as f64);
         }
 
@@ -1334,9 +1224,7 @@ impl<'a> Lexer<'a> {
         }
 
         let num_str = &self.src[start..self.pos];
-        num_str
-            .parse::<f64>()
-            .map_err(|e| format!("invalid number '{num_str}': {e}"))
+        num_str.parse::<f64>().map_err(|e| format!("invalid number '{num_str}': {e}"))
     }
 
     fn next_token(&mut self) -> Result<Option<Token>, String> {
@@ -1389,9 +1277,7 @@ impl<'a> Lexer<'a> {
             b'\'' | b'"' => Ok(Some(Token::Str(self.read_quoted_string(b)?))),
             b'[' => {
                 if let Some((eq_count, content_start)) = self.parse_long_bracket(self.pos) {
-                    Ok(Some(Token::Str(
-                        self.read_long_string(eq_count, content_start)?,
-                    )))
+                    Ok(Some(Token::Str(self.read_long_string(eq_count, content_start)?)))
                 } else {
                     self.pos += 1;
                     Ok(Some(Token::LBracket))
@@ -1457,9 +1343,7 @@ impl<'a> Lexer<'a> {
             if b == b'[' {
                 self.pos += 1;
                 self.skip_whitespace_and_comments()?;
-                if self.pos < self.bytes.len()
-                    && (self.bytes[self.pos] == b'\'' || self.bytes[self.pos] == b'"')
-                {
+                if self.pos < self.bytes.len() && (self.bytes[self.pos] == b'\'' || self.bytes[self.pos] == b'"') {
                     let q = self.bytes[self.pos];
                     let s = self.read_quoted_string(q)?;
                     if s == target_key {
@@ -1487,9 +1371,7 @@ impl<'a> Lexer<'a> {
                 }
                 continue;
             }
-            if b.is_ascii_digit()
-                || (b == b'.' && self.bytes.get(self.pos + 1).is_some_and(|c| c.is_ascii_digit()))
-            {
+            if b.is_ascii_digit() || (b == b'.' && self.bytes.get(self.pos + 1).is_some_and(|c| c.is_ascii_digit())) {
                 let _ = self.read_number()?;
                 continue;
             }
@@ -1581,9 +1463,7 @@ impl<'a> Parser<'a> {
                     } else if self.cur == Some(Token::LParen) || self.cur == Some(Token::LBrace) {
                         let _ = self.parse_ident_postfix(name)?;
                     } else {
-                        return Err(format!(
-                            "expected '=' after top-level identifier '{name}'"
-                        ));
+                        return Err(format!("expected '=' after top-level identifier '{name}'"));
                     }
                 }
                 other => {
@@ -1643,10 +1523,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 _ => {
-                    return Err(format!(
-                        "expected ',', ';', or '}}' in Lua table, found {:?}",
-                        self.cur
-                    ));
+                    return Err(format!("expected ',', ';', or '}}' in Lua table, found {:?}", self.cur));
                 }
             }
         }
@@ -1933,21 +1810,11 @@ Scenario = {
 }
 "#;
         let armies = vec!["ARMY_1".to_string()];
-        let starts = vec![Marker {
-            name: "ARMY_1".into(),
-            marker_type: "Blank Marker".into(),
-            position: [55.0, 12.0, 66.0],
-        }];
-        let mass = vec![Marker {
-            name: "Mass 02".into(),
-            marker_type: "Mass".into(),
-            position: [77.0, 12.0, 88.0],
-        }];
-        let hydro = vec![Marker {
-            name: "Hydro 02".into(),
-            marker_type: "Hydrocarbon".into(),
-            position: [99.0, 12.0, 111.0],
-        }];
+        let starts =
+            vec![Marker { name: "ARMY_1".into(), marker_type: "Blank Marker".into(), position: [55.0, 12.0, 66.0] }];
+        let mass = vec![Marker { name: "Mass 02".into(), marker_type: "Mass".into(), position: [77.0, 12.0, 88.0] }];
+        let hydro =
+            vec![Marker { name: "Hydro 02".into(), marker_type: "Hydrocarbon".into(), position: [99.0, 12.0, 111.0] }];
         let out = rewrite_save_markers(lua, &armies, &starts, &mass, &hydro).expect("rewrite");
         let parsed = parse_save_markers(&out, &armies).expect("reparse");
         assert_eq!(parsed.start_spots.len(), 1);
@@ -2088,8 +1955,8 @@ Scenario = {
         let scmap = map_dir.join("ScMp_001.scmap");
         std::fs::write(&scmap, b"SCMAP").expect("write scmap");
 
-        let resolved1 = resolve_vfs_path(guard.path(), "/maps/scmp_001/SCMP_001.SCMAP")
-            .expect("resolve unix-style vfs path");
+        let resolved1 =
+            resolve_vfs_path(guard.path(), "/maps/scmp_001/SCMP_001.SCMAP").expect("resolve unix-style vfs path");
         assert_eq!(resolved1, scmap);
 
         let resolved2 = resolve_vfs_path(guard.path(), "\\MAPS\\\\ScMp_001\\scmp_001.scmap")
@@ -2120,8 +1987,7 @@ Scenario = {
         cp1252_bytes.extend_from_slice(
             b"\",\n    type = 'campaign',\n    size = {512, 512},\n    map = '/maps/OLD_LOC/old.scmap',\n    save = '/maps/OLD_LOC/old_save.lua',\n}\n",
         );
-        std::fs::write(x1ca_dir.join("x1ca_001_SCENARIO.LUA"), &cp1252_bytes)
-            .expect("write cp1252 scenario");
+        std::fs::write(x1ca_dir.join("x1ca_001_SCENARIO.LUA"), &cp1252_bytes).expect("write cp1252 scenario");
         std::fs::write(x1ca_dir.join("X1CA_001.SCMAP"), b"scmap").expect("write fallback scmap");
         std::fs::write(
             x1ca_dir.join("X1CA_001_SAVE.LUA"),
@@ -2138,8 +2004,7 @@ Scenario = {
         )
         .expect("write scmp_002 scenario");
         std::fs::write(scmp_dir.join("scmp_002.scmap"), b"scmap2").expect("write scmp_002 scmap");
-        std::fs::write(scmp_dir.join("scmp_002_save.lua"), b"Scenario = {}")
-            .expect("write scmp_002 save");
+        std::fs::write(scmp_dir.join("scmp_002_save.lua"), b"Scenario = {}").expect("write scmp_002 save");
 
         // Empty non-map subdir should be skipped
         std::fs::create_dir_all(maps_root.join("unused_dir")).expect("create unused_dir");
@@ -2161,11 +2026,8 @@ Scenario = {
 
         let found = find_map(guard.path(), "x1ca_001").expect("find_map case-insensitive");
         assert_eq!(found.id, "X1CA_001");
-        let parsed_save = parse_save_markers_file(
-            found.save_path.as_deref().expect("save path"),
-            &[],
-        )
-        .expect("parse save file");
+        let parsed_save =
+            parse_save_markers_file(found.save_path.as_deref().expect("save path"), &[]).expect("parse save file");
         assert_eq!(parsed_save.start_spots.len(), 1);
         assert_eq!(parsed_save.start_spots[0].name, "ARMY_1");
         assert_eq!(parsed_save.start_spots[0].position, [1.0, 2.0, 3.0]);

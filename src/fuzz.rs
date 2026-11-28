@@ -183,7 +183,14 @@ pub fn exercise(kind: Kind, data: &[u8]) -> bool {
                 let rig = crate::sca::UnitRig::new(m.bones.clone(), [0.0; 3], 1.0);
                 let pose = rig.bind_pose();
                 let _ = rig.palette_from_pose(&pose, crate::sca::AimPose { yaw: 0.5, pitch: 0.2, recoil: 0.3 });
-                let _ = crate::sca::compute_scm_skin_matrices(&m, None, Some(("Turret", 0.4)), Some(("Barrel", 0.1)), [0.0; 3], 1.0);
+                let _ = crate::sca::compute_scm_skin_matrices(
+                    &m,
+                    None,
+                    Some(("Turret", 0.4)),
+                    Some(("Barrel", 0.1)),
+                    [0.0; 3],
+                    1.0,
+                );
                 true
             }
             Err(_) => false,
@@ -653,9 +660,17 @@ pub fn real_seeds(game_dir: &Path, max_per_kind: usize, include_maps: bool) -> V
     let mut out = Vec::new();
     let units = crate::scd::gamedata_dir(game_dir).join("units.scd");
     if units.is_file() {
-        let wanted = ["uel0201/uel0201_lod0.scm", "uel0201/uel0201_lod1.scm", "url0107/url0107_lod0.scm",
-            "uel0201/uel0201_lod1_albedo.dds", "url0107/url0107_lod1_albedo.dds", "uel0201/uel0201_lod1_specteam.dds",
-            "url0107/url0107_awalk01.sca", "url0106/url0106_awalk01.sca", "url0107/url0107_adeath01.sca"];
+        let wanted = [
+            "uel0201/uel0201_lod0.scm",
+            "uel0201/uel0201_lod1.scm",
+            "url0107/url0107_lod0.scm",
+            "uel0201/uel0201_lod1_albedo.dds",
+            "url0107/url0107_lod1_albedo.dds",
+            "uel0201/uel0201_lod1_specteam.dds",
+            "url0107/url0107_awalk01.sca",
+            "url0106/url0106_awalk01.sca",
+            "url0107/url0107_adeath01.sca",
+        ];
         if let Ok(files) = crate::scd::read_scd_matching(&units, |n| {
             let l = n.replace('\\', "/").to_ascii_lowercase();
             wanted.iter().any(|w| l.ends_with(w))
@@ -678,9 +693,7 @@ pub fn real_seeds(game_dir: &Path, max_per_kind: usize, include_maps: bool) -> V
             }
         }
     }
-    if include_maps
-        && let Ok(maps) = std::fs::read_dir(game_dir.join("maps"))
-    {
+    if include_maps && let Ok(maps) = std::fs::read_dir(game_dir.join("maps")) {
         let mut best: Option<(u64, std::path::PathBuf)> = None;
         for e in maps.flatten() {
             if let Ok(inner) = std::fs::read_dir(e.path()) {
@@ -842,7 +855,8 @@ mod tests {
             alloc_guard::arm();
             let _ = catch_unwind(AssertUnwindSafe(|| exercise(kind, data)));
             let peak = alloc_guard::disarm();
-            (peak > alloc_budget(data.len())).then(|| format!("allocation of {peak} bytes for {}-byte input", data.len()))
+            (peak > alloc_budget(data.len()))
+                .then(|| format!("allocation of {peak} bytes for {}-byte input", data.len()))
         };
         let report = run(&seeds, iters, 0x5EED_F00D, &mut check);
         let text = format_report(&report);

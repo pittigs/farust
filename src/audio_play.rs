@@ -24,12 +24,9 @@ use crate::flowfield::NavDomain;
 use crate::play::{self, PlaySession};
 use crate::scmap::ScMap;
 use crate::sim::{SCALE, TICK_HZ};
-use crate::skirmish::{
-    ArmyId, Catalog, Command, GameResult, IntelVisibility, Role, SimEvent, Skirmish, UnitId,
-};
+use crate::skirmish::{ArmyId, Catalog, Command, GameResult, IntelVisibility, Role, SimEvent, Skirmish, UnitId};
 use crate::xact::{
-    self, AudioEngine, Bus, CueId, CueLibrary, CueSpec, Listener, OUTPUT_SAMPLE_RATE,
-    TriggerOutcome, WaveBank,
+    self, AudioEngine, Bus, CueId, CueLibrary, CueSpec, Listener, OUTPUT_SAMPLE_RATE, TriggerOutcome, WaveBank,
 };
 
 // Cue playback policies (volume, cooldown s, max instances, steal priority).
@@ -208,7 +205,9 @@ fn select_category(role: Role, domain: NavDomain, tier: u8) -> &'static str {
         Role::Extractor | Role::Generator | Role::Hydro | Role::MassStorage | Role::EnergyStorage => "Resource",
         Role::PointDefense => "Gun",
         Role::Radar => "Radar",
-        Role::Shield | Role::MissileSilo | Role::MissileDefense | Role::AntiAir | Role::Wall | Role::AirStaging => "Structure",
+        Role::Shield | Role::MissileSilo | Role::MissileDefense | Role::AntiAir | Role::Wall | Role::AirStaging => {
+            "Structure"
+        }
         Role::EngStation => "Factory",
         Role::Orbital => "Structure",
         Role::Engineer => "Vehicle",
@@ -235,8 +234,17 @@ fn selection_rank(role: Role) -> u8 {
 fn feedback_ui_cue(kind: crate::pending_orders::OrderFeedbackKind) -> &'static str {
     use crate::pending_orders::OrderFeedbackKind as K;
     match kind {
-        K::Move | K::AttackMove | K::Patrol | K::Rally | K::Load | K::Unload | K::Dock | K::Guard
-        | K::MoveWaypoint | K::Ferry | K::Ping => UI_ORDER_MOVE,
+        K::Move
+        | K::AttackMove
+        | K::Patrol
+        | K::Rally
+        | K::Load
+        | K::Unload
+        | K::Dock
+        | K::Guard
+        | K::MoveWaypoint
+        | K::Ferry
+        | K::Ping => UI_ORDER_MOVE,
         K::Attack | K::AttackGround | K::Overcharge | K::LaunchMissile => UI_ORDER_ATTACK,
         K::Build | K::Reclaim | K::Repair | K::Assist | K::Upgrade => UI_ORDER_BUILD,
         K::Enhance => UI_ORDER_ENHANCE,
@@ -259,8 +267,9 @@ pub fn unit_ack_cues(
     let sel_cat = format!("{}_Select_{cat}", fac.select_name());
     let sel_fb = format!("{}_Select_Vehicle", fac.select_name());
     match kind {
-        K::Move | K::AttackMove | K::Patrol | K::Guard | K::Load | K::Unload | K::Dock | K::Ferry
-        | K::MoveWaypoint => vec![format!("{upper}_Move_Start"), sel_cat, sel_fb],
+        K::Move | K::AttackMove | K::Patrol | K::Guard | K::Load | K::Unload | K::Dock | K::Ferry | K::MoveWaypoint => {
+            vec![format!("{upper}_Move_Start"), sel_cat, sel_fb]
+        }
         K::Attack | K::AttackGround | K::Overcharge | K::LaunchMissile => {
             vec![format!("{upper}_Move_Start"), sel_cat, sel_fb]
         }
@@ -293,7 +302,9 @@ fn order_cue(cmd: &Command) -> &'static str {
         Command::Load { .. } | Command::Unload { .. } | Command::Dock { .. } => UI_ORDER_MOVE,
         Command::SetAutoRefuel { .. } | Command::SetFireState { .. } | Command::SetBuildPaused { .. } => UI_ORDER_STOP,
         Command::AttackGround { .. } => UI_ORDER_ATTACK,
-        Command::Guard { .. } | Command::MoveWaypoint { .. } | Command::Ferry { .. } | Command::Ping { .. } => UI_ORDER_MOVE,
+        Command::Guard { .. } | Command::MoveWaypoint { .. } | Command::Ferry { .. } | Command::Ping { .. } => {
+            UI_ORDER_MOVE
+        }
         Command::Enhance { .. } => UI_ORDER_BUILD,
         Command::SetRepeat { .. } | Command::CancelProduce { .. } => UI_ORDER_PRODUCE,
     }
@@ -499,16 +510,12 @@ impl AnnouncerEvent {
             AnnouncerEvent::MassStorageLow => &["XGG_Computer_CV01_04771", "XGG_Computer_CV01_04770"],
             AnnouncerEvent::UnitCapReached => &["Computer_Computer_CommandCap_01298"],
             AnnouncerEvent::TransportFull => &["Computer_TransportIsFull", "XGG_Computer_CV01_04743"],
-            AnnouncerEvent::MassStorageFull => &[
-                "UEFComputer_Resources_01313",
-                "AeonComputer_Resources_01313",
-                "CybranComputer_Resources_01313",
-            ],
-            AnnouncerEvent::EnergyStorageFull => &[
-                "UEFComputer_Resources_01312",
-                "AeonComputer_Resources_01312",
-                "CybranComputer_Resources_01312",
-            ],
+            AnnouncerEvent::MassStorageFull => {
+                &["UEFComputer_Resources_01313", "AeonComputer_Resources_01313", "CybranComputer_Resources_01313"]
+            }
+            AnnouncerEvent::EnergyStorageFull => {
+                &["UEFComputer_Resources_01312", "AeonComputer_Resources_01312", "CybranComputer_Resources_01312"]
+            }
         }
     }
 
@@ -599,9 +606,7 @@ pub fn structure_lost_cue(role: Role) -> Option<&'static str> {
         Role::MassStorage => Some("XGG_HQ_GD1_04219"),
         Role::EnergyStorage => Some("XGG_HQ_GD1_04220"),
         Role::Shield => Some("XGG_HQ_GD1_04221"),
-        Role::PointDefense | Role::AntiAir | Role::MissileSilo | Role::MissileDefense => {
-            Some("XGG_HQ_GD1_04213")
-        }
+        Role::PointDefense | Role::AntiAir | Role::MissileSilo | Role::MissileDefense => Some("XGG_HQ_GD1_04213"),
         _ => None,
     }
 }
@@ -653,18 +658,10 @@ impl AnnouncerQueue {
         }
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
-        self.pending.push(PendingCallout {
-            event,
-            candidates: cands,
-            enqueued_at: now_secs,
-            seq,
-        });
+        self.pending.push(PendingCallout { event, candidates: cands, enqueued_at: now_secs, seq });
         if self.pending.len() > Self::MAX_PENDING
-            && let Some((drop_idx, _)) = self
-                .pending
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, p)| (p.event.priority(), Reverse(p.seq)))
+            && let Some((drop_idx, _)) =
+                self.pending.iter().enumerate().min_by_key(|(_, p)| (p.event.priority(), Reverse(p.seq)))
         {
             self.pending.remove(drop_idx);
         }
@@ -700,9 +697,7 @@ impl AnnouncerQueue {
         let last_played = &self.last_played;
         self.pending.retain(|p| {
             now_secs - p.enqueued_at <= Self::MAX_QUEUE_AGE_SECS
-                && !last_played
-                    .get(&p.event)
-                    .is_some_and(|&t| now_secs - t < p.event.cooldown_secs())
+                && !last_played.get(&p.event).is_some_and(|&t| now_secs - t < p.event.cooldown_secs())
         });
 
         if voice_active {
@@ -901,13 +896,8 @@ pub enum MapBiome {
 }
 
 impl MapBiome {
-    pub const ALL: [MapBiome; 5] = [
-        MapBiome::Temperate,
-        MapBiome::Oceanic,
-        MapBiome::Volcanic,
-        MapBiome::Arid,
-        MapBiome::Tundra,
-    ];
+    pub const ALL: [MapBiome; 5] =
+        [MapBiome::Temperate, MapBiome::Oceanic, MapBiome::Volcanic, MapBiome::Arid, MapBiome::Tundra];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -921,10 +911,7 @@ impl MapBiome {
 
     pub const fn cues(self, has_coastal_water: bool) -> (&'static str, Option<&'static str>) {
         match self {
-            MapBiome::Temperate => (
-                AMBIENT_RUMBLE,
-                if has_coastal_water { Some(AMBIENT_WATER) } else { None },
-            ),
+            MapBiome::Temperate => (AMBIENT_RUMBLE, if has_coastal_water { Some(AMBIENT_WATER) } else { None }),
             MapBiome::Oceanic => (AMBIENT_RUMBLE, Some(AMBIENT_WATER)),
             MapBiome::Volcanic => (AMBIENT_RUMBLE, Some(AMBIENT_VOLCANIC)),
             MapBiome::Arid => (AMBIENT_RUMBLE, Some(AMBIENT_ARID)),
@@ -945,12 +932,7 @@ pub struct MapAmbience {
 
 impl Default for MapAmbience {
     fn default() -> Self {
-        Self {
-            biome: MapBiome::Temperate,
-            water_fraction: 0.0,
-            primary_cue: AMBIENT_RUMBLE,
-            detail_cue: None,
-        }
+        Self { biome: MapBiome::Temperate, water_fraction: 0.0, primary_cue: AMBIENT_RUMBLE, detail_cue: None }
     }
 }
 
@@ -982,11 +964,19 @@ impl MapAmbience {
                 let w = if i < 5 { 2 } else { 1 };
                 if p.contains("/lava/") {
                     volcanic += w * 2;
-                } else if p.contains("/crystalline/") || p.contains("/tundra/") || p.contains("snow") || p.contains("ice") {
+                } else if p.contains("/crystalline/")
+                    || p.contains("/tundra/")
+                    || p.contains("snow")
+                    || p.contains("ice")
+                {
                     tundra += w;
                 } else if p.contains("/desert/") || p.contains("/redrocks/") || p.contains("/red/") {
                     arid += w;
-                } else if p.contains("/evergreen") || p.contains("/tropical") || p.contains("/swamp") || p.contains("/paradise") {
+                } else if p.contains("/evergreen")
+                    || p.contains("/tropical")
+                    || p.contains("/swamp")
+                    || p.contains("/paradise")
+                {
                     lush += w;
                 }
             }
@@ -1013,12 +1003,7 @@ impl MapAmbience {
         };
 
         let (primary_cue, detail_cue) = biome.cues(water_fraction >= 0.04);
-        Self {
-            biome,
-            water_fraction,
-            primary_cue,
-            detail_cue,
-        }
+        Self { biome, water_fraction, primary_cue, detail_cue }
     }
 
     /// `(primary_vol, detail_vol)` for `cam_distance` (world units from camera target).
@@ -1033,10 +1018,9 @@ impl MapAmbience {
                 (0.18 + 0.75 * zoom_out, (0.08 + 0.36 * near_ground) * wf.sqrt())
             }
             MapBiome::Arid => (0.18 + 0.78 * zoom_out, 0.06 + 0.28 * near_ground),
-            MapBiome::Temperate => (
-                0.15 + 0.80 * zoom_out,
-                if self.detail_cue.is_some() { 0.05 + 0.24 * near_ground } else { 0.0 },
-            ),
+            MapBiome::Temperate => {
+                (0.15 + 0.80 * zoom_out, if self.detail_cue.is_some() { 0.05 + 0.24 * near_ground } else { 0.0 })
+            }
         }
     }
 }
@@ -1125,13 +1109,7 @@ impl MusicDirector {
     }
 
     /// Adds world-space combat impulse weighted by camera proximity and focus-army involvement.
-    pub fn add_spatial_combat(
-        &mut self,
-        amount: f32,
-        pos_xz: [f32; 2],
-        cam_xz: [f32; 2],
-        focus_involved: bool,
-    ) {
+    pub fn add_spatial_combat(&mut self, amount: f32, pos_xz: [f32; 2], cam_xz: [f32; 2], focus_involved: bool) {
         let d = ((pos_xz[0] - cam_xz[0]).powi(2) + (pos_xz[1] - cam_xz[1]).powi(2)).sqrt();
         let near_cam = (1.0 - (d - 110.0).max(0.0) / 260.0).clamp(0.25, 1.0);
         let w = if focus_involved { near_cam.max(0.75) } else { near_cam };
@@ -1154,11 +1132,7 @@ impl MusicDirector {
         if sim_dt > 0.0 {
             let inst_rate = impulse / sim_dt.max(0.05);
             let dt = real_dt.max(sim_dt.min(0.25));
-            let tau = if inst_rate > self.smoothed_rate {
-                Self::ATTACK_TAU
-            } else {
-                Self::RELEASE_TAU
-            };
+            let tau = if inst_rate > self.smoothed_rate { Self::ATTACK_TAU } else { Self::RELEASE_TAU };
             let alpha = 1.0 - (-dt / tau).exp();
             self.smoothed_rate += (inst_rate - self.smoothed_rate) * alpha;
             let intensity = self.intensity();
@@ -1211,21 +1185,10 @@ impl MusicDirector {
             MusicMode::Peace => {
                 let v = self.peace_track;
                 self.peace_track = self.peace_track.wrapping_add(1);
-                (
-                    MUSIC_BASE,
-                    v,
-                    if mode_changed { 3.0 } else { 2.0 },
-                    if mode_changed { 2.5 } else { 2.0 },
-                )
+                (MUSIC_BASE, v, if mode_changed { 3.0 } else { 2.0 }, if mode_changed { 2.5 } else { 2.0 })
             }
         };
-        Some(MusicTransition {
-            mode: want_mode,
-            cue,
-            variant,
-            fade_out_secs,
-            fade_in_secs,
-        })
+        Some(MusicTransition { mode: want_mode, cue, variant, fade_out_secs, fade_in_secs })
     }
 }
 
@@ -1307,11 +1270,7 @@ impl LoopBook {
             let keep = active.get(&w.unit).is_some_and(|a| a.kind == w.kind && a.cue == w.cue);
             w.score + if keep { Self::KEEP_BONUS } else { 0.0 }
         };
-        wants.sort_by(|a, b| {
-            eff(b, &self.active)
-                .total_cmp(&eff(a, &self.active))
-                .then(a.unit.cmp(&b.unit))
-        });
+        wants.sort_by(|a, b| eff(b, &self.active).total_cmp(&eff(a, &self.active)).then(a.unit.cmp(&b.unit)));
         wants.truncate(limit);
         let mut plan = LoopPlan::default();
         let keep: BTreeMap<UnitId, &LoopWant> = wants.iter().map(|w| (w.unit, w)).collect();
@@ -1476,10 +1435,7 @@ impl GameAudio {
     }
 
     fn focus_army(s: &PlaySession) -> ArmyId {
-        s.ui.replay
-            .as_ref()
-            .and_then(|r| r.perspective)
-            .unwrap_or(s.human_army)
+        s.ui.replay.as_ref().and_then(|r| r.perspective).unwrap_or(s.human_army)
     }
 
     fn is_transport_full(world: &Skirmish, u: &crate::skirmish::Unit) -> bool {
@@ -1529,10 +1485,7 @@ impl GameAudio {
             return n.clone();
         }
         let prefix = format!("{}_", type_id.to_ascii_uppercase());
-        let found = self
-            .engine
-            .with_library_ref(|lib| lib.find_prefixed(&prefix, "weapon", WEAPON_EXCLUDE))
-            .flatten();
+        let found = self.engine.with_library_ref(|lib| lib.find_prefixed(&prefix, "weapon", WEAPON_EXCLUDE)).flatten();
         self.dyn_names.insert(key, found.clone());
         found
     }
@@ -1600,7 +1553,11 @@ impl GameAudio {
     pub fn pump_pending_acks(&mut self, s: &PlaySession) -> bool {
         let mut played_any = false;
         let mut ui_cue: Option<&'static str> = None;
-        let mut unit_ack: Option<(crate::pending_orders::OrderFeedbackKind, ArmyId, crate::pending_orders::AckUnitInfo)> = None;
+        let mut unit_ack: Option<(
+            crate::pending_orders::OrderFeedbackKind,
+            ArmyId,
+            crate::pending_orders::AckUnitInfo,
+        )> = None;
         let mut load_onto_full = false;
         let mut max_seq = self.last_ack_seq;
         for ack in s.pending.acks_since(self.last_ack_seq) {
@@ -1623,11 +1580,7 @@ impl GameAudio {
             self.play(cue, SPEC_UI, None, 1.0);
         }
         if let Some((kind, army, unit)) = unit_ack {
-            let fkey = s
-                .world
-                .faction(army)
-                .map(|f| f.key.as_str())
-                .unwrap_or("uef");
+            let fkey = s.world.faction(army).map(|f| f.key.as_str()).unwrap_or("uef");
             let cues = unit_ack_cues(kind, fkey, &unit);
             if !cues.is_empty() {
                 self.play_first(&cues, SPEC_ORDER_ACK, None, 1.0);
@@ -1747,10 +1700,7 @@ impl GameAudio {
     /// audio event stream and unit lifecycle changes into cues, runs the announcer, and
     /// drives adaptive music + map ambience.
     pub fn after_step(&mut self, s: &mut PlaySession, cam: &OrbitCamera) {
-        self.engine.set_listener(Listener {
-            view_proj: cam.view_proj_matrix(),
-            eye: cam.eye_position(),
-        });
+        self.engine.set_listener(Listener { view_proj: cam.view_proj_matrix(), eye: cam.eye_position() });
         let tick = s.world.tick();
         let dt = tick.saturating_sub(self.last_tick) as f32 / TICK_HZ as f32;
         let real_dt = dt / s.speed.max(1) as f32;
@@ -1925,9 +1875,7 @@ impl GameAudio {
             }
         }
 
-        if !primed
-            && let Some(a) = s.world.army(focus)
-        {
+        if !primed && let Some(a) = s.world.army(focus) {
             self.econ_watch.seed(a.mass, a.mass_cap, a.energy, a.energy_cap);
         }
 
@@ -2032,11 +1980,7 @@ impl GameAudio {
         // 3. Enemy experimental detected (vision / radar / allied shared intel)
         if let Some(exp_type) = sighted_exp {
             let specific = experimental_sighted_cue(exp_type);
-            self.announcer.enqueue(
-                AnnouncerEvent::ExperimentalDetected,
-                [specific, "XGG_HQ_GD1_04179"],
-                now,
-            );
+            self.announcer.enqueue(AnnouncerEvent::ExperimentalDetected, [specific, "XGG_HQ_GD1_04179"], now);
         }
 
         // 4. Base under attack (contextual domain / tech / compass callout)
@@ -2047,9 +1991,8 @@ impl GameAudio {
                 .filter(|u| u.alive && !world.are_allies(focus, u.army))
                 .min_by_key(|u| (u.pos.x - bx).abs() + (u.pos.y - by).abs())
                 .filter(|u| (u.pos.x - bx).abs() <= 70 * SCALE && (u.pos.y - by).abs() <= 70 * SCALE);
-            let (dom, tier, ax, ay) = near_enemy
-                .map(|u| (u.domain, u.tier, u.pos.x, u.pos.y))
-                .unwrap_or((NavDomain::Land, 1, bx, by));
+            let (dom, tier, ax, ay) =
+                near_enemy.map(|u| (u.domain, u.tier, u.pos.x, u.pos.y)).unwrap_or((NavDomain::Land, 1, bx, by));
             let cues = base_under_attack_cues(dom, tier, ax - base_origin.0, ay - base_origin.1);
             self.announcer.enqueue(AnnouncerEvent::BaseUnderAttack, cues, now);
         }
@@ -2152,8 +2095,7 @@ impl GameAudio {
 
     fn pump_announcer(&mut self) {
         let dlg_active = self.dialogue_voice.is_some_and(|v| self.engine.voice_active(v));
-        let voice_active =
-            dlg_active || self.announcer_voice.is_some_and(|v| self.engine.voice_active(v));
+        let voice_active = dlg_active || self.announcer_voice.is_some_and(|v| self.engine.voice_active(v));
         if !self.announcer_voice.is_some_and(|v| self.engine.voice_active(v)) {
             self.announcer_voice = None;
         }
@@ -2266,13 +2208,7 @@ impl GameAudio {
         to_world: &dyn Fn(i64, i64, i64) -> [f32; 3],
     ) {
         match ev {
-            SimEvent::WeaponFired {
-                from,
-                army,
-                heavy,
-                anti_air,
-                ..
-            } => {
+            SimEvent::WeaponFired { from, army, heavy, anti_air, .. } => {
                 let near = 4 * SCALE;
                 let shooter = shooters
                     .iter()
@@ -2318,12 +2254,7 @@ impl GameAudio {
             SimEvent::ShieldHit { pos, army } => {
                 let wpos = to_world(pos.0, pos.1, pos.2);
                 self.play("Impact_Land_Gen_AEON", SPEC_SHIELD, Some(wpos), 1.0);
-                self.music_dir.add_spatial_combat(
-                    0.06,
-                    [wpos[0], wpos[2]],
-                    cam_xz,
-                    world.are_allies(focus, *army),
-                );
+                self.music_dir.add_spatial_combat(0.06, [wpos[0], wpos[2]], cam_xz, world.are_allies(focus, *army));
             }
             SimEvent::MissileLaunched { pos, is_nuke } => {
                 let wpos = to_world(pos.0, pos.1, pos.2);
@@ -2637,11 +2568,7 @@ pub fn render_mix(
         .map_err(|e| format!("write {}: {e}", out.display()))?;
     let ms = ga.engine.stats();
 
-    println!(
-        "render-mix: {} (ticks {window_start}..{} rendered, mixed in {mix_ms:.0} ms)",
-        out.display(),
-        stepped
-    );
+    println!("render-mix: {} (ticks {window_start}..{} rendered, mixed in {mix_ms:.0} ms)", out.display(), stepped);
     println!(
         "levels:   duration {:.1}s | peak {:.3} ({:.1} dBFS) | rms {:.1} dBFS | active rms {:.1} dBFS | silent windows {:.0}% | clipped samples {}",
         st.seconds,
@@ -2654,7 +2581,13 @@ pub fn render_mix(
     );
     println!(
         "mixer:    triggered {} | cooldown-dropped {} | voice-limit-dropped {} | stolen {} | inaudible {} | peak voices {} | min limiter gain {:.2}",
-        ms.triggered, ms.dropped_cooldown, ms.dropped_voice_limit, ms.stolen, ms.dropped_inaudible, ms.peak_voices, ms.min_limiter_gain
+        ms.triggered,
+        ms.dropped_cooldown,
+        ms.dropped_voice_limit,
+        ms.stolen,
+        ms.dropped_inaudible,
+        ms.peak_voices,
+        ms.min_limiter_gain
     );
     println!(
         "ambience: biome {} (water {:.0}%, primary={}, detail={}) | music: mode={:?} peak_intensity={:.2} transitions={}",
@@ -2666,11 +2599,7 @@ pub fn render_mix(
         ga.music_dir.peak_intensity,
         ga.music_dir.transitions,
     );
-    let ann_summary: Vec<String> = ga
-        .announced
-        .iter()
-        .map(|(ev, n)| format!("{}x{n}", ev.slug()))
-        .collect();
+    let ann_summary: Vec<String> = ga.announced.iter().map(|(ev, n)| format!("{}x{n}", ev.slug())).collect();
     println!(
         "announcer: {} callout(s) ({})",
         ga.announcer.played_count,
@@ -2720,11 +2649,7 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
     if all {
         let mut list: Vec<(String, String, usize)> = ga
             .engine
-            .with_library_ref(|lib| {
-                lib.cues()
-                    .map(|c| (c.soundbank.clone(), c.name.clone(), c.waves.len()))
-                    .collect()
-            })
+            .with_library_ref(|lib| lib.cues().map(|c| (c.soundbank.clone(), c.name.clone(), c.waves.len())).collect())
             .unwrap_or_default();
         list.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         println!("all indexed cues ({}):", list.len());
@@ -2751,7 +2676,9 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
         add(&format!("{fs} factory build start"), &format!("{}B0101_Construct_Start", f.prefix()));
         add(&format!("{fs} structure complete (fallback)"), &format!("{}B0101_Activate", f.prefix()));
         add(&format!("{fs} ACU warp-in"), f.gate_in());
-        for cat in ["Commander", "Factory", "Resource", "Gun", "Radar", "Structure", "Vehicle", "Tank", "Bot", "Air", "Naval"] {
+        for cat in
+            ["Commander", "Factory", "Resource", "Gun", "Radar", "Structure", "Vehicle", "Tank", "Bot", "Air", "Naval"]
+        {
             add(&format!("{fs} select {cat}"), &format!("{fs}_Select_{cat}"));
         }
     }
@@ -2790,10 +2717,8 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
     }
     let mut missing = 0;
     for (slot, name) in &rows {
-        let info = ga
-            .engine
-            .with_library_ref(|lib| lib.cue(name).map(|c| (c.soundbank.clone(), c.waves.len())))
-            .flatten();
+        let info =
+            ga.engine.with_library_ref(|lib| lib.cue(name).map(|c| (c.soundbank.clone(), c.waves.len()))).flatten();
         match info {
             Some((bank, n)) if n > 0 => println!("  {slot:<38} {name:<38} {bank}.xsb, {n} wave(s)"),
             _ => {
@@ -2805,11 +2730,8 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
     println!("{} mapped cue slots, {missing} missing", rows.len());
 
     if let Some(cat) = catalog {
-        let mut ids: Vec<String> = cat
-            .factions
-            .iter()
-            .flat_map(|f| f.land_units.iter().cloned().chain([f.commander.clone()]))
-            .collect();
+        let mut ids: Vec<String> =
+            cat.factions.iter().flat_map(|f| f.land_units.iter().cloned().chain([f.commander.clone()])).collect();
         ids.sort();
         ids.dedup();
         let mut own = 0;
@@ -2851,9 +2773,8 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
             }
         };
         for (i, e) in wb.entries.iter().enumerate() {
-            let slot = tally
-                .entry((xact::format_name(e.format_tag).to_string(), e.bits_per_sample, e.channels))
-                .or_default();
+            let slot =
+                tally.entry((xact::format_name(e.format_tag).to_string(), e.bits_per_sample, e.channels)).or_default();
             slot.0 += 1;
             match wb.read_entry(i, Some(p)).and_then(|raw| xact::decode_wave_data(e, &raw)) {
                 Ok(clip) => {
@@ -2872,7 +2793,10 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
     for ((fmt, bits, ch), (n, ok, bad, secs)) in &tally {
         tw += n;
         td += ok;
-        println!("  {fmt:<9} {bits:>2}-bit {ch}ch: {n:>5} waves, {ok:>5} decoded, {bad:>3} failed, {:.1} min audio", secs / 60.0);
+        println!(
+            "  {fmt:<9} {bits:>2}-bit {ch}ch: {n:>5} waves, {ok:>5} decoded, {bad:>3} failed, {:.1} min audio",
+            secs / 60.0
+        );
     }
     println!("total: {td}/{tw} waves decoded ({silent} all-silent), {} unreadable banks", bank_errors.len());
     for e in &bank_errors {
@@ -2884,15 +2808,10 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
     println!("announcer events ({} indexed cues):", lib.len());
     let (mut mapped, mut missing) = (0usize, 0usize);
     for ev in AnnouncerEvent::ALL {
-        let resolved = ev
-            .default_cues()
-            .iter()
-            .find_map(|&c| resolve_cue_entry(&mut lib, c).map(|(src, n)| (c, src, n)));
+        let resolved =
+            ev.default_cues().iter().find_map(|&c| resolve_cue_entry(&mut lib, c).map(|(src, n)| (c, src, n)));
         let variants = ev.variant_cues();
-        let var_ok = variants
-            .iter()
-            .filter(|&&v| resolve_cue_entry(&mut lib, v).is_some())
-            .count();
+        let var_ok = variants.iter().filter(|&&v| resolve_cue_entry(&mut lib, v).is_some()).count();
         match resolved {
             Some((cue, src, n)) => {
                 mapped += 1;
@@ -2911,18 +2830,11 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
             }
             None => {
                 missing += 1;
-                println!(
-                    "  {:<28} -> {:<38} MISSING",
-                    ev.slug(),
-                    ev.default_cues()[0]
-                );
+                println!("  {:<28} -> {:<38} MISSING", ev.slug(), ev.default_cues()[0]);
             }
         }
     }
-    println!(
-        "announcer summary: {mapped}/{} events mapped, {missing} MISSING",
-        AnnouncerEvent::ALL.len()
-    );
+    println!("announcer summary: {mapped}/{} events mapped, {missing} MISSING", AnnouncerEvent::ALL.len());
 
     println!("ambience & adaptive music:");
     for b in MapBiome::ALL {
@@ -2933,11 +2845,7 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
             Some(d) => format!(" + {d} (MISSING)"),
             None => String::new(),
         };
-        println!(
-            "  biome {:<10} -> {pri}{}{det_str}",
-            b.label(),
-            if pri_ok { "" } else { " (MISSING)" }
-        );
+        println!("  biome {:<10} -> {pri}{}{det_str}", b.label(), if pri_ok { "" } else { " (MISSING)" });
     }
     for (slot, cue) in [("playlist peace", MUSIC_BASE), ("playlist battle", MUSIC_BATTLE)] {
         match resolve_cue_entry(&mut lib, cue) {
@@ -2951,9 +2859,7 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
 /// `farust audio play-cue <CUE>`: realtime smoke test of the output sink.
 pub fn play_cue_realtime(game_dir: &Path, cue: &str, muted: bool) -> Result<(), String> {
     let engine = AudioEngine::new(Some(game_dir), muted);
-    let id = engine
-        .resolve(cue, SPEC_UI)
-        .ok_or_else(|| format!("cue '{cue}' not found / not decodable"))?;
+    let id = engine.resolve(cue, SPEC_UI).ok_or_else(|| format!("cue '{cue}' not found / not decodable"))?;
     let t0 = std::time::Instant::now();
     let outcome = engine.trigger(id, None, 1.0);
     std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -3014,7 +2920,10 @@ mod tests {
             book.started(w, 100 + i as u64);
         }
         let p = book.plan(
-            vec![want(1, LoopKind::Construct, "A_Construct_Loop", -10.0), want(2, LoopKind::Move, "B_Move_Loop", -20.0)],
+            vec![
+                want(1, LoopKind::Construct, "A_Construct_Loop", -10.0),
+                want(2, LoopKind::Move, "B_Move_Loop", -20.0),
+            ],
             2,
             |_| true,
         );
@@ -3054,9 +2963,7 @@ mod tests {
         assert_eq!(q.pending_len(), 3);
 
         // First poll starts highest-priority (`StrategicLaunchDetected`).
-        let (ev1, cue1) = q
-            .poll(10.2, false, |_, c| Some(c[0].clone()))
-            .expect("first line plays");
+        let (ev1, cue1) = q.poll(10.2, false, |_, c| Some(c[0].clone())).expect("first line plays");
         assert_eq!((ev1, cue1.as_str()), (AnnouncerEvent::StrategicLaunchDetected, "nuke_det"));
 
         // While voice is active, nothing else overlaps.
@@ -3068,9 +2975,7 @@ mod tests {
         assert!(q.poll(12.0, false, |_, c| Some(c[0].clone())).is_none());
         assert!(q.poll(12.2, false, |_, c| Some(c[0].clone())).is_none());
         // At t=12.4, next highest priority (`BaseUnderAttack`, updated candidate) plays.
-        let (ev2, cue2) = q
-            .poll(12.4, false, |_, c| Some(c[0].clone()))
-            .expect("second line plays");
+        let (ev2, cue2) = q.poll(12.4, false, |_, c| Some(c[0].clone())).expect("second line plays");
         assert_eq!((ev2, cue2.as_str()), (AnnouncerEvent::BaseUnderAttack, "base_atk_2"));
 
         // If `MassStorageFull` (MISSING cue) is higher than nothing else or queued alongside
@@ -3080,9 +2985,8 @@ mod tests {
         assert!(q.enqueue(AnnouncerEvent::EnergyStorageFull, ["missing_efull"], 30.0));
         // Wait: MassStorageLow was queued at 10.0 and cleared; re-enqueue at 30.0 alongside missing.
         assert!(q.enqueue(AnnouncerEvent::MassStorageLow, ["mass_low"], 30.0));
-        let (ev3, _) = q
-            .poll(30.0, false, |_, c| (!c[0].starts_with("missing")).then(|| c[0].clone()))
-            .expect("skips missing");
+        let (ev3, _) =
+            q.poll(30.0, false, |_, c| (!c[0].starts_with("missing")).then(|| c[0].clone())).expect("skips missing");
         assert_eq!(ev3, AnnouncerEvent::MassStorageLow);
         // Missing cue still entered cooldown when popped after MassStorageLow finishes:
         let _ = q.poll(32.0, false, |_, _| None::<String>); // marks end of voice
@@ -3188,8 +3092,16 @@ mod tests {
                 elevation_deep: water_elev - 5.0,
                 elevation_abyss: water_elev - 15.0,
             },
-            unknown1: 0, unknown2: 0, unknown3: 0, unknown4: 0, post_heightmap_byte: 0,
-            shader_raw: Vec::new(), background_raw: Vec::new(), sky_raw: Vec::new(), cubemaps_raw: Vec::new(), tail_bytes: Vec::new(),
+            unknown1: 0,
+            unknown2: 0,
+            unknown3: 0,
+            unknown4: 0,
+            post_heightmap_byte: 0,
+            shader_raw: Vec::new(),
+            background_raw: Vec::new(),
+            sky_raw: Vec::new(),
+            cubemaps_raw: Vec::new(),
+            tail_bytes: Vec::new(),
             terrain_textures: (!stratum_path.is_empty()).then(|| TerrainTextures {
                 strata_albedo: vec![TerrainStratum { path: stratum_path.into(), scale: 16.0 }],
                 strata_normal: Vec::new(),
@@ -3207,13 +3119,18 @@ mod tests {
 
     #[test]
     fn map_ambience_selects_loops_from_scmap_biome_and_water() {
-        let lava = MapAmbience::from_scmap(&synth_scmap("/env/lava/layers/lav_rock_albedo.dds", false, 0.0, vec![3000; 25]));
-        assert_eq!((lava.biome, lava.primary_cue, lava.detail_cue), (MapBiome::Volcanic, AMBIENT_RUMBLE, Some(AMBIENT_VOLCANIC)));
+        let lava =
+            MapAmbience::from_scmap(&synth_scmap("/env/lava/layers/lav_rock_albedo.dds", false, 0.0, vec![3000; 25]));
+        assert_eq!(
+            (lava.biome, lava.primary_cue, lava.detail_cue),
+            (MapBiome::Volcanic, AMBIENT_RUMBLE, Some(AMBIENT_VOLCANIC))
+        );
         // Zooming in boosts surface fire detail; zooming out boosts planetary rumble.
         assert!(lava.gains(50.0).1 > lava.gains(400.0).1);
         assert!(lava.gains(400.0).0 > lava.gains(50.0).0);
 
-        let ocean = MapAmbience::from_scmap(&synth_scmap("/env/evergreen/layers/grass.dds", true, 25.0, vec![1000; 25]));
+        let ocean =
+            MapAmbience::from_scmap(&synth_scmap("/env/evergreen/layers/grass.dds", true, 25.0, vec![1000; 25]));
         assert_eq!((ocean.biome, ocean.detail_cue), (MapBiome::Oceanic, Some(AMBIENT_WATER)));
 
         let tundra = MapAmbience::from_scmap(&synth_scmap("/env/tundra/layers/snow.dds", false, 0.0, vec![3000; 25]));
@@ -3299,18 +3216,8 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
     #[test]
     fn unit_ack_cues_resolve_for_move_build_attack_and_stop_before_sim_tick() {
         use crate::pending_orders::{AckUnitInfo, OrderFeedbackKind};
-        let tank = AckUnitInfo {
-            type_id: "uel0201".into(),
-            role: Role::Mobile,
-            domain: NavDomain::Land,
-            tier: 1,
-        };
-        let eng = AckUnitInfo {
-            type_id: "uel0105".into(),
-            role: Role::Engineer,
-            domain: NavDomain::Land,
-            tier: 1,
-        };
+        let tank = AckUnitInfo { type_id: "uel0201".into(), role: Role::Mobile, domain: NavDomain::Land, tier: 1 };
+        let eng = AckUnitInfo { type_id: "uel0105".into(), role: Role::Engineer, domain: NavDomain::Land, tier: 1 };
         assert_eq!(unit_ack_cues(OrderFeedbackKind::Move, "uef", &tank)[0], "UEL0201_Move_Start");
         assert_eq!(unit_ack_cues(OrderFeedbackKind::Build, "uef", &eng)[0], "UEL0105_Construct_Start");
         assert_eq!(unit_ack_cues(OrderFeedbackKind::Stop, "uef", &tank)[0], "UEL0201_Move_Stop");

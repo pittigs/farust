@@ -74,9 +74,7 @@ impl Particle {
             accel: [0.0, gravity, 0.0],
             size_start,
             size_end,
-            ramp: ColorRamp {
-                stops: [color_start, lerp(1.0 / 3.0), lerp(2.0 / 3.0), color_end],
-            },
+            ramp: ColorRamp { stops: [color_start, lerp(1.0 / 3.0), lerp(2.0 / 3.0), color_end] },
             age: 0.0,
             lifetime,
             rotation: 0.0,
@@ -106,10 +104,7 @@ impl Default for VfxSystem {
 #[allow(dead_code)]
 impl VfxSystem {
     pub fn new() -> Self {
-        Self {
-            particles: Vec::with_capacity(512),
-            rng: 0x517C_C1B7_2722_0A95,
-        }
+        Self { particles: Vec::with_capacity(512), rng: 0x517C_C1B7_2722_0A95 }
     }
 
     pub fn active_count(&self) -> usize {
@@ -158,11 +153,7 @@ impl VfxSystem {
         let bp = &em.bp;
         let s = scale.clamp(0.25, 8.0);
         let dlen = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-        let fwd = if dlen > 1e-4 {
-            [dir[0] / dlen, dir[1] / dlen, dir[2] / dlen]
-        } else {
-            [0.0, 0.0, 1.0]
-        };
+        let fwd = if dlen > 1e-4 { [dir[0] / dlen, dir[1] / dlen, dir[2] / dlen] } else { [0.0, 0.0, 1.0] };
         // Local tangent basis `(right, up, fwd)` when `LocalVelocity` is enabled.
         let up_ref = if fwd[1].abs() < 0.95 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
         let rx = up_ref[1] * fwd[2] - up_ref[2] * fwd[1];
@@ -192,16 +183,9 @@ impl VfxSystem {
         };
 
         for idx in 0..count {
-            let sample_x = if count == 1 {
-                x_span * 0.5
-            } else {
-                x_span * (idx as f32 / (count - 1) as f32)
-            };
+            let sample_x = if count == 1 { x_span * 0.5 } else { x_span * (idx as f32 / (count - 1) as f32) };
 
-            let life_ticks = bp
-                .lifetime_curve
-                .sample(sample_x, self.rand_signed())
-                .abs();
+            let life_ticks = bp.lifetime_curve.sample(sample_x, self.rand_signed()).abs();
             let lifetime = (life_ticks / MOHO_TICK_HZ).clamp(0.18, 3.2);
 
             let speed_ticks = bp.velocity.sample(sample_x, self.rand_signed());
@@ -259,30 +243,17 @@ impl VfxSystem {
             let size_start = (sz0 * s * 2.4).clamp(0.45 * s, 24.0);
             let size_end = (sz1 * s * 2.4).clamp(0.15 * s, 38.0);
 
-            let init_rot = bp
-                .init_rot
-                .sample(sample_x, self.rand_signed())
-                .to_radians();
-            let rot_rate = (bp.rot_rate.sample(sample_x, self.rand_signed()) * MOHO_TICK_HZ * 0.25)
-                .to_radians();
+            let init_rot = bp.init_rot.sample(sample_x, self.rand_signed()).to_radians();
+            let rot_rate = (bp.rot_rate.sample(sample_x, self.rand_signed()) * MOHO_TICK_HZ * 0.25).to_radians();
 
             // Select strip / frame sub-UV if the sprite texture is a sheet.
             let uv_rect = if strips > 1 || frames > 1 {
-                let sel = bp
-                    .tex_select
-                    .sample(sample_x, self.rand_signed())
-                    .abs()
-                    .floor() as u32;
+                let sel = bp.tex_select.sample(sample_x, self.rand_signed()).abs().floor() as u32;
                 let strip_idx = sel % strips;
                 let frame_idx = (sel / strips) % frames;
                 let du = 1.0 / frames as f32;
                 let dv = 1.0 / strips as f32;
-                [
-                    frame_idx as f32 * du,
-                    strip_idx as f32 * dv,
-                    (frame_idx + 1) as f32 * du,
-                    (strip_idx + 1) as f32 * dv,
-                ]
+                [frame_idx as f32 * du, strip_idx as f32 * dv, (frame_idx + 1) as f32 * du, (strip_idx + 1) as f32 * dv]
             } else {
                 [0.0, 0.0, 1.0, 1.0]
             };
@@ -341,9 +312,7 @@ impl VfxSystem {
     /// Emits a sharp bright muzzle flash + tiny puff along `dir` (procedural fallback).
     pub fn spawn_muzzle_flash(&mut self, pos: [f32; 3], dir: [f32; 3], scale: f32) {
         let s = scale.clamp(0.4, 4.0);
-        let norm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
-            .sqrt()
-            .max(1e-4);
+        let norm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt().max(1e-4);
         let dx = dir[0] / norm;
         let dy = dir[1] / norm;
         let dz = dir[2] / norm;
@@ -461,10 +430,7 @@ impl VfxSystem {
         );
 
         // Dual concentric ground shockwaves
-        for (size_end, life, col) in [
-            (48.0, 1.8, [1.0, 0.88, 0.58, 0.95]),
-            (32.0, 1.2, [0.85, 0.94, 1.0, 0.78]),
-        ] {
+        for (size_end, life, col) in [(48.0, 1.8, [1.0, 0.88, 0.58, 0.95]), (32.0, 1.2, [0.85, 0.94, 1.0, 0.78])] {
             self.push_particle(
                 Particle::from_two_colors(
                     [pos[0], pos[1] + 0.35, pos[2]],
@@ -498,11 +464,7 @@ impl VfxSystem {
                     0.3,
                     if is_fire { 4.2 } else { 5.0 },
                     if is_fire { 10.5 } else { 15.0 },
-                    if is_fire {
-                        [1.0, 0.65, 0.16, 0.92]
-                    } else {
-                        [0.24, 0.21, 0.19, 0.78]
-                    },
+                    if is_fire { [1.0, 0.65, 0.16, 0.92] } else { [0.24, 0.21, 0.19, 0.78] },
                     [0.10, 0.09, 0.09, 0.0],
                     life,
                     if is_fire { 0.0 } else { 1.0 },
@@ -525,12 +487,7 @@ impl VfxSystem {
                     -6.5,
                     0.45,
                     0.10,
-                    [
-                        0.45 + team_rgb[0] * 0.55,
-                        0.72 + team_rgb[1] * 0.28,
-                        0.90 + team_rgb[2] * 0.10,
-                        0.90,
-                    ],
+                    [0.45 + team_rgb[0] * 0.55, 0.72 + team_rgb[1] * 0.28, 0.90 + team_rgb[2] * 0.10, 0.90],
                     [team_rgb[0], team_rgb[1], 1.0, 0.0],
                     0.32,
                     0.0,
@@ -549,12 +506,7 @@ impl VfxSystem {
                 0.0,
                 2.2,
                 4.5,
-                [
-                    (team_rgb[0] + 0.4).min(1.0),
-                    (team_rgb[1] + 0.6).min(1.0),
-                    1.0,
-                    0.92,
-                ],
+                [(team_rgb[0] + 0.4).min(1.0), (team_rgb[1] + 0.6).min(1.0), 1.0, 0.92],
                 [0.35, 0.78, 1.0, 0.0],
                 0.28,
                 0.0,
@@ -673,20 +625,12 @@ impl VfxSystem {
     }
 
     /// Builds camera-facing billboard quads and horizontal ground quads ready for `vfx_pipeline`.
-    pub fn build_billboards(
-        &self,
-        cam_right: [f32; 3],
-        cam_up: [f32; 3],
-    ) -> (Vec<VfxVertex>, Vec<u32>) {
+    pub fn build_billboards(&self, cam_right: [f32; 3], cam_up: [f32; 3]) -> (Vec<VfxVertex>, Vec<u32>) {
         let mut verts = Vec::with_capacity(self.particles.len() * 4);
         let mut indices = Vec::with_capacity(self.particles.len() * 6);
 
         for p in &self.particles {
-            let t = if p.lifetime > 1e-5 {
-                (p.age / p.lifetime).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
+            let t = if p.lifetime > 1e-5 { (p.age / p.lifetime).clamp(0.0, 1.0) } else { 1.0 };
             let half = 0.5 * (p.size_start + (p.size_end - p.size_start) * t);
             let col = p.ramp.sample(t);
 
@@ -702,11 +646,7 @@ impl VfxSystem {
             let (rx, ux) = if p.rotation.abs() > 1e-4 {
                 let (sr, cr) = p.rotation.sin_cos();
                 (
-                    [
-                        base_r[0] * cr + base_u[0] * sr,
-                        base_r[1] * cr + base_u[1] * sr,
-                        base_r[2] * cr + base_u[2] * sr,
-                    ],
+                    [base_r[0] * cr + base_u[0] * sr, base_r[1] * cr + base_u[1] * sr, base_r[2] * cr + base_u[2] * sr],
                     [
                         -base_r[0] * sr + base_u[0] * cr,
                         -base_r[1] * sr + base_u[1] * cr,
@@ -771,13 +711,11 @@ pub fn append_glow(
     let r = [cam_right[0] * h, cam_right[1] * h, cam_right[2] * h];
     let u = [cam_up[0] * h, cam_up[1] * h, cam_up[2] * h];
     let base = verts.len() as u32;
-    for (sx, sy, uv) in [(-1.0, -1.0, [0.0, 0.0]), (1.0, -1.0, [1.0, 0.0]), (1.0, 1.0, [1.0, 1.0]), (-1.0, 1.0, [0.0, 1.0])] {
+    for (sx, sy, uv) in
+        [(-1.0, -1.0, [0.0, 0.0]), (1.0, -1.0, [1.0, 0.0]), (1.0, 1.0, [1.0, 1.0]), (-1.0, 1.0, [0.0, 1.0])]
+    {
         verts.push(VfxVertex {
-            position: [
-                pos[0] + r[0] * sx + u[0] * sy,
-                pos[1] + r[1] * sx + u[1] * sy,
-                pos[2] + r[2] * sx + u[2] * sy,
-            ],
+            position: [pos[0] + r[0] * sx + u[0] * sy, pos[1] + r[1] * sx + u[1] * sy, pos[2] + r[2] * sx + u[2] * sy],
             uv,
             color,
             mode: 0.0,
@@ -865,22 +803,12 @@ pub fn append_fa_beam(
     let v_rep = (seg_len * beam.bp.repeat_rate * 0.25).clamp(1.0, 16.0);
     let u_off = beam.bp.u_shift * time_sec * 4.0;
     let v_off = beam.bp.v_shift * time_sec * 4.0;
-    let mode = if beam.has_texture {
-        if beam.bp.blend_mode.is_additive() { 7.0 } else { 6.0 }
-    } else {
-        0.0
-    };
+    let mode = if beam.has_texture { if beam.bp.blend_mode.is_additive() { 7.0 } else { 6.0 } } else { 0.0 };
     let tex_layer = if beam.has_texture { beam.tex_layer } else { 0 };
 
     let base = verts.len() as u32;
     verts.extend_from_slice(&[
-        VfxVertex {
-            position: [a[0] - s[0], a[1] - s[1], a[2] - s[2]],
-            uv: [u_off, v_off],
-            color: c0,
-            mode,
-            tex_layer,
-        },
+        VfxVertex { position: [a[0] - s[0], a[1] - s[1], a[2] - s[2]], uv: [u_off, v_off], color: c0, mode, tex_layer },
         VfxVertex {
             position: [a[0] + s[0], a[1] + s[1], a[2] + s[2]],
             uv: [1.0 + u_off, v_off],
@@ -939,11 +867,7 @@ pub fn append_fa_trail(
     let v_rep = (seg_len * trail.bp.texture_repeat_rate * 0.25).clamp(1.0, 12.0);
     let u_off = trail.bp.u_shift * time_sec * 3.0;
     let v_off = trail.bp.v_shift * time_sec * 3.0;
-    let mode = if trail.has_texture {
-        if trail.bp.blend_mode.is_additive() { 7.0 } else { 6.0 }
-    } else {
-        0.0
-    };
+    let mode = if trail.has_texture { if trail.bp.blend_mode.is_additive() { 7.0 } else { 6.0 } } else { 0.0 };
     let tex_layer = if trail.has_texture { trail.tex_layer } else { 0 };
 
     let base = verts.len() as u32;

@@ -148,10 +148,10 @@ pub fn decode_text_bytes(bytes: &[u8]) -> String {
 
 fn decode_cp1252(bytes: &[u8]) -> String {
     const CP1252_HI: [char; 32] = [
-        '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
-        '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{FFFD}', '\u{017D}', '\u{FFFD}',
-        '\u{FFFD}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
-        '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
+        '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{02C6}',
+        '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{FFFD}', '\u{017D}', '\u{FFFD}', '\u{FFFD}', '\u{2018}',
+        '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}',
+        '\u{203A}', '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
     ];
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
@@ -428,9 +428,7 @@ pub fn parse_unit_descriptions(bytes: &[u8]) -> Result<HashMap<String, String>, 
 }
 
 fn next_char_pos(s: &str, pos: usize) -> usize {
-    s.get(pos..)
-        .and_then(|rest| rest.chars().next())
-        .map_or(s.len(), |c| pos + c.len_utf8())
+    s.get(pos..).and_then(|rest| rest.chars().next()).map_or(s.len(), |c| pos + c.len_utf8())
 }
 
 /// Parses `lua/ui/help/tooltips.lua` (`Tooltips = { move = { title = "...", description = "...", keyID = "..." }, ... }`).
@@ -576,12 +574,12 @@ fn skip_value(s: &str, pos: usize, depth: usize) -> Result<usize, String> {
     let mut i = skip_ws_and_comments(s, pos);
     let b = s.as_bytes();
     match b.get(i) {
-        Some(b'"' | b'\'') => parse_lua_quoted(s, i)
-            .map(|(_, n)| n)
-            .ok_or_else(|| format!("unterminated string at byte {i}")),
-        Some(b'[') => parse_lua_long_string(s, i)
-            .map(|(_, n)| n)
-            .ok_or_else(|| format!("unterminated long string at byte {i}")),
+        Some(b'"' | b'\'') => {
+            parse_lua_quoted(s, i).map(|(_, n)| n).ok_or_else(|| format!("unterminated string at byte {i}"))
+        }
+        Some(b'[') => {
+            parse_lua_long_string(s, i).map(|(_, n)| n).ok_or_else(|| format!("unterminated long string at byte {i}"))
+        }
         Some(b'{') => {
             i += 1;
             let mut level = 1usize;
@@ -603,8 +601,8 @@ fn skip_value(s: &str, pos: usize, depth: usize) -> Result<usize, String> {
                         i += 1;
                     }
                     b'"' | b'\'' => {
-                        let (_, next) = parse_lua_quoted(s, i)
-                            .ok_or_else(|| format!("unterminated string at byte {i}"))?;
+                        let (_, next) =
+                            parse_lua_quoted(s, i).ok_or_else(|| format!("unterminated string at byte {i}"))?;
                         i = next;
                     }
                     _ => i = next_char_pos(s, i),
@@ -806,12 +804,7 @@ impl LocDb {
             let source = sources.get(&code).cloned().unwrap_or(LangSource::Builtin);
             let loaded_count = db.tables.get(&code).map_or(0, HashMap::len);
             let entry_count = if loaded_count > 0 { loaded_count } else { builtin_count(&code) };
-            db.languages.push(LangInfo {
-                name: language_display_name(&code),
-                code,
-                source,
-                entry_count,
-            });
+            db.languages.push(LangInfo { name: language_display_name(&code), code, source, entry_count });
         }
 
         db
@@ -876,7 +869,8 @@ impl LocDb {
                 return v;
             }
             if !fallback.is_empty() {
-                if code == "de" && !self.has_external_table("de")
+                if code == "de"
+                    && !self.has_external_table("de")
                     && let Some(de_val) = de_phrase_fallback(fallback.trim())
                 {
                     return de_val;
@@ -886,7 +880,8 @@ impl LocDb {
             return k.to_string();
         }
         let fb = fallback.trim();
-        if code == "de" && !self.has_external_table("de")
+        if code == "de"
+            && !self.has_external_table("de")
             && let Some(de_val) = de_phrase_fallback(fb)
         {
             return de_val;
@@ -911,7 +906,8 @@ impl LocDb {
         }
         let fb = fallback_desc.trim();
         if !fb.is_empty() {
-            if code == "de" && !self.has_external_table("de")
+            if code == "de"
+                && !self.has_external_table("de")
                 && let Some(de_val) = de_phrase_fallback(fb)
             {
                 return de_val;
@@ -939,8 +935,8 @@ impl LocDb {
                     return Some(v.trim().to_string());
                 }
                 // Built-in translation by loc key or unit id
-                if let Some(v) = builtin_lookup(&code, &k.to_ascii_lowercase())
-                    .or_else(|| builtin_unit_desc(&code, &id))
+                if let Some(v) =
+                    builtin_lookup(&code, &k.to_ascii_lowercase()).or_else(|| builtin_unit_desc(&code, &id))
                 {
                     return Some(v.to_string());
                 }
@@ -968,7 +964,8 @@ impl LocDb {
             return self.resolve_lang(&code, raw_name);
         }
         let fb = fallback.trim();
-        if code == "de" && !self.has_external_table("de")
+        if code == "de"
+            && !self.has_external_table("de")
             && let Some(de_val) = de_phrase_fallback(fb)
         {
             return de_val;
@@ -988,7 +985,13 @@ impl LocDb {
     }
 
     /// Localized order title + help text from `tooltips.lua` + built-in fallback.
-    pub fn order_tooltip_lang(&self, lang: &str, tooltip_id: &str, fallback_title: &str, fallback_help: &str) -> (String, String) {
+    pub fn order_tooltip_lang(
+        &self,
+        lang: &str,
+        tooltip_id: &str,
+        fallback_title: &str,
+        fallback_help: &str,
+    ) -> (String, String) {
         let code = normalize_lang(lang);
         let id = tooltip_id.to_ascii_lowercase();
         let mut title = None;
@@ -1061,10 +1064,7 @@ pub fn available_languages() -> Vec<(String, String)> {
     {
         return db.languages.iter().map(|l| (l.code.clone(), l.name.clone())).collect();
     }
-    vec![
-        ("us".into(), language_display_name("us")),
-        ("de".into(), language_display_name("de")),
-    ]
+    vec![("us".into(), language_display_name("us")), ("de".into(), language_display_name("de"))]
 }
 
 fn with_db<R>(f: impl FnOnce(&LocDb, &str) -> R) -> R {
@@ -1642,10 +1642,22 @@ const DE_PHRASES: &[(&str, &str)] = &[
 ];
 
 const DE_UNIT_DESCS: &[(&str, &str)] = &[
-    ("uel0001", "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee."),
-    ("ual0001", "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee."),
-    ("url0001", "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee."),
-    ("xsl0001", "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee."),
+    (
+        "uel0001",
+        "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee.",
+    ),
+    (
+        "ual0001",
+        "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee.",
+    ),
+    (
+        "url0001",
+        "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee.",
+    ),
+    (
+        "xsl0001",
+        "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee.",
+    ),
     ("ueb0101", "Produziert Tech-1-Landeinheiten. Aufwertbar auf Tech 2 und Tech 3 für fortschrittlichere Einheiten."),
     ("uab0101", "Produziert Tech-1-Landeinheiten. Aufwertbar auf Tech 2 und Tech 3 für fortschrittlichere Einheiten."),
     ("urb0101", "Produziert Tech-1-Landeinheiten. Aufwertbar auf Tech 2 und Tech 3 für fortschrittlichere Einheiten."),
@@ -1718,10 +1730,7 @@ pub fn cmd_loc(args: &[String]) -> Result<(), String> {
     }
 
     if check {
-        let game_dir = pos_args
-            .first()
-            .map(PathBuf::from)
-            .unwrap_or_else(crate::scd::default_game_dir);
+        let game_dir = pos_args.first().map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
         let db = LocDb::load(&game_dir);
         println!("game: {}", game_dir.display());
         println!("active language: {} ({})", db.active_lang, language_display_name(&db.active_lang));
@@ -1754,9 +1763,12 @@ pub fn cmd_loc(args: &[String]) -> Result<(), String> {
                     let files = crate::scd::read_scd_matching(&p, |n| n.to_ascii_lowercase().ends_with(".lua"))
                         .map_err(|e| format!("{}: {e}", p.display()))?;
                     for (inner, bytes) in files {
-                        let strict = parse_strings_db(&bytes)
-                            .map_err(|e| format!("{}::{inner}: {e}", p.display()))?;
-                        println!("  strict-check {}::{inner}: {} entries OK", p.file_name().unwrap_or_default().to_string_lossy(), strict.len());
+                        let strict = parse_strings_db(&bytes).map_err(|e| format!("{}::{inner}: {e}", p.display()))?;
+                        println!(
+                            "  strict-check {}::{inner}: {} entries OK",
+                            p.file_name().unwrap_or_default().to_string_lossy(),
+                            strict.len()
+                        );
                     }
                 }
             }
@@ -1772,10 +1784,7 @@ pub fn cmd_loc(args: &[String]) -> Result<(), String> {
     }
 
     if let Some(uid) = unit_id {
-        let game_dir = pos_args
-            .first()
-            .map(PathBuf::from)
-            .unwrap_or_else(crate::scd::default_game_dir);
+        let game_dir = pos_args.first().map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
         let db = LocDb::load(&game_dir);
         let code = lang.unwrap_or_else(|| db.active_lang.clone());
         let name = db.unit_display_name_lang(&code, &uid, &uid);
@@ -1797,17 +1806,13 @@ pub fn cmd_loc(args: &[String]) -> Result<(), String> {
         .first()
         .copied()
         .ok_or_else(|| "usage: farust loc --check [GAME_DIR] | farust loc <KEY> [--lang CODE] [GAME_DIR] | farust loc --unit <ID> [--lang CODE]".to_string())?;
-    let game_dir = pos_args
-        .get(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(crate::scd::default_game_dir);
+    let game_dir = pos_args.get(1).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
     let db = LocDb::load(&game_dir);
     let code = lang.unwrap_or_else(|| db.active_lang.clone());
     let val = if key.trim_start().to_ascii_lowercase().starts_with("<loc") {
         db.resolve_lang(&code, key)
     } else {
-        db.lookup_lang(&code, key)
-            .ok_or_else(|| format!("key '{key}' not found in language '{code}'"))?
+        db.lookup_lang(&code, key).ok_or_else(|| format!("key '{key}' not found in language '{code}'"))?
     };
     println!("{val}");
     Ok(())
@@ -1835,10 +1840,7 @@ mod tests {
         assert_eq!(m.get("uel0201_desc").map(String::as_str), Some("Mittlerer Panzer"));
         assert_eq!(m.get("enh_01").map(String::as_str), Some("Tech-2-Paket\nZeile 2"));
         assert_eq!(m.get("quoted_key").map(String::as_str), Some("Escaped \"quote\" and \\ slash"));
-        assert_eq!(
-            m.get("long_val").map(String::as_str),
-            Some("Mehrzeilige\nBeschreibung mit Umlauten: äöüÄÖÜß")
-        );
+        assert_eq!(m.get("long_val").map(String::as_str), Some("Mehrzeilige\nBeschreibung mit Umlauten: äöüÄÖÜß"));
     }
 
     #[test]
@@ -1850,14 +1852,8 @@ mod tests {
             b" 2006 GPG\nDescription = {\n ['uel0001'] = \"<LOC Unit_Description_0303>Houses Commander.\",\n ['uel0001-tm'] = '<LOC ud_tm>Mounts missile.',\n}\n",
         );
         let parsed_ud = parse_unit_descriptions(&ud).unwrap();
-        assert_eq!(
-            parsed_ud.get("uel0001").map(String::as_str),
-            Some("<LOC Unit_Description_0303>Houses Commander.")
-        );
-        assert_eq!(
-            parsed_ud.get("uel0001-tm").map(String::as_str),
-            Some("<LOC ud_tm>Mounts missile.")
-        );
+        assert_eq!(parsed_ud.get("uel0001").map(String::as_str), Some("<LOC Unit_Description_0303>Houses Commander."));
+        assert_eq!(parsed_ud.get("uel0001-tm").map(String::as_str), Some("<LOC ud_tm>Mounts missile."));
 
         let mut tt = b"# Copyright ".to_vec();
         tt.push(0xA9);
@@ -1867,10 +1863,7 @@ mod tests {
         let parsed_tt = parse_tooltips(&tt).unwrap();
         assert_eq!(parsed_tt.get("move").unwrap().title, "<LOC tooltipui0000>Move");
         assert_eq!(parsed_tt.get("move").unwrap().key_id.as_deref(), Some("move"));
-        assert_eq!(
-            parsed_tt.get("toggle_shield").unwrap().description,
-            "<LOC tooltipui0481>Turn shields on/off"
-        );
+        assert_eq!(parsed_tt.get("toggle_shield").unwrap().description, "<LOC tooltipui0481>Turn shields on/off");
     }
 
     #[test]
@@ -1884,15 +1877,9 @@ mod tests {
         let mut db = LocDb::empty("de");
         db.tables.insert(
             "us".into(),
-            HashMap::from([
-                ("only_us".into(), "US Only Text".into()),
-                ("both_key".into(), "US Both".into()),
-            ]),
+            HashMap::from([("only_us".into(), "US Only Text".into()), ("both_key".into(), "US Both".into())]),
         );
-        db.tables.insert(
-            "de".into(),
-            HashMap::from([("both_key".into(), "Deutscher Text mit Ümlaut".into())]),
-        );
+        db.tables.insert("de".into(), HashMap::from([("both_key".into(), "Deutscher Text mit Ümlaut".into())]));
 
         // 1. Active language (`de`) wins over `us` and inline fallback.
         assert_eq!(db.resolve("<LOC both_key>Inline"), "Deutscher Text mit Ümlaut");
@@ -1932,10 +1919,7 @@ mod tests {
         let db = LocDb::load(&dir);
         assert!(db.has_external_table("us"));
         assert!(db.has_external_table("de"));
-        assert_eq!(
-            db.unit_display_name_lang("de", "UEL0201", "Medium Tank"),
-            "Mittlerer Kampfpanzer (SCD)"
-        );
+        assert_eq!(db.unit_display_name_lang("de", "UEL0201", "Medium Tank"), "Mittlerer Kampfpanzer (SCD)");
         assert_eq!(db.lookup_lang("de", "only_us").as_deref(), Some("Hello"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1943,14 +1927,8 @@ mod tests {
     #[test]
     fn german_builtin_fallback_works_without_loc_de_scd() {
         let db = LocDb::empty("de");
-        assert_eq!(
-            db.unit_display_name_lang("de", "UEL0001", "Armored Command Unit"),
-            "Gepanzerte Kommandoeinheit"
-        );
-        assert_eq!(
-            db.unit_display_name_lang("de", "UEB1103", "Mass Extractor"),
-            "Masseextraktor"
-        );
+        assert_eq!(db.unit_display_name_lang("de", "UEL0001", "Armored Command Unit"), "Gepanzerte Kommandoeinheit");
+        assert_eq!(db.unit_display_name_lang("de", "UEB1103", "Mass Extractor"), "Masseextraktor");
         let (title, help) = db.order_tooltip_lang("de", "overcharge", "Overcharge", "");
         assert_eq!(title, "Überladen");
         assert!(help.contains("Überladungsschuss"), "{help}");

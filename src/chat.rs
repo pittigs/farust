@@ -185,13 +185,7 @@ impl ChatState {
             }
             return;
         }
-        self.lines.push(ChatLine {
-            from,
-            name: name.to_string(),
-            text,
-            allies,
-            at: Instant::now(),
-        });
+        self.lines.push(ChatLine { from, name: name.to_string(), text, allies, at: Instant::now() });
         if self.lines.len() > MAX_LOG_LINES {
             let drop = self.lines.len() - MAX_LOG_LINES;
             self.lines.drain(..drop);
@@ -334,7 +328,9 @@ mod tests {
             assert!(allies);
             assert_eq!(decode_ping(&back), Some((k, x, z)));
         }
-        for bad in ["#PING Q 1 2", "#PING A 1", "#PING A 1 2 3", "#PING A x 2", "PING A 1 2", "#PING A 1 99999999999999999"] {
+        for bad in
+            ["#PING Q 1 2", "#PING A 1", "#PING A 1 2 3", "#PING A x 2", "PING A 1 2", "#PING A 1 99999999999999999"]
+        {
             assert_eq!(decode_ping(bad), None, "{bad}");
         }
         let mut c = ChatState::default();
@@ -344,7 +340,10 @@ mod tests {
         c.push(Some(2), "Ally", &text, allies);
         assert!(c.lines.is_empty(), "pings never show as chat lines");
         assert_eq!(c.pings.len(), 1);
-        assert_eq!((c.pings[0].from, c.pings[0].kind, c.pings[0].x, c.pings[0].z), (Some(2), PingKind::Attack, 5_000, 6_000));
+        assert_eq!(
+            (c.pings[0].from, c.pings[0].kind, c.pings[0].x, c.pings[0].z),
+            (Some(2), PingKind::Attack, 5_000, 6_000)
+        );
         let now = Instant::now();
         assert_eq!(c.active_pings(now).len(), 1);
         assert!(c.active_pings(now + Duration::from_secs_f64(PING_SECS + 0.1)).is_empty());

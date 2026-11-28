@@ -68,13 +68,8 @@ pub enum Difficulty {
 }
 
 impl Difficulty {
-    pub const ALL: [Difficulty; 5] = [
-        Difficulty::Easy,
-        Difficulty::Normal,
-        Difficulty::Hard,
-        Difficulty::Adaptive,
-        Difficulty::Legacy,
-    ];
+    pub const ALL: [Difficulty; 5] =
+        [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Adaptive, Difficulty::Legacy];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -116,9 +111,7 @@ impl FromStr for Difficulty {
             "normal" | "medium" => Ok(Difficulty::Normal),
             "hard" => Ok(Difficulty::Hard),
             "adaptive" | "auto" => Ok(Difficulty::Adaptive),
-            other => Err(format!(
-                "unknown AI difficulty '{other}' (easy, normal, hard, adaptive, legacy)"
-            )),
+            other => Err(format!("unknown AI difficulty '{other}' (easy, normal, hard, adaptive, legacy)")),
         }
     }
 }
@@ -139,7 +132,8 @@ pub enum Personality {
 }
 
 impl Personality {
-    pub const ALL: [Personality; 5] = [Personality::Balanced, Personality::Rush, Personality::Turtle, Personality::Air, Personality::Tech];
+    pub const ALL: [Personality; 5] =
+        [Personality::Balanced, Personality::Rush, Personality::Turtle, Personality::Air, Personality::Tech];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -173,7 +167,13 @@ impl Personality {
                 guards: 0,
                 ..p
             },
-            Personality::Turtle => Profile { attack_ratio: p.attack_ratio.max(170), min_attack_power: p.min_attack_power * 3, guards: 6, turtle: true, ..p },
+            Personality::Turtle => Profile {
+                attack_ratio: p.attack_ratio.max(170),
+                min_attack_power: p.min_attack_power * 3,
+                guards: 6,
+                turtle: true,
+                ..p
+            },
             Personality::Air => Profile { air_focus: true, air: true, ..p },
             Personality::Tech => Profile { tech_push: true, tech: true, fac_upgrade: true, exp_income: 45, ..p },
         }
@@ -182,7 +182,8 @@ impl Personality {
 
 /// Parses `rush` (every army) or a per-army list `rush,turtle` (cycled to `armies`).
 pub fn parse_personality_list(s: &str, armies: usize) -> Result<Vec<Personality>, String> {
-    let list: Vec<Personality> = s.split(',').filter(|x| !x.trim().is_empty()).map(Personality::parse).collect::<Result<_, _>>()?;
+    let list: Vec<Personality> =
+        s.split(',').filter(|x| !x.trim().is_empty()).map(Personality::parse).collect::<Result<_, _>>()?;
     if list.is_empty() {
         return Err("empty --personality list".into());
     }
@@ -220,11 +221,8 @@ pub fn elo_ratings(games: &[(Difficulty, Difficulty, Option<u8>)]) -> std::colle
 
 /// Parses `hard` (every army) or a per-army list `hard,normal` (cycled to `armies`).
 pub fn parse_difficulty_list(s: &str, armies: usize) -> Result<Vec<Difficulty>, String> {
-    let list: Vec<Difficulty> = s
-        .split(',')
-        .filter(|x| !x.trim().is_empty())
-        .map(str::parse)
-        .collect::<Result<_, _>>()?;
+    let list: Vec<Difficulty> =
+        s.split(',').filter(|x| !x.trim().is_empty()).map(str::parse).collect::<Result<_, _>>()?;
     if list.is_empty() {
         return Err("empty --ai list".into());
     }
@@ -585,7 +583,9 @@ fn upgrade_target(w: &Skirmish, u: &Unit) -> Option<String> {
 }
 
 fn is_engineer_type(f: &Faction, id: &str) -> bool {
-    id == f.engineer || (!f.t2_engineer.is_empty() && id == f.t2_engineer) || (!f.t3_engineer.is_empty() && id == f.t3_engineer)
+    id == f.engineer
+        || (!f.t2_engineer.is_empty() && id == f.t2_engineer)
+        || (!f.t3_engineer.is_empty() && id == f.t3_engineer)
 }
 
 fn is_idle(u: &Unit) -> bool {
@@ -644,12 +644,7 @@ fn eco_value(w: &Skirmish, u: &Unit) -> i32 {
 /// closest (summed) to the team's alive starts, ties by lower army id.
 fn focus_enemy(w: &Skirmish, me: ArmyId) -> Option<(ArmyId, (i64, i64))> {
     let team = w.army(me)?.team;
-    let mates: Vec<(i64, i64)> = w
-        .armies()
-        .iter()
-        .filter(|a| a.team == team && !a.defeated)
-        .map(|a| a.start)
-        .collect();
+    let mates: Vec<(i64, i64)> = w.armies().iter().filter(|a| a.team == team && !a.defeated).map(|a| a.start).collect();
     let mut best: Option<(i64, ArmyId, (i64, i64))> = None;
     for a in w.armies() {
         if a.defeated || a.team == team {
@@ -1037,10 +1032,7 @@ impl Smart {
     fn prune(&mut self, w: &Skirmish, tick: u64) {
         let me = self.army;
         let alive = |id: &UnitId| w.unit(*id).is_some_and(|u| u.army == me);
-        let scout_died = self
-            .tasks
-            .iter()
-            .any(|(id, t)| *t == Task::Scout && !alive(id));
+        let scout_died = self.tasks.iter().any(|(id, t)| *t == Task::Scout && !alive(id));
         if scout_died {
             self.scout_lost_tick = tick;
         }
@@ -1250,8 +1242,7 @@ impl Smart {
         }
         self.enemy_air_seen = ai_threat::decay(self.enemy_air_seen, dt, 6_000).max(air_now);
         self.enemy_def_seen = ai_threat::decay(self.enemy_def_seen, dt, 6_000).max(def_now);
-        self.enemy_acu
-            .retain(|a, (_, t)| tick < *t + 3_000 && w.army(*a).is_some_and(|x| !x.defeated));
+        self.enemy_acu.retain(|a, (_, t)| tick < *t + 3_000 && w.army(*a).is_some_and(|x| !x.defeated));
     }
 
     fn base_threat(&mut self, v: &View) -> BaseThreat {
@@ -1376,7 +1367,13 @@ impl Smart {
         }
         if has(w, &f.point_defense) {
             let attacked = self.base_hit_tick > 0 && v.tick < self.base_hit_tick + 1_500;
-            let base_inc = if p.micro { 10 } else if p.tech { 8 } else { 5 };
+            let base_inc = if p.micro {
+                10
+            } else if p.tech {
+                8
+            } else {
+                5
+            };
             let mut pd = u32::from(inc >= base_inc);
             if attacked {
                 pd += 1 + (self.base_hit_peak / 300) as u32;
@@ -1404,14 +1401,19 @@ impl Smart {
             want.tml = 1;
         }
         // Phase 30: one staging platform (two with a big air force) once aircraft fly.
-        let aircraft = w
-            .units()
-            .filter(|u| u.army == self.army && u.alive && u.domain == NavDomain::Air && u.speed > 0)
-            .count() as u32;
+        let aircraft =
+            w.units().filter(|u| u.army == self.army && u.alive && u.domain == NavDomain::Air && u.speed > 0).count()
+                as u32;
         if aircraft >= 4 && inc >= 8 && staging_type(w, v.f).is_some() {
             want.staging = 1 + u32::from(aircraft >= 20);
         }
-        let exp_inc = if p.exp_income > 0 { p.exp_income } else if p.micro { 70 } else { 90 };
+        let exp_inc = if p.exp_income > 0 {
+            p.exp_income
+        } else if p.micro {
+            70
+        } else {
+            90
+        };
         if p.tech && has(w, &f.experimental) && inc >= exp_inc && v.mass_float() {
             want.exp = v.have[Role::Experimental.code() as usize] + 1;
         }
@@ -1464,11 +1466,7 @@ impl Smart {
     }
 
     fn task_units<'a>(&self, v: &View<'a>, t: Task) -> Vec<&'a Unit> {
-        v.combat
-            .iter()
-            .copied()
-            .filter(|u| self.tasks.get(&u.id) == Some(&t))
-            .collect()
+        v.combat.iter().copied().filter(|u| self.tasks.get(&u.id) == Some(&t)).collect()
     }
 
     // ----- placement ----------------------------------------------------------
@@ -1531,7 +1529,13 @@ impl Smart {
         }
     }
 
-    fn best_mex(&self, v: &View, from: (i64, i64), is_acu: bool, near: Option<((i64, i64), i64)>) -> Option<(usize, (i64, i64))> {
+    fn best_mex(
+        &self,
+        v: &View,
+        from: (i64, i64),
+        is_acu: bool,
+        near: Option<((i64, i64), i64)>,
+    ) -> Option<(usize, (i64, i64))> {
         let w = v.w;
         let tm = self.tm();
         let max_r = if is_acu { ACU_MEX_RANGE } else { v.p.mex_range.saturating_mul(U) };
@@ -1718,7 +1722,12 @@ impl Smart {
             }
             let heavy = matches!(
                 role,
-                Role::Factory | Role::AirFactory | Role::NavalFactory | Role::Experimental | Role::Shield | Role::MissileSilo
+                Role::Factory
+                    | Role::AirFactory
+                    | Role::NavalFactory
+                    | Role::Experimental
+                    | Role::Shield
+                    | Role::MissileSilo
             );
             if heavy && v.mass_stall() {
                 continue;
@@ -1751,13 +1760,7 @@ impl Smart {
         for (k, (ty, (x, y))) in items.into_iter().enumerate() {
             let Some(role) = role_of(w, &ty) else { break };
             let half = box_half_of(w, &ty);
-            if !out.push(Command::Build {
-                builder,
-                unit_type: ty,
-                x,
-                y,
-                queue: k > 0,
-            }) {
+            if !out.push(Command::Build { builder, unit_type: ty, x, y, queue: k > 0 }) {
                 break;
             }
             v.planned[role.code() as usize] += 1;
@@ -1820,11 +1823,7 @@ impl Smart {
                 if c.air || d2(c.pos, ap) > sq(reach) {
                     continue;
                 }
-                let val = if c.role == Role::Commander {
-                    100_000
-                } else {
-                    c.power.surface as i64 + c.eco as i64 / 2
-                };
+                let val = if c.role == Role::Commander { 100_000 } else { c.power.surface as i64 + c.eco as i64 / 2 };
                 if val < 60 {
                     continue;
                 }
@@ -1845,7 +1844,8 @@ impl Smart {
             let tm = self.tm();
             let danger = tm.surface_threat(ap, 30 * U);
             let ally = tm.sum(&tm.ally, ap, 30 * U);
-            let heading_home = matches!(acu.orders.front(), Some(UnitOrder::Move { x, y }) if d2((*x, *y), v.start) < sq(10 * U));
+            let heading_home =
+                matches!(acu.orders.front(), Some(UnitOrder::Move { x, y }) if d2((*x, *y), v.start) < sq(10 * U));
             if danger > 0 && danger * 100 > ally * 70 && !heading_home {
                 if out.push(Command::Move { units: vec![acu.id], x: v.start.0, y: v.start.1, queue: false }) {
                     self.mark(&[acu.id], tick);
@@ -2015,9 +2015,7 @@ impl Smart {
             }
         }
         let best_of = |l: &[(&String, &UnitType)]| {
-            l.iter()
-                .max_by_key(|(id, t)| (t.tier, std::cmp::Reverse((*id).clone())))
-                .map(|(id, _)| (*id).clone())
+            l.iter().max_by_key(|(id, t)| (t.tier, std::cmp::Reverse((*id).clone()))).map(|(id, _)| (*id).clone())
         };
         let airdef = self.task_units(v, Task::AirDef);
         let my_aa: i64 = airdef.iter().map(|u| ai_threat::unit_power(u).aa as i64).sum();
@@ -2044,14 +2042,13 @@ impl Smart {
             return None;
         }
         let cat = v.w.catalog();
-        let items: Vec<(String, u32)> = v
-            .f
-            .naval_units
-            .iter()
-            .filter_map(|id| cat.get(id).map(|t| (id, t)))
-            .filter(|(_, t)| t.tier <= fac.tier && t.tier <= 3)
-            .map(|(id, t)| (id.clone(), if t.tier == fac.tier { 60 } else { 40 }))
-            .collect();
+        let items: Vec<(String, u32)> =
+            v.f.naval_units
+                .iter()
+                .filter_map(|id| cat.get(id).map(|t| (id, t)))
+                .filter(|(_, t)| t.tier <= fac.tier && t.tier <= 3)
+                .map(|(id, t)| (id.clone(), if t.tier == fac.tier { 60 } else { 40 }))
+                .collect();
         self.weighted(&items)
     }
 
@@ -2081,9 +2078,7 @@ impl Smart {
             })
             .collect();
         cands.sort_by_key(|f| (f.tier, f.role != Role::Factory, f.id));
-        cands
-            .into_iter()
-            .find_map(|f| upgrade_target(v.w, f).map(|t| (f.id, t)))
+        cands.into_iter().find_map(|f| upgrade_target(v.w, f).map(|t| (f.id, t)))
     }
 
     fn plan_factories(&mut self, v: &mut View, out: &mut Out) {
@@ -2093,7 +2088,9 @@ impl Smart {
         let mut upgrade = self.pick_factory_upgrade(v);
         if p.tech_push {
             // Keep one reserved factory until it has upgraded (or died).
-            let still = self.upgrade_reserve.and_then(|id| v.factories.iter().find(|f| f.id == id && !upgrading(f)).map(|f| f.id));
+            let still = self
+                .upgrade_reserve
+                .and_then(|id| v.factories.iter().find(|f| f.id == id && !upgrading(f)).map(|f| f.id));
             match (still, &upgrade) {
                 (Some(id), _) => {
                     let f = v.factories.iter().find(|f| f.id == id).unwrap();
@@ -2238,7 +2235,9 @@ impl Smart {
                 })
                 .map(|e| e.id)
                 .collect();
-            if !flee.is_empty() && out.push(Command::Move { units: flee.clone(), x: v.start.0, y: v.start.1, queue: false }) {
+            if !flee.is_empty()
+                && out.push(Command::Move { units: flee.clone(), x: v.start.0, y: v.start.1, queue: false })
+            {
                 self.mark(&flee, tick);
             }
         }
@@ -2284,9 +2283,9 @@ impl Smart {
         }
         match u.orders.front() {
             None => d2(pos(u), t) > sq(tol),
-            Some(UnitOrder::AttackMove { x, y }) | Some(UnitOrder::Move { x, y }) | Some(UnitOrder::Patrol { x, y }) => {
-                d2((*x, *y), t) > sq(tol)
-            }
+            Some(UnitOrder::AttackMove { x, y })
+            | Some(UnitOrder::Move { x, y })
+            | Some(UnitOrder::Patrol { x, y }) => d2((*x, *y), t) > sq(tol),
             Some(UnitOrder::Attack(_)) => false,
             _ => true,
         }
@@ -2366,10 +2365,7 @@ impl Smart {
                     e.0 += 1;
                 }
             }
-            let best = cells
-                .iter()
-                .max_by_key(|(i, (n, _))| (*n, std::cmp::Reverse(**i)))
-                .map(|(_, v)| *v);
+            let best = cells.iter().max_by_key(|(i, (n, _))| (*n, std::cmp::Reverse(**i))).map(|(_, v)| *v);
             if let Some((n, p)) = best
                 && n >= 6
             {
@@ -2389,13 +2385,12 @@ impl Smart {
         if !p.team_coord {
             return;
         }
-        let newest = v
-            .w
-            .pings()
-            .filter(|(t, a, ..)| *a != self.army && v.w.are_allies(*a, self.army) && tick.saturating_sub(*t) <= 300)
-            .filter(|(t, a, ..)| (*t, *a) > self.ping_seen)
-            .max_by_key(|(t, a, ..)| (*t, *a))
-            .copied();
+        let newest =
+            v.w.pings()
+                .filter(|(t, a, ..)| *a != self.army && v.w.are_allies(*a, self.army) && tick.saturating_sub(*t) <= 300)
+                .filter(|(t, a, ..)| (*t, *a) > self.ping_seen)
+                .max_by_key(|(t, a, ..)| (*t, *a))
+                .copied();
         let Some((pt, pa, kind, at)) = newest else { return };
         self.ping_seen = (pt, pa);
         match kind {
@@ -2415,12 +2410,11 @@ impl Smart {
             _ => {
                 let mut engs: Vec<&&Unit> = v.engineers.iter().filter(|e| !self.lent.contains_key(&e.id)).collect();
                 engs.sort_by_key(|e| (d2(pos(e), at), e.id));
-                let helper = v
-                    .w
-                    .units()
-                    .filter(|u| u.army == pa && u.alive && (u.role.is_builder() || u.role.is_factory()))
-                    .min_by_key(|u| (d2((u.pos.x, u.pos.y), at), u.id))
-                    .map(|u| u.id);
+                let helper =
+                    v.w.units()
+                        .filter(|u| u.army == pa && u.alive && (u.role.is_builder() || u.role.is_factory()))
+                        .min_by_key(|u| (d2((u.pos.x, u.pos.y), at), u.id))
+                        .map(|u| u.id);
                 for e in engs.into_iter().take(2) {
                     let cmd = match helper {
                         Some(h) => Command::Assist { units: vec![e.id], target: h, queue: false },
@@ -2468,12 +2462,15 @@ impl Smart {
         // Guards.
         let guard_spot = self.forward(v, 10 * U);
         if let Some(ip) = bt.pos {
-            let ids: Vec<UnitId> = guards.iter().filter(|u| self.needs(u, ip, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
+            let ids: Vec<UnitId> =
+                guards.iter().filter(|u| self.needs(u, ip, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
             self.push_group(out, ids, ip, 0, tick);
         } else {
             let ids: Vec<UnitId> = guards
                 .iter()
-                .filter(|u| u.orders.is_empty() && d2(pos(u), guard_spot) > sq(25 * U) && !self.recent(u.id, tick, p.reorder))
+                .filter(|u| {
+                    u.orders.is_empty() && d2(pos(u), guard_spot) > sq(25 * U) && !self.recent(u.id, tick, p.reorder)
+                })
                 .map(|u| u.id)
                 .collect();
             self.push_group(out, ids, guard_spot, 0, tick);
@@ -2503,13 +2500,16 @@ impl Smart {
         match self.phase {
             Phase::Defend => {
                 let t = self.target.unwrap_or(v.start);
-                let ids: Vec<UnitId> = army.iter().filter(|u| self.needs(u, t, 25 * U, tick, p.reorder)).map(|u| u.id).collect();
+                let ids: Vec<UnitId> =
+                    army.iter().filter(|u| self.needs(u, t, 25 * U, tick, p.reorder)).map(|u| u.id).collect();
                 self.push_group(out, ids, t, 0, tick);
             }
             Phase::Gather => {
                 let ids: Vec<UnitId> = army
                     .iter()
-                    .filter(|u| u.orders.is_empty() && d2(pos(u), v.gather) > sq(30 * U) && !self.recent(u.id, tick, p.reorder))
+                    .filter(|u| {
+                        u.orders.is_empty() && d2(pos(u), v.gather) > sq(30 * U) && !self.recent(u.id, tick, p.reorder)
+                    })
                     .map(|u| u.id)
                     .collect();
                 self.push_group(out, ids, v.gather, 0, tick);
@@ -2526,7 +2526,13 @@ impl Smart {
                 };
                 let ally = if p.team_coord { self.ally_push(v) } else { None };
                 let join = ally.is_some() && power * 2 >= p.min_attack_power;
-                let goal = if join { ally } else if ready { target.map(|t| t.0) } else { None };
+                let goal = if join {
+                    ally
+                } else if ready {
+                    target.map(|t| t.0)
+                } else {
+                    None
+                };
                 if let Some(t) = goal {
                     self.set_phase(Phase::Attack, tick);
                     self.target = Some(t);
@@ -2553,7 +2559,9 @@ impl Smart {
                     && let Some(acu) = v
                         .contacts
                         .iter()
-                        .filter(|k| k.role == Role::Commander && (d2(k.pos, t) <= sq(120 * U) || d2(k.pos, c) <= sq(80 * U)))
+                        .filter(|k| {
+                            k.role == Role::Commander && (d2(k.pos, t) <= sq(120 * U) || d2(k.pos, c) <= sq(80 * U))
+                        })
                         .min_by_key(|k| (d2(k.pos, c), k.id))
                 {
                     t = acu.pos;
@@ -2610,7 +2618,8 @@ impl Smart {
                         })
                         .map(|u| u.id)
                         .collect();
-                    if !ids.is_empty() && out.push(Command::Attack { units: ids.clone(), target: acu.id, queue: false }) {
+                    if !ids.is_empty() && out.push(Command::Attack { units: ids.clone(), target: acu.id, queue: false })
+                    {
                         focused.extend(ids.iter().copied());
                         self.mark(&ids, tick);
                     }
@@ -2627,7 +2636,8 @@ impl Smart {
                     .filter(|u| !focused.contains(&u.id) && self.needs(u, t, 40 * U, tick, p.reorder))
                     .map(|u| u.id)
                     .collect();
-                let idle_home: Vec<UnitId> = home.iter().filter(|u| self.needs(u, t, 40 * U, tick, p.reorder)).map(|u| u.id).collect();
+                let idle_home: Vec<UnitId> =
+                    home.iter().filter(|u| self.needs(u, t, 40 * U, tick, p.reorder)).map(|u| u.id).collect();
                 if idle_home.len() >= min_group {
                     ids.extend(idle_home);
                 }
@@ -2677,7 +2687,8 @@ impl Smart {
             let arrived = d2(c, t) <= sq(18 * U);
             let left = v.contacts.iter().any(|k| !k.air && k.eco > 0 && d2(k.pos, t) <= sq(30 * U));
             if !(arrived && !left) {
-                let ids: Vec<UnitId> = raiders.iter().filter(|u| self.needs(u, t, 15 * U, tick, p.reorder)).map(|u| u.id).collect();
+                let ids: Vec<UnitId> =
+                    raiders.iter().filter(|u| self.needs(u, t, 15 * U, tick, p.reorder)).map(|u| u.id).collect();
                 self.push_group(out, ids, t, 0, tick);
                 return;
             }
@@ -2687,7 +2698,9 @@ impl Smart {
         if at_home < (p.raids / 2 + 1).max(2) && at_home < raiders.len() {
             let ids: Vec<UnitId> = raiders
                 .iter()
-                .filter(|u| u.orders.is_empty() && d2(pos(u), v.gather) > sq(30 * U) && !self.recent(u.id, tick, p.reorder))
+                .filter(|u| {
+                    u.orders.is_empty() && d2(pos(u), v.gather) > sq(30 * U) && !self.recent(u.id, tick, p.reorder)
+                })
                 .map(|u| u.id)
                 .collect();
             self.push_group(out, ids, v.gather, 1, tick);
@@ -2715,13 +2728,16 @@ impl Smart {
         }
         let target = best.map(|b| b.1).or_else(|| {
             let e = enemy?;
-            let pts: Vec<(i64, i64)> = v
-                .w
-                .mass_points()
-                .iter()
-                .copied()
-                .filter(|&m| d2(m, e) < d2(m, v.start) && d2(m, e) > sq(60 * U) && tm.surface_threat(m, 24 * U) * 100 <= power * 70)
-                .collect();
+            let pts: Vec<(i64, i64)> =
+                v.w.mass_points()
+                    .iter()
+                    .copied()
+                    .filter(|&m| {
+                        d2(m, e) < d2(m, v.start)
+                            && d2(m, e) > sq(60 * U)
+                            && tm.surface_threat(m, 24 * U) * 100 <= power * 70
+                    })
+                    .collect();
             if pts.is_empty() {
                 return None;
             }
@@ -2755,13 +2771,12 @@ impl Smart {
                 }
             }
             let anchor = v.focus.map(|f| f.1).unwrap_or(v.start);
-            let mut pts: Vec<(i64, i64)> = v
-                .w
-                .mass_points()
-                .iter()
-                .copied()
-                .filter(|&m| d2(m, v.start) > sq(120 * U) && self.land.as_ref().is_none_or(|r| r.near(m, 2)))
-                .collect();
+            let mut pts: Vec<(i64, i64)> =
+                v.w.mass_points()
+                    .iter()
+                    .copied()
+                    .filter(|&m| d2(m, v.start) > sq(120 * U) && self.land.as_ref().is_none_or(|r| r.near(m, 2)))
+                    .collect();
             pts.sort_by_key(|&m| (d2(m, anchor), m));
             route.extend(pts.into_iter().step_by(3).take(12));
             if route.is_empty() {
@@ -2795,10 +2810,15 @@ impl Smart {
             let len = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128)).max(1);
             let patrol = clamp_map(v.w, (v.start.0 - dy * 30 * U / len, v.start.1 + dx * 30 * U / len));
             if let Some(ap) = bt.air_pos {
-                let ids: Vec<UnitId> = airdef.iter().filter(|u| self.needs(u, ap, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
+                let ids: Vec<UnitId> =
+                    airdef.iter().filter(|u| self.needs(u, ap, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
                 self.push_group(out, ids, ap, 0, tick);
             } else {
-                let ids: Vec<UnitId> = airdef.iter().filter(|u| u.orders.is_empty() && !self.recent(u.id, tick, p.reorder)).map(|u| u.id).collect();
+                let ids: Vec<UnitId> = airdef
+                    .iter()
+                    .filter(|u| u.orders.is_empty() && !self.recent(u.id, tick, p.reorder))
+                    .map(|u| u.id)
+                    .collect();
                 self.push_group(out, ids, patrol, 2, tick);
             }
         }
@@ -2823,7 +2843,8 @@ impl Smart {
                 }
             }
             let goal = best.map(|b| b.1).unwrap_or(v.start);
-            let ids: Vec<UnitId> = strikers.iter().filter(|u| self.needs(u, goal, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
+            let ids: Vec<UnitId> =
+                strikers.iter().filter(|u| self.needs(u, goal, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
             self.push_group(out, ids, goal, 0, tick);
         }
         // Navy: push toward water near the focus enemy once a squadron exists.
@@ -2836,22 +2857,24 @@ impl Smart {
         let c = centroid(&navy).unwrap_or(home);
         let danger = self.tm().surface_threat(c, 40 * U);
         if danger > 150 && danger * 100 > power * 150 {
-            let ids: Vec<UnitId> = navy.iter().filter(|u| self.needs(u, home, 30 * U, tick, p.reorder)).map(|u| u.id).collect();
+            let ids: Vec<UnitId> =
+                navy.iter().filter(|u| self.needs(u, home, 30 * U, tick, p.reorder)).map(|u| u.id).collect();
             self.push_group(out, ids, home, 1, tick);
             return;
         }
-        let goal = v
-            .focus
-            .and_then(|(fid, _)| self.naval_enemy.iter().find(|(a, _)| *a == fid).map(|x| x.1));
+        let goal = v.focus.and_then(|(fid, _)| self.naval_enemy.iter().find(|(a, _)| *a == fid).map(|x| x.1));
         match goal {
             Some(g) if navy.len() >= 3 => {
-                let ids: Vec<UnitId> = navy.iter().filter(|u| self.needs(u, g, 30 * U, tick, p.reorder)).map(|u| u.id).collect();
+                let ids: Vec<UnitId> =
+                    navy.iter().filter(|u| self.needs(u, g, 30 * U, tick, p.reorder)).map(|u| u.id).collect();
                 self.push_group(out, ids, g, 0, tick);
             }
             _ => {
                 let ids: Vec<UnitId> = navy
                     .iter()
-                    .filter(|u| u.orders.is_empty() && d2(pos(u), home) > sq(30 * U) && !self.recent(u.id, tick, p.reorder))
+                    .filter(|u| {
+                        u.orders.is_empty() && d2(pos(u), home) > sq(30 * U) && !self.recent(u.id, tick, p.reorder)
+                    })
                     .map(|u| u.id)
                     .collect();
                 self.push_group(out, ids, home, 1, tick);
@@ -2866,13 +2889,7 @@ impl Smart {
             if s.silo_missiles == 0 || !s.orders.is_empty() || self.recent(s.id, v.tick, 50) {
                 continue;
             }
-            let range = v
-                .w
-                .catalog()
-                .get(&s.type_id)
-                .map(|t| t.missile_range)
-                .filter(|r| *r > 0)
-                .unwrap_or(200 * U);
+            let range = v.w.catalog().get(&s.type_id).map(|t| t.missile_range).filter(|r| *r > 0).unwrap_or(200 * U);
             let sp = pos(s);
             let acu = self
                 .enemy_acu
@@ -2913,10 +2930,7 @@ mod tests {
 
     fn play(seed: u64, diffs: [Difficulty; 2], ticks: u64) -> Skirmish {
         let mut w = test_world(seed);
-        let mut ais = [
-            ScriptedAi::with_difficulty(0, diffs[0]),
-            ScriptedAi::with_difficulty(1, diffs[1]),
-        ];
+        let mut ais = [ScriptedAi::with_difficulty(0, diffs[0]), ScriptedAi::with_difficulty(1, diffs[1])];
         for _ in 0..ticks {
             for ai in &mut ais {
                 ai.think(&mut w);
@@ -2944,9 +2958,13 @@ mod tests {
             .map(|&(y, x)| crate::combat::atan2_mrad(y, x))
             .collect();
         assert_eq!(atan, vec![1571, 0, -1166, 2074, -2356], "{atan:?}");
-        let roots: Vec<i64> = [0i128, 1, 2, 99, 10_000_000_000_007, (1i128 << 62) + 12345].iter().map(|&v| crate::skirmish::isqrt(v)).collect();
+        let roots: Vec<i64> = [0i128, 1, 2, 99, 10_000_000_000_007, (1i128 << 62) + 12345]
+            .iter()
+            .map(|&v| crate::skirmish::isqrt(v))
+            .collect();
         assert_eq!(roots, vec![0, 1, 1, 9, 3_162_277, 2_147_483_648], "{roots:?}");
-        let q: Vec<i64> = [0.1f64, 2.675, -1.0005, 1e9 / 3.0, 0.3 * 3.0].iter().map(|&v| crate::sim::quantize(v)).collect();
+        let q: Vec<i64> =
+            [0.1f64, 2.675, -1.0005, 1e9 / 3.0, 0.3 * 3.0].iter().map(|&v| crate::sim::quantize(v)).collect();
         assert_eq!(q, vec![100, 2675, -1001, 333_333_333_333, 900], "{q:?}");
     }
 
@@ -2993,8 +3011,10 @@ mod tests {
     #[test]
     fn allied_ai_answers_pings_within_30_seconds() {
         let mut w = coop_world();
-        let tanks: Vec<UnitId> = (0..6).map(|i| w.spawn_unit(1, "RT", (60 * U + i * 2 * U, 190 * U)).unwrap()).collect();
-        let engs: Vec<UnitId> = (0..3).map(|i| w.spawn_unit(1, "RENG", (70 * U + i * 2 * U, 200 * U)).unwrap()).collect();
+        let tanks: Vec<UnitId> =
+            (0..6).map(|i| w.spawn_unit(1, "RT", (60 * U + i * 2 * U, 190 * U)).unwrap()).collect();
+        let engs: Vec<UnitId> =
+            (0..3).map(|i| w.spawn_unit(1, "RENG", (70 * U + i * 2 * U, 200 * U)).unwrap()).collect();
         let mut ai = ScriptedAi::with_difficulty(1, Difficulty::Normal);
         for _ in 0..40 {
             for c in ai.decide(&w) {
@@ -3052,7 +3072,10 @@ mod tests {
         assert!(turtle.turtle && turtle.attack_ratio >= 170);
         assert!(Personality::Air.apply(base).air_focus);
         assert!(Personality::Tech.apply(base).tech_push);
-        assert_eq!(parse_personality_list("rush,turtle", 3).unwrap(), vec![Personality::Rush, Personality::Turtle, Personality::Rush]);
+        assert_eq!(
+            parse_personality_list("rush,turtle", 3).unwrap(),
+            vec![Personality::Rush, Personality::Turtle, Personality::Rush]
+        );
         assert!(Personality::parse("sneaky").is_err());
         assert_eq!(ScriptedAi::with_personality(0, Difficulty::Hard, Personality::Air).personality(), Personality::Air);
     }
@@ -3062,7 +3085,11 @@ mod tests {
         let mut games = Vec::new();
         for i in 0..100u32 {
             let hard_wins = i % 10 < 7;
-            let (l, r) = if i % 2 == 0 { (Difficulty::Hard, Difficulty::Hard19) } else { (Difficulty::Hard19, Difficulty::Hard) };
+            let (l, r) = if i % 2 == 0 {
+                (Difficulty::Hard, Difficulty::Hard19)
+            } else {
+                (Difficulty::Hard19, Difficulty::Hard)
+            };
             let hard_side = if l == Difficulty::Hard { 0 } else { 1 };
             games.push((l, r, Some(if hard_wins { hard_side } else { 1 - hard_side })));
         }
@@ -3074,11 +3101,7 @@ mod tests {
 
     #[test]
     fn profiles_scale_with_difficulty() {
-        let (e, n, h) = (
-            Profile::of(Difficulty::Easy),
-            Profile::of(Difficulty::Normal),
-            Profile::of(Difficulty::Hard),
-        );
+        let (e, n, h) = (Profile::of(Difficulty::Easy), Profile::of(Difficulty::Normal), Profile::of(Difficulty::Hard));
         assert!(e.think > n.think && n.think > h.think, "decision cadence");
         assert!(e.max_cmds < n.max_cmds && n.max_cmds < h.max_cmds, "APM");
         assert!(e.eng_max < n.eng_max && n.eng_max < h.eng_max);

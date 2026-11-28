@@ -13,15 +13,13 @@ use std::time::UNIX_EPOCH;
 use crate::dds_decode::RgbaImage;
 use crate::lobby;
 use crate::mods::ModIdentity;
-use crate::replay::{
-    Replay, read_i64, read_str, read_u8, read_u32, read_u64, write_str,
-};
+use crate::replay::{Replay, read_i64, read_str, read_u8, read_u32, read_u64, write_str};
 use crate::savegame;
 use crate::scenario;
 use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{
-    ArmyId, ArmySetup, Catalog, GameResult, MapContext, RULES_VERSION, Role, SimEvent, Skirmish,
-    UnitId, VictoryCondition,
+    ArmyId, ArmySetup, Catalog, GameResult, MapContext, RULES_VERSION, Role, SimEvent, Skirmish, UnitId,
+    VictoryCondition,
 };
 use crate::ui_kit::theme;
 
@@ -41,10 +39,7 @@ const MAX_KILL_BURST_BOOKMARKS: usize = 6;
 /// Human-readable faction label for a sim [`crate::skirmish::FACTION_TABLE`] index
 /// (`0=UEF`, `1=Cybran`, `2=Aeon`, `3=Seraphim`).
 pub fn sim_faction_label(faction: usize) -> &'static str {
-    match crate::skirmish::FACTION_TABLE
-        .get(faction)
-        .map(|(k, _)| *k)
-    {
+    match crate::skirmish::FACTION_TABLE.get(faction).map(|(k, _)| *k) {
         Some("uef") => "UEF",
         Some("cybran") => "Cybran",
         Some("aeon") => "Aeon",
@@ -199,12 +194,7 @@ pub struct VaultArmy {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VaultWinner {
-    Army {
-        id: ArmyId,
-        name: String,
-        faction: usize,
-        team: u8,
-    },
+    Army { id: ArmyId, name: String, faction: usize, team: u8 },
     Draw,
 }
 
@@ -307,12 +297,7 @@ impl VaultEntry {
     pub fn setups(&self) -> Vec<ArmySetup> {
         self.armies
             .iter()
-            .map(|a| ArmySetup {
-                name: a.name.clone(),
-                faction: a.faction,
-                start: a.start,
-                team: a.team,
-            })
+            .map(|a| ArmySetup { name: a.name.clone(), faction: a.faction, start: a.start, team: a.team })
             .collect()
     }
 }
@@ -373,9 +358,7 @@ impl VaultQuery {
     pub fn matches(&self, e: &VaultEntry) -> bool {
         if let Some(ref m) = self.map {
             let ml = m.to_ascii_lowercase();
-            if !e.map_id.to_ascii_lowercase().contains(&ml)
-                && !e.map_name.to_ascii_lowercase().contains(&ml)
-            {
+            if !e.map_id.to_ascii_lowercase().contains(&ml) && !e.map_name.to_ascii_lowercase().contains(&ml) {
                 return false;
             }
         }
@@ -387,11 +370,7 @@ impl VaultQuery {
         }
         if let Some(ref f) = self.faction {
             let fl = f.to_ascii_lowercase();
-            if !e
-                .armies
-                .iter()
-                .any(|a| sim_faction_label(a.faction).to_ascii_lowercase().contains(&fl))
-            {
+            if !e.armies.iter().any(|a| sim_faction_label(a.faction).to_ascii_lowercase().contains(&fl)) {
                 return false;
             }
         }
@@ -430,19 +409,11 @@ impl VaultQuery {
                     a.name.to_ascii_lowercase().contains(term)
                         || sim_faction_label(a.faction).to_ascii_lowercase().contains(term)
                 })
-                || e.winner
-                    .as_ref()
-                    .is_some_and(|w| w.label().to_ascii_lowercase().contains(term))
+                || e.winner.as_ref().is_some_and(|w| w.label().to_ascii_lowercase().contains(term))
                 || e.mods.iter().any(|m| m.name.to_ascii_lowercase().contains(term))
-                || e.mission_name
-                    .as_ref()
-                    .is_some_and(|m| m.to_ascii_lowercase().contains(term))
-                || e.share_code
-                    .as_ref()
-                    .is_some_and(|c| c.to_ascii_lowercase().contains(term))
-                || e.bookmarks
-                    .iter()
-                    .any(|b| b.label.to_ascii_lowercase().contains(term));
+                || e.mission_name.as_ref().is_some_and(|m| m.to_ascii_lowercase().contains(term))
+                || e.share_code.as_ref().is_some_and(|c| c.to_ascii_lowercase().contains(term))
+                || e.bookmarks.iter().any(|b| b.label.to_ascii_lowercase().contains(term));
             if !hit {
                 return false;
             }
@@ -465,16 +436,9 @@ pub struct ReplayAnalysis {
 
 /// Runs a fast headless re-sim of `replay` to extract the match outcome and notable event
 /// bookmarks (ACU deaths, experimental completions, strategic nuke launches, kill bursts).
-pub fn collect_replay_analysis(
-    replay: &Replay,
-    catalog: Catalog,
-    map: &MapContext,
-) -> Result<ReplayAnalysis, String> {
+pub fn collect_replay_analysis(replay: &Replay, catalog: Catalog, map: &MapContext) -> Result<ReplayAnalysis, String> {
     if !map.map_id.eq_ignore_ascii_case(&replay.header.map_id) {
-        return Err(format!(
-            "replay map '{}' does not match loaded map '{}'",
-            replay.header.map_id, map.map_id
-        ));
+        return Err(format!("replay map '{}' does not match loaded map '{}'", replay.header.map_id, map.map_id));
     }
     crate::mods::check_match(&replay.header.mods, &catalog.mods, "this replay")?;
     replay.header.check_rules("this replay")?;
@@ -491,12 +455,8 @@ pub fn collect_replay_analysis(
     replay.header.apply_mission(&mut world, map)?;
     world.set_options(replay.header.options);
 
-    let army_info: Vec<(String, usize, u8)> = replay
-        .header
-        .setups
-        .iter()
-        .map(|s| (s.name.clone(), s.faction, s.team))
-        .collect();
+    let army_info: Vec<(String, usize, u8)> =
+        replay.header.setups.iter().map(|s| (s.name.clone(), s.faction, s.team)).collect();
 
     let mut bookmarks: Vec<Bookmark> = Vec::new();
     let mut kill_bursts: Vec<(u32, Bookmark)> = Vec::new();
@@ -558,10 +518,7 @@ pub fn collect_replay_analysis(
         // Detect newly completed experimental units.
         for u in world.units() {
             if (u.role == Role::Experimental || u.tier >= 4) && seen_experimentals.insert(u.id) {
-                let who = army_info
-                    .get(u.army as usize)
-                    .map(|(n, _, _)| n.as_str())
-                    .unwrap_or("Army");
+                let who = army_info.get(u.army as usize).map(|(n, _, _)| n.as_str()).unwrap_or("Army");
                 let unit_name = world
                     .catalog()
                     .get(&u.type_id)
@@ -586,10 +543,7 @@ pub fn collect_replay_analysis(
             let pos = last_combat_pos.unwrap_or((map.size.0 / 2, map.size.1 / 2));
             recent_kills.push_back((tick, delta, pos));
         }
-        while recent_kills
-            .front()
-            .is_some_and(|&(t, _, _)| tick.saturating_sub(t) > KILL_BURST_WINDOW_TICKS)
-        {
+        while recent_kills.front().is_some_and(|&(t, _, _)| tick.saturating_sub(t) > KILL_BURST_WINDOW_TICKS) {
             recent_kills.pop_front();
         }
         let window_kills: u32 = recent_kills.iter().map(|&(_, d, _)| d).sum();
@@ -605,11 +559,7 @@ pub fn collect_replay_analysis(
                 sz += pz as i128 * w;
                 sw += w;
             }
-            let center = if sw > 0 {
-                ((sx / sw) as i64, (sz / sw) as i64)
-            } else {
-                (map.size.0 / 2, map.size.1 / 2)
-            };
+            let center = if sw > 0 { ((sx / sw) as i64, (sz / sw) as i64) } else { (map.size.0 / 2, map.size.1 / 2) };
             kill_bursts.push((
                 window_kills,
                 Bookmark {
@@ -639,21 +589,15 @@ pub fn collect_replay_analysis(
 
     let winner = match world.result() {
         Some(GameResult::Victory(id)) => {
-            let (name, faction, team) = army_info
-                .get(id as usize)
-                .cloned()
-                .unwrap_or_else(|| (format!("Army {id}"), 0, id));
+            let (name, faction, team) =
+                army_info.get(id as usize).cloned().unwrap_or_else(|| (format!("Army {id}"), 0, id));
             Some(VaultWinner::Army { id, name, faction, team })
         }
         Some(GameResult::Draw) => Some(VaultWinner::Draw),
         None => None,
     };
 
-    Ok(ReplayAnalysis {
-        winner,
-        bookmarks,
-        verified_hash: world.state_hash(),
-    })
+    Ok(ReplayAnalysis { winner, bookmarks, verified_hash: world.state_hash() })
 }
 
 // ---------------------------------------------------------------------------
@@ -705,12 +649,7 @@ pub fn render_thumbnail(
         let cx = (u * (base.width as f32 - 1.0)).round() as i32;
         let cy = (v * (base.height as f32 - 1.0)).round() as i32;
         let col = theme::SLOT_COLORS[i % theme::SLOT_COLORS.len()];
-        let rgb = [
-            (col[0] * 255.0).round() as u8,
-            (col[1] * 255.0).round() as u8,
-            (col[2] * 255.0).round() as u8,
-            255,
-        ];
+        let rgb = [(col[0] * 255.0).round() as u8, (col[1] * 255.0).round() as u8, (col[2] * 255.0).round() as u8, 255];
         let is_winner = winner_army == Some(i as ArmyId);
         if is_winner {
             draw_disc_rgba(&mut base, cx, cy, 8, [250, 212, 72, 255]);
@@ -784,22 +723,16 @@ pub fn save_rgba_png(path: &Path, img: &RgbaImage) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
     }
     let tmp = path.with_extension("png.tmp");
     {
-        let file = File::create(&tmp)
-            .map_err(|e| format!("failed to create {}: {e}", tmp.display()))?;
+        let file = File::create(&tmp).map_err(|e| format!("failed to create {}: {e}", tmp.display()))?;
         let mut enc = png::Encoder::new(BufWriter::new(file), img.width, img.height);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc
-            .write_header()
-            .map_err(|e| format!("png header error: {e}"))?;
-        writer
-            .write_image_data(&img.pixels)
-            .map_err(|e| format!("png write error: {e}"))?;
+        let mut writer = enc.write_header().map_err(|e| format!("png header error: {e}"))?;
+        writer.write_image_data(&img.pixels).map_err(|e| format!("png write error: {e}"))?;
     }
     fs::rename(&tmp, path).map_err(|e| format!("failed to rename thumbnail: {e}"))
 }
@@ -808,13 +741,9 @@ pub fn load_rgba_png(path: &Path) -> Result<RgbaImage, String> {
     let file = File::open(path).map_err(|e| format!("failed to open {}: {e}", path.display()))?;
     let mut decoder = png::Decoder::new(file);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
-    let mut reader = decoder
-        .read_info()
-        .map_err(|e| format!("png read info {}: {e}", path.display()))?;
+    let mut reader = decoder.read_info().map_err(|e| format!("png read info {}: {e}", path.display()))?;
     let mut buf = vec![0u8; reader.output_buffer_size()];
-    let info = reader
-        .next_frame(&mut buf)
-        .map_err(|e| format!("png decode {}: {e}", path.display()))?;
+    let info = reader.next_frame(&mut buf).map_err(|e| format!("png decode {}: {e}", path.display()))?;
     let raw = &buf[..info.buffer_size()];
     let pixels = match info.color_type {
         png::ColorType::Rgba => raw.to_vec(),
@@ -841,11 +770,7 @@ pub fn load_rgba_png(path: &Path) -> Result<RgbaImage, String> {
         }
         other => return Err(format!("unsupported png color type {other:?}")),
     };
-    Ok(RgbaImage {
-        width: info.width,
-        height: info.height,
-        pixels,
-    })
+    Ok(RgbaImage { width: info.width, height: info.height, pixels })
 }
 
 // ---------------------------------------------------------------------------
@@ -864,11 +789,7 @@ pub struct SyncOptions {
 
 impl Default for SyncOptions {
     fn default() -> Self {
-        Self {
-            run_sim: true,
-            generate_thumbs: true,
-            force_rebuild: false,
-        }
+        Self { run_sim: true, generate_thumbs: true, force_rebuild: false }
     }
 }
 
@@ -1028,11 +949,7 @@ impl VaultIndex {
             };
 
             let mods = crate::mods::decode_identities(data, &mut pos)?;
-            let mission_name = if read_u8(data, &mut pos)? != 0 {
-                Some(read_str(data, &mut pos)?)
-            } else {
-                None
-            };
+            let mission_name = if read_u8(data, &mut pos)? != 0 { Some(read_str(data, &mut pos)?) } else { None };
             let commands = read_u32(data, &mut pos)?;
             let checkpoints = read_u32(data, &mut pos)?;
             let final_hash = read_u64(data, &mut pos)?;
@@ -1042,36 +959,17 @@ impl VaultIndex {
             for _ in 0..n_bms {
                 let tick = read_u64(data, &mut pos)?;
                 let kc = read_u8(data, &mut pos)?;
-                let kind = BookmarkKind::from_code(kc)
-                    .ok_or_else(|| format!("invalid bookmark kind {kc} in index"))?;
-                let army = if read_u8(data, &mut pos)? != 0 {
-                    Some(read_u8(data, &mut pos)?)
-                } else {
-                    None
-                };
+                let kind = BookmarkKind::from_code(kc).ok_or_else(|| format!("invalid bookmark kind {kc} in index"))?;
+                let army = if read_u8(data, &mut pos)? != 0 { Some(read_u8(data, &mut pos)?) } else { None };
                 let px = read_i64(data, &mut pos)?;
                 let pz = read_i64(data, &mut pos)?;
                 let label = read_str(data, &mut pos)?;
-                bookmarks.push(Bookmark {
-                    tick,
-                    kind,
-                    army,
-                    pos: (px, pz),
-                    label,
-                });
+                bookmarks.push(Bookmark { tick, kind, army, pos: (px, pz), label });
             }
 
             let sim_indexed = read_u8(data, &mut pos)? != 0;
-            let thumb_file = if read_u8(data, &mut pos)? != 0 {
-                Some(read_str(data, &mut pos)?)
-            } else {
-                None
-            };
-            let share_code = if read_u8(data, &mut pos)? != 0 {
-                Some(read_str(data, &mut pos)?)
-            } else {
-                None
-            };
+            let thumb_file = if read_u8(data, &mut pos)? != 0 { Some(read_str(data, &mut pos)?) } else { None };
+            let share_code = if read_u8(data, &mut pos)? != 0 { Some(read_str(data, &mut pos)?) } else { None };
 
             entries.push(VaultEntry {
                 file_name,
@@ -1114,23 +1012,15 @@ impl VaultIndex {
     }
 
     pub fn save(&self, vault_dir: &Path) -> Result<(), String> {
-        fs::create_dir_all(vault_dir)
-            .map_err(|e| format!("failed to create {}: {e}", vault_dir.display()))?;
+        fs::create_dir_all(vault_dir).map_err(|e| format!("failed to create {}: {e}", vault_dir.display()))?;
         let target = vault_dir.join(INDEX_FILE);
         let tmp = vault_dir.join(format!("{INDEX_FILE}.tmp"));
-        fs::write(&tmp, self.to_bytes())
-            .map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &target)
-            .map_err(|e| format!("failed to move index to {}: {e}", target.display()))
+        fs::write(&tmp, self.to_bytes()).map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
+        fs::rename(&tmp, &target).map_err(|e| format!("failed to move index to {}: {e}", target.display()))
     }
 
     /// Incrementally updates the index for all `.farust-replay` files in `vault_dir`.
-    pub fn sync(
-        &mut self,
-        vault_dir: &Path,
-        game_dir: Option<&Path>,
-        opts: SyncOptions,
-    ) -> Result<SyncReport, String> {
+    pub fn sync(&mut self, vault_dir: &Path, game_dir: Option<&Path>, opts: SyncOptions) -> Result<SyncReport, String> {
         let mut report = SyncReport::default();
         if !vault_dir.is_dir() {
             report.removed = self.entries.len();
@@ -1138,15 +1028,11 @@ impl VaultIndex {
             return Ok(report);
         }
 
-        let mut existing: BTreeMap<String, VaultEntry> = self
-            .entries
-            .drain(..)
-            .map(|e| (e.file_name.clone(), e))
-            .collect();
+        let mut existing: BTreeMap<String, VaultEntry> =
+            self.entries.drain(..).map(|e| (e.file_name.clone(), e)).collect();
 
         let mut files: Vec<(String, PathBuf, u64, u64, u32)> = Vec::new();
-        let rd = fs::read_dir(vault_dir)
-            .map_err(|e| format!("failed to read {}: {e}", vault_dir.display()))?;
+        let rd = fs::read_dir(vault_dir).map_err(|e| format!("failed to read {}: {e}", vault_dir.display()))?;
         for ent in rd.filter_map(Result::ok) {
             let path = ent.path();
             if path.extension().and_then(|e| e.to_str()) != Some(savegame::REPLAY_EXT) {
@@ -1184,14 +1070,8 @@ impl VaultIndex {
 
             if unchanged {
                 let mut entry = prev.take().unwrap();
-                let need_sim = opts.run_sim
-                    && !entry.sim_indexed
-                    && !entry.needs_older_build()
-                    && game_dir.is_some();
-                let need_thumb = opts.generate_thumbs
-                    && entry
-                        .thumb_path_in(vault_dir)
-                        .is_none_or(|tp| !tp.is_file());
+                let need_sim = opts.run_sim && !entry.sim_indexed && !entry.needs_older_build() && game_dir.is_some();
+                let need_thumb = opts.generate_thumbs && entry.thumb_path_in(vault_dir).is_none_or(|tp| !tp.is_file());
 
                 if !need_sim && !need_thumb {
                     report.cached += 1;
@@ -1205,8 +1085,7 @@ impl VaultIndex {
                 {
                     if need_sim
                         && let Some(gd) = game_dir
-                        && let Some(analysis) =
-                            try_analyze_replay(&rep, gd, &mut catalog_cache, &mut map_cache)
+                        && let Some(analysis) = try_analyze_replay(&rep, gd, &mut catalog_cache, &mut map_cache)
                     {
                         entry.winner = analysis.winner;
                         entry.bookmarks = analysis.bookmarks;
@@ -1257,8 +1136,7 @@ impl VaultIndex {
             if opts.run_sim
                 && rep.header.rules == RULES_VERSION
                 && let Some(gd) = game_dir
-                && let Some(analysis) =
-                    try_analyze_replay(&rep, gd, &mut catalog_cache, &mut map_cache)
+                && let Some(analysis) = try_analyze_replay(&rep, gd, &mut catalog_cache, &mut map_cache)
             {
                 winner = analysis.winner;
                 bookmarks = analysis.bookmarks;
@@ -1276,30 +1154,19 @@ impl VaultIndex {
                     winner.as_ref().and_then(VaultWinner::army_id),
                     map_sz,
                 );
-                if save_rgba_png(&vault_dir.join(&rel), &img).is_ok() {
-                    Some(rel)
-                } else {
-                    None
-                }
+                if save_rgba_png(&vault_dir.join(&rel), &img).is_ok() { Some(rel) } else { None }
             } else {
                 prev.as_ref().and_then(|p| p.thumb_file.clone())
             };
 
-            let share_code = prev
-                .as_ref()
-                .filter(|p| p.content_hash == content_hash)
-                .and_then(|p| p.share_code.clone());
+            let share_code =
+                prev.as_ref().filter(|p| p.content_hash == content_hash).and_then(|p| p.share_code.clone());
 
             let armies = rep
                 .header
                 .setups
                 .iter()
-                .map(|s| VaultArmy {
-                    name: s.name.clone(),
-                    faction: s.faction,
-                    team: s.team,
-                    start: s.start,
-                })
+                .map(|s| VaultArmy { name: s.name.clone(), faction: s.faction, team: s.team, start: s.start })
                 .collect();
 
             next_entries.push(VaultEntry {
@@ -1332,11 +1199,7 @@ impl VaultIndex {
         }
 
         report.removed = existing.len();
-        next_entries.sort_by(|a, b| {
-            b.mtime_secs
-                .cmp(&a.mtime_secs)
-                .then_with(|| b.file_name.cmp(&a.file_name))
-        });
+        next_entries.sort_by(|a, b| b.mtime_secs.cmp(&a.mtime_secs).then_with(|| b.file_name.cmp(&a.file_name)));
         report.total = next_entries.len();
         self.entries = next_entries;
         self.save(vault_dir)?;
@@ -1376,11 +1239,7 @@ impl VaultIndex {
     }
 }
 
-fn resolve_map_name(
-    game_dir: Option<&Path>,
-    map_id: &str,
-    cache: &mut HashMap<String, String>,
-) -> String {
+fn resolve_map_name(game_dir: Option<&Path>, map_id: &str, cache: &mut HashMap<String, String>) -> String {
     if let Some(name) = cache.get(map_id) {
         return name.clone();
     }
@@ -1422,20 +1281,15 @@ mod tests {
     use crate::pathfinding::PathGrid;
     use crate::replay::ReplayRecorder;
     use crate::scmap::{ScMap, WaterInfo};
-    use crate::skirmish::{Command, GameOptions, UnitType, WeaponType};
     use crate::skirmish::tests::test_catalog;
+    use crate::skirmish::{Command, GameOptions, UnitType, WeaponType};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
     fn temp_dir(label: &str) -> PathBuf {
         let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!(
-            "farust_vault_test_{}_{}_{}",
-            std::process::id(),
-            label,
-            n
-        ));
+        let p = std::env::temp_dir().join(format!("farust_vault_test_{}_{}_{}", std::process::id(), label, n));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
@@ -1460,12 +1314,7 @@ mod tests {
                 sky_cubemap_path: String::new(),
                 cubemaps: vec![],
                 lighting: crate::scmap::ScMapLighting::default(),
-                water: WaterInfo {
-                    has_water: false,
-                    elevation: 0.0,
-                    elevation_deep: 0.0,
-                    elevation_abyss: 0.0,
-                },
+                water: WaterInfo { has_water: false, elevation: 0.0, elevation_deep: 0.0, elevation_abyss: 0.0 },
                 unknown1: 0,
                 unknown2: 0,
                 unknown3: 0,
@@ -1482,10 +1331,7 @@ mod tests {
             naval_grid: PathGrid::new(64, 64, 4 * SCALE),
             amphib_grid: PathGrid::new(64, 64, 4 * SCALE),
             size: (256 * SCALE, 256 * SCALE),
-            starts: vec![
-                ("ARMY_1".into(), (40 * SCALE, 40 * SCALE)),
-                ("ARMY_2".into(), (200 * SCALE, 200 * SCALE)),
-            ],
+            starts: vec![("ARMY_1".into(), (40 * SCALE, 40 * SCALE)), ("ARMY_2".into(), (200 * SCALE, 200 * SCALE))],
             mass_points: vec![(50 * SCALE, 40 * SCALE), (190 * SCALE, 200 * SCALE)],
             hydro_points: vec![],
             has_water: false,
@@ -1497,24 +1343,11 @@ mod tests {
 
     fn sample_replay(map_id: &str, seed: u64, rules: u32, mission: Option<&str>) -> Replay {
         let setups = vec![
-            ArmySetup {
-                name: "Alice".into(),
-                faction: 0,
-                start: (40 * SCALE, 40 * SCALE),
-                team: 0,
-            },
-            ArmySetup {
-                name: "Bob".into(),
-                faction: 2,
-                start: (200 * SCALE, 200 * SCALE),
-                team: 1,
-            },
+            ArmySetup { name: "Alice".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+            ArmySetup { name: "Bob".into(), faction: 2, start: (200 * SCALE, 200 * SCALE), team: 1 },
         ];
         let mut rec = ReplayRecorder::new(map_id, seed, setups);
-        rec.set_options(GameOptions {
-            victory: VictoryCondition::Assassination,
-            unit_cap: 500,
-        });
+        rec.set_options(GameOptions { victory: VictoryCondition::Assassination, unit_cap: 500 });
         rec.set_mission(mission.map(str::to_string));
         let mut r = rec.finish(1200, 0x1234_5678_9abc_def0);
         r.header.rules = rules;
@@ -1538,31 +1371,11 @@ mod tests {
             unit_cap: 500,
             rules: RULES_VERSION,
             armies: vec![
-                VaultArmy {
-                    name: "Alice".into(),
-                    faction: 0,
-                    team: 0,
-                    start: (40 * SCALE, 40 * SCALE),
-                },
-                VaultArmy {
-                    name: "Bob".into(),
-                    faction: 2,
-                    team: 1,
-                    start: (200 * SCALE, 200 * SCALE),
-                },
+                VaultArmy { name: "Alice".into(), faction: 0, team: 0, start: (40 * SCALE, 40 * SCALE) },
+                VaultArmy { name: "Bob".into(), faction: 2, team: 1, start: (200 * SCALE, 200 * SCALE) },
             ],
-            winner: Some(VaultWinner::Army {
-                id: 0,
-                name: "Alice".into(),
-                faction: 0,
-                team: 0,
-            }),
-            mods: vec![ModIdentity {
-                uid: "mod-1".into(),
-                name: "BalanceMod".into(),
-                version: "1.2".into(),
-                hash: 99,
-            }],
+            winner: Some(VaultWinner::Army { id: 0, name: "Alice".into(), faction: 0, team: 0 }),
+            mods: vec![ModIdentity { uid: "mod-1".into(), name: "BalanceMod".into(), version: "1.2".into(), hash: 99 }],
             mission_name: Some("Hold the Line".into()),
             commands: 321,
             checkpoints: 12,
@@ -1603,11 +1416,7 @@ mod tests {
         r1.save(&dir.join("a.farust-replay")).unwrap();
         r2.save(&dir.join("b.farust-replay")).unwrap();
 
-        let opts = SyncOptions {
-            run_sim: false,
-            generate_thumbs: true,
-            force_rebuild: false,
-        };
+        let opts = SyncOptions { run_sim: false, generate_thumbs: true, force_rebuild: false };
         let mut idx = VaultIndex::default();
         let rep1 = idx.sync(&dir, None, opts).unwrap();
         assert_eq!(rep1.total, 2);
@@ -1752,7 +1561,8 @@ mod tests {
             ArmySetup { name: "Red".into(), faction: 0, start: (100 * SCALE, 100 * SCALE), team: 0 },
             ArmySetup { name: "Blue".into(), faction: 1, start: (110 * SCALE, 100 * SCALE), team: 1 },
         ];
-        let mut world = Skirmish::new(cat.clone(), map.grid.clone(), map.size, map.mass_points.clone(), &setups, 7).unwrap();
+        let mut world =
+            Skirmish::new(cat.clone(), map.grid.clone(), map.size, map.mass_points.clone(), &setups, 7).unwrap();
         world.attach_map(&map);
         let mut rec = ReplayRecorder::new("SYNTH_01", 7, setups);
         // Issue attack order from army 0's ACU onto army 1's ACU.

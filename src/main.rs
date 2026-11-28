@@ -5,10 +5,10 @@ mod audio_play;
 mod blueprint;
 mod camera;
 mod chat;
-mod crash;
 mod combat;
 mod command_card;
 mod controls;
+mod crash;
 mod dds;
 mod dds_decode;
 mod decals;
@@ -20,17 +20,17 @@ mod hud;
 mod jobs;
 mod keymap;
 mod lobby;
-mod map_author;
 mod loc;
+mod map_author;
 mod menu;
 mod mission;
 mod mods;
-mod platform;
 mod net;
 mod net_lobby;
 mod pathfinding;
 mod pending_orders;
 mod perf_cmds;
+mod platform;
 mod play;
 mod profiler;
 mod render_prep;
@@ -39,8 +39,8 @@ mod replay;
 mod roster;
 mod savegame;
 mod sca;
-mod scenario;
 mod scd;
+mod scenario;
 mod scene;
 mod scm;
 mod scmap;
@@ -49,9 +49,9 @@ mod sim;
 mod skirmish;
 mod skirmish_ai;
 mod spatial;
+mod stats;
 mod templates;
 mod terrain;
-mod stats;
 mod ttf;
 mod udp_transport;
 mod ui_kit;
@@ -76,7 +76,9 @@ fn print_usage() {
     eprintln!("  farust units [FILE.scd] [--limit N] [--search TEXT]");
     eprintln!("  farust unit <ID> [FILE.scd]");
     eprintln!("  farust maps [GAME_DIR] [--limit N] [--check]      (stock + user maps, with source)");
-    eprintln!("  farust roster [GAME_DIR] [--faction F] [--speeds|--abilities|--verify [MAP]] [--json] (data-driven unit roster & audits)");
+    eprintln!(
+        "  farust roster [GAME_DIR] [--faction F] [--speeds|--abilities|--verify [MAP]] [--json] (data-driven unit roster & audits)"
+    );
     eprintln!("  farust loc [--check | <KEY> | --unit <ID>] [--lang CODE] [GAME_DIR] (localization tables)");
     eprintln!("  farust version                                    (build, rules & protocol versions)");
     eprintln!("  farust platform                                   (OS dirs + Forged Alliance install discovery)");
@@ -84,33 +86,61 @@ fn print_usage() {
     eprintln!("  global: --mod <DIR|NAME> (repeatable) enables a blueprint mod for any subcommand");
     eprintln!("  farust map <NAME> [GAME_DIR]");
     eprintln!("  farust map-roundtrip [--all | <MAP>] [GAME_DIR]   (.scmap v2.60 byte-exact round-trip check)");
-    eprintln!("  farust map-edit <SRC_MAP> <NEW_ID> [GAME_DIR] [--name TITLE] [--raise X,Z,R,H] [--lower X,Z,R,H] [--smooth X,Z,R,S] [--add-mass X,Z] [--del-mass X,Z,R] [--add-hydro X,Z] [--move-start N,X,Z] [--add-prop BP,X,Z[,S]] [--del-prop X,Z,R]");
+    eprintln!(
+        "  farust map-edit <SRC_MAP> <NEW_ID> [GAME_DIR] [--name TITLE] [--raise X,Z,R,H] [--lower X,Z,R,H] [--smooth X,Z,R,S] [--add-mass X,Z] [--del-mass X,Z,R] [--add-hydro X,Z] [--move-start N,X,Z] [--add-prop BP,X,Z[,S]] [--del-prop X,Z,R]"
+    );
     eprintln!("  farust map-editor <MAP> [GAME_DIR] [--out NEW_ID] [--size WxH] [--snapshot OUT.png]");
     eprintln!("  farust meshes [FILE.scd] [--limit N] [--check]");
     eprintln!("  farust mesh <PATH> [FILE.scd]");
     eprintln!("  farust textures [FILE.scd] [--limit N] [--check]");
     eprintln!("  farust dds <PATH> [FILE.scd]");
-    eprintln!("  farust effects [GAME_DIR] [--check] [--coverage]  (FA emitter/beam/trail blueprints & weapon coverage)");
-    eprintln!("  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]");
+    eprintln!(
+        "  farust effects [GAME_DIR] [--check] [--coverage]  (FA emitter/beam/trail blueprints & weapon coverage)"
+    );
+    eprintln!(
+        "  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]"
+    );
     eprintln!("  farust audio <list|info|export> [TARGET] [GAME_DIR] [--check] [--all] [--out DIR]");
-    eprintln!("  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b]");
-    eprintln!("  farust view-unit <ID> [GAME_DIR] [--size WxH] [--snapshot OUT.png] [--anim walk|idle|NAME] [--anim-time SECS]");
+    eprintln!(
+        "  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b]"
+    );
+    eprintln!(
+        "  farust view-unit <ID> [GAME_DIR] [--size WxH] [--snapshot OUT.png] [--anim walk|idle|NAME] [--anim-time SECS]"
+    );
     eprintln!("  farust view-map <NAME> [GAME_DIR] [--size WxH] [--snapshot OUT.png]");
     eprintln!("  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]");
     eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
     eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
-    eprintln!("  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--no-sim] [--snapshot OUT.png] [--json]");
-    eprintln!("  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]");
+    eprintln!(
+        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--no-sim] [--snapshot OUT.png] [--json]"
+    );
+    eprintln!(
+        "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]"
+    );
     eprintln!("  farust fuzz-parsers [GAME_DIR] [--iters N] [--seed S] [--no-real]");
-    eprintln!("  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]");
-    eprintln!("  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]");
-    eprintln!("  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--latency-probe [--headless] [--synthetic] [--no-gpu]]");
-    eprintln!("  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N]");
-    eprintln!("  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]");
+    eprintln!(
+        "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]"
+    );
+    eprintln!(
+        "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]"
+    );
+    eprintln!(
+        "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
+    );
+    eprintln!(
+        "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N]"
+    );
+    eprintln!(
+        "  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]"
+    );
     eprintln!("  farust replay upload <FILE> [--rendezvous HOST:PORT] [--vault DIR]");
     eprintln!("  farust replay download <CODE> [--rendezvous HOST:PORT] [--vault DIR] [--out FILE] [GAME_DIR]");
-    eprintln!("  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--observers K] [--rejoin-grace SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]");
-    eprintln!("  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--play] [--mute] [--size WxH] [--headless-ticks N]");
+    eprintln!(
+        "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--observers K] [--rejoin-grace SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]"
+    );
+    eprintln!(
+        "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--play] [--mute] [--size WxH] [--headless-ticks N]"
+    );
     eprintln!("  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N]");
     eprintln!("  global: +connect_lobby <CODE|ADDR:PORT>           (Steam-compatible lobby auto-join arg)");
     eprintln!();
@@ -186,8 +216,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
             let gamedata = scd::gamedata_dir(&game_dir);
             println!("game: {}", game_dir.display());
             println!("gamedata: {}", gamedata.display());
-            let entries = std::fs::read_dir(&gamedata)
-                .map_err(|e| format!("cannot read {}: {e}", gamedata.display()))?;
+            let entries =
+                std::fs::read_dir(&gamedata).map_err(|e| format!("cannot read {}: {e}", gamedata.display()))?;
             let mut scds: Vec<_> = entries
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
@@ -199,11 +229,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
             }
             for path in scds {
                 let size = path.metadata().map(|m| m.len()).unwrap_or(0);
-                println!(
-                    "  {}  {:>12} bytes",
-                    path.file_name().unwrap_or_default().to_string_lossy(),
-                    size
-                );
+                println!("  {}  {:>12} bytes", path.file_name().unwrap_or_default().to_string_lossy(), size);
             }
             Ok(())
         }
@@ -213,8 +239,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
             }
             let limit = flag_usize(args, "--limit").unwrap_or(50);
             let path = PathBuf::from(&args[2]);
-            let entries =
-                scd::list_scd(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let entries = scd::list_scd(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             println!("{}: {} entries", path.display(), entries.len());
             for entry in entries.iter().take(limit) {
                 let kind = if entry.is_dir { "dir " } else { "file" };
@@ -230,8 +255,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
                 return Err("usage: farust cat <FILE.scd> <INNER_PATH>".to_string());
             }
             let path = PathBuf::from(&args[2]);
-            let data = scd::read_scd_file(&path, &args[3])
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let data = scd::read_scd_file(&path, &args[3]).map_err(|e| format!("{}: {e}", path.display()))?;
             match String::from_utf8(data) {
                 Ok(text) => print!("{text}"),
                 Err(e) => {
@@ -250,18 +274,11 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
                 .filter(|u| {
                     search.as_ref().is_none_or(|q| {
                         u.id.to_lowercase().contains(q)
-                            || u.description
-                                .as_ref()
-                                .is_some_and(|d| d.to_lowercase().contains(q))
+                            || u.description.as_ref().is_some_and(|d| d.to_lowercase().contains(q))
                     })
                 })
                 .collect();
-            println!(
-                "{}: {} units (showing {})",
-                scd_path.display(),
-                units.len(),
-                shown.len().min(limit)
-            );
+            println!("{}: {} units (showing {})", scd_path.display(), units.len(), shown.len().min(limit));
             for u in shown.iter().take(limit) {
                 println!(
                     "  {:<10} hp={:<8} mass={:<8} time={:<8} {}",
@@ -296,11 +313,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
                 fmt_opt(unit.build_cost_energy),
                 fmt_opt(unit.build_time)
             );
-            println!(
-                "speed:       {} ({})",
-                fmt_opt(unit.max_speed),
-                unit.motion_type.as_deref().unwrap_or("-")
-            );
+            println!("speed:       {} ({})", fmt_opt(unit.max_speed), unit.motion_type.as_deref().unwrap_or("-"));
             println!("weapons:     {}", unit.weapons.len());
             for w in &unit.weapons {
                 println!(
@@ -403,11 +416,7 @@ fn cmd_maps(args: &[String]) -> Result<(), String> {
         }
 
         if !failures.is_empty() {
-            return Err(format!(
-                "{} map check failure(s):\n{}",
-                failures.len(),
-                failures.join("\n")
-            ));
+            return Err(format!("{} map check failure(s):\n{}", failures.len(), failures.join("\n")));
         }
         println!(
             "{}: checked {} maps: {} scenarios, {} saves, {} scmaps ({} with terrain strata, {} decals, 0 errors)",
@@ -423,12 +432,7 @@ fn cmd_maps(args: &[String]) -> Result<(), String> {
     }
 
     let shown = limit.unwrap_or(maps.len());
-    println!(
-        "{}: {} maps (showing {})",
-        scd::maps_dir(&game_dir).display(),
-        maps.len(),
-        shown.min(maps.len())
-    );
+    println!("{}: {} maps (showing {})", scd::maps_dir(&game_dir).display(), maps.len(), shown.min(maps.len()));
     for m in maps.iter().take(shown) {
         let meta = scenario::parse_scenario_file(&m.scenario_path, &m.id)?;
         println!(
@@ -505,11 +509,7 @@ fn cmd_map(args: &[String]) -> Result<(), String> {
             max_h,
             avg_h
         );
-        println!(
-            "shader:      {} (cubemaps: {})",
-            map_data.terrain_shader,
-            map_data.cubemaps.len()
-        );
+        println!("shader:      {} (cubemaps: {})", map_data.terrain_shader, map_data.cubemaps.len());
         println!(
             "water:       {} (elev={:.2}, deep={:.2}, abyss={:.2})",
             map_data.water.has_water,
@@ -518,10 +518,7 @@ fn cmd_map(args: &[String]) -> Result<(), String> {
             map_data.water.elevation_abyss
         );
         let preview = dds::parse_dds(&map_data.preview_dds)?;
-        println!(
-            "preview_dds: {}x{} {} mips={}",
-            preview.width, preview.height, preview.format, preview.mip_count
-        );
+        println!("preview_dds: {}x{} {} mips={}", preview.width, preview.height, preview.format, preview.mip_count);
     } else {
         println!("scmap:       (missing)");
     }
@@ -549,11 +546,7 @@ fn cmd_meshes(args: &[String]) -> Result<(), String> {
             }
         }
         if !failures.is_empty() {
-            return Err(format!(
-                "{} mesh(es) failed to parse:\n{}",
-                failures.len(),
-                failures.join("\n")
-            ));
+            return Err(format!("{} mesh(es) failed to parse:\n{}", failures.len(), failures.join("\n")));
         }
         println!(
             "{}: checked {} .scm meshes (verts={}, tris={}, 0 errors)",
@@ -566,16 +559,8 @@ fn cmd_meshes(args: &[String]) -> Result<(), String> {
     }
 
     let entries = scd::list_scd(&scd_path).map_err(|e| format!("{}: {e}", scd_path.display()))?;
-    let meshes: Vec<_> = entries
-        .into_iter()
-        .filter(|e| !e.is_dir && ends_with_ci(&e.name, ".scm"))
-        .collect();
-    println!(
-        "{}: {} .scm meshes (showing {})",
-        scd_path.display(),
-        meshes.len(),
-        meshes.len().min(limit)
-    );
+    let meshes: Vec<_> = entries.into_iter().filter(|e| !e.is_dir && ends_with_ci(&e.name, ".scm")).collect();
+    println!("{}: {} .scm meshes (showing {})", scd_path.display(), meshes.len(), meshes.len().min(limit));
     for entry in meshes.iter().take(limit) {
         println!("  {:>10}  {}", entry.size, entry.name);
     }
@@ -593,11 +578,7 @@ fn cmd_mesh(args: &[String]) -> Result<(), String> {
     println!("version:     {}", mesh.version);
     println!("vertices:    {}", mesh.vertices.len());
     println!("triangles:   {}", mesh.triangle_count());
-    println!(
-        "bones:       {}/{} (weighted/total)",
-        mesh.weighted_bone_count,
-        mesh.bones.len()
-    );
+    println!("bones:       {}/{} (weighted/total)", mesh.weighted_bone_count, mesh.bones.len());
     for bone in mesh.bones.iter().take(8) {
         println!("  - {:<24} parent={}", bone.name, bone.parent_index);
     }
@@ -636,36 +617,16 @@ fn cmd_textures(args: &[String]) -> Result<(), String> {
             }
         }
         if !failures.is_empty() {
-            return Err(format!(
-                "{} texture(s) failed to parse:\n{}",
-                failures.len(),
-                failures.join("\n")
-            ));
+            return Err(format!("{} texture(s) failed to parse:\n{}", failures.len(), failures.join("\n")));
         }
-        let summary: Vec<String> = counts
-            .into_iter()
-            .map(|(fmt, n)| format!("{fmt}={n}"))
-            .collect();
-        println!(
-            "{}: checked {} .dds textures ({}, 0 errors)",
-            scd_path.display(),
-            files.len(),
-            summary.join(", ")
-        );
+        let summary: Vec<String> = counts.into_iter().map(|(fmt, n)| format!("{fmt}={n}")).collect();
+        println!("{}: checked {} .dds textures ({}, 0 errors)", scd_path.display(), files.len(), summary.join(", "));
         return Ok(());
     }
 
     let entries = scd::list_scd(&scd_path).map_err(|e| format!("{}: {e}", scd_path.display()))?;
-    let textures: Vec<_> = entries
-        .into_iter()
-        .filter(|e| !e.is_dir && ends_with_ci(&e.name, ".dds"))
-        .collect();
-    println!(
-        "{}: {} .dds textures (showing {})",
-        scd_path.display(),
-        textures.len(),
-        textures.len().min(limit)
-    );
+    let textures: Vec<_> = entries.into_iter().filter(|e| !e.is_dir && ends_with_ci(&e.name, ".dds")).collect();
+    println!("{}: {} .dds textures (showing {})", scd_path.display(), textures.len(), textures.len().min(limit));
     for entry in textures.iter().take(limit) {
         println!("  {:>10}  {}", entry.size, entry.name);
     }
@@ -684,14 +645,8 @@ fn cmd_dds(args: &[String]) -> Result<(), String> {
     println!("format:      {}", hdr.format);
     println!("mips:        {}", hdr.mip_count);
     println!("depth:       {}", hdr.depth);
-    println!(
-        "flags:       cubemap={} volume={}",
-        hdr.is_cubemap, hdr.is_volume
-    );
-    println!(
-        "data_bytes:  {} (offset {})",
-        hdr.data_len, hdr.data_offset
-    );
+    println!("flags:       cubemap={} volume={}", hdr.is_cubemap, hdr.is_volume);
+    println!("data_bytes:  {} (offset {})", hdr.data_len, hdr.data_offset);
     Ok(())
 }
 
@@ -744,11 +699,7 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
                 }
             }
             if !failures.is_empty() {
-                return Err(format!(
-                    "{} .sca animation failure(s):\n{}",
-                    failures.len(),
-                    failures.join("\n")
-                ));
+                return Err(format!("{} .sca animation failure(s):\n{}", failures.len(), failures.join("\n")));
             }
             println!(
                 "{}: checked {} .sca animations ({} frames, {} bone tracks, 0 errors)",
@@ -759,12 +710,7 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
             );
             return Ok(());
         }
-        println!(
-            "{}: {} .sca animations (showing {})",
-            units_scd.display(),
-            scas.len(),
-            scas.len().min(limit)
-        );
+        println!("{}: {} .sca animations (showing {})", units_scd.display(), scas.len(), scas.len().min(limit));
         for (path, bytes) in scas.iter().take(limit) {
             if let Ok(a) = sca::ScaAnimation::parse(bytes) {
                 println!(
@@ -780,10 +726,7 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
     }
 
     let needle = target.to_ascii_lowercase();
-    let matched: Vec<_> = scas
-        .into_iter()
-        .filter(|(p, _)| p.to_ascii_lowercase().contains(&needle))
-        .collect();
+    let matched: Vec<_> = scas.into_iter().filter(|(p, _)| p.to_ascii_lowercase().contains(&needle)).collect();
     if matched.is_empty() {
         return Err(format!("no .sca animations matching '{target}' in {}", units_scd.display()));
     }
@@ -808,11 +751,7 @@ fn collect_sound_files(sounds_dir: &Path, ext: &str) -> Result<Vec<PathBuf>, Str
     }
     let out: Vec<PathBuf> = xact::collect_sound_paths(sounds_dir)
         .into_iter()
-        .filter(|p| {
-            p.extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case(ext))
-        })
+        .filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(ext)))
         .collect();
     Ok(out)
 }
@@ -825,10 +764,8 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
     if matches!(sub, "render-mix" | "coverage" | "cues" | "play-cue") {
         return cmd_audio_ext(args);
     }
-    let has_target = !matches!(sub, "list")
-        && args.get(3).is_some_and(|a| !a.starts_with("--"));
-    let game_dir = positional_after(args, if has_target { 4 } else { 3 })
-        .unwrap_or_else(scd::default_game_dir);
+    let has_target = !matches!(sub, "list") && args.get(3).is_some_and(|a| !a.starts_with("--"));
+    let game_dir = positional_after(args, if has_target { 4 } else { 3 }).unwrap_or_else(scd::default_game_dir);
     let sounds_dir = game_dir.join("sounds");
 
     match sub {
@@ -850,50 +787,27 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
                                 }
                             }
                         } else {
-                            let rel = p
-                                .strip_prefix(&sounds_dir)
-                                .unwrap_or(p)
-                                .to_string_lossy();
-                            println!(
-                                "  XWB {:<28} waves={:<4} v{}",
-                                rel,
-                                wb.entries.len(),
-                                wb.version
-                            );
+                            let rel = p.strip_prefix(&sounds_dir).unwrap_or(p).to_string_lossy();
+                            println!("  XWB {:<28} waves={:<4} v{}", rel, wb.entries.len(), wb.version);
                         }
                     }
                     Err(e) => failures.push(format!("{}: {e}", p.display())),
                 }
             }
             for p in &xsbs {
-                match std::fs::read(p)
-                    .map_err(|e| format!("{e}"))
-                    .and_then(|b| xact::SoundBank::parse(&b))
-                {
+                match std::fs::read(p).map_err(|e| format!("{e}")).and_then(|b| xact::SoundBank::parse(&b)) {
                     Ok(sb) => {
                         total_cues += sb.cues.len();
                         if !check {
-                            let rel = p
-                                .strip_prefix(&sounds_dir)
-                                .unwrap_or(p)
-                                .to_string_lossy();
-                            println!(
-                                "  XSB {:<28} cues={:<4} wbs={}",
-                                rel,
-                                sb.cues.len(),
-                                sb.wavebank_names.join(",")
-                            );
+                            let rel = p.strip_prefix(&sounds_dir).unwrap_or(p).to_string_lossy();
+                            println!("  XSB {:<28} cues={:<4} wbs={}", rel, sb.cues.len(), sb.wavebank_names.join(","));
                         }
                     }
                     Err(e) => failures.push(format!("{}: {e}", p.display())),
                 }
             }
             if !failures.is_empty() {
-                return Err(format!(
-                    "{} audio bank failure(s):\n{}",
-                    failures.len(),
-                    failures.join("\n")
-                ));
+                return Err(format!("{} audio bank failure(s):\n{}", failures.len(), failures.join("\n")));
             }
             println!(
                 "{}: checked {} .xwb wavebanks ({total_waves} waves) and {} .xsb soundbanks ({total_cues} cues), 0 errors",
@@ -904,12 +818,9 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "info" => {
-            let target = args
-                .get(3)
-                .ok_or_else(|| "usage: farust audio info <BANK_FILE> [GAME_DIR]".to_string())?;
+            let target = args.get(3).ok_or_else(|| "usage: farust audio info <BANK_FILE> [GAME_DIR]".to_string())?;
             let path = sounds_dir.join(target);
-            let bytes = std::fs::read(&path)
-                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
             if ends_with_ci(target, ".xsb") {
                 let sb = xact::SoundBank::parse(&bytes)?;
                 println!("soundbank: {} | cues={} | wavebanks={:?}", sb.name, sb.cues.len(), sb.wavebank_names);
@@ -918,7 +829,13 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
                 }
             } else {
                 let wb = xact::WaveBank::parse(bytes)?;
-                println!("wavebank: {} (v{}, compact={}) | waves={}", wb.name, wb.version, wb.compact, wb.entries.len());
+                println!(
+                    "wavebank: {} (v{}, compact={}) | waves={}",
+                    wb.name,
+                    wb.version,
+                    wb.compact,
+                    wb.entries.len()
+                );
                 for e in wb.entries.iter().take(if has_flag(args, "--all") { usize::MAX } else { 25 }) {
                     println!(
                         "  #{:<3} {:<24} {}Hz {}ch {}bit bytes={}",
@@ -938,26 +855,20 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
                 .get(3)
                 .ok_or_else(|| "usage: farust audio export <BANK.xwb> [GAME_DIR] [--out DIR]".to_string())?;
             let out_dir = PathBuf::from(flag_str(args, "--out").unwrap_or("/tmp/farust_wav"));
-            std::fs::create_dir_all(&out_dir)
-                .map_err(|e| format!("create_dir {}: {e}", out_dir.display()))?;
+            std::fs::create_dir_all(&out_dir).map_err(|e| format!("create_dir {}: {e}", out_dir.display()))?;
             let path = sounds_dir.join(target);
-            let bytes = std::fs::read(&path)
-                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
             let wb = xact::WaveBank::parse(bytes)?;
             let mut exported = 0usize;
             for i in 0..wb.entries.len() {
                 if let Some(wav) = wb.to_wav_bytes(i) {
-                    let raw_name = wb.entries[i]
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| format!("wave_{i:04}"));
+                    let raw_name = wb.entries[i].name.clone().unwrap_or_else(|| format!("wave_{i:04}"));
                     let safe: String = raw_name
                         .chars()
                         .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
                         .collect();
                     let out_file = out_dir.join(format!("{i:04}_{safe}.wav"));
-                    std::fs::write(&out_file, wav)
-                        .map_err(|e| format!("write {}: {e}", out_file.display()))?;
+                    std::fs::write(&out_file, wav).map_err(|e| format!("write {}: {e}", out_file.display()))?;
                     exported += 1;
                 }
             }
@@ -969,9 +880,9 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        other => Err(format!(
-            "unknown audio subcommand '{other}' (expected list|info|export|coverage|cues|render-mix)"
-        )),
+        other => {
+            Err(format!("unknown audio subcommand '{other}' (expected list|info|export|coverage|cues|render-mix)"))
+        }
     }
 }
 
@@ -983,7 +894,8 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
             audio_play::print_decode_coverage(&game_dir.join("sounds"))
         }
         "play-cue" => {
-            let cue = args.get(3).ok_or_else(|| "usage: farust audio play-cue <CUE> [GAME_DIR] [--mute]".to_string())?;
+            let cue =
+                args.get(3).ok_or_else(|| "usage: farust audio play-cue <CUE> [GAME_DIR] [--mute]".to_string())?;
             let game_dir = positional_after(args, 4).unwrap_or_else(scd::default_game_dir);
             audio_play::play_cue_realtime(&game_dir, cue, has_flag(args, "--mute"))
         }
@@ -994,16 +906,11 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => {
-            let out = args
-                .get(3)
-                .filter(|a| !a.starts_with("--"))
-                .map(PathBuf::from)
-                .ok_or_else(|| "usage: farust audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--ticks N]".to_string())?;
-            let map_name = args
-                .get(4)
-                .filter(|a| !a.starts_with("--"))
-                .map(String::as_str)
-                .unwrap_or("SCMP_001");
+            let out =
+                args.get(3).filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or_else(|| {
+                    "usage: farust audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--ticks N]".to_string()
+                })?;
+            let map_name = args.get(4).filter(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("SCMP_001");
             // `--from N` is local to render-mix; hide it from the shared positional scan.
             let pos_args: Vec<String> = args
                 .iter()
@@ -1068,39 +975,30 @@ fn cmd_view_map(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_sim_run(args: &[String]) -> Result<(), String> {
-    let ticks = flag_usize(args, "--ticks")
-        .ok_or_else(|| "usage: farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]".to_string())?;
+    let ticks = flag_usize(args, "--ticks").ok_or_else(|| {
+        "usage: farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]".to_string()
+    })?;
     if ticks == 0 {
-        return Err("usage: farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]".to_string());
+        return Err(
+            "usage: farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]".to_string()
+        );
     }
     if ticks as u64 > sim::MAX_TICKS {
-        return Err(format!(
-            "--ticks {ticks} exceeds cap {} (fixed-step headless run)",
-            sim::MAX_TICKS
-        ));
+        return Err(format!("--ticks {ticks} exceeds cap {} (fixed-step headless run)", sim::MAX_TICKS));
     }
     let seed = flag_str(args, "--seed")
-        .map(|s| {
-            s.parse::<u64>()
-                .map_err(|_| format!("invalid --seed '{s}'"))
-        })
+        .map(|s| s.parse::<u64>().map_err(|_| format!("invalid --seed '{s}'")))
         .transpose()?
         .unwrap_or(sim::DEFAULT_SEED);
     let scenario = flag_str(args, "--scenario").unwrap_or("selftest");
     if scenario != "selftest" {
-        return Err(format!(
-            "unknown scenario '{scenario}' (only 'selftest' is supported)"
-        ));
+        return Err(format!("unknown scenario '{scenario}' (only 'selftest' is supported)"));
     }
     if let Some(dt) = flag_str(args, "--dt") {
-        let dt_secs: f64 = dt
-            .parse()
-            .map_err(|_| format!("invalid --dt '{dt}'"))?;
+        let dt_secs: f64 = dt.parse().map_err(|_| format!("invalid --dt '{dt}'"))?;
         let dt_micros = (dt_secs * 1_000_000.0).round() as u64;
         if dt_micros != sim::DT_MICROS {
-            return Err(format!(
-                "unsupported --dt {dt} (sim is fixed-step at 0.1s)"
-            ));
+            return Err(format!("unsupported --dt {dt} (sim is fixed-step at 0.1s)"));
         }
     }
     let (_world, report) = sim::run_selftest(ticks as u64, seed);
@@ -1128,9 +1026,7 @@ fn cmd_sim_run(args: &[String]) -> Result<(), String> {
 
 fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
     let game_dir = positional_after(args, 2).unwrap_or_else(scd::default_game_dir);
-    let threads = flag_usize(args, "--threads")
-        .unwrap_or_else(jobs::default_thread_count)
-        .max(2);
+    let threads = flag_usize(args, "--threads").unwrap_or_else(jobs::default_thread_count).max(2);
     let asset_limit = flag_usize(args, "--limit").unwrap_or(96);
 
     // 1. Pre-load raw asset buffers from units.scd (so we measure CPU decode, not disk seek)
@@ -1158,10 +1054,7 @@ fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
 
     // 2. Pathfinding batch benchmark on SCMP_001 heightmap grid
     let map_files = scenario::find_map(&game_dir, "SCMP_001")?;
-    let scmap_path = map_files
-        .scmap_path
-        .as_deref()
-        .ok_or_else(|| "SCMP_001 missing .scmap".to_string())?;
+    let scmap_path = map_files.scmap_path.as_deref().ok_or_else(|| "SCMP_001 missing .scmap".to_string())?;
     let scmap = scmap::ScMap::parse_file(scmap_path)?;
     let grid = pathfinding::PathGrid::from_scmap(&scmap, 2, 2500, true);
     let map_w_milli = (scmap.map_width as i64) * sim::SCALE;
@@ -1173,11 +1066,7 @@ fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
         let sz = 64 * sim::SCALE + ((i as i64 * 29) % 880) * sim::SCALE;
         let gx = (map_w_milli - 64 * sim::SCALE) - ((i as i64 * 17) % 200) * sim::SCALE;
         let gz = (map_h_milli - 64 * sim::SCALE) - ((i as i64 * 31) % 880) * sim::SCALE;
-        path_requests.push(pathfinding::PathRequest {
-            id: i,
-            start: (sx, sz),
-            goal: (gx, gz),
-        });
+        path_requests.push(pathfinding::PathRequest { id: i, start: (sx, sz), goal: (gx, gz) });
     }
 
     let t2 = Instant::now();
@@ -1232,11 +1121,9 @@ fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
 
     let pool = jobs::WorkerPool::new(threads);
     let t5 = Instant::now();
-    let mut frame_nt =
-        render_prep::prepare_render_frame_pool(&snapshots, Some(&scmap_arc), vp, eye, &pool);
+    let mut frame_nt = render_prep::prepare_render_frame_pool(&snapshots, Some(&scmap_arc), vp, eye, &pool);
     for _ in 1..frames {
-        frame_nt =
-            render_prep::prepare_render_frame_pool(&snapshots, Some(&scmap_arc), vp, eye, &pool);
+        frame_nt = render_prep::prepare_render_frame_pool(&snapshots, Some(&scmap_arc), vp, eye, &pool);
     }
     let render_nt_ms = t5.elapsed().as_secs_f64() * 1000.0 / frames as f64;
 
@@ -1252,9 +1139,7 @@ fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
     let sim_hash_hex = format!("{:016x}", sim_report.hash);
     let expected_golden: u64 = 0x35db8f2bd7a6faf2;
     if sim_report.hash != expected_golden {
-        return Err(format!(
-            "sim hash drifted: got {sim_hash_hex}, expected {expected_golden:016x}"
-        ));
+        return Err(format!("sim hash drifted: got {sim_hash_hex}, expected {expected_golden:016x}"));
     }
 
     let asset_speedup = asset_1t_ms / asset_nt_ms.max(0.001);
@@ -1305,12 +1190,7 @@ fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn run_or_snapshot(
-    scene: scene::LoadedScene,
-    width: u32,
-    height: u32,
-    args: &[String],
-) -> Result<(), String> {
+fn run_or_snapshot(scene: scene::LoadedScene, width: u32, height: u32, args: &[String]) -> Result<(), String> {
     if let Some(out) = flag_str(args, "--snapshot") {
         let out_path = PathBuf::from(out);
         let gpu = viewer::render_scene_to_png(&scene, width, height, &out_path)?;
@@ -1345,13 +1225,11 @@ fn parse_size_flag(args: &[String]) -> Option<(u32, u32)> {
 fn read_asset(path_arg: &str, scd_override: Option<PathBuf>) -> Result<(String, Vec<u8>), String> {
     let disk_path = Path::new(path_arg);
     if disk_path.is_file() {
-        let bytes = std::fs::read(disk_path)
-            .map_err(|e| format!("failed to read {}: {e}", disk_path.display()))?;
+        let bytes = std::fs::read(disk_path).map_err(|e| format!("failed to read {}: {e}", disk_path.display()))?;
         return Ok((path_arg.to_string(), bytes));
     }
     let scd_path = scd_override.unwrap_or_else(default_units_scd);
-    scd::read_scd_file_ci(&scd_path, path_arg)
-        .map_err(|e| format!("{}: {e}", scd_path.display()))
+    scd::read_scd_file_ci(&scd_path, path_arg).map_err(|e| format!("{}: {e}", scd_path.display()))
 }
 
 fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
@@ -1421,10 +1299,7 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 }
 
 fn flag_str<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
-    args.iter()
-        .position(|a| a == flag)
-        .and_then(|i| args.get(i + 1))
-        .map(String::as_str)
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
 fn flag_usize(args: &[String], flag: &str) -> Option<usize> {
@@ -1457,20 +1332,12 @@ fn load_units(scd_path: &Path) -> Result<Vec<blueprint::UnitSummary>, String> {
     for (path, bytes) in &files {
         let text = String::from_utf8_lossy(bytes);
         match blueprint::parse_blueprint(&text) {
-            Ok(root) => out.push(blueprint::summarize(
-                &blueprint::unit_id_from_path(path),
-                path,
-                &root,
-            )),
+            Ok(root) => out.push(blueprint::summarize(&blueprint::unit_id_from_path(path), path, &root)),
             Err(e) => failures.push(format!("{path}: {e}")),
         }
     }
     if !failures.is_empty() {
-        return Err(format!(
-            "{} blueprint(s) failed to parse:\n{}",
-            failures.len(),
-            failures.join("\n")
-        ));
+        return Err(format!("{} blueprint(s) failed to parse:\n{}", failures.len(), failures.join("\n")));
     }
     Ok(out)
 }
@@ -1493,11 +1360,7 @@ fn parse_skirmish_setup(
                 .ok_or_else(|| format!("invalid army spot '{s}' (1..={spots})"))
         })
         .collect::<Result<_, _>>()?;
-    let factions: Vec<&str> = flag_str(args, "--factions")
-        .unwrap_or("uef,cybran")
-        .split(',')
-        .map(str::trim)
-        .collect();
+    let factions: Vec<&str> = flag_str(args, "--factions").unwrap_or("uef,cybran").split(',').map(str::trim).collect();
     armies
         .iter()
         .enumerate()
@@ -1519,9 +1382,7 @@ fn parse_game_options(args: &[String]) -> Result<skirmish::GameOptions, String> 
         })?;
     }
     if let Some(cap_s) = flag_str(args, "--unit-cap") {
-        opts.unit_cap = cap_s
-            .parse::<u32>()
-            .map_err(|_| format!("invalid --unit-cap '{cap_s}'"))?;
+        opts.unit_cap = cap_s.parse::<u32>().map_err(|_| format!("invalid --unit-cap '{cap_s}'"))?;
     }
     Ok(opts)
 }
@@ -1564,12 +1425,7 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
         let setups: Vec<skirmish::ArmySetup> = world
             .armies()
             .iter()
-            .map(|a| skirmish::ArmySetup {
-                name: a.name.clone(),
-                faction: a.faction,
-                start: a.start,
-                team: a.team,
-            })
+            .map(|a| skirmish::ArmySetup { name: a.name.clone(), faction: a.faction, start: a.start, team: a.team })
             .collect();
         let mut rec = replay::ReplayRecorder::new(&map.map_id, seed, setups);
         rec.set_mission(world.mission_source());
@@ -1668,8 +1524,16 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
     if has_flag(args, "--json") {
         println!(
             "{{\"map\":\"{}\",\"seed\":{},\"ticks\":{},\"result\":\"{}\",\"hash\":\"{}\",\"units_built\":{},\"shots_fired\":{},\"kills\":{},\"paths\":{},\"commands\":{}}}",
-            map.map_id, seed, world.tick(), result, world.hash_hex(), built,
-            world.shots_fired(), world.kills(), world.paths_solved(), world.commands_applied()
+            map.map_id,
+            seed,
+            world.tick(),
+            result,
+            world.hash_hex(),
+            built,
+            world.shots_fired(),
+            world.kills(),
+            world.paths_solved(),
+            world.commands_applied()
         );
         return Ok(());
     }
@@ -1705,7 +1569,10 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
         world.commands_rejected()
     );
     println!("hash:     {}", world.hash_hex());
-    println!("timing:   load {load_ms:.0}ms, sim {sim_ms:.0}ms ({:.0} ticks/s)", world.tick() as f64 / (sim_ms / 1000.0).max(1e-9));
+    println!(
+        "timing:   load {load_ms:.0}ms, sim {sim_ms:.0}ms ({:.0} ticks/s)",
+        world.tick() as f64 / (sim_ms / 1000.0).max(1e-9)
+    );
     Ok(())
 }
 
@@ -1758,7 +1625,15 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
     let snapshot_out = flag_str(args, "--snapshot").map(PathBuf::from);
     let snapshot_ticks = flag_usize(args, "--snapshot-ticks").unwrap_or(5400) as u64;
     if has_flag(args, "--lobby") {
-        return lobby::run_lobby(&game_dir, map_name, seed, width, height, snapshot_out.as_deref(), has_flag(args, "--lobby-autostart"));
+        return lobby::run_lobby(
+            &game_dir,
+            map_name,
+            seed,
+            width,
+            height,
+            snapshot_out.as_deref(),
+            has_flag(args, "--lobby-autostart"),
+        );
     }
 
     let mut catalog = skirmish::Catalog::load(&game_dir)?;
@@ -1835,11 +1710,7 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
                 );
             }
         }
-        let cam = play::battle_snapshot_camera(
-            &session.world,
-            &map.scmap,
-            width as f32 / height as f32,
-        );
+        let cam = play::battle_snapshot_camera(&session.world, &map.scmap, width as f32 / height as f32);
         let adapter = play::render_skirmish_snapshot(
             Some(&game_dir),
             &session,
@@ -1862,20 +1733,30 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
     }
 
     println!("Starting interactive skirmish on {} ({})", map.map_name, map.map_id);
-    println!("Controls: LMB select/box (dbl-click/Ctrl+click same type) | RMB move/attack/repair/assist/reclaim | MMB/Q/E orbit | Wheel zoom");
-    println!("          RMB drag: formation line (units selected) / pan (nothing selected or Alt) | Ctrl+RMB drag: area reclaim/repair");
-    println!("          Ctrl+1..9 set group (Ctrl+Shift add) | 1..9 recall (double-tap center) | F ACU | H Factories | J Army | . idle engineer");
-    println!("          B Fac | M Mex | P PGen | D PD | N Rad (LMB drag = row) | G Eng | T Tank | Y Bot | U Arty | O Overcharge | L Unload | K/Shift+K Enhance | Z Repeat | X Shield");
-    println!("          F1 AI | F2 FOW | F6 Quicksave | F9 Quickload | Enter/Shift+Enter Chat | Tab Score | Esc Pause Menu | Space pause | +/- speed | F3 mute | F4/F5 volume");
-    println!("          Command card (bottom-left): click = place/queue, Shift x5, RMB remove | ` next tech tab | Ctrl+M/P/A/G/E/C/L/O/N order modes | F7/F8/F10/F11 camera bookmarks (Ctrl saves) | Alt+LMB/Alt+Shift+LMB/Alt+RMB ping | keys: Options -> Keys");
+    println!(
+        "Controls: LMB select/box (dbl-click/Ctrl+click same type) | RMB move/attack/repair/assist/reclaim | MMB/Q/E orbit | Wheel zoom"
+    );
+    println!(
+        "          RMB drag: formation line (units selected) / pan (nothing selected or Alt) | Ctrl+RMB drag: area reclaim/repair"
+    );
+    println!(
+        "          Ctrl+1..9 set group (Ctrl+Shift add) | 1..9 recall (double-tap center) | F ACU | H Factories | J Army | . idle engineer"
+    );
+    println!(
+        "          B Fac | M Mex | P PGen | D PD | N Rad (LMB drag = row) | G Eng | T Tank | Y Bot | U Arty | O Overcharge | L Unload | K/Shift+K Enhance | Z Repeat | X Shield"
+    );
+    println!(
+        "          F1 AI | F2 FOW | F6 Quicksave | F9 Quickload | Enter/Shift+Enter Chat | Tab Score | Esc Pause Menu | Space pause | +/- speed | F3 mute | F4/F5 volume"
+    );
+    println!(
+        "          Command card (bottom-left): click = place/queue, Shift x5, RMB remove | ` next tech tab | Ctrl+M/P/A/G/E/C/L/O/N order modes | F7/F8/F10/F11 camera bookmarks (Ctrl saves) | Alt+LMB/Alt+Shift+LMB/Alt+RMB ping | keys: Options -> Keys"
+    );
     play::run_play_window(Some(&game_dir), session, map, meshes, width, height)
 }
 
 fn cmd_replay(args: &[String]) -> Result<(), String> {
     if args.len() < 3 {
-        return Err(
-            "usage: farust replay <verify|play|index|upload|download> ...".to_string(),
-        );
+        return Err("usage: farust replay <verify|play|index|upload|download> ...".to_string());
     }
     let mode = args[2].as_str();
     match mode {
@@ -1904,20 +1785,14 @@ fn cmd_replay(args: &[String]) -> Result<(), String> {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             println!(
                 "replay verified: {} | ticks={} cmds={} checkpoints={} | hash={:016x} ({ms:.0}ms)",
-                report.map_id,
-                report.ticks,
-                report.commands,
-                report.checkpoints_verified,
-                report.final_hash
+                report.map_id, report.ticks, report.commands, report.checkpoints_verified, report.final_hash
             );
             Ok(())
         }
         "play" => {
             let speed = flag_usize(args, "--speed").unwrap_or(2).clamp(1, 8) as u32;
             let (width, height) = parse_size_flag(args).unwrap_or((1280, 800));
-            let vault_dir = flag_str(args, "--vault")
-                .map(PathBuf::from)
-                .unwrap_or_else(vault::default_vault_dir);
+            let vault_dir = flag_str(args, "--vault").map(PathBuf::from).unwrap_or_else(vault::default_vault_dir);
             let bookmarks = vault::VaultIndex::bookmarks_for_path(&vault_dir, &replay_path);
             let meshes = play::UnitMeshCache::load(Some(&game_dir), &catalog);
             let mut world = skirmish::Skirmish::new(
@@ -1953,11 +1828,7 @@ fn cmd_replay(args: &[String]) -> Result<(), String> {
                         warm_end,
                     );
                 }
-                let cam = play::battle_snapshot_camera(
-                    &session.world,
-                    &map.scmap,
-                    width as f32 / height as f32,
-                );
+                let cam = play::battle_snapshot_camera(&session.world, &map.scmap, width as f32 / height as f32);
                 let gpu = play::render_skirmish_snapshot(
                     Some(&game_dir),
                     &session,
@@ -1976,12 +1847,12 @@ fn cmd_replay(args: &[String]) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            println!("Replay: timeline click/drag seek | bookmark pips & <BM/BM> | Space pause | +/- speed 1x-16x | [ ] seek -/+30s | Home restart | V perspective (observer/army FoW)");
+            println!(
+                "Replay: timeline click/drag seek | bookmark pips & <BM/BM> | Space pause | +/- speed 1x-16x | [ ] seek -/+30s | Home restart | V perspective (observer/army FoW)"
+            );
             play::run_play_window(Some(&game_dir), session, map, meshes, width, height)
         }
-        other => Err(format!(
-            "unknown replay subcommand '{other}' (expected verify|play|index|upload|download)"
-        )),
+        other => Err(format!("unknown replay subcommand '{other}' (expected verify|play|index|upload|download)")),
     }
 }
 
@@ -2002,9 +1873,7 @@ fn json_escape(s: &str) -> String {
 }
 
 fn cmd_replay_index(args: &[String]) -> Result<(), String> {
-    let vault_dir = flag_str(args, "--vault")
-        .map(PathBuf::from)
-        .unwrap_or_else(vault::default_vault_dir);
+    let vault_dir = flag_str(args, "--vault").map(PathBuf::from).unwrap_or_else(vault::default_vault_dir);
     let game_dir = positional_after(args, 3).unwrap_or_else(scd::default_game_dir);
     let game_opt = game_dir.is_dir().then_some(game_dir.as_path());
     let opts = vault::SyncOptions {
@@ -2016,9 +1885,7 @@ fn cmd_replay_index(args: &[String]) -> Result<(), String> {
     let mut index = vault::VaultIndex::load_or_empty(&vault_dir);
     let report = index.sync(&vault_dir, game_opt, opts)?;
 
-    let mut query = flag_str(args, "--search")
-        .map(vault::VaultQuery::parse)
-        .unwrap_or_default();
+    let mut query = flag_str(args, "--search").map(vault::VaultQuery::parse).unwrap_or_default();
     if let Some(m) = flag_str(args, "--map") {
         query.map = Some(m.to_string());
     }
@@ -2048,11 +1915,8 @@ fn cmd_replay_index(args: &[String]) -> Result<(), String> {
                 .as_ref()
                 .map(|w| format!("\"{}\"", json_escape(&w.label())))
                 .unwrap_or_else(|| "null".to_string());
-            let code = e
-                .share_code
-                .as_ref()
-                .map(|c| format!("\"{}\"", json_escape(c)))
-                .unwrap_or_else(|| "null".to_string());
+            let code =
+                e.share_code.as_ref().map(|c| format!("\"{}\"", json_escape(c))).unwrap_or_else(|| "null".to_string());
             println!(
                 "  {{\"file\":\"{}\",\"map_id\":\"{}\",\"map_name\":\"{}\",\"date\":\"{}\",\"duration_ticks\":{},\"rules\":{},\"needs_older_build\":{},\"winner\":{},\"bookmarks\":{},\"size\":{},\"share_code\":{}}}{comma}",
                 json_escape(&e.file_name),
@@ -2090,16 +1954,9 @@ fn cmd_replay_index(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     for e in matches {
-        let rules_note = if e.needs_older_build() {
-            format!(" [needs older build: rules v{}]", e.rules)
-        } else {
-            String::new()
-        };
-        let code_note = e
-            .share_code
-            .as_ref()
-            .map(|c| format!(" [code:{c}]"))
-            .unwrap_or_default();
+        let rules_note =
+            if e.needs_older_build() { format!(" [needs older build: rules v{}]", e.rules) } else { String::new() };
+        let code_note = e.share_code.as_ref().map(|c| format!(" [code:{c}]")).unwrap_or_default();
         println!(
             "  {} | {} ({}) | {} | {} | {} | winner: {} | {} bm | {:.1} KiB{}{}",
             e.file_name,
@@ -2123,17 +1980,13 @@ fn cmd_replay_upload(args: &[String]) -> Result<(), String> {
         return Err("usage: farust replay upload <FILE> [--rendezvous HOST:PORT] [--vault DIR]".into());
     }
     let file = PathBuf::from(&args[3]);
-    let rv_addr = flag_str(args, "--rendezvous")
-        .map(str::to_string)
-        .unwrap_or_else(|| settings::effective_rendezvous(None));
-    let bytes = std::fs::read(&file)
-        .map_err(|e| format!("failed to read {}: {e}", file.display()))?;
+    let rv_addr =
+        flag_str(args, "--rendezvous").map(str::to_string).unwrap_or_else(|| settings::effective_rendezvous(None));
+    let bytes = std::fs::read(&file).map_err(|e| format!("failed to read {}: {e}", file.display()))?;
     let up = rendezvous::upload_replay(&rv_addr, &bytes, std::time::Duration::from_secs(10))?;
 
     // Cache the returned share code in the vault index if the file is in the vault.
-    let vault_dir = flag_str(args, "--vault")
-        .map(PathBuf::from)
-        .unwrap_or_else(vault::default_vault_dir);
+    let vault_dir = flag_str(args, "--vault").map(PathBuf::from).unwrap_or_else(vault::default_vault_dir);
     if let Some(fname) = file.file_name().map(|s| s.to_string_lossy().to_string()) {
         let mut idx = vault::VaultIndex::load_or_empty(&vault_dir);
         if idx.set_share_code(&fname, &up.code) {
@@ -2141,21 +1994,20 @@ fn cmd_replay_upload(args: &[String]) -> Result<(), String> {
         }
     }
 
-    println!(
-        "replay uploaded: code={} size={} hash={:016x} via {}",
-        up.code, up.size, up.content_hash, rv_addr
-    );
+    println!("replay uploaded: code={} size={} hash={:016x} via {}", up.code, up.size, up.content_hash, rv_addr);
     Ok(())
 }
 
 fn cmd_replay_download(args: &[String]) -> Result<(), String> {
     if args.len() < 4 || args[3].starts_with("--") {
-        return Err("usage: farust replay download <CODE> [--rendezvous HOST:PORT] [--vault DIR] [--out FILE] [GAME_DIR]".into());
+        return Err(
+            "usage: farust replay download <CODE> [--rendezvous HOST:PORT] [--vault DIR] [--out FILE] [GAME_DIR]"
+                .into(),
+        );
     }
     let code = &args[3];
-    let rv_addr = flag_str(args, "--rendezvous")
-        .map(str::to_string)
-        .unwrap_or_else(|| settings::effective_rendezvous(None));
+    let rv_addr =
+        flag_str(args, "--rendezvous").map(str::to_string).unwrap_or_else(|| settings::effective_rendezvous(None));
     let timeout = std::time::Duration::from_secs(10);
 
     if let Some(out) = flag_str(args, "--out") {
@@ -2164,11 +2016,9 @@ fn cmd_replay_download(args: &[String]) -> Result<(), String> {
         if let Some(parent) = out_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
         }
-        std::fs::write(&out_path, &dl.bytes)
-            .map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
+        std::fs::write(&out_path, &dl.bytes).map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
         println!(
             "replay downloaded: code={} map={} ticks={} size={} -> {}",
             dl.code,
@@ -2180,11 +2030,8 @@ fn cmd_replay_download(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let vault_dir = flag_str(args, "--vault")
-        .map(PathBuf::from)
-        .unwrap_or_else(vault::default_vault_dir);
-    let (saved_path, dl) =
-        rendezvous::download_replay_into_vault(&rv_addr, code, &vault_dir, timeout)?;
+    let vault_dir = flag_str(args, "--vault").map(PathBuf::from).unwrap_or_else(vault::default_vault_dir);
+    let (saved_path, dl) = rendezvous::download_replay_into_vault(&rv_addr, code, &vault_dir, timeout)?;
 
     let game_dir = positional_after(args, 4).unwrap_or_else(scd::default_game_dir);
     let game_opt = game_dir.is_dir().then_some(game_dir.as_path());
@@ -2192,11 +2039,7 @@ fn cmd_replay_download(args: &[String]) -> Result<(), String> {
     let _ = idx.sync(
         &vault_dir,
         game_opt,
-        vault::SyncOptions {
-            run_sim: !has_flag(args, "--no-sim"),
-            generate_thumbs: true,
-            force_rebuild: false,
-        },
+        vault::SyncOptions { run_sim: !has_flag(args, "--no-sim"), generate_thumbs: true, force_rebuild: false },
     );
     if let Some(fname) = saved_path.file_name().map(|s| s.to_string_lossy().to_string())
         && idx.set_share_code(&fname, &dl.code)
@@ -2216,11 +2059,7 @@ fn cmd_replay_download(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
-    let bind_addr = args
-        .get(2)
-        .filter(|a| !a.starts_with("--"))
-        .map(String::as_str)
-        .unwrap_or("0.0.0.0:15050");
+    let bind_addr = args.get(2).filter(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("0.0.0.0:15050");
     let mut cfg = rendezvous::ReplayStoreConfig::default();
     if let Some(d) = flag_str(args, "--replay-dir") {
         cfg.dir = PathBuf::from(d);
@@ -2249,9 +2088,8 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         None => udp_transport::NetemConfig::default(),
     };
     let use_udp = has_flag(args, "--udp") || netem_spec.is_some();
-    let rv_addr = flag_str(args, "--rendezvous")
-        .map(str::to_string)
-        .unwrap_or_else(|| settings::effective_rendezvous(None));
+    let rv_addr =
+        flag_str(args, "--rendezvous").map(str::to_string).unwrap_or_else(|| settings::effective_rendezvous(None));
 
     // Positional args (skipping value flags): optional ADDR:PORT (if contains ':'), MAP, GAME_DIR.
     let mut pos: Vec<&str> = Vec::new();
@@ -2260,7 +2098,16 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         let a = args[i].as_str();
         if matches!(
             a,
-            "--seed" | "--headless-ticks" | "--players" | "--observers" | "--rejoin-grace" | "--armies" | "--factions" | "--size" | "--rendezvous" | "--netem"
+            "--seed"
+                | "--headless-ticks"
+                | "--players"
+                | "--observers"
+                | "--rejoin-grace"
+                | "--armies"
+                | "--factions"
+                | "--size"
+                | "--rendezvous"
+                | "--netem"
         ) {
             i += 2;
             continue;
@@ -2281,10 +2128,7 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         }
     };
     let map_name = pos.get(map_idx).copied().unwrap_or("SCMP_001");
-    let game_dir = pos
-        .get(map_idx + 1)
-        .map(PathBuf::from)
-        .unwrap_or_else(scd::default_game_dir);
+    let game_dir = pos.get(map_idx + 1).map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
     let seed = flag_str(args, "--seed")
         .map(|s| s.parse::<u64>().map_err(|_| format!("invalid --seed '{s}'")))
         .transpose()?
@@ -2351,26 +2195,16 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         players - 1
     );
     let (mut host, bound) = if use_code && use_udp {
-        let (h, b, _code) = net::LockstepHost::bind_players_udp_with_code(
-            addr,
-            &rv_addr,
-            &hs,
-            netem,
-            |army, peer, via| {
+        let (h, b, _code) =
+            net::LockstepHost::bind_players_udp_with_code(addr, &rv_addr, &hs, netem, |army, peer, via| {
                 println!("  army {army} joined from {peer} ({})", via.label());
-            },
-        )?;
+            })?;
         (h, b)
     } else if use_code {
-        let (h, b, _code) = net::LockstepHost::bind_players_with_code(
-            addr,
-            &rv_addr,
-            &hs,
-            |army, peer, relayed| {
-                let via = if relayed { "relay" } else { "direct" };
-                println!("  army {army} joined from {peer} ({via})");
-            },
-        )?;
+        let (h, b, _code) = net::LockstepHost::bind_players_with_code(addr, &rv_addr, &hs, |army, peer, relayed| {
+            let via = if relayed { "relay" } else { "direct" };
+            println!("  army {army} joined from {peer} ({via})");
+        })?;
         (h, b)
     } else if use_udp {
         net::LockstepHost::bind_players_udp(addr, &hs, netem, |army, peer| {
@@ -2413,12 +2247,9 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
-    let code_flag = flag_str(args, "--code")
-        .map(str::to_string)
-        .or_else(|| connect_lobby.map(str::to_string));
-    let rv_addr = flag_str(args, "--rendezvous")
-        .map(str::to_string)
-        .unwrap_or_else(|| settings::effective_rendezvous(None));
+    let code_flag = flag_str(args, "--code").map(str::to_string).or_else(|| connect_lobby.map(str::to_string));
+    let rv_addr =
+        flag_str(args, "--rendezvous").map(str::to_string).unwrap_or_else(|| settings::effective_rendezvous(None));
     let force_relay = has_flag(args, "--relay");
     let netem_spec = flag_str(args, "--netem");
     let netem = match netem_spec {
@@ -2452,10 +2283,7 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
             (first.to_string(), 1usize)
         }
     };
-    let game_dir = pos
-        .get(dir_idx)
-        .map(PathBuf::from)
-        .unwrap_or_else(scd::default_game_dir);
+    let game_dir = pos.get(dir_idx).map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
     let interactive = has_flag(args, "--play");
 
     // Phase 45: `--rejoin ARMY|observer` reconnects to a running match (direct TCP).
@@ -2589,9 +2417,7 @@ fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
     let game_dir = positional_after(args, if map_arg.is_some() { 3 } else { 2 }).unwrap_or_else(scd::default_game_dir);
     let unit_count = flag_usize(args, "--units").unwrap_or(2048).clamp(64, 16_384);
     let ticks = flag_usize(args, "--ticks").unwrap_or(200).clamp(10, 5000) as u64;
-    let threads = flag_usize(args, "--threads")
-        .unwrap_or_else(jobs::default_thread_count)
-        .max(1);
+    let threads = flag_usize(args, "--threads").unwrap_or_else(jobs::default_thread_count).max(1);
 
     let catalog = skirmish::Catalog::load(&game_dir)?;
     let map = skirmish::MapContext::load(&game_dir, map_name)?;
@@ -2652,26 +2478,10 @@ fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
         w.rebuild_spatial();
         // Split each army across 16 attack-move squads so batched A* routes solve in parallel
         for chunk in u0s.chunks((u0s.len() / 16).max(1)) {
-            w.issue(
-                0,
-                skirmish::Command::AttackMove {
-                    units: chunk.to_vec(),
-                    x: p1.0,
-                    y: p1.1,
-                    queue: false,
-                },
-            );
+            w.issue(0, skirmish::Command::AttackMove { units: chunk.to_vec(), x: p1.0, y: p1.1, queue: false });
         }
         for chunk in u1s.chunks((u1s.len() / 16).max(1)) {
-            w.issue(
-                1,
-                skirmish::Command::AttackMove {
-                    units: chunk.to_vec(),
-                    x: p0.0,
-                    y: p0.1,
-                    queue: false,
-                },
-            );
+            w.issue(1, skirmish::Command::AttackMove { units: chunk.to_vec(), x: p0.0, y: p0.1, queue: false });
         }
         Ok(w)
     };
@@ -2695,9 +2505,7 @@ fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
     let hash_nt = w_nt.state_hash();
 
     if hash_1t != hash_nt {
-        return Err(format!(
-            "scale determinism failure: 1t={hash_1t:016x} vs {threads}t={hash_nt:016x}"
-        ));
+        return Err(format!("scale determinism failure: 1t={hash_1t:016x} vs {threads}t={hash_nt:016x}"));
     }
 
     // Also measure render_prep across all surviving units with persistent WorkerPool
@@ -2729,8 +2537,7 @@ fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
     let rp_1t_ms = t2.elapsed().as_secs_f64() * 1000.0 / frames as f64;
 
     let t3 = Instant::now();
-    let mut r_nt =
-        render_prep::prepare_render_frame_pool(&snaps_arc, Some(&scmap_arc), vp, eye, &pool);
+    let mut r_nt = render_prep::prepare_render_frame_pool(&snaps_arc, Some(&scmap_arc), vp, eye, &pool);
     for _ in 1..frames {
         r_nt = render_prep::prepare_render_frame_pool(&snaps_arc, Some(&scmap_arc), vp, eye, &pool);
     }
@@ -2785,9 +2592,8 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         Some(s) => s.parse::<menu::ScreenId>()?,
         None => menu::ScreenId::Main,
     };
-    let seed = flag_str(args, "--seed")
-        .map(|s| s.parse::<u64>().map_err(|_| format!("invalid --seed '{s}'")))
-        .transpose()?;
+    let seed =
+        flag_str(args, "--seed").map(|s| s.parse::<u64>().map_err(|_| format!("invalid --seed '{s}'"))).transpose()?;
     let opts = menu::MenuOptions {
         screen,
         size: parse_size_flag(args),
@@ -2877,19 +2683,13 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
     if faction_parts.len() != 2 {
         return Err(format!("--factions expects 2 entries (got '{factions_arg}')"));
     }
-    let f0 = catalog
-        .faction_index(faction_parts[0])
-        .ok_or_else(|| format!("unknown faction '{}'", faction_parts[0]))?;
-    let f1 = catalog
-        .faction_index(faction_parts[1])
-        .ok_or_else(|| format!("unknown faction '{}'", faction_parts[1]))?;
+    let f0 =
+        catalog.faction_index(faction_parts[0]).ok_or_else(|| format!("unknown faction '{}'", faction_parts[0]))?;
+    let f1 =
+        catalog.faction_index(faction_parts[1]).ok_or_else(|| format!("unknown faction '{}'", faction_parts[1]))?;
 
-    let map_ids: Vec<String> = maps_arg
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
+    let map_ids: Vec<String> =
+        maps_arg.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
     if map_ids.is_empty() {
         return Err("--maps must list at least one map".to_string());
     }
@@ -2899,10 +2699,7 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
     }
 
     let seeds: Vec<u64> = if !seeds_arg.contains(',') {
-        let count: u64 = seeds_arg
-            .trim()
-            .parse()
-            .map_err(|_| format!("invalid --seeds '{seeds_arg}'"))?;
+        let count: u64 = seeds_arg.trim().parse().map_err(|_| format!("invalid --seeds '{seeds_arg}'"))?;
         if count == 0 {
             return Err("--seeds must be >= 1".to_string());
         }
@@ -2965,38 +2762,40 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
 
     std::thread::scope(|scope| {
         for _ in 0..threads.min(total).max(1) {
-            scope.spawn(|| loop {
-                let k = next.fetch_add(1, Ordering::Relaxed);
-                let Some(job) = jobs.get(k) else { break };
-                let map = &maps[job.map_idx];
-                let res = (|| {
-                    let mut w = skirmish::Skirmish::on_map(catalog.clone(), map, &[(0, f0), (1, f1)], job.seed)?
-                        .with_options(options);
-                    let mut ai0 = skirmish_ai::ScriptedAi::with_difficulty(0, job.d0);
-                    let mut ai1 = skirmish_ai::ScriptedAi::with_difficulty(1, job.d1);
-                    while w.tick() < max_ticks && w.result().is_none() {
-                        ai0.think(&mut w);
-                        ai1.think(&mut w);
-                        w.step();
-                    }
-                    let winner = match w.result() {
-                        Some(skirmish::GameResult::Victory(a)) => Some(a),
-                        _ => None,
-                    };
-                    Ok(Outcome {
-                        idx: job.idx,
-                        map: map.map_id.clone(),
-                        seed: job.seed,
-                        d0: job.d0,
-                        d1: job.d1,
-                        winner,
-                        ticks: w.tick(),
-                        hash: w.hash_hex(),
-                        kills0: w.armies()[0].kills,
-                        kills1: w.armies()[1].kills,
-                    })
-                })();
-                results.lock().unwrap().push(res);
+            scope.spawn(|| {
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(job) = jobs.get(k) else { break };
+                    let map = &maps[job.map_idx];
+                    let res = (|| {
+                        let mut w = skirmish::Skirmish::on_map(catalog.clone(), map, &[(0, f0), (1, f1)], job.seed)?
+                            .with_options(options);
+                        let mut ai0 = skirmish_ai::ScriptedAi::with_difficulty(0, job.d0);
+                        let mut ai1 = skirmish_ai::ScriptedAi::with_difficulty(1, job.d1);
+                        while w.tick() < max_ticks && w.result().is_none() {
+                            ai0.think(&mut w);
+                            ai1.think(&mut w);
+                            w.step();
+                        }
+                        let winner = match w.result() {
+                            Some(skirmish::GameResult::Victory(a)) => Some(a),
+                            _ => None,
+                        };
+                        Ok(Outcome {
+                            idx: job.idx,
+                            map: map.map_id.clone(),
+                            seed: job.seed,
+                            d0: job.d0,
+                            d1: job.d1,
+                            winner,
+                            ticks: w.tick(),
+                            hash: w.hash_hex(),
+                            kills0: w.armies()[0].kills,
+                            kills1: w.armies()[1].kills,
+                        })
+                    })();
+                    results.lock().unwrap().push(res);
+                }
             });
         }
     });

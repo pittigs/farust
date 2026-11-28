@@ -130,11 +130,7 @@ impl ReplayRecorder {
     }
 
     pub fn record(&mut self, tick: u64, army: ArmyId, command: &Command) {
-        self.commands.push(ReplayCommand {
-            tick,
-            army,
-            command: command.clone(),
-        });
+        self.commands.push(ReplayCommand { tick, army, command: command.clone() });
     }
 
     pub fn maybe_checkpoint(&mut self, tick: u64, hash: u64) {
@@ -144,13 +140,7 @@ impl ReplayRecorder {
     }
 
     pub fn finish(self, final_tick: u64, final_hash: u64) -> Replay {
-        Replay {
-            header: self.header,
-            commands: self.commands,
-            checkpoints: self.checkpoints,
-            final_tick,
-            final_hash,
-        }
+        Replay { header: self.header, commands: self.commands, checkpoints: self.checkpoints, final_tick, final_hash }
     }
 }
 
@@ -165,7 +155,9 @@ pub(crate) fn write_str(out: &mut Vec<u8>, s: &str) {
 
 pub(crate) fn read_str(data: &[u8], pos: &mut usize) -> Result<String, String> {
     let len = read_u32(data, pos)? as usize;
-    let end = pos.checked_add(len).filter(|&e| e <= data.len())
+    let end = pos
+        .checked_add(len)
+        .filter(|&e| e <= data.len())
         .ok_or_else(|| "truncated string in replay/net stream".to_string())?;
     let s = std::str::from_utf8(&data[*pos..end])
         .map_err(|_| "invalid UTF-8 in replay/net stream".to_string())?
@@ -181,24 +173,21 @@ pub(crate) fn read_u8(data: &[u8], pos: &mut usize) -> Result<u8, String> {
 }
 
 pub(crate) fn read_u32(data: &[u8], pos: &mut usize) -> Result<u32, String> {
-    let end = pos.checked_add(4).filter(|&e| e <= data.len())
-        .ok_or_else(|| "unexpected EOF (u32)".to_string())?;
+    let end = pos.checked_add(4).filter(|&e| e <= data.len()).ok_or_else(|| "unexpected EOF (u32)".to_string())?;
     let v = u32::from_le_bytes(data[*pos..end].try_into().unwrap());
     *pos = end;
     Ok(v)
 }
 
 pub(crate) fn read_u64(data: &[u8], pos: &mut usize) -> Result<u64, String> {
-    let end = pos.checked_add(8).filter(|&e| e <= data.len())
-        .ok_or_else(|| "unexpected EOF (u64)".to_string())?;
+    let end = pos.checked_add(8).filter(|&e| e <= data.len()).ok_or_else(|| "unexpected EOF (u64)".to_string())?;
     let v = u64::from_le_bytes(data[*pos..end].try_into().unwrap());
     *pos = end;
     Ok(v)
 }
 
 pub(crate) fn read_i64(data: &[u8], pos: &mut usize) -> Result<i64, String> {
-    let end = pos.checked_add(8).filter(|&e| e <= data.len())
-        .ok_or_else(|| "unexpected EOF (i64)".to_string())?;
+    let end = pos.checked_add(8).filter(|&e| e <= data.len()).ok_or_else(|| "unexpected EOF (i64)".to_string())?;
     let v = i64::from_le_bytes(data[*pos..end].try_into().unwrap());
     *pos = end;
     Ok(v)
@@ -304,14 +293,7 @@ pub(crate) fn encode_command(out: &mut Vec<u8>, cmd: &Command) {
             out.extend_from_slice(&x.to_le_bytes());
             out.extend_from_slice(&y.to_le_bytes());
         }
-        Command::FormationMove {
-            units,
-            x,
-            y,
-            facing_mrad,
-            spacing,
-            queue,
-        } => {
+        Command::FormationMove { units, x, y, facing_mrad, spacing, queue } => {
             out.push(13);
             write_ids(out, units);
             out.extend_from_slice(&x.to_le_bytes());
@@ -438,9 +420,7 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
             target: read_u32(data, pos)?,
             queue: read_u8(data, pos)? != 0,
         }),
-        3 => Ok(Command::Stop {
-            units: read_ids(data, pos)?,
-        }),
+        3 => Ok(Command::Stop { units: read_ids(data, pos)? }),
         4 => Ok(Command::Build {
             builder: read_u32(data, pos)?,
             unit_type: read_str(data, pos)?,
@@ -453,11 +433,7 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
             unit_type: read_str(data, pos)?,
             count: read_u32(data, pos)?,
         }),
-        6 => Ok(Command::Rally {
-            factory: read_u32(data, pos)?,
-            x: read_i64(data, pos)?,
-            y: read_i64(data, pos)?,
-        }),
+        6 => Ok(Command::Rally { factory: read_u32(data, pos)?, x: read_i64(data, pos)?, y: read_i64(data, pos)? }),
         7 => Ok(Command::Reclaim {
             units: read_ids(data, pos)?,
             x: read_i64(data, pos)?,
@@ -474,19 +450,11 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
             target: read_u32(data, pos)?,
             queue: read_u8(data, pos)? != 0,
         }),
-        10 => Ok(Command::Overcharge {
-            unit: read_u32(data, pos)?,
-            target: read_u32(data, pos)?,
-        }),
-        11 => Ok(Command::Upgrade {
-            unit: read_u32(data, pos)?,
-            target_type: read_str(data, pos)?,
-        }),
-        12 => Ok(Command::LaunchMissile {
-            unit: read_u32(data, pos)?,
-            x: read_i64(data, pos)?,
-            y: read_i64(data, pos)?,
-        }),
+        10 => Ok(Command::Overcharge { unit: read_u32(data, pos)?, target: read_u32(data, pos)? }),
+        11 => Ok(Command::Upgrade { unit: read_u32(data, pos)?, target_type: read_str(data, pos)? }),
+        12 => {
+            Ok(Command::LaunchMissile { unit: read_u32(data, pos)?, x: read_i64(data, pos)?, y: read_i64(data, pos)? })
+        }
         13 => Ok(Command::FormationMove {
             units: read_ids(data, pos)?,
             x: read_i64(data, pos)?,
@@ -501,10 +469,7 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
             y: read_i64(data, pos)?,
             queue: read_u8(data, pos)? != 0,
         }),
-        15 => Ok(Command::ToggleShield {
-            units: read_ids(data, pos)?,
-            enabled: read_u8(data, pos)? != 0,
-        }),
+        15 => Ok(Command::ToggleShield { units: read_ids(data, pos)?, enabled: read_u8(data, pos)? != 0 }),
         16 => Ok(Command::Load {
             units: read_ids(data, pos)?,
             transport: read_u32(data, pos)?,
@@ -521,14 +486,12 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
             staging: read_u32(data, pos)?,
             queue: read_u8(data, pos)? != 0,
         }),
-        22 => Ok(Command::SetAutoRefuel {
-            units: read_ids(data, pos)?,
-            enabled: read_u8(data, pos)? != 0,
-        }),
+        22 => Ok(Command::SetAutoRefuel { units: read_ids(data, pos)?, enabled: read_u8(data, pos)? != 0 }),
         23 => {
             let units = read_ids(data, pos)?;
             let code = read_u8(data, pos)?;
-            let state = crate::skirmish::FireState::from_code(code).ok_or_else(|| format!("unknown fire state {code}"))?;
+            let state =
+                crate::skirmish::FireState::from_code(code).ok_or_else(|| format!("unknown fire state {code}"))?;
             Ok(Command::SetFireState { units, state })
         }
         24 => Ok(Command::AttackGround {
@@ -542,10 +505,7 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
             target: read_u32(data, pos)?,
             queue: read_u8(data, pos)? != 0,
         }),
-        26 => Ok(Command::SetBuildPaused {
-            units: read_ids(data, pos)?,
-            paused: read_u8(data, pos)? != 0,
-        }),
+        26 => Ok(Command::SetBuildPaused { units: read_ids(data, pos)?, paused: read_u8(data, pos)? != 0 }),
         29 => Ok(Command::Ping { kind: read_u8(data, pos)?, x: read_i64(data, pos)?, y: read_i64(data, pos)? }),
         27 => Ok(Command::MoveWaypoint {
             units: read_ids(data, pos)?,
@@ -559,14 +519,8 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
             let to = (read_i64(data, pos)?, read_i64(data, pos)?);
             Ok(Command::Ferry { transports, from, to, queue: read_u8(data, pos)? != 0 })
         }
-        18 => Ok(Command::Enhance {
-            unit: read_u32(data, pos)?,
-            name: read_str(data, pos)?,
-        }),
-        19 => Ok(Command::SetRepeat {
-            factories: read_ids(data, pos)?,
-            enabled: read_u8(data, pos)? != 0,
-        }),
+        18 => Ok(Command::Enhance { unit: read_u32(data, pos)?, name: read_str(data, pos)? }),
+        19 => Ok(Command::SetRepeat { factories: read_ids(data, pos)?, enabled: read_u8(data, pos)? != 0 }),
         20 => Ok(Command::CancelProduce {
             factory: read_u32(data, pos)?,
             unit_type: read_str(data, pos)?,
@@ -639,36 +593,21 @@ impl Replay {
             let faction = read_u32(data, &mut pos)? as usize;
             let sx = read_i64(data, &mut pos)?;
             let sy = read_i64(data, &mut pos)?;
-            let team = if ver >= REPLAY_VERSION_V2 {
-                read_u8(data, &mut pos)?
-            } else {
-                i as u8
-            };
-            setups.push(ArmySetup {
-                name,
-                faction,
-                start: (sx, sy),
-                team,
-            });
+            let team = if ver >= REPLAY_VERSION_V2 { read_u8(data, &mut pos)? } else { i as u8 };
+            setups.push(ArmySetup { name, faction, start: (sx, sy), team });
         }
         let options = if ver >= REPLAY_VERSION_V3 {
             let code = read_u8(data, &mut pos)?;
-            let victory = VictoryCondition::from_code(code)
-                .ok_or_else(|| format!("unknown victory condition {code}"))?;
-            GameOptions {
-                victory,
-                unit_cap: read_u32(data, &mut pos)?,
-            }
+            let victory =
+                VictoryCondition::from_code(code).ok_or_else(|| format!("unknown victory condition {code}"))?;
+            GameOptions { victory, unit_cap: read_u32(data, &mut pos)? }
         } else {
             GameOptions::default()
         };
-        let mods = if ver >= REPLAY_VERSION_V4 {
-            crate::mods::decode_identities(data, &mut pos)?
-        } else {
-            Vec::new()
-        };
+        let mods = if ver >= REPLAY_VERSION_V4 { crate::mods::decode_identities(data, &mut pos)? } else { Vec::new() };
         let rules = if ver >= REPLAY_VERSION_V5 { read_u32(data, &mut pos)? } else { 1 };
-        let mission = if ver >= REPLAY_VERSION && read_u8(data, &mut pos)? != 0 { Some(read_str(data, &mut pos)?) } else { None };
+        let mission =
+            if ver >= REPLAY_VERSION && read_u8(data, &mut pos)? != 0 { Some(read_str(data, &mut pos)?) } else { None };
         let n_cmds = read_u32(data, &mut pos)? as usize;
         let mut commands = Vec::with_capacity(n_cmds.min(100_000));
         for _ in 0..n_cmds {
@@ -699,16 +638,13 @@ impl Replay {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+            fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
         }
-        fs::write(path, self.to_bytes())
-            .map_err(|e| format!("failed to write {}: {e}", path.display()))
+        fs::write(path, self.to_bytes()).map_err(|e| format!("failed to write {}: {e}", path.display()))
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let bytes = fs::read(path)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let bytes = fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         Self::from_bytes(&bytes)
     }
 
@@ -716,10 +652,7 @@ impl Replay {
     /// `final_tick`, and validates every hash checkpoint and the final state hash.
     pub fn verify(&self, catalog: Catalog, map: &MapContext) -> Result<VerifyReport, String> {
         if !map.map_id.eq_ignore_ascii_case(&self.header.map_id) {
-            return Err(format!(
-                "replay map '{}' does not match loaded map '{}'",
-                self.header.map_id, map.map_id
-            ));
+            return Err(format!("replay map '{}' does not match loaded map '{}'", self.header.map_id, map.map_id));
         }
         crate::mods::check_match(&self.header.mods, &catalog.mods, "this replay")?;
         self.header.check_rules("this replay")?;
@@ -784,12 +717,11 @@ mod tests {
 
     #[test]
     fn rules_version_round_trips_and_mismatch_is_refused() {
-        let setups = (0..2)
-            .map(|i| ArmySetup { name: format!("A{i}"), faction: 0, start: (0, 0), team: i })
-            .collect();
+        let setups = (0..2).map(|i| ArmySetup { name: format!("A{i}"), faction: 0, start: (0, 0), team: i }).collect();
         let mut rec = ReplayRecorder::new("SCMP_001", 3, setups);
         rec.header.rules = 1;
-        let r = Replay { header: rec.header.clone(), commands: vec![], checkpoints: vec![], final_tick: 0, final_hash: 0 };
+        let r =
+            Replay { header: rec.header.clone(), commands: vec![], checkpoints: vec![], final_tick: 0, final_hash: 0 };
         let back = Replay::from_bytes(&r.to_bytes()).unwrap();
         assert_eq!(back.header.rules, 1);
         let err = back.header.check_rules("this replay").unwrap_err();
@@ -823,24 +755,24 @@ mod tests {
                 sky_cubemap_path: String::new(),
                 cubemaps: vec![],
                 lighting: crate::scmap::ScMapLighting::default(),
-                water: WaterInfo {
-                    has_water: true,
-                    elevation: 10.0,
-                    elevation_deep: 8.0,
-                    elevation_abyss: 2.0,
-                },
-                unknown1: 0, unknown2: 0, unknown3: 0, unknown4: 0, post_heightmap_byte: 0,
-                shader_raw: Vec::new(), background_raw: Vec::new(), sky_raw: Vec::new(), cubemaps_raw: Vec::new(), tail_bytes: Vec::new(),
+                water: WaterInfo { has_water: true, elevation: 10.0, elevation_deep: 8.0, elevation_abyss: 2.0 },
+                unknown1: 0,
+                unknown2: 0,
+                unknown3: 0,
+                unknown4: 0,
+                post_heightmap_byte: 0,
+                shader_raw: Vec::new(),
+                background_raw: Vec::new(),
+                sky_raw: Vec::new(),
+                cubemaps_raw: Vec::new(),
+                tail_bytes: Vec::new(),
                 terrain_textures: None,
             },
             grid: PathGrid::new(64, 64, 4 * SCALE),
             naval_grid: PathGrid::new(64, 64, 4 * SCALE),
             amphib_grid: PathGrid::new(64, 64, 4 * SCALE),
             size: (256 * SCALE, 256 * SCALE),
-            starts: vec![
-                ("ARMY_1".into(), (50 * SCALE, 50 * SCALE)),
-                ("ARMY_2".into(), (200 * SCALE, 200 * SCALE)),
-            ],
+            starts: vec![("ARMY_1".into(), (50 * SCALE, 50 * SCALE)), ("ARMY_2".into(), (200 * SCALE, 200 * SCALE))],
             mass_points: vec![(40 * SCALE, 40 * SCALE), (210 * SCALE, 210 * SCALE)],
             hydro_points: vec![],
             has_water: false,
@@ -866,7 +798,14 @@ mod tests {
             Command::Overcharge { unit: 1, target: 99 },
             Command::Upgrade { unit: 7, target_type: "UEB0201".into() },
             Command::LaunchMissile { unit: 9, x: 12000, y: 13000 },
-            Command::FormationMove { units: vec![1, 2], x: 4000, y: 5000, facing_mrad: 785, spacing: 3000, queue: false },
+            Command::FormationMove {
+                units: vec![1, 2],
+                x: 4000,
+                y: 5000,
+                facing_mrad: 785,
+                spacing: 3000,
+                queue: false,
+            },
             Command::Patrol { units: vec![3, 4], x: 6000, y: 7000, queue: true },
             Command::ToggleShield { units: vec![10], enabled: true },
             Command::CancelProduce { factory: 7, unit_type: "UEL0201".into(), count: 2 },
@@ -904,15 +843,8 @@ mod tests {
             ArmySetup { name: "ARMY_1".into(), faction: 0, start: map.starts[0].1, team: 0 },
             ArmySetup { name: "ARMY_2".into(), faction: 1, start: map.starts[1].1, team: 1 },
         ];
-        let mut world = Skirmish::new(
-            test_catalog(),
-            map.grid.clone(),
-            map.size,
-            map.mass_points.clone(),
-            &setups,
-            42,
-        )
-        .unwrap();
+        let mut world =
+            Skirmish::new(test_catalog(), map.grid.clone(), map.size, map.mass_points.clone(), &setups, 42).unwrap();
         let mut ais = [ScriptedAi::new(0), ScriptedAi::new(1)];
         let mut rec = ReplayRecorder::new(&map.map_id, 42, setups);
 
