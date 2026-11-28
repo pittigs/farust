@@ -29,6 +29,7 @@ mod platform;
 mod net;
 mod net_lobby;
 mod pathfinding;
+mod pending_orders;
 mod perf_cmds;
 mod play;
 mod profiler;
@@ -99,10 +100,11 @@ fn print_usage() {
     eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
     eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
     eprintln!("  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--no-sim] [--snapshot OUT.png] [--json]");
+    eprintln!("  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]");
     eprintln!("  farust fuzz-parsers [GAME_DIR] [--iters N] [--seed S] [--no-real]");
     eprintln!("  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]");
     eprintln!("  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]");
-    eprintln!("  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N]");
+    eprintln!("  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--latency-probe [--headless] [--synthetic] [--no-gpu]]");
     eprintln!("  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N]");
     eprintln!("  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]");
     eprintln!("  farust replay upload <FILE> [--rendezvous HOST:PORT] [--vault DIR]");
@@ -339,6 +341,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "bench-multicore" => cmd_bench_multicore(args),
         "bench-scale" => cmd_bench_scale(args),
         "bench-render" => perf_cmds::cmd_bench_render(args),
+        "latency-probe" => perf_cmds::cmd_latency_probe(args),
         "fuzz-parsers" => perf_cmds::cmd_fuzz_parsers(args),
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
@@ -1736,6 +1739,10 @@ fn print_skirmish_status(world: &skirmish::Skirmish) {
 }
 
 fn cmd_play(args: &[String]) -> Result<(), String> {
+    let latency_probe = has_flag(args, "--latency-probe");
+    if latency_probe && (has_flag(args, "--headless") || has_flag(args, "--synthetic")) {
+        return perf_cmds::cmd_latency_probe(args);
+    }
     let load_file = flag_str(args, "--load").map(PathBuf::from);
     let map_arg = args.get(2).filter(|a| !a.starts_with("--"));
     let map_name = map_arg.map(String::as_str).unwrap_or("SCMP_001");
@@ -1795,6 +1802,9 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         (map, sess, meshes)
     };
     session.muted = has_flag(args, "--mute");
+    if latency_probe {
+        session.latency_probe.set_enabled(true);
+    }
     if no_record {
         session.auto_record = false;
     }
@@ -2384,6 +2394,9 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         let (width, height) = parse_size_flag(args).unwrap_or((1280, 800));
         let mut session = play::PlaySession::new(world, 0, false, 1);
         session.muted = has_flag(args, "--mute");
+        if has_flag(args, "--latency-probe") {
+            session.latency_probe.set_enabled(true);
+        }
         net::NetHandle::start(&session.world, &hs, Box::new(host))?.attach(&mut session);
         return play::run_play_window(Some(&game_dir), session, map, meshes, width, height);
     }
@@ -2519,6 +2532,9 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
             session.fog_of_war = false;
         }
         session.muted = has_flag(args, "--mute");
+        if has_flag(args, "--latency-probe") {
+            session.latency_probe.set_enabled(true);
+        }
         let handle = if hs.join_turn > 0 {
             net::NetHandle::start_rejoined(&mut session.world, &hs, Box::new(client))?
         } else {

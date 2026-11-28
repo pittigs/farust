@@ -454,3 +454,705 @@ pub fn cmd_fuzz_parsers(args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Phase 62: `--latency-probe` headless / offscreen 2,000-unit responsiveness probe
+// ---------------------------------------------------------------------------
+
+/// Result of a headless / offscreen `--latency-probe` run.
+#[derive(Debug, Clone)]
+pub struct LatencyProbeReport {
+    pub mode: String,
+    pub units: usize,
+    pub selected_units: usize,
+    pub frames: usize,
+    pub summary: crate::pending_orders::LatencySummary,
+    pub select_box_ms: f64,
+    pub move_order_ms: f64,
+    pub queue_order_ms: f64,
+    pub attack_order_ms: f64,
+    pub hover_ms: f64,
+    pub build_ghost_ok: bool,
+    pub lockstep_feedback_ok: bool,
+    pub ack_count: u64,
+    pub marker_verts_added: usize,
+}
+
+/// Builds a self-contained synthetic `MapContext` and 2-army `Skirmish` with `unit_count`
+/// units for army 0 (plus enemy targets for army 1) — requires ZERO FA game data.
+pub fn build_synthetic_probe_scene(unit_count: usize) -> Result<(MapContext, Skirmish), String> {
+    use crate::flowfield::NavDomain;
+    use crate::pathfinding::PathGrid;
+    use crate::scmap::{ScMap, ScMapLighting, WaterInfo};
+    use crate::skirmish::{ArmySetup, Faction, Role, UnitType, UnitTypeExt, WeaponType};
+
+    let mk_unit = |id: &str, role: Role, hp: i64, speed: i64, dmg: i64, range: i64| UnitType {
+        id: id.into(),
+        name: id.into(),
+        role,
+        tier: 1,
+        domain: NavDomain::Land,
+        strategic_icon: "icon_land1_directfire".into(),
+        upgrades_to: None,
+        max_hp: hp * SCALE,
+        speed_per_tick: speed * SCALE / 10,
+        elevation: 0,
+        weapons: if dmg > 0 {
+            vec![WeaponType {
+                label: "Gun".into(),
+                damage: dmg * SCALE,
+                range: range * SCALE,
+                reset: 10,
+                splash_radius: 0,
+                muzzle_velocity: 0,
+                anti_air: role == Role::Commander,
+                anti_surface: true,
+                turret_yaw_bone: None,
+                turret_pitch_bone: None,
+                turret_yaw_speed: 0,
+                firing_tolerance: 35,
+                beam: true,
+                lead_target: true,
+                emp: false,
+                kamikaze: false,
+                stun: None,
+            }]
+        } else {
+            Vec::new()
+        },
+        cost_mass: 50 * SCALE,
+        cost_energy: 250 * SCALE,
+        build_work: 200,
+        build_rate: if role == Role::Commander || role == Role::Engineer { 20 } else { 0 },
+        build_range: if role == Role::Commander { 10 * SCALE } else if role == Role::Engineer { 6 * SCALE } else { 0 },
+        mass_per_tick: if role == Role::Commander { 100 } else if role == Role::Extractor { 200 } else { 0 },
+        energy_per_tick: if role == Role::Commander || role == Role::Generator { 2000 } else { 0 },
+        storage_mass: if role == Role::Commander { 650 * SCALE } else { 0 },
+        storage_energy: if role == Role::Commander { 4000 * SCALE } else { 0 },
+        vision_radius: 26 * SCALE,
+        radar_radius: 0,
+        shield_max_hp: 0,
+        shield_radius: 0,
+        shield_energy_upkeep: 0,
+        shield_regen_per_tick: 0,
+        vet_thresholds: [2, 5, 10, 20, 40],
+        missile_cost_mass: 0,
+        missile_cost_energy: 0,
+        missile_damage: 0,
+        missile_splash: 0,
+        missile_range: 0,
+        missile_stun: None,
+        intercept_radius: 0,
+        radius: if role.is_structure() { 3 * SCALE } else { SCALE / 2 },
+        size: [SCALE; 3],
+        ext: UnitTypeExt {
+            transport_class: if role.is_structure() { 0 } else { 1 },
+            ..UnitTypeExt::default()
+        },
+    };
+
+    let mut cat = Catalog::default();
+    for (key, pre) in [("uef", "S0"), ("cybran", "S1")] {
+        let acu = format!("{pre}ACU");
+        let fac = format!("{pre}FAC");
+        let mex = format!("{pre}MEX");
+        let pgn = format!("{pre}PGN");
+        let pd = format!("{pre}PD");
+        let rad = format!("{pre}RAD");
+        let eng = format!("{pre}ENG");
+        let tnk = format!("{pre}TNK");
+        cat.types.insert(acu.clone(), mk_unit(&acu, Role::Commander, 11000, 2, 100, 22));
+        cat.types.insert(fac.clone(), mk_unit(&fac, Role::Factory, 1500, 0, 0, 0));
+        cat.types.insert(mex.clone(), mk_unit(&mex, Role::Extractor, 600, 0, 0, 0));
+        cat.types.insert(pgn.clone(), mk_unit(&pgn, Role::Generator, 600, 0, 0, 0));
+        cat.types.insert(pd.clone(), mk_unit(&pd, Role::PointDefense, 800, 0, 40, 26));
+        cat.types.insert(rad.clone(), mk_unit(&rad, Role::Radar, 100, 0, 0, 0));
+        cat.types.insert(eng.clone(), mk_unit(&eng, Role::Engineer, 150, 2, 0, 0));
+        cat.types.insert(tnk.clone(), mk_unit(&tnk, Role::Mobile, 250, 4, 25, 18));
+        cat.factions.push(Faction {
+            key: key.into(),
+            commander: acu,
+            factory: fac,
+            extractor: mex,
+            generator: pgn,
+            point_defense: pd,
+            radar: rad,
+            engineer: eng,
+            land_units: vec![tnk],
+            air_factory: String::new(),
+            naval_factory: String::new(),
+            hydro: String::new(),
+            mass_storage: String::new(),
+            energy_storage: String::new(),
+            shield: String::new(),
+            anti_air: String::new(),
+            tac_missile: String::new(),
+            strat_missile: String::new(),
+            tac_defense: String::new(),
+            strat_defense: String::new(),
+            experimental: String::new(),
+            t2_land_factory: String::new(),
+            t3_land_factory: String::new(),
+            t2_mex: String::new(),
+            t3_mex: String::new(),
+            t2_pgen: String::new(),
+            t3_pgen: String::new(),
+            t3_shield: String::new(),
+            t2_engineer: String::new(),
+            t3_engineer: String::new(),
+            t2_land_units: Vec::new(),
+            t3_land_units: Vec::new(),
+            air_units: Vec::new(),
+            naval_units: Vec::new(),
+        });
+    }
+
+    let map_span = 512i64;
+    let scmap = ScMap {
+        version_major: 2,
+        version_minor: 60,
+        map_width: map_span as f32,
+        map_height: map_span as f32,
+        preview_dds: Vec::new(),
+        heightmap_width: 64,
+        heightmap_height: 64,
+        height_scale: 0.01,
+        heightmap: vec![2000; 65 * 65],
+        terrain_shader: String::new(),
+        background_path: String::new(),
+        sky_cubemap_path: String::new(),
+        cubemaps: Vec::new(),
+        lighting: ScMapLighting::default(),
+        water: WaterInfo {
+            has_water: false,
+            elevation: 0.0,
+            elevation_deep: 0.0,
+            elevation_abyss: 0.0,
+        },
+        unknown1: 0,
+        unknown2: 0,
+        unknown3: 0,
+        unknown4: 0,
+        post_heightmap_byte: 0,
+        shader_raw: Vec::new(),
+        background_raw: Vec::new(),
+        sky_raw: Vec::new(),
+        cubemaps_raw: Vec::new(),
+        tail_bytes: Vec::new(),
+        terrain_textures: None,
+    };
+    let grid = PathGrid::new(128, 128, 4 * SCALE);
+    let size = (map_span * SCALE, map_span * SCALE);
+    let starts = vec![
+        ("ARMY_1".into(), (120 * SCALE, 120 * SCALE)),
+        ("ARMY_2".into(), (390 * SCALE, 390 * SCALE)),
+    ];
+    let mass_points = vec![(90 * SCALE, 90 * SCALE), (420 * SCALE, 420 * SCALE)];
+    let map = MapContext {
+        map_id: "SYNTH_PROBE".into(),
+        map_name: "Synthetic 2000-Unit Probe".into(),
+        scmap,
+        grid: grid.clone(),
+        naval_grid: grid.clone(),
+        amphib_grid: grid.clone(),
+        size,
+        starts: starts.clone(),
+        mass_points: mass_points.clone(),
+        hydro_points: Vec::new(),
+        has_water: false,
+        props: Vec::new(),
+        markers: std::collections::BTreeMap::new(),
+        areas: std::collections::BTreeMap::new(),
+    };
+
+    let setups = vec![
+        ArmySetup { name: "Player".into(), faction: 0, start: starts[0].1, team: 0 },
+        ArmySetup { name: "Enemy".into(), faction: 1, start: starts[1].1, team: 1 },
+    ];
+    let mut world = Skirmish::new(cat, grid, size, mass_points, &setups, sim::DEFAULT_SEED)?;
+    world.attach_map(&map);
+
+    // Spawn `unit_count - 1` tanks for army 0 (so together with the ACU, army 0 has `unit_count` units).
+    let spawn_n = unit_count.saturating_sub(1);
+    let cols = (spawn_n as f64).sqrt().ceil().max(1.0) as i64;
+    let base = starts[0].1;
+    for i in 0..spawn_n as i64 {
+        let ox = ((i % cols) - cols / 2) * (5 * SCALE / 2);
+        let oy = ((i / cols) - cols / 2) * (5 * SCALE / 2);
+        let x = (base.0 + ox).clamp(16 * SCALE, size.0 - 16 * SCALE);
+        let y = (base.1 + oy).clamp(16 * SCALE, size.1 - 16 * SCALE);
+        world.spawn_unit(0, "S0TNK", (x, y));
+    }
+    // Spawn a cluster of enemy units for Attack-order probing.
+    for i in 0..16i64 {
+        let x = (starts[1].1.0 + (i % 4) * 4 * SCALE).clamp(16 * SCALE, size.0 - 16 * SCALE);
+        let y = (starts[1].1.1 + (i / 4) * 4 * SCALE).clamp(16 * SCALE, size.1 - 16 * SCALE);
+        world.spawn_unit(1, "S1TNK", (x, y));
+    }
+    world.rebuild_spatial();
+    Ok((map, world))
+}
+
+/// Runs the Phase 62 headless / offscreen input→screen latency probe on `world` + `map`.
+///
+/// Exercises box selection of every army-0 unit, right-click Move, Shift+right-click queued
+/// Move, right-click Attack, build ghost persistence (before sim tick, during walk, cleared on
+/// site start), HUD hover layout with 2,000 units selected, and smooth camera pan/zoom.
+/// Uses real offscreen `wgpu` GPU rendering when `try_gpu` is true and a GPU adapter exists;
+/// falls back cleanly to CPU frame-prep + HUD rendering otherwise.
+pub fn run_latency_probe_on(
+    game_dir: Option<&Path>,
+    map: &MapContext,
+    world: Skirmish,
+    frames: usize,
+    width: u32,
+    height: u32,
+    try_gpu: bool,
+) -> Result<LatencyProbeReport, String> {
+    use crate::camera::{CameraKey, SmoothCamera};
+    use crate::pending_orders::{LatencySample, ProbeKind};
+
+    let meshes = UnitMeshCache::load(game_dir, world.catalog());
+    let mut session = PlaySession::new(world, 0, false, 1);
+    session.latency_probe.set_enabled(true);
+    session.selected.clear();
+
+    let aspect = width as f32 / height as f32;
+    let mut camera = battle_camera(&session.world, map, 190.0, aspect);
+    camera.set_aspect(width, height);
+    let mut smooth_cam = SmoothCamera::new(&camera);
+    let bounds = (map.scmap.map_width, map.scmap.map_height);
+
+    // Optional offscreen wgpu GPU pipeline (matches `bench-render`).
+    struct OffscreenGpu {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        resources: GpuSceneResources,
+        templates: std::collections::BTreeMap<String, viewer::GpuMeshTemplate>,
+        resolve_view: wgpu::TextureView,
+        clear_color: [f64; 4],
+        adapter_label: String,
+    }
+
+    let mut gpu = if try_gpu {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+        .and_then(|adapter| {
+            let info = adapter.get_info();
+            let (device, queue) = pollster::block_on(adapter.request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("latency_probe"),
+                    required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+                    ..wgpu::DeviceDescriptor::default()
+                },
+                None,
+            ))
+            .ok()?;
+            let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+            let msaa4_ok = viewer::hdr_msaa4_supported(&adapter);
+            let (_tex, resolve_view) = viewer::create_attachment(
+                &device,
+                width,
+                height,
+                format,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                "probe_resolve",
+            );
+            let (scene, minimap) = play::build_terrain_loaded_scene(game_dir, map, camera.clone());
+            let mut resources =
+                GpuSceneResources::new(&device, &queue, &scene, format, width, height, msaa4_ok, &camera);
+            resources.enable_gpu_timer(&device, &queue);
+            if let Some(ref mm) = minimap {
+                resources.set_minimap_texture(&device, &queue, mm);
+            }
+            play::upload_hud_icons(game_dir, &device, &queue, &mut resources, &session);
+            let templates = play::upload_unit_templates(&device, &queue, &resources, &meshes);
+            Some(OffscreenGpu {
+                device,
+                queue,
+                resources,
+                templates,
+                resolve_view,
+                clear_color: scene.clear_color,
+                adapter_label: format!("{} ({:?})", info.name, info.backend),
+            })
+        })
+    } else {
+        None
+    };
+
+    let mode = match &gpu {
+        Some(g) => format!("offscreen-gpu ({})", g.adapter_label),
+        None => "cpu-headless".to_string(),
+    };
+
+    // Helper: renders one full frame and returns `(prep_ms, gpu_ms)`.
+    let mut render_one_frame = |sess: &PlaySession, cam: &OrbitCamera| -> (f64, f64) {
+        if let Some(g) = gpu.as_mut() {
+            let t0 = Instant::now();
+            play::upload_frame_resources(
+                &g.device,
+                &mut g.resources,
+                &g.templates,
+                sess,
+                map,
+                &meshes,
+                cam,
+                width,
+                height,
+            );
+            g.resources.update_camera(&g.queue, cam);
+            let prep_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let mut enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("probe_enc"),
+            });
+            g.resources.encode_draw(&mut enc, &g.resolve_view, g.clear_color);
+            g.queue.submit(Some(enc.finish()));
+            g.resources.gpu_timer_after_submit();
+            g.device.poll(wgpu::Maintain::Wait);
+            let gpu_ms = g.resources.poll_gpu_timer().map(|(s, m)| s + m).unwrap_or(0.0);
+            (prep_ms, gpu_ms)
+        } else {
+            let t0 = Instant::now();
+            let (_batches, _dv, _di) = play::build_skirmish_render_frame(sess, &map.scmap, &meshes, cam);
+            let _hud = crate::hud::build_hud_geometry_ex(
+                sess,
+                map,
+                cam,
+                width,
+                height,
+                crate::settings::ui_theme(),
+            );
+            let prep_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            (prep_ms, 0.0)
+        }
+    };
+
+    // Warm up caches & GPU pipelines (3 frames) before timing.
+    for _ in 0..3 {
+        let _ = render_one_frame(&session, &camera);
+    }
+
+    // 1. Box-select ALL army-0 units (2,000 units).
+    let t_sel = Instant::now();
+    session.select_box((0, 0), map.size, false);
+    let select_box_ms = t_sel.elapsed().as_secs_f64() * 1000.0;
+    let selected_units = session.selected.len();
+    let (prep_ms, gpu_ms) = render_one_frame(&session, &camera);
+    let total_sel_ms = t_sel.elapsed().as_secs_f64() * 1000.0;
+    session.latency_probe.record_sample(LatencySample {
+        kind: ProbeKind::Select,
+        input_ms: select_box_ms,
+        prep_ms,
+        gpu_ms,
+        total_ms: total_sel_ms,
+        frames: 1,
+        selected_units,
+    });
+
+    // 2. Right-click Move with 2,000 units selected (NO sim tick: simulates lockstep delay!).
+    let tick_before_move = session.world.tick();
+    let t_mv = Instant::now();
+    session.issue_right_click((300 * SCALE, 260 * SCALE), false, 3 * SCALE);
+    let move_order_ms = t_mv.elapsed().as_secs_f64() * 1000.0;
+    let (prep_ms, gpu_ms) = render_one_frame(&session, &camera);
+    let total_mv_ms = t_mv.elapsed().as_secs_f64() * 1000.0;
+    // Feedback must exist before any sim tick (the lockstep case): a live marker, an ack,
+    // the in-flight order and its overlay geometry in the very next frame.
+    let marker_verts_added = {
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        crate::pending_orders::append_pending_overlays(&session, &map.scmap, &mut v, &mut i, 1.0);
+        v.len()
+    };
+    let lockstep_feedback_ok = marker_verts_added > 0
+        && session.pending.has_active_markers(session.ui.peek_now_secs())
+        && session.pending.acks_emitted() > 0
+        && session.pending.in_flight_order_count() > 0
+        && session.world.tick() == tick_before_move;
+    session.latency_probe.record_sample(LatencySample {
+        kind: ProbeKind::OrderMove,
+        input_ms: move_order_ms,
+        prep_ms,
+        gpu_ms,
+        total_ms: total_mv_ms,
+        frames: 1,
+        selected_units,
+    });
+
+    // 3. Shift+right-click queued Move with 2,000 units selected.
+    let t_q = Instant::now();
+    session.issue_right_click((340 * SCALE, 190 * SCALE), true, 3 * SCALE);
+    let queue_order_ms = t_q.elapsed().as_secs_f64() * 1000.0;
+    let (prep_ms, gpu_ms) = render_one_frame(&session, &camera);
+    let total_q_ms = t_q.elapsed().as_secs_f64() * 1000.0;
+    session.latency_probe.record_sample(LatencySample {
+        kind: ProbeKind::OrderQueue,
+        input_ms: queue_order_ms,
+        prep_ms,
+        gpu_ms,
+        total_ms: total_q_ms,
+        frames: 1,
+        selected_units,
+    });
+
+    // 4. Right-click Attack an enemy unit with 2,000 units selected.
+    let enemy_pos = session
+        .world
+        .units()
+        .find(|u| u.army != session.human_army)
+        .map(|u| (u.pos.x, u.pos.y))
+        .unwrap_or((380 * SCALE, 380 * SCALE));
+    let t_atk = Instant::now();
+    session.issue_right_click(enemy_pos, false, 6 * SCALE);
+    let attack_order_ms = t_atk.elapsed().as_secs_f64() * 1000.0;
+    let (prep_ms, gpu_ms) = render_one_frame(&session, &camera);
+    let total_atk_ms = t_atk.elapsed().as_secs_f64() * 1000.0;
+    session.latency_probe.record_sample(LatencySample {
+        kind: ProbeKind::OrderAttack,
+        input_ms: attack_order_ms,
+        prep_ms,
+        gpu_ms,
+        total_ms: total_atk_ms,
+        frames: 1,
+        selected_units,
+    });
+
+    // 5. Persistent build ghost check (ACU builds a generator; stays visible until site starts).
+    let saved_sel = session.selected.clone();
+    let build_ghost_ok = if let Some(acu) = session.world.commander_of(0) {
+        let acu_id = acu.id;
+        let site = (
+            (acu.pos.x + 20 * SCALE).clamp(24 * SCALE, map.size.0 - 24 * SCALE),
+            (acu.pos.y + 20 * SCALE).clamp(24 * SCALE, map.size.1 - 24 * SCALE),
+        );
+        let pgen_type = session
+            .world
+            .faction(0)
+            .map(|f| f.generator.clone())
+            .unwrap_or_default();
+        session.selected = vec![acu_id];
+        session.build_mode = Some(pgen_type);
+        let t_b = Instant::now();
+        let consumed = session.issue_left_click_action(site, false, 3 * SCALE);
+        let in_b_ms = t_b.elapsed().as_secs_f64() * 1000.0;
+        let ghost_before_tick = !session.pending.persistent_build_ghosts(&session.world, 0).is_empty();
+        let (prep_ms, gpu_ms) = render_one_frame(&session, &camera);
+        let tot_b_ms = t_b.elapsed().as_secs_f64() * 1000.0;
+        session.latency_probe.record_sample(LatencySample {
+            kind: ProbeKind::OrderBuild,
+            input_ms: in_b_ms,
+            prep_ms,
+            gpu_ms,
+            total_ms: tot_b_ms,
+            frames: 1,
+            selected_units: 1,
+        });
+        consumed && ghost_before_tick
+    } else {
+        false
+    };
+    session.selected = saved_sel;
+
+    // 6. Measure HUD hover + repeated interactive orders + smooth camera pan/zoom across `frames` frames.
+    let t_hov = Instant::now();
+    let _layout = crate::hud::HudLayout::compute(&session, width, height);
+    let _ = session.update_hover_unit(Some((120 * SCALE, 120 * SCALE)), 4 * SCALE);
+    let hover_ms = t_hov.elapsed().as_secs_f64() * 1000.0;
+
+    let loop_frames = frames.max(8);
+    for f in 0..loop_frames {
+        let t0 = Instant::now();
+        let kind = match f % 4 {
+            0 => {
+                let tx = (220 + ((f * 13) % 180) as i64) * SCALE;
+                let tz = (200 + ((f * 17) % 180) as i64) * SCALE;
+                session.issue_right_click((tx, tz), f % 8 == 4, 3 * SCALE);
+                if f % 8 == 4 { ProbeKind::OrderQueue } else { ProbeKind::OrderMove }
+            }
+            1 => {
+                smooth_cam.add_zoom(&mut camera, if (f / 4) % 2 == 0 { 0.5 } else { -0.5 });
+                smooth_cam.step(&mut camera, 1.0 / 60.0, bounds, |x, z| {
+                    play::sample_terrain_y(&map.scmap, x, z)
+                });
+                ProbeKind::CameraZoom
+            }
+            2 => {
+                smooth_cam.set_key(CameraKey::PanRight, true, &mut camera, bounds);
+                smooth_cam.step(&mut camera, 1.0 / 60.0, bounds, |x, z| {
+                    play::sample_terrain_y(&map.scmap, x, z)
+                });
+                smooth_cam.set_key(CameraKey::PanRight, false, &mut camera, bounds);
+                ProbeKind::CameraPan
+            }
+            _ => {
+                let _ = crate::hud::HudLayout::compute(&session, width, height);
+                session.issue_right_click(enemy_pos, false, 6 * SCALE);
+                ProbeKind::OrderAttack
+            }
+        };
+        let input_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (prep_ms, gpu_ms) = render_one_frame(&session, &camera);
+        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        session.latency_probe.record_sample(LatencySample {
+            kind,
+            input_ms,
+            prep_ms,
+            gpu_ms,
+            total_ms,
+            frames: 1,
+            selected_units,
+        });
+    }
+
+    Ok(LatencyProbeReport {
+        mode,
+        units: session.world.units().count(),
+        selected_units,
+        frames: loop_frames,
+        summary: session.latency_probe.summary(),
+        select_box_ms,
+        move_order_ms,
+        queue_order_ms,
+        attack_order_ms,
+        hover_ms,
+        build_ghost_ok,
+        lockstep_feedback_ok,
+        ack_count: session.pending.acks_emitted(),
+        marker_verts_added,
+    })
+}
+
+/// `farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]`
+/// (also invoked by `farust play --latency-probe --headless`).
+pub fn cmd_latency_probe(args: &[String]) -> Result<(), String> {
+    let units = crate::flag_usize(args, "--units").unwrap_or(2000).clamp(16, 16_384);
+    let frames = crate::flag_usize(args, "--frames").unwrap_or(60).clamp(8, 1000);
+    let (width, height) = crate::parse_size_flag(args).unwrap_or((1280, 800));
+    let (width, height) = (width.clamp(320, 4096), height.clamp(240, 4096));
+    let synthetic = args.iter().any(|a| a == "--synthetic");
+    let try_gpu = !args.iter().any(|a| a == "--no-gpu");
+    let json = args.iter().any(|a| a == "--json");
+
+    let map_arg = args.get(2).filter(|a| !a.starts_with("--"));
+    let game_dir_opt = bench_positional_dir(args, if map_arg.is_some() { 3 } else { 2 })
+        .or_else(|| {
+            let d = scd::default_game_dir();
+            scd::gamedata_dir(&d).is_dir().then_some(d)
+        });
+
+    let real_dir = game_dir_opt.filter(|_| !synthetic);
+    let (map, world, active_dir) = if let Some(dir) = real_dir {
+        let map_name = map_arg.map(String::as_str).unwrap_or("SCMP_001");
+        let catalog = Catalog::load(&dir)?;
+        let map = MapContext::load(&dir, map_name)?;
+        let pool = Arc::new(jobs::WorkerPool::new(jobs::default_thread_count()));
+        let mut world = spawn_battle(&catalog, &map, units * 2, Some(pool))?;
+        world.run(10);
+        (map, world, Some(dir))
+    } else {
+        let (m, w) = build_synthetic_probe_scene(units)?;
+        (m, w, None)
+    };
+
+    let rep = run_latency_probe_on(
+        active_dir.as_deref(),
+        &map,
+        world,
+        frames,
+        width,
+        height,
+        try_gpu,
+    )?;
+
+    let s = &rep.summary;
+    let p95_frames = s.p95_ms / crate::pending_orders::FRAME_BUDGET_60FPS_MS;
+    if json {
+        println!(
+            "{{\"mode\":\"{}\",\"units\":{},\"selected\":{},\"frames\":{},\"samples\":{},\"feedback_frames_max\":{},\"total_ms_p50\":{:.3},\"total_ms_p95\":{:.3},\"total_ms_p99\":{:.3},\"total_ms_max\":{:.3},\"frames_60fps_p95\":{:.3},\"input_ms_p50\":{:.3},\"input_ms_p95\":{:.3},\"prep_ms_p50\":{:.3},\"prep_ms_p95\":{:.3},\"gpu_ms_p50\":{:.3},\"select_box_ms\":{:.3},\"move_order_ms\":{:.3},\"queue_order_ms\":{:.3},\"attack_order_ms\":{:.3},\"hover_ms\":{:.3},\"build_ghost_ok\":{},\"lockstep_feedback_ok\":{},\"pass\":{}}}",
+            rep.mode.replace('"', "'"),
+            rep.units,
+            rep.selected_units,
+            rep.frames,
+            s.samples,
+            s.max_frames,
+            s.p50_ms,
+            s.p95_ms,
+            s.p99_ms,
+            s.max_ms,
+            p95_frames,
+            s.p50_input_ms,
+            s.p95_input_ms,
+            s.p50_prep_ms,
+            s.p95_prep_ms,
+            s.p50_gpu_ms,
+            rep.select_box_ms,
+            rep.move_order_ms,
+            rep.queue_order_ms,
+            rep.attack_order_ms,
+            rep.hover_ms,
+            rep.build_ghost_ok,
+            rep.lockstep_feedback_ok,
+            s.passes_60fps_one_frame() && rep.build_ghost_ok && rep.lockstep_feedback_ok
+        );
+    } else {
+        println!("latency-probe: {} | {}x{} | units={} selected={}", rep.mode, width, height, rep.units, rep.selected_units);
+        println!(
+            "  input->screen: feedback_frames_max={} | total p50={:.2} ms  p95={:.2} ms  p99={:.2} ms  max={:.2} ms ({:.2} frames @ 60 fps)",
+            s.max_frames, s.p50_ms, s.p95_ms, s.p99_ms, s.max_ms, p95_frames
+        );
+        println!(
+            "  breakdown:     input p50={:.3} ms (p95={:.3} ms) | prep p50={:.2} ms (p95={:.2} ms) | gpu p50={:.2} ms",
+            s.p50_input_ms, s.p95_input_ms, s.p50_prep_ms, s.p95_prep_ms, s.p50_gpu_ms
+        );
+        println!(
+            "  2k actions:    select_box={:.3} ms | move={:.3} ms | shift_queue={:.3} ms | attack={:.3} ms | hud_hover={:.3} ms",
+            rep.select_box_ms, rep.move_order_ms, rep.queue_order_ms, rep.attack_order_ms, rep.hover_ms
+        );
+        println!(
+            "  feedback:      lockstep_pre_tick_ok={} ({} overlay verts) | build_ghost_ok={} | acks_emitted={}",
+            rep.lockstep_feedback_ok, rep.marker_verts_added, rep.build_ghost_ok, rep.ack_count
+        );
+    }
+
+    if !rep.build_ghost_ok || !rep.lockstep_feedback_ok {
+        return Err("latency-probe: local order feedback verification failed".into());
+    }
+    if !s.passes_60fps_one_frame() {
+        return Err(format!(
+            "latency-probe: p95 {:.2} ms ({:.2} frames @ 60fps, max_frames={}) exceeded 1-frame budget",
+            s.p95_ms, p95_frames, s.max_frames
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latency_probe_passes_one_frame_at_60fps_with_2000_selected_units_headless() {
+        let (map, world) = build_synthetic_probe_scene(2000).expect("synthetic scene");
+        // Headless CPU-only path needs zero game data and zero GPU adapter (CI-safe).
+        let rep = run_latency_probe_on(None, &map, world, 24, 1280, 800, false)
+            .expect("latency probe");
+        assert_eq!(rep.selected_units, 2000);
+        assert!(rep.lockstep_feedback_ok, "markers + acks must emit before sim tick");
+        assert!(rep.build_ghost_ok, "build ghost must persist before sim tick");
+        assert!(rep.ack_count >= 4, "acknowledgements emitted for every order");
+        assert!(rep.marker_verts_added > 0, "order markers and pending paths add geometry on frame 1");
+        assert_eq!(rep.summary.max_frames, 1, "local feedback must land in 1 frame");
+        assert!(
+            rep.summary.passes_60fps_one_frame(),
+            "expected <= 16.67 ms p95 at 2000 selected units, got p95={:.2} ms (input={:.2} ms, prep={:.2} ms)",
+            rep.summary.p95_ms,
+            rep.summary.p95_input_ms,
+            rep.summary.p95_prep_ms
+        );
+    }
+}

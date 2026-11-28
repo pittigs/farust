@@ -502,6 +502,10 @@ pub struct PlaySession {
     pub auto_record: bool,
     /// Phase 41: render-only dynamic decal tracker (observed while preparing frames).
     pub decals: std::cell::RefCell<crate::decals::DecalTracker>,
+    /// Phase 62: client-side pending orders, animated markers, persistent build ghosts & acks.
+    pub pending: crate::pending_orders::PendingOrderTracker,
+    /// Phase 62: `--latency-probe` input→screen latency tracker (zero overhead when disabled).
+    pub latency_probe: crate::pending_orders::LatencyProbe,
 }
 
 impl PlaySession {
@@ -553,6 +557,8 @@ impl PlaySession {
             end_shown: false,
             auto_record: !crate::savegame::recording_disabled(),
             decals: Default::default(),
+            pending: Default::default(),
+            latency_probe: Default::default(),
         }
     }
 
@@ -587,7 +593,17 @@ impl PlaySession {
             end_shown: false,
             auto_record: false,
             decals: Default::default(),
+            pending: Default::default(),
+            latency_probe: Default::default(),
         }
+    }
+
+    /// Issues a local human player command into the simulation while synchronously recording
+    /// client-side visual/audio feedback (markers, queued paths, persistent build ghosts, unit acks).
+    pub fn issue_local(&mut self, cmd: Command) {
+        let now = self.ui.now_secs();
+        self.pending.record_command(&self.world, self.human_army, &cmd, now);
+        self.world.issue(self.human_army, cmd);
     }
 
     pub fn toggle_spectate(&mut self) {
@@ -709,6 +725,8 @@ impl PlaySession {
         if let Some(net) = self.net.clone() {
             let _p = crate::profiler::scope("net.step_session");
             net.step_session(self);
+            let now = self.ui.now_secs();
+            self.pending.reconcile(&self.world, true, now);
             return;
         }
         if let Some((ref rep, ref mut cursor)) = self.replay {
@@ -734,6 +752,8 @@ impl PlaySession {
         }
         self.step_recorded();
         self.selected.retain(|id| self.world.unit(*id).is_some());
+        let now = self.ui.now_secs();
+        self.pending.reconcile(&self.world, false, now);
     }
 
     pub fn select_at(&mut self, world_xz: (i64, i64), additive: bool, pick_radius: i64) {
@@ -764,12 +784,21 @@ impl PlaySession {
                     .is_some_and(|u| !u.role.is_structure())
             });
         }
+        // O(N) selection update: avoids O(N^2) contains() hitch when box-selecting 2,000+ units.
         if !additive {
-            self.selected.clear();
-        }
-        for id in hits {
-            if !self.selected.contains(&id) {
-                self.selected.push(id);
+            self.selected = hits;
+        } else if self.selected.len() + hits.len() > 16 {
+            let mut seen: std::collections::HashSet<UnitId> = self.selected.iter().copied().collect();
+            for id in hits {
+                if seen.insert(id) {
+                    self.selected.push(id);
+                }
+            }
+        } else {
+            for id in hits {
+                if !self.selected.contains(&id) {
+                    self.selected.push(id);
+                }
             }
         }
     }
@@ -844,20 +873,17 @@ impl PlaySession {
                 }
                 world_xz
             };
-            self.world.issue(
-                self.human_army,
-                Command::Build {
-                    builder: builder_id,
-                    unit_type: btype.clone(),
-                    x: target.0,
-                    y: target.1,
-                    queue,
-                },
-            );
+            self.issue_local(Command::Build {
+                builder: builder_id,
+                unit_type: btype.clone(),
+                x: target.0,
+                y: target.1,
+                queue,
+            });
             // Phase 23: the other selected builders assist the primary one.
             let helpers: Vec<UnitId> = self.selected_builders().into_iter().filter(|&b| b != builder_id).collect();
             if !helpers.is_empty() {
-                self.world.issue(self.human_army, Command::Assist { units: helpers, target: builder_id, queue: true });
+                self.issue_local(Command::Assist { units: helpers, target: builder_id, queue: true });
             }
             self.status_banner = format!("Ordered build: {btype}");
             if !queue {
@@ -870,18 +896,15 @@ impl PlaySession {
             let units = self.selected_mobiles();
             let enemy = self.world.unit_at(world_xz, pick_radius, None, Some(self.human_army));
             if let (false, Some(target)) = (units.is_empty(), enemy) {
-                self.world.issue(self.human_army, Command::Attack { units, target, queue });
+                self.issue_local(Command::Attack { units, target, queue });
                 self.status_banner = format!("Attack target #{target}");
             } else if !units.is_empty() {
-                self.world.issue(
-                    self.human_army,
-                    Command::AttackMove {
-                        units,
-                        x: world_xz.0,
-                        y: world_xz.1,
-                        queue,
-                    },
-                );
+                self.issue_local(Command::AttackMove {
+                    units,
+                    x: world_xz.0,
+                    y: world_xz.1,
+                    queue,
+                });
                 self.status_banner = "Attack-move ordered".to_string();
             }
             if !queue {
@@ -904,38 +927,34 @@ impl PlaySession {
             return;
         }
 
-        let factories: Vec<UnitId> = self
-            .selected
-            .iter()
-            .copied()
-            .filter(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| u.army == self.human_army && u.role == Role::Factory)
-            })
-            .collect();
-        let mobiles = self.selected_mobiles();
-        let builders: Vec<UnitId> = self
-            .selected
-            .iter()
-            .copied()
-            .filter(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| u.army == self.human_army && u.role.is_builder())
-            })
-            .collect();
+        let mut factories = Vec::new();
+        let mut mobiles = Vec::new();
+        let mut builders = Vec::new();
+        for &id in &self.selected {
+            let Some(u) = self.world.unit(id) else {
+                continue;
+            };
+            if u.army != self.human_army {
+                continue;
+            }
+            if u.role == Role::Factory {
+                factories.push(id);
+            }
+            if u.speed > 0 {
+                mobiles.push(id);
+            }
+            if u.role.is_builder() {
+                builders.push(id);
+            }
+        }
 
         if mobiles.is_empty() && !factories.is_empty() {
             for f in factories {
-                self.world.issue(
-                    self.human_army,
-                    Command::Rally {
-                        factory: f,
-                        x: world_xz.0,
-                        y: world_xz.1,
-                    },
-                );
+                self.issue_local(Command::Rally {
+                    factory: f,
+                    x: world_xz.0,
+                    y: world_xz.1,
+                });
             }
             self.status_banner = "Factory rally point updated".to_string();
             return;
@@ -945,14 +964,11 @@ impl PlaySession {
             .world
             .unit_at(world_xz, pick_radius, None, Some(self.human_army))
         {
-            self.world.issue(
-                self.human_army,
-                Command::Attack {
-                    units: mobiles,
-                    target,
-                    queue,
-                },
-            );
+            self.issue_local(Command::Attack {
+                units: mobiles,
+                target,
+                queue,
+            });
             self.status_banner = format!("Attack target #{target}");
             return;
         }
@@ -972,53 +988,41 @@ impl PlaySession {
                 .map(|u| (u.id, u.hp, u.max_hp, u.role))
             {
                 if ally_hp < ally_max_hp {
-                    self.world.issue(
-                        self.human_army,
-                        Command::Repair {
-                            units: builders,
-                            target: ally_id,
-                            queue,
-                        },
-                    );
+                    self.issue_local(Command::Repair {
+                        units: builders,
+                        target: ally_id,
+                        queue,
+                    });
                     self.status_banner = format!("Repairing #{ally_id}");
                     return;
                 } else if ally_role == Role::Factory || ally_role.is_builder() {
-                    self.world.issue(
-                        self.human_army,
-                        Command::Assist {
-                            units: builders,
-                            target: ally_id,
-                            queue,
-                        },
-                    );
+                    self.issue_local(Command::Assist {
+                        units: builders,
+                        target: ally_id,
+                        queue,
+                    });
                     self.status_banner = format!("Assisting #{ally_id}");
                     return;
                 }
             }
             if let Some((_, wp)) = self.world.wreck_at(world_xz, pick_radius + 4 * SCALE) {
-                self.world.issue(
-                    self.human_army,
-                    Command::Reclaim {
-                        units: builders,
-                        x: wp.0,
-                        y: wp.1,
-                        queue,
-                    },
-                );
+                self.issue_local(Command::Reclaim {
+                    units: builders,
+                    x: wp.0,
+                    y: wp.1,
+                    queue,
+                });
                 self.status_banner = "Reclaiming wreck".to_string();
                 return;
             }
         }
 
-        self.world.issue(
-            self.human_army,
-            Command::Move {
-                units: mobiles,
-                x: world_xz.0,
-                y: world_xz.1,
-                queue,
-            },
-        );
+        self.issue_local(Command::Move {
+            units: mobiles,
+            x: world_xz.0,
+            y: world_xz.1,
+            queue,
+        });
         self.status_banner = "Move ordered".to_string();
     }
 
@@ -1081,14 +1085,11 @@ impl PlaySession {
             return;
         }
         for fid in &factories {
-            self.world.issue(
-                self.human_army,
-                Command::Produce {
-                    factory: *fid,
-                    unit_type: utype.clone(),
-                    count,
-                },
-            );
+            self.issue_local(Command::Produce {
+                factory: *fid,
+                unit_type: utype.clone(),
+                count,
+            });
         }
         self.status_banner = format!("Queued {count}x {utype}");
     }
@@ -1100,13 +1101,10 @@ impl PlaySession {
         let acu_id = acu.id;
         let acu_pos = (acu.pos.x, acu.pos.y);
         if let Some(target) = self.world.unit_at(acu_pos, 26 * SCALE, None, Some(self.human_army)) {
-            self.world.issue(
-                self.human_army,
-                Command::Overcharge {
-                    unit: acu_id,
-                    target,
-                },
-            );
+            self.issue_local(Command::Overcharge {
+                unit: acu_id,
+                target,
+            });
             self.status_banner = format!("OVERCHARGE -> #{target}!");
         } else {
             self.status_banner = "No enemy in Overcharge range".to_string();
@@ -1119,7 +1117,7 @@ impl PlaySession {
         self.ui.unload_mode = false;
         if !self.selected.is_empty() {
             let units = self.selected.clone();
-            self.world.issue(self.human_army, Command::Stop { units });
+            self.issue_local(Command::Stop { units });
             self.status_banner = "Stopped selected units".to_string();
         }
     }
@@ -1458,6 +1456,15 @@ pub(crate) fn build_skirmish_render_frame(
     let mut batch_key_to_idx: std::collections::HashMap<String, usize> = std::collections::HashMap::with_capacity(32);
     let mut type_cache: std::collections::HashMap<&str, TypeBatchCache> = std::collections::HashMap::with_capacity(32);
 
+    let sel_ring_segs: u32 = if selected_set.len() > 256 {
+        8
+    } else if selected_set.len() > 64 {
+        12
+    } else {
+        16
+    };
+    let draw_full_hp_sel_bars = selected_set.len() <= 256;
+
     let units_span = crate::profiler::scope("render.units");
     for u in world.units() {
         let vis = if session.fog_of_war {
@@ -1579,7 +1586,7 @@ pub(crate) fn build_skirmish_render_frame(
 
         let radius_m = (u.radius as f32 / scale) * render_scale;
 
-        if is_sel && u.carried_by.is_none() {
+        if is_sel && on_screen && u.carried_by.is_none() {
             append_ring(
                 &mut verts,
                 &mut indices,
@@ -1587,11 +1594,14 @@ pub(crate) fn build_skirmish_render_frame(
                 radius_m.max(1.2) + 0.55 * zoom_boost.sqrt(),
                 0.35 * zoom_boost.sqrt(),
                 [0.25, 1.0, 0.45, 0.25],
-                16,
+                sel_ring_segs,
             );
         }
 
-        if on_screen && u.carried_by.is_none() && (is_sel || u.hp < u.max_hp || u.role == Role::Commander) {
+        if on_screen
+            && u.carried_by.is_none()
+            && ((is_sel && draw_full_hp_sel_bars) || u.hp < u.max_hp || u.role == Role::Commander)
+        {
             let bar_y = wy + (radius_m * 1.25).max(2.4) + 1.2;
             let bar_w = (radius_m * 1.6).clamp(2.2, 8.0);
             let bar_h = 0.45 * zoom_boost.sqrt();
@@ -1676,67 +1686,6 @@ pub(crate) fn build_skirmish_render_frame(
             );
         }
 
-        if is_sel {
-            let mut prev = [wx, wy + 0.35, wz];
-            for ord in &u.orders {
-                let (dest, col) = match ord {
-                    UnitOrder::Move { x, y } => ((*x, *y), [0.25, 0.95, 0.45, 0.2]),
-                    UnitOrder::AttackMove { x, y } => ((*x, *y), [1.0, 0.55, 0.15, 0.2]),
-                    UnitOrder::Patrol { x, y } => ((*x, *y), [0.40, 0.70, 1.0, 0.2]),
-                    UnitOrder::LaunchMissile { x, y } => ((*x, *y), [1.0, 0.35, 0.20, 0.2]),
-                    UnitOrder::Build { x, y, .. } => ((*x, *y), [1.0, 0.88, 0.25, 0.2]),
-                    UnitOrder::Reclaim { x, y } => ((*x, *y), [0.25, 0.90, 0.78, 0.2]),
-                    UnitOrder::Upgrade(_) => continue,
-                    UnitOrder::Unload { x, y } => ((*x, *y), [0.85, 0.80, 0.30, 0.2]),
-                    UnitOrder::Board(_) | UnitOrder::Enhance(_) => continue,
-                    UnitOrder::AttackGround { x, y } => ((*x, *y), [1.0, 0.45, 0.10, 0.2]),
-                    UnitOrder::Ferry { from, to } => (if u.cargo.is_empty() { *from } else { *to }, [0.85, 0.80, 0.30, 0.2]),
-                    UnitOrder::Guard(tid) => match world.unit(*tid) {
-                        Some(t) => ((t.pos.x, t.pos.y), [0.45, 1.0, 0.55, 0.2]),
-                        None => continue,
-                    },
-                    UnitOrder::Dock(tid) => match world.unit(*tid) {
-                        Some(t) => ((t.pos.x, t.pos.y), [0.40, 0.85, 1.0, 0.2]),
-                        None => continue,
-                    },
-                    UnitOrder::Attack(tid) | UnitOrder::Overcharge(tid) => {
-                        if let Some(t) = world.unit(*tid) {
-                            ((t.pos.x, t.pos.y), [1.0, 0.22, 0.22, 0.2])
-                        } else {
-                            continue;
-                        }
-                    }
-                    UnitOrder::Repair(tid) | UnitOrder::Assist(tid) => {
-                        if let Some(t) = world.unit(*tid) {
-                            ((t.pos.x, t.pos.y), [0.30, 0.75, 1.0, 0.2])
-                        } else {
-                            continue;
-                        }
-                    }
-                };
-                let dx = dest.0 as f32 / scale;
-                let dz = dest.1 as f32 / scale;
-                let dy = sample_terrain_y(scmap, dx, dz) + 0.35;
-                let next = [dx, dy, dz];
-                append_beam(&mut verts, &mut indices, prev, next, 0.22 * zoom_boost.sqrt(), col);
-                prev = next;
-            }
-            if u.role == Role::Factory
-                && let Some((rx, ry)) = u.rally
-            {
-                let dx = rx as f32 / scale;
-                let dz = ry as f32 / scale;
-                let dy = sample_terrain_y(scmap, dx, dz) + 0.35;
-                append_beam(
-                    &mut verts,
-                    &mut indices,
-                    [wx, wy + 0.35, wz],
-                    [dx, dy, dz],
-                    0.22 * zoom_boost.sqrt(),
-                    [0.25, 0.85, 1.0, 0.2],
-                );
-            }
-        }
     }
 
     // 4. Death clips, construction build-up ghosts & projectile meshes (glows/trails: VFX pass)
@@ -1821,6 +1770,9 @@ pub(crate) fn build_skirmish_render_frame(
 
     // 7. Phase 13 overlays: range rings, formation preview, area circle, drag-line ghosts
     crate::controls::append_ui_overlays(session, scmap, &mut verts, &mut indices, zoom_boost);
+
+    // 8. Phase 62 overlays: queued-order paths (sim + pending), persistent build ghosts, order markers
+    crate::pending_orders::append_pending_overlays(session, scmap, &mut verts, &mut indices, zoom_boost);
 
     (batches, verts, indices)
 }
@@ -2204,6 +2156,15 @@ pub(crate) fn upload_frame_resources(
     let _p = crate::profiler::scope("render.hud");
     let mut g = hud::build_hud_geometry_ex(session, map, camera, width, height, crate::settings::ui_theme());
     crate::profiler::append_overlay(&mut g.bg_v, &mut g.bg_i, &mut g.fg_v, &mut g.fg_i, width as f32, height as f32);
+    session.latency_probe.append_hud_overlay(
+        &mut g.bg_v,
+        &mut g.bg_i,
+        &mut g.fg_v,
+        &mut g.fg_i,
+        session.selected.len(),
+        width as f32,
+        height as f32,
+    );
     resources.set_hud(device, &g.mm_v, &g.mm_i, &g.bg_v, &g.bg_i, &g.ic_v, &g.ic_i, &g.fg_v, &g.fg_i);
     resources.set_hud_ttf(device, &g.ttf_v, &g.ttf_i);
 }
@@ -2472,6 +2433,12 @@ struct PlayGpuState {
     resources: GpuSceneResources,
     templates: BTreeMap<String, GpuMeshTemplate>,
     camera: OrbitCamera,
+    /// Phase 62: smooth pan/zoom/orbit controller for `camera`.
+    smooth_cam: crate::camera::SmoothCamera,
+    /// Phase 62: monotonically increasing presented-frame counter for `--latency-probe`.
+    frame_index: u64,
+    /// Phase 62: cached `HudLayout` for high-rate `CursorMoved` hit-testing without hitching.
+    cached_hud: Option<(u32, u32, u64, usize, HudLayout)>,
     clear_color: [f64; 4],
     modifiers: ModifiersState,
     cursor_px: Option<(f64, f64)>,
@@ -2619,7 +2586,8 @@ impl PlayApp {
             present_mode: crate::settings::present_mode(),
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            // Phase 62: keep at most 1 swapchain frame queued for <= 1-frame input->screen latency.
+            desired_maximum_frame_latency: 1,
         };
         surface.configure(&device, &config);
 
@@ -2671,6 +2639,8 @@ impl PlayApp {
             height,
         );
 
+        let smooth_cam = crate::camera::SmoothCamera::new(&camera);
+
         Ok(PlayGpuState {
             window,
             surface,
@@ -2680,6 +2650,9 @@ impl PlayApp {
             resources,
             templates,
             camera,
+            smooth_cam,
+            frame_index: 0,
+            cached_hud: None,
             clear_color,
             modifiers: ModifiersState::empty(),
             cursor_px: None,
@@ -2723,7 +2696,9 @@ impl PlayApp {
         };
         if let Some((wx, wz)) = pos {
             let wy = sample_terrain_y(&self.map.scmap, wx, wz);
-            st.camera.target = [wx, wy, wz];
+            let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+            st.smooth_cam.glide_to(&st.camera, [wx, wy, wz], None, None, bounds);
+            st.smooth_cam.step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| sample_terrain_y(&self.map.scmap, x, z));
             st.resources.update_camera(&st.queue, &st.camera);
             st.dirty_dynamic = true;
             st.window.request_redraw();
@@ -2731,6 +2706,9 @@ impl PlayApp {
     }
 
     fn leave_match(&mut self, event_loop: &ActiveEventLoop, target: PlayExit) {
+        if self.session.latency_probe.enabled() {
+            println!("{}", self.session.latency_probe.format_summary());
+        }
         let _ = self.session.write_auto_replay(&self.map.map_id);
         self.exit = Some(target);
         if !self.embedded || target == PlayExit::Quit {
@@ -2905,6 +2883,7 @@ impl ApplicationHandler for PlayApp {
                 let wz = mz as f32 / SCALE as f32;
                 let wy = sample_terrain_y(&self.map.scmap, wx, wz);
                 st.camera.target = [wx, wy, wz];
+                st.smooth_cam.sync_from(&st.camera);
                 st.resources.update_camera(&st.queue, &st.camera);
             }
             st.accum_secs = 0.0;
@@ -2925,7 +2904,9 @@ impl ApplicationHandler for PlayApp {
             let wx = mx as f32 / SCALE as f32;
             let wz = mz as f32 / SCALE as f32;
             let wy = sample_terrain_y(&self.map.scmap, wx, wz);
-            st.camera.target = [wx, wy, wz];
+            let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+            st.smooth_cam.glide_to(&st.camera, [wx, wy, wz], None, None, bounds);
+            st.smooth_cam.step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| sample_terrain_y(&self.map.scmap, x, z));
             st.resources.update_camera(&st.queue, &st.camera);
             st.dirty_dynamic = true;
         }
@@ -2979,7 +2960,17 @@ impl ApplicationHandler for PlayApp {
             st.dirty_dynamic = true;
             st.window.request_redraw();
         }
-        // Phase 23: edge scrolling (Options -> Edge Scroll).
+        // Phase 62: keep animated order confirmation markers redrawing cleanly until expired.
+        let ui_now = self.session.ui.now_secs();
+        let is_net = self.session.net.is_some();
+        self.session.pending.reconcile(&self.session.world, is_net, ui_now);
+        let markers_active = self.session.pending.has_active_markers(ui_now);
+        if markers_active {
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
+        // Phase 23/62: smooth edge scrolling (Options -> Edge Scroll).
+        let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
         if st.focused
             && !self.session.menu.is_open()
             && !self.session.chat.is_typing()
@@ -2997,16 +2988,25 @@ impl ApplicationHandler for PlayApp {
             );
             if dx != 0.0 || dy != 0.0 {
                 let speed = 1.1 * dt as f32;
-                st.camera.pan(dx * speed, dy * speed);
-                st.camera.target[0] = st.camera.target[0].clamp(0.0, self.map.scmap.map_width);
-                st.camera.target[2] = st.camera.target[2].clamp(0.0, self.map.scmap.map_height);
-                st.resources.update_camera(&st.queue, &st.camera);
-                st.dirty_dynamic = true;
-                st.window.request_redraw();
+                st.smooth_cam.pan_smooth(&st.camera, dx * speed, dy * speed, bounds);
             }
         }
+        // Phase 62: step smooth camera pan / zoom / orbit interpolation.
+        let cam_anim = st.smooth_cam.step(&mut st.camera, dt as f32, bounds, |x, z| {
+            sample_terrain_y(&self.map.scmap, x, z)
+        });
+        if cam_anim {
+            st.resources.update_camera(&st.queue, &st.camera);
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
 
-        event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
+        let wake_ms = if cam_anim || markers_active || self.meshes.living.wants_continuous_redraw() {
+            8
+        } else {
+            16
+        };
+        event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(wake_ms)));
     }
 
     fn window_event(
@@ -3032,6 +3032,9 @@ impl ApplicationHandler for PlayApp {
             }
             WindowEvent::Focused(f) => {
                 st.focused = f;
+                if !f {
+                    st.smooth_cam.clear_keys();
+                }
             }
             WindowEvent::CursorLeft { .. } => {
                 st.cursor_px = None;
@@ -3068,8 +3071,20 @@ impl ApplicationHandler for PlayApp {
                     st.config.width,
                     st.config.height,
                 );
-                let hud_layout =
-                    HudLayout::compute(&self.session, st.config.width, st.config.height);
+                let hud_key = (
+                    st.config.width,
+                    st.config.height,
+                    self.session.world.tick(),
+                    self.session.selected.len(),
+                );
+                let hud_layout = match &st.cached_hud {
+                    Some((w, h, t, sel, layout)) if !st.dirty_dynamic && (*w, *h, *t, *sel) == hud_key => layout.clone(),
+                    _ => {
+                        let layout = HudLayout::compute(&self.session, st.config.width, st.config.height);
+                        st.cached_hud = Some((hud_key.0, hud_key.1, hud_key.2, hud_key.3, layout.clone()));
+                        layout
+                    }
+                };
                 if let Some(ref mut rui) = self.session.ui.replay
                     && rui.dragging
                     && let Some(ref tl) = hud_layout.timeline
@@ -3174,7 +3189,8 @@ impl ApplicationHandler for PlayApp {
                     {
                         let dx = (cur.0 - px) as f32;
                         let dy = (cur.1 - py) as f32;
-                        st.camera.pan(-dx * 0.0018, dy * 0.0018);
+                        let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                        st.smooth_cam.pan_immediate(&mut st.camera, -dx * 0.0018, dy * 0.0018, bounds);
                         st.resources.update_camera(&st.queue, &st.camera);
                         st.dirty_dynamic = true;
                         st.window.request_redraw();
@@ -3186,7 +3202,7 @@ impl ApplicationHandler for PlayApp {
                     if let Some((px, py)) = st.mmb_last_px {
                         let dx = (cur.0 - px) as f32;
                         let dy = (cur.1 - py) as f32;
-                        st.camera.orbit(-dx * 0.006, dy * 0.006);
+                        st.smooth_cam.orbit_immediate(&mut st.camera, -dx * 0.006, dy * 0.006);
                         st.resources.update_camera(&st.queue, &st.camera);
                         st.dirty_dynamic = true;
                         st.window.request_redraw();
@@ -3256,7 +3272,8 @@ impl ApplicationHandler for PlayApp {
                                 crate::chat::PingKind::Move => 1,
                                 crate::chat::PingKind::Attack => 2,
                             };
-                            self.session.world.issue(self.session.human_army, Command::Ping { kind: code, x, y: z });
+                            self.session.issue_local(Command::Ping { kind: code, x, y: z });
+                            crate::audio_play::pump_immediate_acks(&mut self.session);
                         }
                         self.session.status_banner = format!("{} ping sent to allies", kind.label());
                         st.dirty_dynamic = true;
@@ -3325,7 +3342,11 @@ impl ApplicationHandler for PlayApp {
                                 let wx = u * self.map.scmap.map_width;
                                 let wz = v * self.map.scmap.map_height;
                                 let wy = sample_terrain_y(&self.map.scmap, wx, wz);
-                                st.camera.target = [wx, wy, wz];
+                                let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                                st.smooth_cam.glide_to(&st.camera, [wx, wy, wz], None, None, bounds);
+                                st.smooth_cam.step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| {
+                                    sample_terrain_y(&self.map.scmap, x, z)
+                                });
                                 st.resources.update_camera(&st.queue, &st.camera);
                                 st.dirty_dynamic = true;
                                 st.window.request_redraw();
@@ -3349,6 +3370,9 @@ impl ApplicationHandler for PlayApp {
                             self.session.ui.lmb_down_world = None;
                             let drag_dist = (cur.0 - down.0).hypot(cur.1 - down.1);
                             if self.session.ui.build_drag.is_some() {
+                                self.session
+                                    .latency_probe
+                                    .begin_input(crate::pending_orders::ProbeKind::OrderBuild, st.frame_index);
                                 if !self.session.finish_build_drag(shift)
                                     && let Some(hit) = pick_terrain_point(
                                         &st.camera,
@@ -3362,6 +3386,8 @@ impl ApplicationHandler for PlayApp {
                                     let pick_r = pick_radius_for_camera(&st.camera);
                                     self.session.issue_left_click_action(world_f32_to_milli(hit), shift, pick_r);
                                 }
+                                self.session.latency_probe.end_input(self.session.selected.len());
+                                crate::audio_play::pump_immediate_acks(&mut self.session);
                                 st.dirty_dynamic = true;
                                 st.window.request_redraw();
                                 return;
@@ -3377,6 +3403,14 @@ impl ApplicationHandler for PlayApp {
                                 let pick_r = pick_radius_for_camera(&st.camera);
                                 let world_xz = world_f32_to_milli(hit);
                                 if drag_dist <= 6.0 || self.session.build_mode.is_some() || self.session.attack_move_mode {
+                                    let pkind = if self.session.build_mode.is_some() {
+                                        crate::pending_orders::ProbeKind::OrderBuild
+                                    } else if self.session.attack_move_mode {
+                                        crate::pending_orders::ProbeKind::OrderAttack
+                                    } else {
+                                        crate::pending_orders::ProbeKind::Select
+                                    };
+                                    self.session.latency_probe.begin_input(pkind, st.frame_index);
                                     if !self.session.issue_left_click_action(world_xz, shift, pick_r) {
                                         let now = self.session.ui.now_secs();
                                         self.session.click_select(
@@ -3391,6 +3425,8 @@ impl ApplicationHandler for PlayApp {
                                             st.config.height as f32,
                                         );
                                     }
+                                    self.session.latency_probe.end_input(self.session.selected.len());
+                                    crate::audio_play::pump_immediate_acks(&mut self.session);
                                 } else if let Some(start_hit) = pick_terrain_point(
                                     &st.camera,
                                     &self.map.scmap,
@@ -3398,13 +3434,19 @@ impl ApplicationHandler for PlayApp {
                                     down.1 as f32,
                                     st.config.width,
                                     st.config.height,
-                                ) && !self.session.finish_waypoint_drag(world_f32_to_milli(start_hit), world_xz, pick_r)
-                                {
-                                    self.session.select_box(
-                                        world_f32_to_milli(start_hit),
-                                        world_xz,
-                                        shift,
-                                    );
+                                ) {
+                                    self.session
+                                        .latency_probe
+                                        .begin_input(crate::pending_orders::ProbeKind::Select, st.frame_index);
+                                    if !self.session.finish_waypoint_drag(world_f32_to_milli(start_hit), world_xz, pick_r) {
+                                        self.session.select_box(
+                                            world_f32_to_milli(start_hit),
+                                            world_xz,
+                                            shift,
+                                        );
+                                    }
+                                    self.session.latency_probe.end_input(self.session.selected.len());
+                                    crate::audio_play::pump_immediate_acks(&mut self.session);
                                 }
                             }
                             st.dirty_dynamic = true;
@@ -3424,7 +3466,15 @@ impl ApplicationHandler for PlayApp {
                             if let Some((u, v)) = hud_layout.hit_test_minimap(cur.0 as f32, cur.1 as f32) {
                                 let wx = (u as f64 * self.map.size.0 as f64).round() as i64;
                                 let wz = (v as f64 * self.map.size.1 as f64).round() as i64;
+                                let pkind = if shift {
+                                    crate::pending_orders::ProbeKind::OrderQueue
+                                } else {
+                                    crate::pending_orders::ProbeKind::OrderMove
+                                };
+                                self.session.latency_probe.begin_input(pkind, st.frame_index);
                                 self.session.issue_right_click((wx, wz), shift, 4 * SCALE);
+                                self.session.latency_probe.end_input(self.session.selected.len());
+                                crate::audio_play::pump_immediate_acks(&mut self.session);
                                 st.dirty_dynamic = true;
                                 st.window.request_redraw();
                                 return;
@@ -3456,14 +3506,24 @@ impl ApplicationHandler for PlayApp {
                             self.session.ui.rmb_down_world = None;
                             match self.session.ui.rmb_drag.take() {
                                 Some(crate::controls::RmbDrag::Formation) => {
+                                    self.session
+                                        .latency_probe
+                                        .begin_input(crate::pending_orders::ProbeKind::OrderMove, st.frame_index);
                                     self.session.finish_formation_drag(shift);
+                                    self.session.latency_probe.end_input(self.session.selected.len());
+                                    crate::audio_play::pump_immediate_acks(&mut self.session);
                                     st.dirty_dynamic = true;
                                     st.window.request_redraw();
                                     return;
                                 }
                                 Some(crate::controls::RmbDrag::Area) => {
                                     if let Some((c, e)) = self.session.ui.area_drag.take() {
+                                        self.session
+                                            .latency_probe
+                                            .begin_input(crate::pending_orders::ProbeKind::Other, st.frame_index);
                                         self.session.issue_area_command(c, e, shift);
+                                        self.session.latency_probe.end_input(self.session.selected.len());
+                                        crate::audio_play::pump_immediate_acks(&mut self.session);
                                     }
                                     st.dirty_dynamic = true;
                                     st.window.request_redraw();
@@ -3482,11 +3542,19 @@ impl ApplicationHandler for PlayApp {
                                 )
                             {
                                 let pick_r = pick_radius_for_camera(&st.camera);
+                                let pkind = if shift {
+                                    crate::pending_orders::ProbeKind::OrderQueue
+                                } else {
+                                    crate::pending_orders::ProbeKind::OrderMove
+                                };
+                                self.session.latency_probe.begin_input(pkind, st.frame_index);
                                 self.session.issue_right_click(
                                     world_f32_to_milli(hit),
                                     shift,
                                     pick_r,
                                 );
+                                self.session.latency_probe.end_input(self.session.selected.len());
+                                crate::audio_play::pump_immediate_acks(&mut self.session);
                                 st.dirty_dynamic = true;
                                 st.window
                                     .set_title(&self.session.window_title(&self.map.map_name));
@@ -3507,10 +3575,43 @@ impl ApplicationHandler for PlayApp {
                     MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
                 };
                 if steps.abs() > 0.0 {
-                    st.camera.zoom(steps);
+                    self.session
+                        .latency_probe
+                        .begin_input(crate::pending_orders::ProbeKind::CameraZoom, st.frame_index);
+                    st.smooth_cam.add_zoom(&mut st.camera, steps);
+                    self.session.latency_probe.end_input(self.session.selected.len());
                     st.resources.update_camera(&st.queue, &st.camera);
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    let keymap = crate::keymap::active();
+                    let card_active = crate::settings::card_hotkeys_enabled() && self.session.card_active();
+                    let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                    // Check without modifiers too so releasing Shift/Ctrl mid-pan never leaves a key stuck.
+                    for mods in [
+                        (st.modifiers.control_key(), st.modifiers.shift_key(), st.modifiers.alt_key()),
+                        (false, false, false),
+                    ] {
+                        if let Some(action) = keymap.lookup(code, mods.0, mods.1, mods.2, card_active) {
+                            use crate::camera::CameraKey as CK;
+                            use crate::keymap::Action as KA;
+                            let ck = match action {
+                                KA::PanUp => Some(CK::PanUp),
+                                KA::PanDown => Some(CK::PanDown),
+                                KA::PanLeft => Some(CK::PanLeft),
+                                KA::PanRight => Some(CK::PanRight),
+                                KA::OrbitLeft => Some(CK::OrbitLeft),
+                                KA::OrbitRight => Some(CK::OrbitRight),
+                                _ => None,
+                            };
+                            if let Some(k) = ck {
+                                st.smooth_cam.set_key(k, false, &mut st.camera, bounds);
+                            }
+                        }
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -3582,6 +3683,7 @@ impl ApplicationHandler for PlayApp {
                         }
                     }
                     KA::ChatAll | KA::ChatAllies if !self.session.menu.is_open() => {
+                        st.smooth_cam.clear_keys();
                         self.session.chat.open(action == KA::ChatAllies);
                         ui_changed = true;
                     }
@@ -3698,31 +3800,28 @@ impl ApplicationHandler for PlayApp {
                             fy,
                             aspect,
                         );
+                        st.smooth_cam.sync_from(&st.camera);
                         cam_changed = true;
                     }
-                    KA::PanUp => {
-                        st.camera.pan(0.0, 0.06);
-                        cam_changed = true;
-                    }
-                    KA::PanDown => {
-                        st.camera.pan(0.0, -0.06);
-                        cam_changed = true;
-                    }
-                    KA::PanLeft => {
-                        st.camera.pan(-0.06, 0.0);
-                        cam_changed = true;
-                    }
-                    KA::PanRight => {
-                        st.camera.pan(0.06, 0.0);
-                        cam_changed = true;
-                    }
-                    KA::OrbitLeft => {
-                        st.camera.orbit(-0.10, 0.0);
-                        cam_changed = true;
-                    }
-                    KA::OrbitRight => {
-                        st.camera.orbit(0.10, 0.0);
-                        cam_changed = true;
+                    KA::PanUp | KA::PanDown | KA::PanLeft | KA::PanRight | KA::OrbitLeft | KA::OrbitRight => {
+                        use crate::camera::CameraKey as CK;
+                        let ck = match action {
+                            KA::PanUp => CK::PanUp,
+                            KA::PanDown => CK::PanDown,
+                            KA::PanLeft => CK::PanLeft,
+                            KA::PanRight => CK::PanRight,
+                            KA::OrbitLeft => CK::OrbitLeft,
+                            _ => CK::OrbitRight,
+                        };
+                        let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                        self.session
+                            .latency_probe
+                            .begin_input(crate::pending_orders::ProbeKind::CameraPan, st.frame_index);
+                        let moved = st.smooth_cam.set_key(ck, true, &mut st.camera, bounds);
+                        self.session.latency_probe.end_input(self.session.selected.len());
+                        if moved {
+                            cam_changed = true;
+                        }
                     }
                     KA::AttackMove => {
                         self.session.trigger_hud_action(HudAction::AttackMove, shift);
@@ -3862,7 +3961,19 @@ impl ApplicationHandler for PlayApp {
                     }
                     KA::BookmarkSave(i) | KA::BookmarkRecall(i) => {
                         let save = matches!(action, KA::BookmarkSave(_));
-                        if self.session.apply_bookmark(i as usize, save, &mut st.camera) {
+                        let mut target_cam = st.camera.clone();
+                        if self.session.apply_bookmark(i as usize, save, &mut target_cam) {
+                            let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                            st.smooth_cam.glide_to(
+                                &st.camera,
+                                target_cam.target,
+                                Some(target_cam.distance),
+                                Some((target_cam.yaw, target_cam.pitch)),
+                                bounds,
+                            );
+                            st.smooth_cam.step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| {
+                                sample_terrain_y(&self.map.scmap, x, z)
+                            });
                             cam_changed = true;
                         }
                         ui_changed = true;
@@ -3874,6 +3985,7 @@ impl ApplicationHandler for PlayApp {
                     st.window.request_redraw();
                 }
                 if ui_changed {
+                    crate::audio_play::pump_immediate_acks(&mut self.session);
                     st.dirty_dynamic = true;
                     st.window
                         .set_title(&self.session.window_title(&self.map.map_name));
@@ -3897,7 +4009,7 @@ impl ApplicationHandler for PlayApp {
                     st.window.set_cursor(want);
                 }
                 st.device.poll(wgpu::Maintain::Poll);
-                st.resources.poll_gpu_timer();
+                let gpu_ms = st.resources.poll_gpu_timer().map(|(s, m)| s + m).unwrap_or(0.0);
                 // Phase 48: mission messages / objective changes → banner, camera requests.
                 if let Some(rt) = self.session.world.mission() {
                     let mut banner = None;
@@ -3926,6 +4038,7 @@ impl ApplicationHandler for PlayApp {
                         if let Some(z) = zoom {
                             st.camera.distance = z as f32;
                         }
+                        st.smooth_cam.sync_from(&st.camera);
                         st.resources.update_camera(&st.queue, &st.camera);
                         st.dirty_dynamic = true;
                     }
@@ -3938,10 +4051,12 @@ impl ApplicationHandler for PlayApp {
                     st.props_hidden = gone.len();
                     st.props_filtered_at = Instant::now();
                 }
-                if crate::profiler::overlay_visible() {
+                if crate::profiler::overlay_visible() || self.session.latency_probe.enabled() {
                     st.dirty_dynamic = true;
                 }
+                let mut prep_ms = 0.0;
                 if st.dirty_dynamic {
+                    let t_prep = Instant::now();
                     upload_frame_resources(
                         &st.device,
                         &mut st.resources,
@@ -3953,6 +4068,8 @@ impl ApplicationHandler for PlayApp {
                         st.config.width,
                         st.config.height,
                     );
+                    prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0;
+                    st.cached_hud = None;
                     st.dirty_dynamic = false;
                 }
                 let frame = match st.surface.get_current_texture() {
@@ -3981,6 +4098,10 @@ impl ApplicationHandler for PlayApp {
                     let _p = crate::profiler::scope("render.present");
                     frame.present();
                 }
+                st.frame_index = st.frame_index.wrapping_add(1);
+                self.session
+                    .latency_probe
+                    .on_frame_presented(st.frame_index, prep_ms, gpu_ms);
                 crate::profiler::end_frame(None);
                 if crate::profiler::overlay_visible() {
                     st.window.request_redraw();

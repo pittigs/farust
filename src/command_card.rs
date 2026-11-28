@@ -201,10 +201,19 @@ pub fn construction_options_for_units(
     faction: usize,
     builders: &[&crate::skirmish::Unit],
 ) -> Vec<CardItem> {
+    // Deduplicate builders by capability signature so selecting hundreds/thousands of identical
+    // engineers checks each blueprint against 1 signature instead of N units.
+    let mut unique: Vec<&crate::skirmish::Unit> = Vec::with_capacity(builders.len().min(8));
+    for &b in builders {
+        let bt = builder_tier(b);
+        if !unique.iter().any(|u| u.type_id == b.type_id && u.role == b.role && builder_tier(u) == bt) {
+            unique.push(b);
+        }
+    }
     let mut out: Vec<CardItem> = cat
         .types
         .values()
-        .filter(|t| builders.iter().any(|b| unit_can_build(cat, faction, b, t)))
+        .filter(|t| unique.iter().any(|b| unit_can_build(cat, faction, b, t)))
         .map(|t| CardItem { unit_type: t.id.clone(), tier: t.tier.clamp(1, 4), group: structure_group(t) })
         .collect();
     sort_items(cat, &mut out);
@@ -232,10 +241,16 @@ pub fn production_options_for_units(
     faction: usize,
     factories: &[&crate::skirmish::Unit],
 ) -> Vec<CardItem> {
+    let mut unique: Vec<&crate::skirmish::Unit> = Vec::with_capacity(factories.len().min(8));
+    for &f in factories {
+        if !unique.iter().any(|u| u.type_id == f.type_id && u.role == f.role && u.tier == f.tier) {
+            unique.push(f);
+        }
+    }
     let mut out: Vec<CardItem> = cat
         .types
         .values()
-        .filter(|t| factories.iter().any(|f| unit_can_produce(cat, faction, f, t)))
+        .filter(|t| unique.iter().any(|f| unit_can_produce(cat, faction, f, t)))
         .map(|t| CardItem { unit_type: t.id.clone(), tier: t.tier.clamp(1, 4), group: production_group(t) })
         .collect();
     sort_items(cat, &mut out);
@@ -1038,7 +1053,7 @@ impl PlaySession {
             return;
         }
         for f in &facs {
-            self.world.issue(self.human_army, Command::Produce { factory: *f, unit_type: unit_type.to_string(), count });
+            self.issue_local(Command::Produce { factory: *f, unit_type: unit_type.to_string(), count });
         }
         self.status_banner = format!("Queued {count}x {} on {} factory(s)", t.name.trim(), facs.len());
     }
@@ -1055,7 +1070,7 @@ impl PlaySession {
             })
             .collect();
         for f in &facs {
-            self.world.issue(self.human_army, Command::CancelProduce { factory: *f, unit_type: unit_type.to_string(), count });
+            self.issue_local(Command::CancelProduce { factory: *f, unit_type: unit_type.to_string(), count });
         }
         if !facs.is_empty() {
             self.status_banner = format!("Removed {count}x {unit_type} from queue");
@@ -1064,11 +1079,19 @@ impl PlaySession {
 
     /// Primary selected factory (first with a queue, else first) for the queue panel.
     pub fn queue_panel_unit(&self) -> Option<UnitId> {
-        let facs = self.selected_factories();
-        facs.iter()
-            .copied()
-            .find(|id| self.world.unit(*id).is_some_and(|u| u.build.is_some() || !u.production.is_empty()))
-            .or_else(|| facs.first().copied())
+        let mut first_fac = None;
+        for &id in &self.selected {
+            let Some(u) = self.world.unit(id) else { continue };
+            if u.army == self.human_army && self.world.is_producer(u) {
+                if u.build.is_some() || !u.production.is_empty() {
+                    return Some(id);
+                }
+                if first_fac.is_none() {
+                    first_fac = Some(id);
+                }
+            }
+        }
+        first_fac
     }
 
     /// Queue entries of the queue-panel factory.
@@ -1094,8 +1117,7 @@ impl PlaySession {
             return;
         };
         let count = if shift { 5 } else { 1 };
-        self.world
-            .issue(self.human_army, Command::CancelProduce { factory: f, unit_type: e.unit_type.clone(), count });
+        self.issue_local(Command::CancelProduce { factory: f, unit_type: e.unit_type.clone(), count });
         self.status_banner = format!("Cancelled {count}x {}", e.unit_type);
     }
 
@@ -1103,8 +1125,19 @@ impl PlaySession {
     /// upgradable type (mex, factories, …), not already upgrading.
     pub fn upgrade_target(&self) -> Option<(String, Vec<UnitId>)> {
         let cat = self.world.catalog();
+        let mut last_checked: Option<&str> = None;
         let first = self.selected.iter().filter_map(|id| self.world.unit(*id)).find(|u| {
-            u.army == self.human_army && cat.get(&u.type_id).and_then(|t| t.upgrades_to.as_ref()).is_some_and(|x| cat.get(x).is_some())
+            if u.army != self.human_army {
+                return false;
+            }
+            if last_checked == Some(u.type_id.as_str()) {
+                return false;
+            }
+            let ok = cat.get(&u.type_id).and_then(|t| t.upgrades_to.as_ref()).is_some_and(|x| cat.get(x).is_some());
+            if !ok {
+                last_checked = Some(u.type_id.as_str());
+            }
+            ok
         })?;
         let target = cat.get(&first.type_id)?.upgrades_to.clone()?;
         let target = cat.types.keys().find(|k| k.eq_ignore_ascii_case(&target)).cloned().unwrap_or(target);
@@ -1135,7 +1168,7 @@ impl PlaySession {
         };
         let n = units.len();
         for u in units {
-            self.world.issue(self.human_army, Command::Upgrade { unit: u, target_type: target.clone() });
+            self.issue_local(Command::Upgrade { unit: u, target_type: target.clone() });
         }
         self.status_banner = format!("Upgrading {n} unit(s) to {target}");
     }
@@ -1143,8 +1176,19 @@ impl PlaySession {
     /// `(unit, rows)` of the enhancement panel: first selected own unit with enhancements.
     pub fn enhancement_panel(&self) -> Option<(UnitId, Vec<EnhRow>)> {
         let cat = self.world.catalog();
+        let mut last_miss: Option<&str> = None;
         let u = self.selected.iter().filter_map(|id| self.world.unit(*id)).find(|u| {
-            u.army == self.human_army && cat.get(&u.type_id).is_some_and(|t| t.ext.enhancements.iter().any(|e| !e.is_removal()))
+            if u.army != self.human_army {
+                return false;
+            }
+            if last_miss == Some(u.type_id.as_str()) {
+                return false;
+            }
+            let ok = cat.get(&u.type_id).is_some_and(|t| t.ext.enhancements.iter().any(|e| !e.is_removal()));
+            if !ok {
+                last_miss = Some(u.type_id.as_str());
+            }
+            ok
         })?;
         let specs = &cat.get(&u.type_id)?.ext.enhancements;
         let active = match (u.orders.front(), u.build.as_ref()) {
@@ -1164,7 +1208,7 @@ impl PlaySession {
         };
         match row.state {
             EnhState::Available => {
-                self.world.issue(self.human_army, Command::Enhance { unit, name: row.name.clone() });
+                self.issue_local(Command::Enhance { unit, name: row.name.clone() });
                 self.status_banner = format!("Installing {} (M{} E{})", row.display, row.cost_mass / SCALE, row.cost_energy / SCALE);
             }
             EnhState::Installed => self.status_banner = format!("{} already installed", row.display),
@@ -1217,54 +1261,151 @@ impl PlaySession {
     }
 
     /// Order buttons for the selection with their highlighted state.
+    /// Single-pass over `self.selected` with zero intermediate `Vec` allocations so
+    /// selecting 2,000+ units never hitches HUD layout or hover tests.
     pub fn order_buttons(&self) -> Vec<(OrderKind, bool)> {
         let mode = self.current_order_mode();
-        let mut out = Vec::new();
-        if !self.is_replay() {
-            let mobiles = !self.selected_with(|u| u.speed > 0).is_empty();
-            let builders = !self.selected_builders().is_empty();
+        let mut out = Vec::with_capacity(20);
+        if !self.is_replay() && !self.selected.is_empty() {
+            let cat = self.world.catalog();
+            let mut has_mobiles = false;
+            let mut has_builders = false;
+            let mut has_passengers = false;
+            let mut has_transports = false;
+            let mut has_commander = false;
+            let mut has_silo = false;
+            let mut has_armed = false;
+            let mut has_gunners = false;
+            let mut holding_fire = false;
+            let mut has_workers = false;
+            let mut build_paused = false;
+            let mut has_shields = false;
+            let mut shield_on = false;
+            let mut has_facs = false;
+            let mut repeat_on = false;
+
+            // Single-slot type cache eliminates redundant catalog lookups across 2,000 identical units.
+            let mut cached_tid: Option<&str> = None;
+            let mut cached_transport = false;
+            let mut cached_carryable = false;
+
+            for &id in &self.selected {
+                let Some(u) = self.world.unit(id) else {
+                    continue;
+                };
+                if u.army != self.human_army {
+                    continue;
+                }
+                if u.shield_max_hp > 0 {
+                    has_shields = true;
+                    if u.shield_on {
+                        shield_on = true;
+                    }
+                }
+                if self.world.is_producer(u) {
+                    has_facs = true;
+                    if u.repeat_queue {
+                        repeat_on = true;
+                    }
+                }
+                if u.carried_by.is_some() {
+                    continue;
+                }
+                if u.speed > 0 {
+                    has_mobiles = true;
+                }
+                if u.role.is_builder() {
+                    has_builders = true;
+                }
+                if u.role == Role::Commander {
+                    has_commander = true;
+                }
+                if u.role == Role::MissileSilo {
+                    has_silo = true;
+                }
+                if u.can_fire_surface {
+                    has_armed = true;
+                }
+                if !u.weapons.is_empty() {
+                    has_gunners = true;
+                    if u.fire_state != crate::skirmish::FireState::FireAtWill {
+                        holding_fire = true;
+                    }
+                }
+                if u.build.is_some() || !u.production.is_empty() || u.build_paused {
+                    has_workers = true;
+                    if u.build_paused {
+                        build_paused = true;
+                    }
+                }
+                if !has_transports || (u.speed > 0 && !has_passengers) {
+                    if cached_tid != Some(u.type_id.as_str()) {
+                        cached_tid = Some(u.type_id.as_str());
+                        if let Some(t) = cat.get(&u.type_id) {
+                            cached_transport = t.ext.transport.is_some();
+                            cached_carryable = t.ext.transport_class > 0;
+                        } else {
+                            cached_transport = false;
+                            cached_carryable = false;
+                        }
+                    }
+                    if cached_transport {
+                        has_transports = true;
+                    }
+                    if u.speed > 0 && cached_carryable {
+                        has_passengers = true;
+                    }
+                }
+                if has_mobiles
+                    && has_builders
+                    && has_passengers
+                    && has_transports
+                    && has_commander
+                    && has_silo
+                    && has_armed
+                    && has_gunners
+                    && holding_fire
+                    && has_workers
+                    && build_paused
+                    && has_shields
+                    && shield_on
+                    && has_facs
+                    && repeat_on
+                {
+                    break;
+                }
+            }
+
             let mut push = |k: OrderKind, show: bool| {
                 if show {
                     out.push((k, mode == Some(k)));
                 }
             };
-            push(OrderKind::Move, mobiles);
-            push(OrderKind::Attack, mobiles);
-            push(OrderKind::Patrol, mobiles);
-            push(OrderKind::Stop, !self.selected.is_empty());
-            push(OrderKind::Guard, mobiles);
-            push(OrderKind::Assist, builders);
-            push(OrderKind::Repair, builders);
-            push(OrderKind::Reclaim, builders);
-            push(OrderKind::Load, !self.selected_passengers().is_empty());
-            push(OrderKind::Unload, !self.selected_transports().is_empty());
-            push(OrderKind::Ferry, !self.selected_transports().is_empty());
-            push(OrderKind::Overcharge, !self.selected_with(|u| u.role == Role::Commander).is_empty());
-            push(OrderKind::LaunchMissile, !self.selected_with(|u| u.role == Role::MissileSilo).is_empty());
-            // Phase 35: ground fire, fire state (lit unless firing at will) and build pause.
-            let armed = self.selected_with(|u| u.can_fire_surface);
-            push(OrderKind::AttackGround, !armed.is_empty());
-            let gunners = self.selected_with(|u| !u.weapons.is_empty());
-            if !gunners.is_empty() {
-                let holding = gunners
-                    .iter()
-                    .any(|id| self.world.unit(*id).is_some_and(|u| u.fire_state != crate::skirmish::FireState::FireAtWill));
-                out.push((OrderKind::FireState, holding));
+            push(OrderKind::Move, has_mobiles);
+            push(OrderKind::Attack, has_mobiles);
+            push(OrderKind::Patrol, has_mobiles);
+            push(OrderKind::Stop, true);
+            push(OrderKind::Guard, has_mobiles);
+            push(OrderKind::Assist, has_builders);
+            push(OrderKind::Repair, has_builders);
+            push(OrderKind::Reclaim, has_builders);
+            push(OrderKind::Load, has_passengers);
+            push(OrderKind::Unload, has_transports);
+            push(OrderKind::Ferry, has_transports);
+            push(OrderKind::Overcharge, has_commander);
+            push(OrderKind::LaunchMissile, has_silo);
+            push(OrderKind::AttackGround, has_armed);
+            if has_gunners {
+                out.push((OrderKind::FireState, holding_fire));
             }
-            let workers = self.selected_with(|u| u.build.is_some() || !u.production.is_empty() || u.build_paused);
-            if !workers.is_empty() {
-                let paused = workers.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.build_paused));
-                out.push((OrderKind::PauseBuild, paused));
+            if has_workers {
+                out.push((OrderKind::PauseBuild, build_paused));
             }
-            let shields = self.selected_shield_units();
-            if !shields.is_empty() {
-                let on = shields.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.shield_on));
-                out.push((OrderKind::ToggleShield, on));
+            if has_shields {
+                out.push((OrderKind::ToggleShield, shield_on));
             }
-            let facs = self.selected_factories();
-            if !facs.is_empty() {
-                let on = facs.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.repeat_queue));
-                out.push((OrderKind::ToggleRepeat, on));
+            if has_facs {
+                out.push((OrderKind::ToggleRepeat, repeat_on));
             }
         }
         out.push((OrderKind::Pause, self.paused));
@@ -1310,7 +1451,7 @@ impl PlaySession {
                 let cur = units.first().and_then(|id| self.world.unit(*id)).map(|u| u.fire_state).unwrap_or_default();
                 let state = cur.next();
                 if !units.is_empty() {
-                    self.world.issue(self.human_army, Command::SetFireState { units, state });
+                    self.issue_local(Command::SetFireState { units, state });
                     self.status_banner = format!("Fire state: {state:?}");
                 }
             }
@@ -1318,7 +1459,7 @@ impl PlaySession {
                 let units = self.selected_with(|u| u.build.is_some() || !u.production.is_empty() || u.build_paused);
                 let paused = !units.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.build_paused));
                 if !units.is_empty() {
-                    self.world.issue(self.human_army, Command::SetBuildPaused { units, paused });
+                    self.issue_local(Command::SetBuildPaused { units, paused });
                     self.status_banner = if paused { "Construction paused".into() } else { "Construction resumed".into() };
                 }
             }
@@ -1343,7 +1484,7 @@ impl PlaySession {
                 Some(from) => {
                     let transports = self.selected_transports();
                     if !transports.is_empty() {
-                        self.world.issue(army, Command::Ferry { transports, from, to: p, queue });
+                        self.issue_local(Command::Ferry { transports, from, to: p, queue });
                         self.status_banner = "Ferry route set".into();
                     }
                     self.ui.order_mode = None;
@@ -1424,7 +1565,7 @@ impl PlaySession {
             _ => (None, String::new()),
         };
         if let Some(c) = cmd {
-            self.world.issue(army, c);
+            self.issue_local(c);
         }
         if !banner.is_empty() {
             self.status_banner = banner;

@@ -50,9 +50,18 @@ impl ControlGroups {
             return;
         };
         set.clear();
-        for &id in ids {
-            if !set.contains(&id) {
-                set.push(id);
+        if ids.len() > 16 {
+            let mut seen = std::collections::HashSet::with_capacity(ids.len());
+            for &id in ids {
+                if seen.insert(id) {
+                    set.push(id);
+                }
+            }
+        } else {
+            for &id in ids {
+                if !set.contains(&id) {
+                    set.push(id);
+                }
             }
         }
         self.last_recall = None;
@@ -63,9 +72,18 @@ impl ControlGroups {
         let Some(set) = self.sets.get_mut(slot) else {
             return;
         };
-        for &id in ids {
-            if !set.contains(&id) {
-                set.push(id);
+        if set.len() + ids.len() > 16 {
+            let mut seen: std::collections::HashSet<UnitId> = set.iter().copied().collect();
+            for &id in ids {
+                if seen.insert(id) {
+                    set.push(id);
+                }
+            }
+        } else {
+            for &id in ids {
+                if !set.contains(&id) {
+                    set.push(id);
+                }
             }
         }
     }
@@ -200,6 +218,11 @@ impl UiState {
     pub fn now_secs(&mut self) -> f64 {
         let e = *self.epoch.get_or_insert_with(Instant::now);
         e.elapsed().as_secs_f64()
+    }
+
+    /// Read-only view of the monotonic UI clock (returns `0.0` before first use).
+    pub fn peek_now_secs(&self) -> f64 {
+        self.epoch.map(|e| e.elapsed().as_secs_f64()).unwrap_or(0.0)
     }
 }
 
@@ -373,7 +396,7 @@ impl PlaySession {
                 continue;
             }
             let Some(builder) = self.builder_for(&ty) else { continue };
-            self.world.issue(self.human_army, Command::Build { builder, unit_type: ty, x, y, queue: queue || k > 0 || placed > 0 });
+            self.issue_local(Command::Build { builder, unit_type: ty, x, y, queue: queue || k > 0 || placed > 0 });
             placed += 1;
         }
         self.status_banner = format!("{}: {placed}/{} structures queued", t.name, t.items.len());
@@ -443,7 +466,7 @@ impl PlaySession {
             .copied()
             .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army))
             .collect();
-        self.world.issue(self.human_army, Command::MoveWaypoint { units, index, x: to.0, y: to.1 });
+        self.issue_local(Command::MoveWaypoint { units, index, x: to.0, y: to.1 });
         self.status_banner = format!("Waypoint {} moved", index + 1);
         true
     }
@@ -632,11 +655,19 @@ impl PlaySession {
             return false;
         }
         if !additive {
-            self.selected.clear();
-        }
-        for id in ids {
-            if !self.selected.contains(&id) {
-                self.selected.push(id);
+            self.selected = ids;
+        } else if self.selected.len() + ids.len() > 16 {
+            let mut seen: std::collections::HashSet<UnitId> = self.selected.iter().copied().collect();
+            for id in ids {
+                if seen.insert(id) {
+                    self.selected.push(id);
+                }
+            }
+        } else {
+            for id in ids {
+                if !self.selected.contains(&id) {
+                    self.selected.push(id);
+                }
             }
         }
         self.status_banner = format!("Group {slot} ({} units)", self.selected.len());
@@ -663,11 +694,19 @@ impl PlaySession {
             .map(|u| u.id)
             .collect();
         if !additive {
-            self.selected.clear();
-        }
-        for id in hits {
-            if !self.selected.contains(&id) {
-                self.selected.push(id);
+            self.selected = hits;
+        } else if self.selected.len() + hits.len() > 16 {
+            let mut seen: std::collections::HashSet<UnitId> = self.selected.iter().copied().collect();
+            for id in hits {
+                if seen.insert(id) {
+                    self.selected.push(id);
+                }
+            }
+        } else {
+            for id in hits {
+                if !self.selected.contains(&id) {
+                    self.selected.push(id);
+                }
             }
         }
         self.status_banner = format!("Selected {} x {tid}", self.selected.len());
@@ -788,18 +827,25 @@ impl PlaySession {
             return false;
         };
         let size = self.world.size();
-        for (id, (x, y)) in &assign {
+        let clamped: Vec<(UnitId, (i64, i64))> = assign
+            .iter()
+            .map(|&(id, (x, y))| (id, (x.clamp(0, size.0), y.clamp(0, size.1))))
+            .collect();
+        let now = self.ui.now_secs();
+        self.pending
+            .record_formation_moves(&self.world, self.human_army, &clamped, queue, now);
+        for &(id, (x, y)) in &clamped {
             self.world.issue(
                 self.human_army,
                 Command::Move {
-                    units: vec![*id],
-                    x: (*x).clamp(0, size.0),
-                    y: (*y).clamp(0, size.1),
+                    units: vec![id],
+                    x,
+                    y,
                     queue,
                 },
             );
         }
-        self.status_banner = format!("Formation move ({} units)", assign.len());
+        self.status_banner = format!("Formation move ({} units)", clamped.len());
         true
     }
 
@@ -854,7 +900,7 @@ impl PlaySession {
             } else {
                 Command::Repair { units: builders.clone(), target: *id, queue: q }
             };
-            self.world.issue(self.human_army, cmd);
+            self.issue_local(cmd);
         }
         self.status_banner = format!("Area reclaim/repair: {} targets", targets.len().min(32));
         true
@@ -916,14 +962,13 @@ impl PlaySession {
             if !ok {
                 continue;
             }
-            self.world.issue(
-                self.human_army,
+            self.issue_local(
                 Command::Build { builder: primary, unit_type: btype.clone(), x: p.0, y: p.1, queue: queue || placed > 0 },
             );
             placed += 1;
         }
         if placed > 0 && builders.len() > 1 {
-            self.world.issue(self.human_army, Command::Assist { units: builders[1..].to_vec(), target: primary, queue });
+            self.issue_local(Command::Assist { units: builders[1..].to_vec(), target: primary, queue });
         }
         self.status_banner = format!("Queued {placed}/{} x {btype}", sites.len());
         if !queue {
@@ -1155,15 +1200,12 @@ impl PlaySession {
         }
         let transports = self.selected_transports();
         if !transports.is_empty() {
-            self.world.issue(
-                self.human_army,
-                Command::Unload {
-                    transports,
-                    x: world_xz.0,
-                    y: world_xz.1,
-                    queue,
-                },
-            );
+            self.issue_local(Command::Unload {
+                transports,
+                x: world_xz.0,
+                y: world_xz.1,
+                queue,
+            });
             self.status_banner = "Transport unload ordered".to_string();
         }
         if !queue {
@@ -1194,7 +1236,7 @@ impl PlaySession {
             return false;
         }
         let n = aircraft.len();
-        self.world.issue(self.human_army, Command::Dock { units: aircraft, staging, queue });
+        self.issue_local(Command::Dock { units: aircraft, staging, queue });
         self.status_banner = format!("Docking {n} aircraft at #{staging}");
         true
     }
@@ -1229,14 +1271,11 @@ impl PlaySession {
             return false;
         }
         let n = passengers.len();
-        self.world.issue(
-            self.human_army,
-            Command::Load {
-                units: passengers,
-                transport,
-                queue,
-            },
-        );
+        self.issue_local(Command::Load {
+            units: passengers,
+            transport,
+            queue,
+        });
         self.status_banner = format!("Boarding {n} unit(s) onto #{transport}");
         true
     }
@@ -1259,10 +1298,7 @@ impl PlaySession {
             .iter()
             .any(|id| self.world.unit(*id).is_some_and(|u| u.repeat_queue));
         let enabled = !any_on;
-        self.world.issue(
-            self.human_army,
-            Command::SetRepeat { factories, enabled },
-        );
+        self.issue_local(Command::SetRepeat { factories, enabled });
         self.status_banner = if enabled {
             "Factory repeat queue ON".to_string()
         } else {
@@ -1320,13 +1356,10 @@ impl PlaySession {
             return;
         }
         let spec = &avail[self.ui.enhance_choice % avail.len()];
-        self.world.issue(
-            self.human_army,
-            Command::Enhance {
-                unit: id,
-                name: spec.name.clone(),
-            },
-        );
+        self.issue_local(Command::Enhance {
+            unit: id,
+            name: spec.name.clone(),
+        });
         let label = if spec.display.is_empty() { &spec.name } else { &spec.display };
         self.status_banner = format!("Starting enhancement: {label}");
     }
@@ -1341,8 +1374,7 @@ impl PlaySession {
             .iter()
             .any(|id| self.world.unit(*id).is_some_and(|u| u.shield_on));
         let enabled = !any_on;
-        self.world
-            .issue(self.human_army, Command::ToggleShield { units, enabled });
+        self.issue_local(Command::ToggleShield { units, enabled });
         self.status_banner = if enabled {
             "Shields toggled ON".to_string()
         } else {
