@@ -886,18 +886,37 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 - Exit: speed audit shows 0 mismatches; interceptor crosses SCMP_001 in the FA time
   (map size / MaxAirspeed ± 10 %); AI vs AI still plays to a result.
 
-### Phase 60 — Structure boxes & grid snapping (planned)
-- Every structure gets a rectangular footprint (`Footprint.SizeX/SizeZ`, skirt)
-  instead of a circle; the free-site test is box-vs-box, so buildings can stand
-  flush against each other.
-- Placement snaps to FA's build grid (odd sizes to cell centres, even sizes to cell
-  corners); the ghost shows the box (green / red per blocked cell) instead of a ring.
-- Snappy adjacency building: hovering an extractor / fabricator shows its free
-  neighbour slots; one shift-drag or "ring" click fills them (4 storages around a
-  mex, pgens around a fabricator); drag-rows snap box-to-box.
-- Sim change (site test) → `RULES_VERSION` bump.
-- Exit: 4 storages placed flush around a mex with one gesture; overlapping boxes
-  rejected, touching boxes accepted (tests); ghost follows the cursor every frame.
+### Phase 60 — Structure boxes & grid snapping (done)
+- Structures carry `Footprint.SizeX/SizeZ` cells (grid parity; implied from
+  `SkirtSize + 2·SkirtOffset` when the blueprint omits them) and a `Physics.SkirtSize`
+  box. `site_is_free` is box-vs-box (`RectBox::overlaps`, touching edges allowed) against
+  live structures, active construction sites and 2×2 / 6×6 mass / hydro keepouts, with a
+  per-cell terrain test on the unstamped grid; path cells are stamped from the box.
+  The old 1 m margin between buildings is gone, so walls, storages and pgens stand flush.
+- Snapping (`snap_grid_axis`, `Skirmish::snap_build_pos`): odd sizes to cell centres,
+  even sizes to cell corners, mex / hydro to their markers, clamped inside the map; a
+  0.6 m magnet to free adjacency slots. The ghost is the snapped box, one green / red
+  (crossed) quad per 1 m cell (`site_cell_grid`), rebuilt from the cursor every frame and
+  re-projected on camera pan / orbit / zoom.
+- Adjacency: hovering an own mex / fabricator / pgen / hydro with a matching type
+  (storages / pgens around a mex, pgens / storages around a fabricator, energy storages /
+  fabricators around a pgen) previews its flush ring (`ring_slots_around_box`, pinwheel
+  when the building is wider than the anchor edge); one click or one shift-drag across
+  anchors queues every free slot, other selected builders assist. Factories are not ring
+  anchors. Drag-rows (walls included) step box-to-box on the grid.
+- AI: Smart and legacy site searches step in whole boxes from a snapped base (eco packs
+  flush, factories keep a 2 m lane), reservations are boxes; `ai-arena --seeds 3` keeps
+  the HEAD pattern (6/9 decisive), default `skirmish` still ends in a victory.
+- Rules v11 (protocol v17 unchanged: no wire change). Goldens: Phase 4 sim
+  `35db8f2bd7a6faf2` unchanged, AI match on the test catalog re-baselined
+  `3c9c66c0199cc7fb` → `170936b7ded4ec95`, default `skirmish` `0d7ebcb0e41d21c3`;
+  `bench-scale --units 2048` `6270a302a8c5d1c0`, exact `1t == 20t`.
+- Exit: one ring click and one shift-drag each queue 4 storages flush around a mex and
+  4 pgens around a fabricator; touching boxes accepted, 1-milli overlaps rejected, the
+  per-cell grid marks only overlapped cells; the ghost test follows three cursor
+  positions (376/376 tests). Done.
+- Not done: exact FA ghost visuals (decal textures); upgrades swap the box in place
+  without re-testing the site.
 
 ### Phase 61 — Animation pass (planned)
 - Audit what plays today (`farust anim --coverage`): walk/idle/death/build/open are

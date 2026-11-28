@@ -600,15 +600,25 @@ impl LegacyAi {
     }
 
     fn find_site(w: &Skirmish, unit_type: &str, start: (i64, i64)) -> Option<(i64, i64)> {
-        let role = w.catalog().get(unit_type).map(|t| t.role);
-        let is_naval = role == Some(Role::NavalFactory);
-        let spacing = if is_naval {
-            8 * SCALE
-        } else if role.is_some_and(|r| r.is_factory() || r == Role::Experimental) {
-            12 * SCALE
+        let t = w.catalog().get(unit_type)?;
+        let role = t.role;
+        let is_naval = role == Role::NavalFactory || t.ext.water_only;
+        let (bw, bh) = t.box_size();
+        let spacing_x = if is_naval {
+            bw.max(8 * SCALE)
+        } else if role.is_factory() || role == Role::Experimental {
+            bw.max(10 * SCALE)
         } else {
-            6 * SCALE
+            bw.max(4 * SCALE)
         };
+        let spacing_z = if is_naval {
+            bh.max(8 * SCALE)
+        } else if role.is_factory() || role == Role::Experimental {
+            bh.max(10 * SCALE)
+        } else {
+            bh.max(4 * SCALE)
+        };
+        let base = t.snap_pos(start.0, start.1);
         let max_ring: i64 = if is_naval { 32 } else { 14 };
         for ring in 1..=max_ring {
             for dy in -ring..=ring {
@@ -616,7 +626,7 @@ impl LegacyAi {
                     if dx.abs() != ring && dy.abs() != ring {
                         continue;
                     }
-                    let (x, y) = (start.0 + dx * spacing, start.1 + dy * spacing);
+                    let (x, y) = (base.0 + dx * spacing_x, base.1 + dy * spacing_z);
                     if w.site_is_free(unit_type, x, y) {
                         return Some((x, y));
                     }

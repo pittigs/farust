@@ -18,11 +18,14 @@
 use std::time::{Duration, Instant};
 
 use crate::camera::OrbitCamera;
-use crate::play::{PlaySession, append_beam, append_ring, sample_terrain_y};
+use crate::play::{PlaySession, append_beam, append_build_box_ghost, append_ring, sample_terrain_y};
 use crate::scene::GpuVertex;
 use crate::scmap::ScMap;
 use crate::sim::{SCALE, TICK_HZ};
-use crate::skirmish::{ArmyId, Command, FORMATION_SPACING, IntelVisibility, Role, Skirmish, UnitId};
+use crate::skirmish::{
+    ArmyId, Command, FORMATION_SPACING, IntelVisibility, RectBox, Role, Skirmish, UnitId,
+    UnitOrder, is_adjacency_pair, snap_grid_axis,
+};
 
 /// Max seconds between two taps/clicks to count as a double-tap/double-click.
 pub const DOUBLE_TAP_SECS: f64 = 0.35;
@@ -141,6 +144,10 @@ pub struct UiState {
     pub area_drag: Option<((i64, i64), (i64, i64))>,
     /// Construction drag line (start, end) in world milli.
     pub build_drag: Option<((i64, i64), (i64, i64))>,
+    /// Phase 60: whether Shift was held during `build_drag` (enables shift-drag ring fill).
+    pub build_drag_shift: bool,
+    /// Phase 60: live Shift modifier state for drag/hover previews.
+    pub shift_held: bool,
     /// Phase 18: LMB clicks unload destination for selected air transports.
     pub unload_mode: bool,
     /// Phase 18: index into `available_enhancements_for_selected`.
@@ -276,42 +283,41 @@ pub fn assign_slots(units: &[(UnitId, (i64, i64))], slots: &[(i64, i64)], axis: 
     us.into_iter().zip(ss).map(|(u, (_, s))| (u.0, s)).collect()
 }
 
-/// Construction sites along a drag line from `a` to `b` for a structure with footprint
-/// half-size `radius` (milli). Sites are spaced so neighbouring footprints never overlap the
-/// `site_is_free` margin (`2r + 1m`, plus a small slack).
-pub fn drag_line_sites(a: (i64, i64), b: (i64, i64), radius: i64) -> Vec<(i64, i64)> {
-    let step = (2 * radius.max(0) + SCALE + SCALE / 4) as f64;
-    let dx = (b.0 - a.0) as f64;
-    let dy = (b.1 - a.1) as f64;
-    let len = (dx * dx + dy * dy).sqrt();
-    if len < step * 0.5 {
-        return vec![a];
+/// Phase 60: construction sites along a drag line from `a` to `b`, snapped to FA's build
+/// grid (`fp_cells`: odd → cell centre, even → cell corner) and stepped flush box-to-box
+/// by `(skirt_cells.0, skirt_cells.1)` so neighbours stand flush with zero overlap.
+pub fn drag_box_sites(
+    a: (i64, i64),
+    b: (i64, i64),
+    fp_cells: (u32, u32),
+    skirt_cells: (u32, u32),
+    max_sites: usize,
+) -> Vec<(i64, i64)> {
+    if max_sites == 0 {
+        return Vec::new();
     }
-    let count = ((len / step).floor() as usize + 1).min(MAX_DRAG_LINE_SITES);
-    let (ux, uy) = (dx / len, dy / len);
-    (0..count)
-        .map(|i| {
-            let t = i as f64 * step;
-            (round_i64(a.0 as f64 + ux * t), round_i64(a.1 as f64 + uy * t))
-        })
-        .collect()
-}
-
-/// Phase 28: wall sections along a drag line from `a` to `b`. Sites snap to the wall's own
-/// footprint grid (`2 * radius`, normally the 1 m build grid) and step one footprint at a time
-/// along the dominant axis, so the result is a gap-free 8-connected chain without duplicates.
-pub fn drag_wall_sites(a: (i64, i64), b: (i64, i64), radius: i64) -> Vec<(i64, i64)> {
-    let cell = (2 * radius).max(1);
-    let snap = |v: i64| v.div_euclid(cell);
-    let (ax, ay) = (snap(a.0), snap(a.1));
-    let (bx, by) = (snap(b.0), snap(b.1));
-    let (dx, dy) = (bx - ax, by - ay);
-    let n = dx.abs().max(dy.abs()).min(MAX_DRAG_WALL_SITES as i64 - 1);
-    let span = dx.abs().max(dy.abs()).max(1);
-    let centre = |c: i64| c * cell + cell / 2;
-    let step = |d: i64, i: i64| (2 * d * i + span).div_euclid(2 * span);
+    let start = (snap_grid_axis(a.0, fp_cells.0), snap_grid_axis(a.1, fp_cells.1));
+    let end = (snap_grid_axis(b.0, fp_cells.0), snap_grid_axis(b.1, fp_cells.1));
+    let bw = (skirt_cells.0.max(1) as i64) * SCALE;
+    let bh = (skirt_cells.1.max(1) as i64) * SCALE;
+    let dx = end.0 - start.0;
+    let dz = end.1 - start.1;
+    let bx_steps = dx / bw;
+    let bz_steps = dz / bh;
+    let span = bx_steps.abs().max(bz_steps.abs());
+    if span == 0 {
+        return vec![start];
+    }
+    let n = span.min(max_sites as i64 - 1);
+    let step_axis = |d: i64, i: i64| -> i64 {
+        if d >= 0 {
+            (2 * d * i + span) / (2 * span)
+        } else {
+            -((2 * (-d) * i + span) / (2 * span))
+        }
+    };
     (0..=n)
-        .map(|i| (centre(ax + step(dx, i)), centre(ay + step(dy, i))))
+        .map(|i| (start.0 + step_axis(bx_steps, i) * bw, start.1 + step_axis(bz_steps, i) * bh))
         .collect()
 }
 
@@ -860,7 +866,199 @@ impl PlaySession {
         true
     }
 
+    /// Phase 60: boxes of own builders' already-queued and pending `Build` orders, used on
+    /// the UI side so repeated ring clicks never double-queue the same slots.
+    fn queued_build_boxes(&self) -> Vec<RectBox> {
+        let mut boxes = Vec::new();
+        let cat = self.world.catalog();
+        for u in self.world.units() {
+            if u.army != self.human_army || !self.world.is_constructor(u) {
+                continue;
+            }
+            for o in &u.orders {
+                if let UnitOrder::Build { unit_type, x, y } = o
+                    && let Some(t) = cat.get(unit_type)
+                {
+                    boxes.push(RectBox::from_center(*x, *y, t.box_half()));
+                }
+            }
+        }
+        for (army, cmd) in self.world.pending_view() {
+            if *army == self.human_army
+                && let Command::Build { unit_type, x, y, .. } = cmd
+                && let Some(t) = cat.get(unit_type)
+            {
+                boxes.push(RectBox::from_center(*x, *y, t.box_half()));
+            }
+        }
+        boxes
+    }
+
+    /// Phase 60: own live structure currently under `world_xz` that forms an adjacency pair
+    /// with `btype` (e.g. hovering a mex while placing mass storage, or a fabricator while
+    /// placing power generators).
+    pub fn adjacency_hover_anchor(&self, world_xz: (i64, i64), btype: &str) -> Option<UnitId> {
+        let bt = self.world.catalog().get(btype)?;
+        if !bt.role.is_structure() {
+            return None;
+        }
+        let mut best: Option<(i128, UnitId)> = None;
+        for u in self.world.units() {
+            if u.army != self.human_army || !u.role.is_structure() || u.carried_by.is_some() {
+                continue;
+            }
+            if !u.footprint_box().contains_point(world_xz.0, world_xz.1) {
+                continue;
+            }
+            let Some(ut) = self.world.catalog().get(&u.type_id) else {
+                continue;
+            };
+            if !is_adjacency_pair(ut, bt) {
+                continue;
+            }
+            let dx = (u.pos.x - world_xz.0) as i128;
+            let dz = (u.pos.y - world_xz.1) as i128;
+            let d2 = dx * dx + dz * dz;
+            if best.is_none_or(|(bd, bid)| (d2, u.id) < (bd, bid)) {
+                best = Some((d2, u.id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// Phase 60: snaps a single cursor placement for `btype`. Extractors/hydros snap to
+    /// resource markers; structures near a free flush adjacency slot snap magnetically to it;
+    /// everything else snaps to FA's odd/even build grid.
+    pub fn snap_single_build_pos(&self, btype: &str, world_xz: (i64, i64)) -> (i64, i64) {
+        let Some(bt) = self.world.catalog().get(btype) else {
+            return self.world.snap_build_pos(btype, world_xz.0, world_xz.1);
+        };
+        if matches!(bt.role, Role::Extractor | Role::Hydro) || !bt.role.is_structure() {
+            return self.world.snap_build_pos(btype, world_xz.0, world_xz.1);
+        }
+        let mag_sq = ((SCALE * 6 / 10) as i128).pow(2);
+        let mut best: Option<(i128, (i64, i64))> = None;
+        for u in self.world.units() {
+            if u.army != self.human_army || !u.role.is_structure() || u.carried_by.is_some() {
+                continue;
+            }
+            let Some(ut) = self.world.catalog().get(&u.type_id) else {
+                continue;
+            };
+            if !is_adjacency_pair(ut, bt) {
+                continue;
+            }
+            let reach = u.radius + bt.radius + 2 * SCALE;
+            let dx = (u.pos.x - world_xz.0).abs();
+            let dz = (u.pos.y - world_xz.1).abs();
+            if dx > reach || dz > reach {
+                continue;
+            }
+            for (slot, ok) in self.world.adjacency_ring_slots(u.id, btype) {
+                if !ok {
+                    continue;
+                }
+                let sdx = (slot.0 - world_xz.0) as i128;
+                let sdz = (slot.1 - world_xz.1) as i128;
+                let d2 = sdx * sdx + sdz * sdz;
+                if d2 <= mag_sq && best.is_none_or(|(bd, _)| d2 < bd) {
+                    best = Some((d2, slot));
+                }
+            }
+        }
+        best.map(|(_, p)| p)
+            .unwrap_or_else(|| self.world.snap_build_pos(btype, world_xz.0, world_xz.1))
+    }
+
+    /// Phase 60: flush neighbour ring slots around `anchor_id` for `btype`, marking slots
+    /// already claimed by live structures, terrain, active jobs, or queued builds as blocked.
+    pub fn adjacency_ring_preview(&self, anchor_id: UnitId, btype: &str) -> Vec<((i64, i64), bool)> {
+        let Some(bt) = self.world.catalog().get(btype) else {
+            return Vec::new();
+        };
+        let half = bt.box_half();
+        let queued = self.queued_build_boxes();
+        self.world
+            .adjacency_ring_slots(anchor_id, btype)
+            .into_iter()
+            .map(|(p, ok)| {
+                let b = RectBox::from_center(p.0, p.1, half);
+                (p, ok && !queued.iter().any(|q| q.overlaps(&b)))
+            })
+            .collect()
+    }
+
+    /// Phase 60: queues all free adjacency ring slots around `anchor_id` in one gesture
+    /// (primary builder builds them in order; other selected builders assist).
+    pub fn queue_adjacency_ring(&mut self, anchor_id: UnitId, btype: &str, queue: bool) -> bool {
+        let slots = self.adjacency_ring_preview(anchor_id, btype);
+        if slots.is_empty() {
+            return false;
+        }
+        let mut builders: Vec<UnitId> = self
+            .selected
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.world
+                    .unit(*id)
+                    .is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u))
+            })
+            .collect();
+        if builders.is_empty()
+            && let Some(acu) = self.world.commander_of(self.human_army)
+        {
+            builders.push(acu.id);
+        }
+        let Some(primary) = self.builder_for(btype).or_else(|| builders.first().copied()) else {
+            self.build_mode = None;
+            self.status_banner = "No builder alive".to_string();
+            return true;
+        };
+        builders.retain(|&b| b != primary);
+        builders.insert(0, primary);
+        let mut placed = 0usize;
+        for &(p, ok) in &slots {
+            if !ok {
+                continue;
+            }
+            self.world.issue(
+                self.human_army,
+                Command::Build {
+                    builder: primary,
+                    unit_type: btype.to_string(),
+                    x: p.0,
+                    y: p.1,
+                    queue: queue || placed > 0,
+                },
+            );
+            placed += 1;
+        }
+        if placed == 0 {
+            self.status_banner = format!("No free ring slots around #{anchor_id}");
+            return true;
+        }
+        if builders.len() > 1 {
+            self.world.issue(
+                self.human_army,
+                Command::Assist {
+                    units: builders[1..].to_vec(),
+                    target: primary,
+                    queue: true,
+                },
+            );
+        }
+        self.status_banner = format!("Ring build: {placed}/{} x {btype} around #{anchor_id}", slots.len());
+        if !queue {
+            self.build_mode = None;
+        }
+        true
+    }
+
     /// Valid sites for the current construction drag (empty if not applicable).
+    /// Phase 60: shift-dragging across (or starting a drag on) an adjacency anchor such as a
+    /// mex or fabricator fills its free neighbour ring slots; otherwise drags snap box-to-box
+    /// on FA's build grid.
     pub fn build_drag_sites(&self) -> Vec<((i64, i64), bool)> {
         let (Some(btype), Some((a, b))) = (&self.build_mode, self.ui.build_drag) else {
             return Vec::new();
@@ -871,11 +1069,61 @@ impl PlaySession {
         if matches!(t.role, Role::Extractor | Role::Hydro) {
             return Vec::new();
         }
-        let sites = if t.role == Role::Wall {
-            drag_wall_sites(a, b, t.radius)
+        // Shift-drag across matching anchors (or any drag starting inside an anchor) rings them.
+        if self.ui.build_drag_shift || self.adjacency_hover_anchor(a, btype).is_some() {
+            let mut anchors: Vec<(i128, UnitId)> = self
+                .world
+                .units()
+                .filter(|u| {
+                    u.army == self.human_army
+                        && u.role.is_structure()
+                        && u.carried_by.is_none()
+                        && u.footprint_box().intersects_segment(a, b)
+                        && self
+                            .world
+                            .catalog()
+                            .get(&u.type_id)
+                            .is_some_and(|ut| is_adjacency_pair(ut, t))
+                })
+                .map(|u| {
+                    let dx = (u.pos.x - a.0) as i128;
+                    let dz = (u.pos.y - a.1) as i128;
+                    (dx * dx + dz * dz, u.id)
+                })
+                .collect();
+            if !anchors.is_empty() {
+                anchors.sort_unstable();
+                let half = t.box_half();
+                let queued = self.queued_build_boxes();
+                let mut placed_boxes: Vec<RectBox> = Vec::new();
+                let mut out: Vec<((i64, i64), bool)> = Vec::new();
+                for (_, aid) in anchors {
+                    for (p, free) in self.world.adjacency_ring_slots(aid, btype) {
+                        if out.len() >= MAX_DRAG_LINE_SITES {
+                            break;
+                        }
+                        if out.iter().any(|&(ep, _)| ep == p) {
+                            continue;
+                        }
+                        let bx = RectBox::from_center(p.0, p.1, half);
+                        let ok = free
+                            && !queued.iter().any(|q| q.overlaps(&bx))
+                            && !placed_boxes.iter().any(|pb| pb.overlaps(&bx));
+                        if ok {
+                            placed_boxes.push(bx);
+                        }
+                        out.push((p, ok));
+                    }
+                }
+                return out;
+            }
+        }
+        let max_sites = if t.role == Role::Wall {
+            MAX_DRAG_WALL_SITES
         } else {
-            drag_line_sites(a, b, t.radius)
+            MAX_DRAG_LINE_SITES
         };
+        let sites = drag_box_sites(a, b, t.footprint_cells, t.skirt_cells, max_sites);
         sites
             .into_iter()
             .map(|p| (p, self.world.site_is_free(btype, p.0, p.1)))
@@ -887,6 +1135,7 @@ impl PlaySession {
     pub fn finish_build_drag(&mut self, queue: bool) -> bool {
         let sites = self.build_drag_sites();
         self.ui.build_drag = None;
+        self.ui.build_drag_shift = false;
         let Some(btype) = self.build_mode.clone() else {
             return false;
         };
@@ -1504,20 +1753,16 @@ pub fn append_ui_overlays(
         append_beam(verts, indices, [x, y + 0.3, z], [x, y + 14.0 * zoom_boost.sqrt(), z], w * 1.5, col);
     }
 
-    // Drag-line construction ghosts
-    if session.ui.build_drag.is_some() {
-        let radius = session
-            .build_mode
-            .as_ref()
-            .and_then(|b| world.catalog().get(b))
-            .map(|t| t.radius as f32 / scale)
-            .unwrap_or(2.0);
+    // Drag-line / shift-drag ring construction ghosts (Phase 60: per-cell boxes)
+    if let (Some(btype), Some((a, _))) = (&session.build_mode, session.ui.build_drag) {
+        let is_ring = session.ui.build_drag_shift || session.adjacency_hover_anchor(a, btype).is_some();
         for ((x, y), ok) in session.build_drag_sites() {
-            let gx = x as f32 / scale;
-            let gz = y as f32 / scale;
-            let gy = sample_terrain_y(scmap, gx, gz) + 0.25;
-            let col = if ok { [0.25, 0.95, 0.45, 0.35] } else { [0.98, 0.22, 0.22, 0.35] };
-            append_ring(verts, indices, [gx, gy, gz], radius, 0.5 * zoom_boost.sqrt(), col, 20);
+            if let Some(mut grid) = world.site_cell_grid(btype, x, y) {
+                if !ok && grid.all_free() {
+                    grid.cells.fill(false);
+                }
+                append_build_box_ghost(verts, indices, scmap, &grid, zoom_boost, is_ring);
+            }
         }
     }
 }
@@ -1584,43 +1829,141 @@ mod tests {
 
     #[test]
     fn drag_line_spacing_respects_footprints() {
-        let r = 2 * SCALE;
-        let sites = drag_line_sites((0, 0), (30 * SCALE, 0), r);
-        let step = 2 * r + SCALE + SCALE / 4; // 5.25m
-        assert_eq!(sites.len(), 6); // 0, 5.25, 10.5, 15.75, 21, 26.25
+        let sites = drag_box_sites((0, 0), (30 * SCALE, 0), (4, 4), (4, 4), MAX_DRAG_LINE_SITES);
+        let step = 4 * SCALE; // box-to-box flush
+        assert_eq!(sites.len(), 8); // 0, 4, 8, 12, 16, 20, 24, 28
         for w in sites.windows(2) {
             let d = w[1].0 - w[0].0;
-            assert!(d >= 2 * r + SCALE, "neighbours must not overlap site margin");
-            assert!((d - step).abs() <= 1);
+            assert_eq!(d, step, "neighbours snap flush box-to-box");
+            assert_eq!(w[0].1, 0);
         }
-        // Short drag → single site.
-        assert_eq!(drag_line_sites((100, 100), (200, 100), r), vec![(100, 100)]);
+        // Short drag → single snapped site.
+        assert_eq!(drag_box_sites((100, 100), (200, 100), (4, 4), (4, 4), MAX_DRAG_LINE_SITES), vec![(0, 0)]);
         // Capped length.
-        assert_eq!(drag_line_sites((0, 0), (10_000 * SCALE, 0), r).len(), MAX_DRAG_LINE_SITES);
-        // Diagonal keeps distance.
-        let d = drag_line_sites((0, 0), (20 * SCALE, 20 * SCALE), r);
-        let dist = (((d[1].0 - d[0].0) as f64).powi(2) + ((d[1].1 - d[0].1) as f64).powi(2)).sqrt();
-        assert!((dist - step as f64).abs() < 2.0);
+        assert_eq!(drag_box_sites((0, 0), (10_000 * SCALE, 0), (4, 4), (4, 4), MAX_DRAG_LINE_SITES).len(), MAX_DRAG_LINE_SITES);
+        // Non-square box (odd X=1 / skirt 2, even Z=2 / skirt 4) snaps to (.5, .0) and steps by (2m, 4m).
+        let row_x = drag_box_sites((10_200, 20_300), (16_200, 20_300), (1, 2), (2, 4), MAX_DRAG_LINE_SITES);
+        assert_eq!(row_x, vec![(10_500, 20_000), (12_500, 20_000), (14_500, 20_000), (16_500, 20_000)]);
+        let row_z = drag_box_sites((10_200, 20_300), (10_200, 32_300), (1, 2), (2, 4), MAX_DRAG_LINE_SITES);
+        assert_eq!(row_z, vec![(10_500, 20_000), (10_500, 24_000), (10_500, 28_000), (10_500, 32_000)]);
+        // Diagonal never produces overlapping boxes.
+        let diag = drag_box_sites((0, 0), (20 * SCALE, 20 * SCALE), (1, 1), (2, 2), MAX_DRAG_LINE_SITES);
+        assert!(diag.len() >= 10);
+        for w in diag.windows(2) {
+            let ba = RectBox::from_center(w[0].0, w[0].1, (SCALE, SCALE));
+            let bb = RectBox::from_center(w[1].0, w[1].1, (SCALE, SCALE));
+            assert!(!ba.overlaps(&bb), "diagonal drag boxes must not overlap");
+        }
+    }
+
+    #[test]
+    fn ring_click_and_shift_drag_place_four_storages_flush_around_mex() {
+        use crate::skirmish::{ArmySetup, Skirmish};
+        use crate::pathfinding::PathGrid;
+
+        let mut cat = crate::skirmish::tests::test_catalog();
+        // Add a 2×2 mass storage and a 2×2 T1 mass fabricator to the red faction.
+        let mut ms = cat.get("RP").unwrap().clone();
+        ms.id = "RMS".into();
+        ms.role = Role::MassStorage;
+        ms.energy_per_tick = 0;
+        ms.storage_mass = 500 * SCALE;
+        let mut fab = cat.get("RP").unwrap().clone();
+        fab.id = "RFAB".into();
+        fab.role = Role::Generator;
+        fab.mass_per_tick = 100;
+        fab.energy_per_tick = -15_000;
+        cat.types.insert("RMS".into(), ms);
+        cat.types.insert("RFAB".into(), fab);
+        cat.factions[0].mass_storage = "RMS".into();
+        cat.extra_buildable.resize(2, Vec::new());
+        cat.extra_buildable[0].push("RFAB".into());
+
+        let mex_pos = (100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let mex2_pos = (140 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![mex_pos, mex2_pos],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (96 * SCALE, 100 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            21,
+        )
+        .unwrap();
+        let mex1 = w.spawn_unit(0, "RM", mex_pos).unwrap();
+        let mex2 = w.spawn_unit(0, "RM", mex2_pos).unwrap();
+        let fab1 = w.spawn_unit(0, "RFAB", (120 * SCALE + SCALE / 2, 140 * SCALE + SCALE / 2)).unwrap();
+        w.step();
+
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let _ = sess.world.drain_pending();
+
+        // Gesture 1: ONE ring click directly on Mex 1 with Mass Storage active → 4 flush storages queued.
+        sess.build_mode = Some("RMS".into());
+        assert_eq!(sess.adjacency_hover_anchor(mex_pos, "RMS"), Some(mex1));
+        assert!(sess.issue_left_click_action(mex_pos, false, 3 * SCALE));
+        let cmds = sess.world.drain_pending();
+        assert_eq!(cmds.len(), 4, "one click queues all 4 storages around the mex");
+        let mex1_box = sess.world.unit(mex1).unwrap().footprint_box();
+        for (i, (_, c)) in cmds.iter().enumerate() {
+            match c {
+                Command::Build { unit_type, x, y, queue, .. } => {
+                    assert_eq!(unit_type, "RMS");
+                    assert_eq!(*queue, i > 0);
+                    let sb = RectBox::from_center(*x, *y, (SCALE, SCALE));
+                    assert!(sb.touches_edge(&mex1_box) && !sb.overlaps(&mex1_box));
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(sess.build_mode.is_none(), "non-shift ring click exits build mode");
+
+        // Gesture 2: ONE shift-drag across Mex 2 with Mass Storage active → 4 flush storages queued.
+        sess.build_mode = Some("RMS".into());
+        sess.ui.build_drag = Some(((mex2_pos.0 - 4 * SCALE, mex2_pos.1), (mex2_pos.0 + 4 * SCALE, mex2_pos.1)));
+        sess.ui.build_drag_shift = true;
+        let drag_sites = sess.build_drag_sites();
+        assert_eq!(drag_sites.len(), 4);
+        assert!(drag_sites.iter().all(|&(_, ok)| ok));
+        let mex2_box = sess.world.unit(mex2).unwrap().footprint_box();
+        for &(p, _) in &drag_sites {
+            let sb = RectBox::from_center(p.0, p.1, (SCALE, SCALE));
+            assert!(sb.touches_edge(&mex2_box) && !sb.overlaps(&mex2_box), "flush around mex 2");
+        }
+        assert!(sess.finish_build_drag(true));
+        let cmds2 = sess.world.drain_pending();
+        assert_eq!(cmds2.len(), 4, "one shift-drag queues all 4 storages around mex 2");
+        assert!(sess.build_mode.is_some(), "shift ring drag keeps build mode active");
+
+        // Gesture 3: ONE ring click on the Mass Fabricator with Pgen active → 4 flush pgens queued.
+        sess.build_mode = Some("RP".into());
+        let fab_pos = (120 * SCALE + SCALE / 2, 140 * SCALE + SCALE / 2);
+        assert_eq!(sess.adjacency_hover_anchor(fab_pos, "RP"), Some(fab1));
+        assert!(sess.issue_left_click_action(fab_pos, false, 3 * SCALE));
+        let cmds3 = sess.world.drain_pending();
+        assert_eq!(cmds3.len(), 4, "one click queues 4 pgens around the fabricator");
     }
 
     #[test]
     fn wall_drag_sites_form_a_flush_chain() {
-        let r = SCALE / 2;
         // Straight 10 m line: 11 sections, 1 m apart, snapped to cell centres.
-        let line = drag_wall_sites((200, 300), (10 * SCALE + 200, 300), r);
+        let line = drag_box_sites((200, 300), (10 * SCALE + 200, 300), (1, 1), (1, 1), MAX_DRAG_WALL_SITES);
         assert_eq!(line.len(), 11);
         assert_eq!(line[0], (500, 500));
         assert!(line.windows(2).all(|p| p[1].0 - p[0].0 == SCALE && p[1].1 == p[0].1));
         // Shallow diagonal: every step moves one cell along x and at most one along z.
-        let diag = drag_wall_sites((0, 0), (-9 * SCALE, 4 * SCALE), r);
+        let diag = drag_box_sites((0, 0), (-9 * SCALE, 4 * SCALE), (1, 1), (1, 1), MAX_DRAG_WALL_SITES);
         assert_eq!(diag.len(), 10);
         assert_eq!(*diag.last().unwrap(), (-9 * SCALE + 500, 4 * SCALE + 500));
         for p in diag.windows(2) {
             assert_eq!(p[1].0 - p[0].0, -SCALE);
             assert!((0..=SCALE).contains(&(p[1].1 - p[0].1)));
         }
-        assert_eq!(drag_wall_sites((0, 0), (500 * SCALE, 0), r).len(), MAX_DRAG_WALL_SITES);
-        assert_eq!(drag_wall_sites((10, 10), (20, 20), r), vec![(500, 500)]);
+        assert_eq!(drag_box_sites((0, 0), (500 * SCALE, 0), (1, 1), (1, 1), MAX_DRAG_WALL_SITES).len(), MAX_DRAG_WALL_SITES);
+        assert_eq!(drag_box_sites((10, 10), (20, 20), (1, 1), (1, 1), MAX_DRAG_WALL_SITES), vec![(500, 500)]);
     }
 
     #[test]

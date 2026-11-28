@@ -496,8 +496,220 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// 5 = Phase 32 mobile factories, mobile staging & hatching eggs; 6 = Phase 33 Novax
 /// satellite, EMP stun, death explosions & kamikaze weapons; 7 = Phase 34 prop reclaim;
 /// 8 = Phase 35 fire states, ground fire, guard & build pause; 9 = Phase 36 ferries;
-/// 10 = Phase 53 pings as sim commands (allied AIs react).
-pub const RULES_VERSION: u32 = 10;
+/// 10 = Phase 53 pings as sim commands (allied AIs react);
+/// 11 = Phase 60 rectangular structure boxes & grid snapping.
+pub const RULES_VERSION: u32 = 11;
+
+/// Phase 60: axis-aligned rectangular structure box in milli-units (`[x0, x1] × [z0, z1]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RectBox {
+    pub x0: i64,
+    pub z0: i64,
+    pub x1: i64,
+    pub z1: i64,
+}
+
+impl RectBox {
+    pub const fn from_center(x: i64, z: i64, half: (i64, i64)) -> Self {
+        Self {
+            x0: x - half.0,
+            z0: z - half.1,
+            x1: x + half.0,
+            z1: z + half.1,
+        }
+    }
+
+    /// True iff the two boxes have positive-area intersection (strictly overlapping).
+    /// Boxes that merely touch along an edge or corner return `false`.
+    pub const fn overlaps(&self, other: &Self) -> bool {
+        self.x0 < other.x1 && self.x1 > other.x0 && self.z0 < other.z1 && self.z1 > other.z0
+    }
+
+    /// True iff the two boxes share a positive-length edge without overlapping.
+    #[cfg(test)]
+    pub const fn touches_edge(&self, other: &Self) -> bool {
+        let touch_x = (self.x1 == other.x0 || self.x0 == other.x1)
+            && self.z0 < other.z1
+            && self.z1 > other.z0;
+        let touch_z = (self.z1 == other.z0 || self.z0 == other.z1)
+            && self.x0 < other.x1
+            && self.x1 > other.x0;
+        touch_x || touch_z
+    }
+
+    /// True if `(x, z)` lies inside or on the boundary of this box.
+    pub const fn contains_point(&self, x: i64, z: i64) -> bool {
+        x >= self.x0 && x <= self.x1 && z >= self.z0 && z <= self.z1
+    }
+
+    /// True if the closed line segment from `a` to `b` intersects this box (UI helper).
+    pub fn intersects_segment(&self, a: (i64, i64), b: (i64, i64)) -> bool {
+        if self.contains_point(a.0, a.1) || self.contains_point(b.0, b.1) {
+            return true;
+        }
+        let dx = (b.0 - a.0) as f64;
+        let dz = (b.1 - a.1) as f64;
+        let mut tmin = 0.0f64;
+        let mut tmax = 1.0f64;
+        let clip = |p: f64, q: f64, tmin: &mut f64, tmax: &mut f64| -> bool {
+            if p == 0.0 {
+                return q >= 0.0;
+            }
+            let r = q / p;
+            if p < 0.0 {
+                if r > *tmax {
+                    return false;
+                }
+                if r > *tmin {
+                    *tmin = r;
+                }
+            } else {
+                if r < *tmin {
+                    return false;
+                }
+                if r < *tmax {
+                    *tmax = r;
+                }
+            }
+            true
+        };
+        clip(-dx, (a.0 - self.x0) as f64, &mut tmin, &mut tmax)
+            && clip(dx, (self.x1 - a.0) as f64, &mut tmin, &mut tmax)
+            && clip(-dz, (a.1 - self.z0) as f64, &mut tmin, &mut tmax)
+            && clip(dz, (self.z1 - a.1) as f64, &mut tmin, &mut tmax)
+            && tmin <= tmax
+    }
+}
+
+/// Phase 60: per-cell build-site availability grid for one candidate structure placement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteCellGrid {
+    pub rect: RectBox,
+    pub nx: u32,
+    pub nz: u32,
+    /// Row-major `iz * nx + ix`: `true` = cell is free (green), `false` = blocked (red).
+    pub cells: Vec<bool>,
+}
+
+impl SiteCellGrid {
+    pub fn cell_free(&self, ix: u32, iz: u32) -> bool {
+        self.cells
+            .get((iz as usize) * (self.nx as usize) + ix as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn all_free(&self) -> bool {
+        !self.cells.is_empty() && self.cells.iter().all(|&ok| ok)
+    }
+}
+
+/// Phase 60: snaps one coordinate (milli-units) to FA's 1 m build grid:
+/// odd cell counts snap to cell centres (`k * SCALE + SCALE / 2`), even cell counts to
+/// cell corners (`k * SCALE`).
+pub fn snap_grid_axis(coord: i64, cells: u32) -> i64 {
+    if cells & 1 == 1 {
+        coord.div_euclid(SCALE) * SCALE + SCALE / 2
+    } else {
+        (coord + SCALE / 2).div_euclid(SCALE) * SCALE
+    }
+}
+
+/// Phase 60: flush, mutually non-overlapping candidate centers of size `2 * build_half`
+/// ringing all four edges of `anchor` in clockwise order (North, East, South, West).
+/// When the placed building is wider than the anchor edge (e.g. an 8×8 T3 pgen around a
+/// 6×6 T3 mass fabricator), slots align in FA's pinwheel arrangement so corners never clash.
+pub fn ring_slots_around_box(anchor: RectBox, build_half: (i64, i64)) -> Vec<(i64, i64)> {
+    let bhx = build_half.0.max(SCALE / 2);
+    let bhz = build_half.1.max(SCALE / 2);
+    let bw = 2 * bhx;
+    let bh = 2 * bhz;
+    let ax = (anchor.x1 - anchor.x0).max(SCALE);
+    let az = (anchor.z1 - anchor.z0).max(SCALE);
+    let mut raw: Vec<(i64, i64)> = Vec::new();
+
+    // North edge (building's south edge touches anchor.z0)
+    let nz = anchor.z0 - bhz;
+    if bw <= ax {
+        let count = (ax / bw).max(1);
+        let pad = ((ax - count * bw) / SCALE / 2) * SCALE;
+        for i in 0..count {
+            raw.push((anchor.x0 + pad + i * bw + bhx, nz));
+        }
+    } else {
+        raw.push((anchor.x1 - bhx, nz));
+    }
+
+    // East edge (building's west edge touches anchor.x1)
+    let ex = anchor.x1 + bhx;
+    if bh <= az {
+        let count = (az / bh).max(1);
+        let pad = ((az - count * bh) / SCALE / 2) * SCALE;
+        for i in 0..count {
+            raw.push((ex, anchor.z0 + pad + i * bh + bhz));
+        }
+    } else {
+        raw.push((ex, anchor.z1 - bhz));
+    }
+
+    // South edge (building's north edge touches anchor.z1), right-to-left (clockwise)
+    let sz = anchor.z1 + bhz;
+    if bw <= ax {
+        let count = (ax / bw).max(1);
+        let pad = ((ax - count * bw) / SCALE / 2) * SCALE;
+        for i in (0..count).rev() {
+            raw.push((anchor.x0 + pad + i * bw + bhx, sz));
+        }
+    } else {
+        raw.push((anchor.x0 + bhx, sz));
+    }
+
+    // West edge (building's east edge touches anchor.x0), bottom-to-top (clockwise)
+    let wx = anchor.x0 - bhx;
+    if bh <= az {
+        let count = (az / bh).max(1);
+        let pad = ((az - count * bh) / SCALE / 2) * SCALE;
+        for i in (0..count).rev() {
+            raw.push((wx, anchor.z0 + pad + i * bh + bhz));
+        }
+    } else {
+        raw.push((wx, anchor.z0 + bhz));
+    }
+
+    let mut out: Vec<(i64, i64)> = Vec::with_capacity(raw.len());
+    let mut boxes: Vec<RectBox> = Vec::with_capacity(raw.len());
+    for (cx, cz) in raw {
+        let b = RectBox::from_center(cx, cz, (bhx, bhz));
+        if !boxes.iter().any(|prev| prev.overlaps(&b)) {
+            boxes.push(b);
+            out.push((cx, cz));
+        }
+    }
+    out
+}
+
+/// Phase 60: whether hovering `anchor` while placing `build` activates snappy ring
+/// adjacency slots (mass storages / pgens around a mex, pgens / mass storages around a
+/// fabricator, energy storages / fabricators around a pgen or hydro).
+pub fn is_adjacency_pair(anchor: &UnitType, build: &UnitType) -> bool {
+    if !anchor.role.is_structure() || !build.role.is_structure() {
+        return false;
+    }
+    let anchor_fab = anchor.is_fabricator();
+    let build_fab = build.is_fabricator();
+    let anchor_pgen = (anchor.role == Role::Generator && !anchor_fab) || anchor.role == Role::Hydro;
+    let build_pgen = build.role == Role::Generator && !build_fab;
+    match anchor.role {
+        Role::Extractor => build.role == Role::MassStorage || build_pgen,
+        Role::Generator if anchor_fab => build_pgen || build.role == Role::MassStorage,
+        Role::Generator | Role::Hydro if anchor_pgen => {
+            build.role == Role::EnergyStorage || build_fab
+        }
+        // Factories, shields etc. are deliberately not ring anchors: a stray click on a
+        // factory must not queue a dozen pgens (drag-rows still pack flush against them).
+        _ => false,
+    }
+}
 
 /// Phase 29: milliradians per degree, scaled by 1000 (17.453 mrad / deg).
 const MRAD_PER_DEG_MILLI: i64 = 17_453;
@@ -546,6 +758,12 @@ pub struct UnitType {
     /// Footprint half-size (milli) and render size (milli).
     pub radius: i64,
     pub size: [i64; 3],
+    /// Phase 60: FA grid footprint (`Footprint.SizeX/SizeZ`, cells >= 1) controlling odd/even
+    /// grid snapping (odd → cell centre `.5`, even → cell corner `.0`).
+    pub footprint_cells: (u32, u32),
+    /// Phase 60: structure skirt dimensions (`Physics.SkirtSizeX/SkirtSizeZ`, cells >= 1;
+    /// falls back to `footprint_cells`), defining the rectangular placement/blocking/adjacency box.
+    pub skirt_cells: (u32, u32),
     /// Phase 18: intel II, transport, enhancement and interception data.
     pub ext: UnitTypeExt,
 }
@@ -598,6 +816,35 @@ fn default_strategic_icon(role: Role, tier: u8) -> &'static str {
 impl UnitType {
     pub fn max_range(&self) -> i64 {
         self.weapons.iter().map(|w| w.range).max().unwrap_or(0)
+    }
+
+    /// Phase 60: half-extents `(hx, hz)` in milli-units of this unit's rectangular box.
+    pub fn box_half(&self) -> (i64, i64) {
+        (
+            (self.skirt_cells.0.max(1) as i64) * SCALE / 2,
+            (self.skirt_cells.1.max(1) as i64) * SCALE / 2,
+        )
+    }
+
+    /// Phase 60: full width & depth `(w, d)` in milli-units of this unit's rectangular box.
+    pub fn box_size(&self) -> (i64, i64) {
+        (
+            (self.skirt_cells.0.max(1) as i64) * SCALE,
+            (self.skirt_cells.1.max(1) as i64) * SCALE,
+        )
+    }
+
+    /// Phase 60: snaps `(x, z)` (milli) to FA's build grid for this blueprint's footprint.
+    pub fn snap_pos(&self, x: i64, z: i64) -> (i64, i64) {
+        (
+            snap_grid_axis(x, self.footprint_cells.0),
+            snap_grid_axis(z, self.footprint_cells.1),
+        )
+    }
+
+    /// Phase 60: true for mass fabricators (classified under `Role::Generator` with mass output).
+    pub fn is_fabricator(&self) -> bool {
+        self.role == Role::Generator && self.mass_per_tick > 0
     }
 
     #[allow(dead_code)]
@@ -788,9 +1035,42 @@ impl UnitType {
         let size_y = root.get_f64("SizeY").unwrap_or(1.0).max(0.2);
         let size_z = root.get_f64("SizeZ").unwrap_or(1.0).max(0.2);
         let footprint = root.get("Footprint");
-        let fp = |k: &str, dflt: f64| footprint.and_then(|f| f.get_f64(k)).unwrap_or(dflt);
+        let fp_opt = |k: &str| footprint.and_then(|f| f.get_f64(k)).filter(|&v| v >= 0.5);
+        let sk_opt = |k: &str| phys.and_then(|p| p.get_f64(k)).filter(|&v| v >= 0.5);
+        let sk_off = |k: &str| phys.and_then(|p| p.get_f64(k));
+        let axis_cells = |fp_k: &str, sk_k: &str, off_k: &str, fallback: f64| -> (u32, u32) {
+            let sk = if role.is_structure() { sk_opt(sk_k) } else { None };
+            let fp_cells = if let Some(v) = fp_opt(fp_k) {
+                v.round().max(1.0) as u32
+            } else if let Some(sv) = sk {
+                // FA blueprints often omit Footprint.SizeX/Z when SkirtSize & SkirtOffset are
+                // symmetric around an implicit footprint (e.g. Mex/Pgen/Storage: 2 + 2*(-0.5) = 1,
+                // SMD: 3 + 2*(-0.5) = 2, Nuke/Staging: 6 + 2*(-1.5) = 3).
+                if let Some(ov) = sk_off(off_k) {
+                    let implied = sv + 2.0 * ov;
+                    if implied >= 0.5 && implied <= sv + 0.01 {
+                        implied.round().max(1.0) as u32
+                    } else {
+                        fallback.round().max(1.0) as u32
+                    }
+                } else {
+                    sv.round().max(1.0) as u32
+                }
+            } else {
+                fallback.round().max(1.0) as u32
+            };
+            let skirt_cells = sk
+                .map(|v| v.round().max(1.0) as u32)
+                .unwrap_or(fp_cells)
+                .max(1);
+            (fp_cells.max(1), skirt_cells)
+        };
+        let (fp_x, sk_x) = axis_cells("SizeX", "SkirtSizeX", "SkirtOffsetX", size_x);
+        let (fp_z, sk_z) = axis_cells("SizeZ", "SkirtSizeZ", "SkirtOffsetZ", size_z);
+        let footprint_cells = (fp_x, fp_z);
+        let skirt_cells = (sk_x, sk_z);
         let half = if role.is_structure() {
-            fp("SizeX", size_x).max(fp("SizeZ", size_z)) * 0.5
+            (sk_x.max(sk_z) as f64) * 0.5
         } else {
             size_x.max(size_z) * 0.5
         };
@@ -919,6 +1199,8 @@ impl UnitType {
             intercept_radius,
             radius: q(half).max(SCALE / 4),
             size: [q(size_x), q(size_y), q(size_z)],
+            footprint_cells,
+            skirt_cells,
             ext,
         }
     }
@@ -2066,6 +2348,8 @@ pub struct Unit {
     pub weapons: Vec<WeaponState>,
     pub speed: i64,
     pub radius: i64,
+    /// Phase 60: rectangular footprint/skirt half-extents `(hx, hz)` in milli-units.
+    pub half_extents: (i64, i64),
     pub max_range: i64,
     pub can_fire_aa: bool,
     pub can_fire_surface: bool,
@@ -2152,6 +2436,11 @@ impl Unit {
     pub fn targetable_by(&self, army: ArmyId) -> bool {
         !self.untargetable && self.carried_by.is_none() && (!self.cloaked || (self.omni_mask >> (army & 7)) & 1 == 1)
     }
+
+    /// Phase 60: this unit's axis-aligned rectangular footprint/skirt box.
+    pub fn footprint_box(&self) -> RectBox {
+        RectBox::from_center(self.pos.x, self.pos.y, self.half_extents)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2171,6 +2460,8 @@ struct UnitSpatialSnap {
     x: i64,
     y: i64,
     radius: i64,
+    hx: i64,
+    hz: i64,
     speed: i64,
     is_struct: bool,
     /// Phase 28: wall sections are only auto-targeted when nothing else is in range.
@@ -2910,23 +3201,23 @@ impl Skirmish {
         })
     }
 
-    /// Phase 28: grid cells covered by a square footprint of half-size `r` centred on `p`.
-    /// Walls block every cell they touch (so 1 m sections form solid lines); other
-    /// structures (Phase 29) block the cells whose centre lies inside their footprint, so
-    /// small structures and the 1 m gaps between buildings do not seal off whole cells.
-    fn footprint_cells(grid: &PathGrid, p: (i64, i64), r: i64, wall: bool) -> Vec<(u32, u32)> {
-        let r = r.max(1);
-        let (x0, z0) = grid.world_to_cell(p.0 - r, p.1 - r);
-        let (x1, z1) = grid.world_to_cell(p.0 + r - 1, p.1 + r - 1);
-        let half = grid.cell_size_milli / 2;
+    /// Phase 28 / Phase 60: path-grid cells covered by a rectangular footprint of half-size
+    /// `(hx, hz)` centred on `p`. Walls block every cell they touch (so 1 m sections form
+    /// solid lines); other structures block the cells whose centre lies inside their box.
+    fn footprint_cells(grid: &PathGrid, p: (i64, i64), half: (i64, i64), wall: bool) -> Vec<(u32, u32)> {
+        let hx = half.0.max(1);
+        let hz = half.1.max(1);
+        let (x0, z0) = grid.world_to_cell(p.0 - hx, p.1 - hz);
+        let (x1, z1) = grid.world_to_cell(p.0 + hx - 1, p.1 + hz - 1);
+        let half_cell = grid.cell_size_milli / 2;
         let cs = grid.cell_size_milli;
         let inside = |c: u32, lo: i64, hi: i64| {
-            let m = c as i64 * cs + half;
+            let m = c as i64 * cs + half_cell;
             m >= lo && m < hi
         };
         (z0..=z1)
             .flat_map(|z| (x0..=x1).map(move |x| (x, z)))
-            .filter(|&(x, z)| wall || (inside(x, p.0 - r, p.0 + r) && inside(z, p.1 - r, p.1 + r)))
+            .filter(|&(x, z)| wall || (inside(x, p.0 - hx, p.0 + hx) && inside(z, p.1 - hz, p.1 + hz)))
             .collect()
     }
 
@@ -2969,7 +3260,7 @@ impl Skirmish {
         let mut cells = vec![0u16; self.wall_cells.len()];
         let w = self.base_grid.width as usize;
         for u in self.units.values().filter(|u| u.alive && u.role.is_structure() && u.carried_by.is_none()) {
-            for (cx, cz) in Self::footprint_cells(&self.base_grid, (u.pos.x, u.pos.y), u.radius, u.role == Role::Wall) {
+            for (cx, cz) in Self::footprint_cells(&self.base_grid, (u.pos.x, u.pos.y), u.half_extents, u.role == Role::Wall) {
                 let c = &mut cells[(cz as usize) * w + cx as usize];
                 *c = c.saturating_add(1);
             }
@@ -3221,8 +3512,9 @@ impl Skirmish {
             .collect()
     }
 
-    /// Nearest live unit near `p` (within `u.radius + pick_radius`), optionally
-    /// restricted to `army_filter` or excluding `hostile_to` allies.
+    /// Nearest live unit near `p` (within `u.radius + pick_radius` for mobiles, or within
+    /// `pick_radius` of the rectangular footprint box for structures), optionally restricted
+    /// to `army_filter` or excluding `hostile_to` allies.
     pub fn unit_at(
         &self,
         p: (i64, i64),
@@ -3232,20 +3524,28 @@ impl Skirmish {
     ) -> Option<UnitId> {
         let mut best: Option<(i128, UnitId)> = None;
         let host_team = hostile_to.and_then(|a| self.army(a).map(|x| x.team));
+        let pick_sq = (pick_radius as i128) * (pick_radius as i128);
         self.spatial
-            .for_each_in_radius(p.0, p.1, pick_radius + 10 * SCALE, |idx| {
+            .for_each_in_radius(p.0, p.1, pick_radius + 12 * SCALE, |idx| {
                 let u = &self.spatial_snap[idx as usize];
                 if army_filter.is_some_and(|a| u.army != a)
                     || host_team.is_some_and(|t| u.team == t)
                 {
                     return;
                 }
-                let reach = (u.radius + pick_radius) as i128;
-                let d2 = dist_sq((u.x, u.y), p);
-                if d2 <= reach * reach
-                    && best.is_none_or(|(bd, bid)| d2 < bd || (d2 == bd && u.id < bid))
-                {
-                    best = Some((d2, u.id));
+                let hit = if u.is_struct {
+                    let dx = (p.0 - u.x).abs().saturating_sub(u.hx) as i128;
+                    let dy = (p.1 - u.y).abs().saturating_sub(u.hz) as i128;
+                    dx * dx + dy * dy <= pick_sq
+                } else {
+                    let reach = (u.radius + pick_radius) as i128;
+                    dist_sq((u.x, u.y), p) <= reach * reach
+                };
+                if hit {
+                    let d2 = dist_sq((u.x, u.y), p);
+                    if best.is_none_or(|(bd, bid)| d2 < bd || (d2 == bd && u.id < bid)) {
+                        best = Some((d2, u.id));
+                    }
                 }
             });
         best.map(|(_, id)| id)
@@ -3496,59 +3796,210 @@ impl Skirmish {
             .map(|(_, i, h)| (i, h))
     }
 
-    /// Whether a structure of `type_id` may be placed at `(x, y)`.
+    /// Terrain-only path grid used to test whether ground/water under a structure box is
+    /// buildable (never the structure-stamped grid, so buildings can stand flush even when
+    /// sharing a 4 m path cell).
+    fn site_terrain_grid(&self, t: &UnitType) -> &PathGrid {
+        if t.role == Role::NavalFactory
+            || t.ext.water_only
+            || (t.domain == NavDomain::Naval && !t.role.is_structure())
+        {
+            &self.base_naval
+        } else {
+            &self.base_grid
+        }
+    }
+
+    /// Standard keepout box around a mass deposit (matches FA's 2×2 extractor skirt).
+    const fn mass_point_box(m: (i64, i64)) -> RectBox {
+        RectBox::from_center(m.0, m.1, (SCALE, SCALE))
+    }
+
+    /// Standard keepout box around a hydrocarbon vent (matches FA's 6×6 hydro skirt).
+    const fn hydro_point_box(h: (i64, i64)) -> RectBox {
+        RectBox::from_center(h.0, h.1, (3 * SCALE, 3 * SCALE))
+    }
+
+    /// Active construction-site boxes (builders laying new structures, excluding in-place
+    /// upgrades and enhancements).
+    fn active_site_boxes(&self) -> impl Iterator<Item = RectBox> + '_ {
+        self.units().filter_map(|u| {
+            if !self.is_constructor(u) {
+                return None;
+            }
+            if matches!(u.orders.front(), Some(UnitOrder::Upgrade(_) | UnitOrder::Enhance(_))) {
+                return None;
+            }
+            let j = u.build.as_ref()?;
+            let half = self
+                .catalog
+                .get(&j.unit_type)
+                .map(UnitType::box_half)
+                .unwrap_or((SCALE / 2, SCALE / 2));
+            Some(RectBox::from_center(j.x, j.y, half))
+        })
+    }
+
+    /// Phase 60: whether a structure of `type_id` may be placed at `(x, y)` using exact
+    /// rectangular box-vs-box tests. Overlapping boxes are rejected; touching boxes are
+    /// accepted so buildings can stand flush against each other.
     pub fn site_is_free(&self, type_id: &str, x: i64, y: i64) -> bool {
         let Some(t) = self.catalog.get(type_id) else {
             return false;
         };
-        let r = t.radius;
-        if x - r < 0 || y - r < 0 || x + r > self.size.0 || y + r > self.size.1 {
+        let half = t.box_half();
+        let rect = RectBox::from_center(x, y, half);
+        if rect.x0 < 0 || rect.z0 < 0 || rect.x1 > self.size.0 || rect.z1 > self.size.1 {
             return false;
         }
-        let check_grid = if t.role == Role::NavalFactory || t.ext.water_only || (t.domain == NavDomain::Naval && !t.role.is_structure()) {
-            &self.naval_grid
-        } else {
-            &self.grid
-        };
-        let (cx, cy) = check_grid.world_to_cell(x, y);
-        if check_grid.is_blocked(cx, cy) {
-            return false;
-        }
-        // Phase 28: wall sections may sit flush against each other and other structures.
-        let is_wall = t.role == Role::Wall;
-        let margin_with = |other_wall: bool| if is_wall || other_wall { 0 } else { SCALE };
-        let overlaps_structure = self.units().any(|u| {
-            u.role.is_structure() && {
-                let lim = (u.radius + r + margin_with(u.role == Role::Wall)) as i128;
-                dist_sq((u.pos.x, u.pos.y), (x, y)) < lim * lim
-            }
-        });
-        let overlaps_site = self.units().any(|u| {
-            u.build.as_ref().is_some_and(|j| {
-                u.role.is_builder() && {
-                    let other_t = self.catalog.get(&j.unit_type);
-                    let other = other_t.map(|t| t.radius).unwrap_or(0);
-                    let lim = (other + r + margin_with(other_t.is_some_and(|t| t.role == Role::Wall))) as i128;
-                    dist_sq((j.x, j.y), (x, y)) < lim * lim
+        let check_grid = self.site_terrain_grid(t);
+        let nx = t.skirt_cells.0.max(1);
+        let nz = t.skirt_cells.1.max(1);
+        for iz in 0..nz {
+            let cz = rect.z0 + iz as i64 * SCALE + SCALE / 2;
+            for ix in 0..nx {
+                let cx = rect.x0 + ix as i64 * SCALE + SCALE / 2;
+                let (gx, gz) = check_grid.world_to_cell(cx, cz);
+                if check_grid.is_blocked(gx, gz) {
+                    return false;
                 }
-            })
+            }
+        }
+        let overlaps_structure = self.units().any(|u| {
+            u.role.is_structure() && u.carried_by.is_none() && rect.overlaps(&u.footprint_box())
         });
-        if overlaps_structure || overlaps_site {
+        if overlaps_structure || self.active_site_boxes().any(|b| rect.overlaps(&b)) {
             return false;
+        }
+        if t.role != Role::Extractor
+            && self
+                .mass_points
+                .iter()
+                .any(|&m| rect.overlaps(&Self::mass_point_box(m)))
+        {
+            return false;
+        }
+        if t.role != Role::Hydro
+            && self
+                .hydro_points
+                .iter()
+                .any(|&h| rect.overlaps(&Self::hydro_point_box(h)))
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Phase 60: per-cell buildability grid for placing `type_id` centred at `(x, y)`.
+    /// `grid.all_free()` is strictly equivalent to `self.site_is_free(type_id, x, y)`.
+    pub fn site_cell_grid(&self, type_id: &str, x: i64, y: i64) -> Option<SiteCellGrid> {
+        let t = self.catalog.get(type_id)?;
+        let half = t.box_half();
+        let rect = RectBox::from_center(x, y, half);
+        let nx = t.skirt_cells.0.max(1);
+        let nz = t.skirt_cells.1.max(1);
+        let check_grid = self.site_terrain_grid(t);
+
+        let mut blockers: Vec<RectBox> = Vec::new();
+        for u in self.units() {
+            if u.role.is_structure() && u.carried_by.is_none() {
+                let b = u.footprint_box();
+                if rect.overlaps(&b) {
+                    blockers.push(b);
+                }
+            }
+        }
+        for b in self.active_site_boxes() {
+            if rect.overlaps(&b) {
+                blockers.push(b);
+            }
         }
         if t.role != Role::Extractor {
-            let keep = (r + 2 * SCALE) as i128;
-            if self.mass_points.iter().any(|&m| dist_sq(m, (x, y)) < keep * keep) {
-                return false;
+            for &m in &self.mass_points {
+                let b = Self::mass_point_box(m);
+                if rect.overlaps(&b) {
+                    blockers.push(b);
+                }
             }
         }
         if t.role != Role::Hydro {
-            let keep = (r + 2 * SCALE) as i128;
-            if self.hydro_points.iter().any(|&h| dist_sq(h, (x, y)) < keep * keep) {
-                return false;
+            for &h in &self.hydro_points {
+                let b = Self::hydro_point_box(h);
+                if rect.overlaps(&b) {
+                    blockers.push(b);
+                }
             }
         }
-        true
+
+        let mut cells = Vec::with_capacity((nx * nz) as usize);
+        for iz in 0..nz {
+            let z0 = rect.z0 + iz as i64 * SCALE;
+            let z1 = z0 + SCALE;
+            let cz = z0 + SCALE / 2;
+            for ix in 0..nx {
+                let x0 = rect.x0 + ix as i64 * SCALE;
+                let x1 = x0 + SCALE;
+                let cx = x0 + SCALE / 2;
+                let cb = RectBox { x0, z0, x1, z1 };
+                let in_bounds = x0 >= 0 && z0 >= 0 && x1 <= self.size.0 && z1 <= self.size.1;
+                let terrain_ok = in_bounds && {
+                    let (gx, gz) = check_grid.world_to_cell(cx, cz);
+                    !check_grid.is_blocked(gx, gz)
+                };
+                let clear = terrain_ok && !blockers.iter().any(|b| cb.overlaps(b));
+                cells.push(clear);
+            }
+        }
+        Some(SiteCellGrid { rect, nx, nz, cells })
+    }
+
+    /// Phase 60: snaps a candidate build position `(x, y)` to FA's build grid (extractors to
+    /// nearest free mass point, hydros to nearest free hydro point, everything else to odd
+    /// cell centres / even cell corners, clamped inside the map).
+    pub fn snap_build_pos(&self, type_id: &str, x: i64, y: i64) -> (i64, i64) {
+        let Some(t) = self.catalog.get(type_id) else {
+            return self.clamp_to_map(x, y);
+        };
+        if t.role == Role::Extractor
+            && let Some((_, p)) = self.snap_extractor(x, y)
+        {
+            return p;
+        }
+        if t.role == Role::Hydro
+            && let Some((_, p)) = self.snap_hydro(x, y)
+        {
+            return p;
+        }
+        let (hx, hz) = t.box_half();
+        let cx = x.clamp(hx, (self.size.0 - hx).max(hx));
+        let cz = y.clamp(hz, (self.size.1 - hz).max(hz));
+        let (mut sx, mut sz) = t.snap_pos(cx, cz);
+        if sx - hx < 0 {
+            sx += SCALE;
+        } else if sx + hx > self.size.0 {
+            sx -= SCALE;
+        }
+        if sz - hz < 0 {
+            sz += SCALE;
+        } else if sz + hz > self.size.1 {
+            sz -= SCALE;
+        }
+        (sx, sz)
+    }
+
+    /// Phase 60: flush neighbour ring slots around live structure `anchor_id` for placing
+    /// `build_type`, paired with whether each slot passes `site_is_free`.
+    pub fn adjacency_ring_slots(&self, anchor_id: UnitId, build_type: &str) -> Vec<((i64, i64), bool)> {
+        let (Some(anchor), Some(bt)) = (self.unit(anchor_id), self.catalog.get(build_type)) else {
+            return Vec::new();
+        };
+        if !anchor.role.is_structure() || !bt.role.is_structure() {
+            return Vec::new();
+        }
+        ring_slots_around_box(anchor.footprint_box(), bt.box_half())
+            .into_iter()
+            .map(|p| (p, self.site_is_free(build_type, p.0, p.1)))
+            .collect()
     }
 
     /// Snap a requested extractor site to the nearest free mass point.
@@ -4324,6 +4775,7 @@ impl Skirmish {
                 weapons,
                 speed: t.speed_per_tick,
                 radius: t.radius,
+                half_extents: t.box_half(),
                 max_range: t.max_range(),
                 can_fire_aa: can_aa,
                 can_fire_surface: can_surf,
@@ -4507,6 +4959,8 @@ impl Skirmish {
                 x: u.pos.x,
                 y: u.pos.y,
                 radius: u.radius,
+                hx: u.half_extents.0,
+                hz: u.half_extents.1,
                 speed: u.speed,
                 is_struct: u.role.is_structure(),
                 is_wall: u.role == Role::Wall,
@@ -4874,6 +5328,8 @@ impl Skirmish {
             u.shield_hp = new_t.shield_max_hp;
         }
         u.max_range = new_t.max_range();
+        u.radius = new_t.radius;
+        u.half_extents = new_t.box_half();
         u.height = new_t.size[1].max(SCALE / 4);
         u.eco = [new_t.mass_per_tick, new_t.energy_per_tick, new_t.storage_mass, new_t.storage_energy];
         if new_t.role.is_structure() {
@@ -5223,7 +5679,8 @@ impl Skirmish {
                     None => continue,
                 };
                 if Self::progress_job_with_rate(&mut self.armies, army, &mut job, assisted_rate) {
-                    let exit = (pos.0, (pos.1 + radius + 2 * SCALE).min(self.size.1));
+                    let half_z = self.units[&id].half_extents.1.max(radius);
+                    let exit = (pos.0, (pos.1 + half_z + 2 * SCALE).min(self.size.1));
                     // Phase 18 repeat-build: the finished unit goes back to the queue's end.
                     if let Some(f) = self.units.get_mut(&id)
                         && f.repeat_queue
@@ -7763,8 +8220,33 @@ pub(crate) mod tests {
             missile_range: if role == Role::MissileSilo { 200 * SCALE } else { 0 },
             missile_stun: None,
             intercept_radius: if role == Role::MissileDefense { 30 * SCALE } else { 0 },
-            radius: if role.is_structure() { 3 * SCALE } else { SCALE / 2 },
+            radius: match role {
+                Role::Wall | Role::PointDefense | Role::AntiAir => SCALE / 2,
+                Role::Extractor | Role::Generator | Role::MassStorage | Role::EnergyStorage | Role::Radar | Role::EngStation => SCALE,
+                Role::MissileDefense => 3 * SCALE / 2,
+                Role::Hydro | Role::Shield | Role::MissileSilo | Role::AirStaging => 3 * SCALE,
+                Role::Factory | Role::AirFactory | Role::Orbital => 4 * SCALE,
+                Role::NavalFactory => 7 * SCALE,
+                _ => SCALE / 2,
+            },
             size: [SCALE; 3],
+            footprint_cells: match role {
+                Role::Wall | Role::PointDefense | Role::AntiAir | Role::Extractor | Role::Generator | Role::MassStorage | Role::EnergyStorage | Role::Radar | Role::EngStation => (1, 1),
+                Role::MissileDefense => (2, 2),
+                Role::Hydro | Role::Shield | Role::MissileSilo | Role::AirStaging => (3, 3),
+                Role::Factory | Role::AirFactory | Role::Orbital => (5, 5),
+                Role::NavalFactory => (4, 10),
+                _ => (1, 1),
+            },
+            skirt_cells: match role {
+                Role::Wall | Role::PointDefense | Role::AntiAir => (1, 1),
+                Role::Extractor | Role::Generator | Role::MassStorage | Role::EnergyStorage | Role::Radar | Role::EngStation => (2, 2),
+                Role::MissileDefense => (3, 3),
+                Role::Hydro | Role::Shield | Role::MissileSilo | Role::AirStaging => (6, 6),
+                Role::Factory | Role::AirFactory | Role::Orbital => (8, 8),
+                Role::NavalFactory => (12, 14),
+                _ => (1, 1),
+            },
             ext: UnitTypeExt {
                 transport_class: if matches!(role, Role::Mobile | Role::Engineer | Role::Commander) { 1 } else { 0 },
                 intercept_tactical: role == Role::MissileDefense,
@@ -8025,16 +8507,192 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn walls_place_flush_but_other_structures_keep_their_margin() {
+    fn structure_boxes_accept_touching_and_reject_overlapping() {
         let mut w = wall_world();
+        // 1×1 walls stand flush both before and after `step()` stamps path cells.
         w.spawn_unit(0, "RWALL", (100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2)).unwrap();
+        w.step();
         assert!(w.site_is_free("RWALL", 101 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2), "adjacent wall section");
         assert!(!w.site_is_free("RWALL", 100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2), "same spot");
-        // PD (3 m half-size) may touch a wall but not overlap it.
-        assert!(w.site_is_free("RPD", 104 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2));
-        assert!(!w.site_is_free("RPD", 103 * SCALE, 100 * SCALE + SCALE / 2));
-        w.spawn_unit(0, "RPD", (60 * SCALE, 60 * SCALE)).unwrap();
-        assert!(!w.site_is_free("RPD", 66 * SCALE + SCALE / 2, 60 * SCALE), "PDs keep the 1 m margin");
+        assert!(!w.site_is_free("RWALL", 101 * SCALE, 100 * SCALE + SCALE / 2), "overlapping by half a cell");
+
+        // 2×2 generators stand flush edge-to-edge and corner-to-corner, never overlapping.
+        w.spawn_unit(0, "RP", (60 * SCALE + SCALE / 2, 60 * SCALE + SCALE / 2)).unwrap();
+        w.step();
+        assert!(w.site_is_free("RP", 62 * SCALE + SCALE / 2, 60 * SCALE + SCALE / 2), "touching east edge");
+        assert!(w.site_is_free("RP", 58 * SCALE + SCALE / 2, 60 * SCALE + SCALE / 2), "touching west edge");
+        assert!(w.site_is_free("RP", 60 * SCALE + SCALE / 2, 62 * SCALE + SCALE / 2), "touching south edge");
+        assert!(w.site_is_free("RP", 62 * SCALE + SCALE / 2, 62 * SCALE + SCALE / 2), "touching corner");
+        assert!(!w.site_is_free("RP", 62 * SCALE + SCALE / 2 - 1, 60 * SCALE + SCALE / 2), "overlapping by 1 milli");
+        assert!(!w.site_is_free("RP", 61 * SCALE + SCALE / 2, 60 * SCALE + SCALE / 2), "overlapping by 1 cell");
+
+        // Non-square rectangular box (2×4): touching on X (2 m) vs Z (4 m).
+        let mut rect = ty("RRECT", Role::Radar, 100, 0, 0, 0);
+        rect.footprint_cells = (2, 4);
+        rect.skirt_cells = (2, 4);
+        rect.radius = 2 * SCALE;
+        w.catalog.types.insert("RRECT".into(), rect);
+        w.spawn_unit(0, "RRECT", (140 * SCALE, 140 * SCALE)).unwrap();
+        w.step();
+        assert!(w.site_is_free("RRECT", 142 * SCALE, 140 * SCALE), "touching along 2 m X span");
+        assert!(!w.site_is_free("RRECT", 141 * SCALE, 140 * SCALE), "overlapping along X");
+        assert!(w.site_is_free("RRECT", 140 * SCALE, 144 * SCALE), "touching along 4 m Z span");
+        assert!(!w.site_is_free("RRECT", 140 * SCALE, 143 * SCALE), "overlapping along Z");
+
+        // Per-cell site grid agrees with `site_is_free` and highlights only the overlapping cells.
+        let partial = w.site_cell_grid("RRECT", 141 * SCALE, 140 * SCALE).unwrap();
+        assert!(!partial.all_free());
+        assert_eq!(partial.nx, 2);
+        assert_eq!(partial.nz, 4);
+        // Left column (ix=0) overlaps `[139, 141]`, right column (ix=1) is `[141, 142]` (free!).
+        for iz in 0..4 {
+            assert!(!partial.cell_free(0, iz), "overlapping column blocked");
+            assert!(partial.cell_free(1, iz), "non-overlapping column free");
+        }
+        let flush = w.site_cell_grid("RRECT", 142 * SCALE, 140 * SCALE).unwrap();
+        assert!(flush.all_free());
+    }
+
+    #[test]
+    fn grid_snapping_odd_and_even_and_blueprint_skirts() {
+        // Odd footprint snaps to cell centres (.5), even to cell corners (.0).
+        assert_eq!(snap_grid_axis(0, 1), 500);
+        assert_eq!(snap_grid_axis(999, 1), 500);
+        assert_eq!(snap_grid_axis(1_000, 1), 1_500);
+        assert_eq!(snap_grid_axis(100_200, 3), 100_500);
+        assert_eq!(snap_grid_axis(100_500, 5), 100_500);
+
+        assert_eq!(snap_grid_axis(0, 2), 0);
+        assert_eq!(snap_grid_axis(499, 2), 0);
+        assert_eq!(snap_grid_axis(500, 2), 1_000);
+        assert_eq!(snap_grid_axis(100_400, 4), 100_000);
+        assert_eq!(snap_grid_axis(100_600, 6), 101_000);
+
+        // Blueprint parsing extracts Footprint.SizeX/Z and Physics.SkirtSizeX/Z faithfully.
+        let mex_bp = blueprint::parse_blueprint(
+            r#"UnitBlueprint {
+                SizeX = 0.75, SizeY = 1.4, SizeZ = 0.75,
+                Categories = { 'STRUCTURE', 'MASSEXTRACTION', 'TECH1', 'UEF' },
+                Physics = { SkirtOffsetX = -0.5, SkirtOffsetZ = -0.5, SkirtSizeX = 2, SkirtSizeZ = 2 },
+            }"#,
+        )
+        .unwrap();
+        let mex = UnitType::from_blueprint("UEB1103", Role::Extractor, &mex_bp);
+        assert_eq!(mex.footprint_cells, (1, 1));
+        assert_eq!(mex.skirt_cells, (2, 2));
+        assert_eq!(mex.snap_pos(581_300, 872_700), (581_500, 872_500));
+
+        let smd_bp = blueprint::parse_blueprint(
+            r#"UnitBlueprint {
+                SizeX = 1.75, SizeY = 1.75, SizeZ = 1.75,
+                Categories = { 'STRUCTURE', 'ANTIMISSILE', 'TECH3', 'UEF' },
+                Physics = { SkirtOffsetX = -0.5, SkirtOffsetZ = -0.5, SkirtSizeX = 3, SkirtSizeZ = 3 },
+            }"#,
+        )
+        .unwrap();
+        let smd = UnitType::from_blueprint("UEB4302", Role::MissileDefense, &smd_bp);
+        assert_eq!(smd.footprint_cells, (2, 2));
+        assert_eq!(smd.skirt_cells, (3, 3));
+        assert_eq!(smd.snap_pos(121_200, 99_800), (121_000, 100_000));
+
+        let fac_bp = blueprint::parse_blueprint(
+            r#"UnitBlueprint {
+                SizeX = 4.2, SizeY = 0.6, SizeZ = 4.4,
+                Footprint = { SizeX = 5, SizeZ = 5 },
+                Categories = { 'STRUCTURE', 'FACTORY', 'LAND', 'TECH1', 'UEF' },
+                Physics = { SkirtOffsetX = -1.5, SkirtOffsetZ = -1.5, SkirtSizeX = 8, SkirtSizeZ = 8 },
+            }"#,
+        )
+        .unwrap();
+        let fac = UnitType::from_blueprint("UEB0101", Role::Factory, &fac_bp);
+        assert_eq!(fac.footprint_cells, (5, 5));
+        assert_eq!(fac.skirt_cells, (8, 8));
+        assert_eq!(fac.box_half(), (4 * SCALE, 4 * SCALE));
+        assert_eq!(fac.snap_pos(89_100, 967_900), (89_500, 967_500));
+    }
+
+    #[test]
+    fn four_storages_fit_flush_around_mex_and_pinwheel_pgens_around_fabricator() {
+        let mut cat = test_catalog();
+        let ms = ty("RMS", Role::MassStorage, 300, 0, 0, 0);
+        let mut fab = ty("RFAB3", Role::Generator, 600, 0, 0, 0);
+        fab.tier = 3;
+        fab.mass_per_tick = 1200;
+        fab.energy_per_tick = -350_000;
+        fab.footprint_cells = (3, 3);
+        fab.skirt_cells = (6, 6);
+        fab.radius = 3 * SCALE;
+        let mut pgen3 = ty("RP3", Role::Generator, 1000, 0, 0, 0);
+        pgen3.tier = 3;
+        pgen3.footprint_cells = (5, 5);
+        pgen3.skirt_cells = (8, 8);
+        pgen3.radius = 4 * SCALE;
+        cat.types.insert("RMS".into(), ms);
+        cat.types.insert("RFAB3".into(), fab);
+        cat.types.insert("RP3".into(), pgen3);
+        cat.factions[0].mass_storage = "RMS".into();
+
+        let mex_pos = (100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![mex_pos],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (96 * SCALE, 100 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            17,
+        )
+        .unwrap();
+        let mex_id = w.spawn_unit(0, "RM", mex_pos).unwrap();
+        w.mass_claims[0] = Some(mex_id);
+        w.step();
+
+        let slots = w.adjacency_ring_slots(mex_id, "RMS");
+        assert_eq!(slots.len(), 4);
+        assert!(slots.iter().all(|&(_, ok)| ok), "all 4 flush storage slots are free: {slots:?}");
+        let mex_box = w.unit(mex_id).unwrap().footprint_box();
+        let ms_half = w.catalog.get("RMS").unwrap().box_half();
+        for &(p, _) in &slots {
+            let b = RectBox::from_center(p.0, p.1, ms_half);
+            assert!(!b.overlaps(&mex_box), "storage must not overlap mex");
+            assert!(b.touches_edge(&mex_box), "storage must stand flush against mex");
+        }
+
+        // Build all 4 storages on the ACU and verify they complete cleanly and boost the mex.
+        let acu = w.commander_of(0).unwrap().id;
+        w.armies[0].mass = 5_000 * SCALE;
+        w.armies[0].energy = 50_000 * SCALE;
+        for (i, &(p, _)) in slots.iter().enumerate() {
+            assert!(w.apply_command_direct(
+                0,
+                Command::Build { builder: acu, unit_type: "RMS".into(), x: p.0, y: p.1, queue: i > 0 }
+            ));
+        }
+        w.run(200);
+        let built_ms: Vec<&Unit> = w.units().filter(|u| u.role == Role::MassStorage).collect();
+        assert_eq!(built_ms.len(), 4, "all 4 flush storages completed");
+        assert_eq!(w.unit(mex_id).unwrap().adjacency_bonus_pct, 48, "4 adjacent storages = +48%");
+
+        // T3 Mass Fabricator (6×6) ringed with T1 pgens (2×2 → 12 flush) & T3 pgens (8×8 → 4 pinwheel).
+        let fab_id = w.spawn_unit(0, "RFAB3", (160 * SCALE + SCALE / 2, 160 * SCALE + SCALE / 2)).unwrap();
+        w.step();
+        let t1_ring = w.adjacency_ring_slots(fab_id, "RP");
+        assert_eq!(t1_ring.len(), 12);
+        assert!(t1_ring.iter().all(|&(_, ok)| ok));
+        let t3_ring = w.adjacency_ring_slots(fab_id, "RP3");
+        assert_eq!(t3_ring.len(), 4);
+        assert!(t3_ring.iter().all(|&(_, ok)| ok));
+        let fab_box = w.unit(fab_id).unwrap().footprint_box();
+        let p3_half = w.catalog.get("RP3").unwrap().box_half();
+        for (i, &(pa, _)) in t3_ring.iter().enumerate() {
+            let ba = RectBox::from_center(pa.0, pa.1, p3_half);
+            assert!(ba.touches_edge(&fab_box) && !ba.overlaps(&fab_box));
+            for &(pb, _) in &t3_ring[i + 1..] {
+                assert!(!ba.overlaps(&RectBox::from_center(pb.0, pb.1, p3_half)), "pinwheel slots never overlap");
+            }
+        }
     }
 
     /// Phase 29 fixture: `wall_world` plus a static projectile gun `RGUN` (25 dmg, 26 m,
@@ -8457,7 +9115,8 @@ pub(crate) mod tests {
         assert_eq!(dmg(&w, far), 0, "outside the radius");
 
         let mut w = wall_world();
-        let mut beetle = ty("RBEETLE", Role::Mobile, 100, 4, 400, 3);
+        // Tough enough to reach the (1 m-box) PD through its fire.
+        let mut beetle = ty("RBEETLE", Role::Mobile, 1000, 4, 400, 3);
         beetle.weapons[0].kamikaze = true;
         beetle.weapons[0].splash_radius = 3 * SCALE;
         beetle.weapons[0].reset = 1;
