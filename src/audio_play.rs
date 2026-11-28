@@ -1604,7 +1604,7 @@ impl GameAudio {
             attack_move: s.attack_move_mode,
             paused: s.paused,
             spectate: s.spectate,
-            fog: s.fog_of_war,
+            fog: s.fog_viewer().is_some(),
         };
         if let Some(prev) = self.ui
             && prev != flags

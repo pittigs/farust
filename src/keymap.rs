@@ -81,6 +81,12 @@ pub enum Action {
     HotbuildIntel,
     TemplateSave,
     TemplateCycle,
+    /// Phase 72 caster tools (spectate sessions).
+    CasterGraphs,
+    CasterGraphSeries,
+    CasterPip,
+    CasterFollow,
+    CasterFollowNext,
     /// Control group `0..=9`.
     Group(u8),
     /// Camera bookmark `0..4` (save / recall).
@@ -163,7 +169,7 @@ fn build_table() -> Vec<ActionInfo> {
         (A::SelectFactories, "select_factories", "Select land factories", Shift, "H"),
         (A::SelectArmy, "select_army", "Select all mobile units", Shift, "J"),
         (A::IdleEngineer, "idle_engineer", "Next idle engineer", Shift, "Period"),
-        (A::ReplayPerspective, "replay_view", "Replay: cycle perspective", Shift, "V"),
+        (A::ReplayPerspective, "replay_view", "Cycle perspective (replay / observer fog)", Shift, "V"),
         (A::ReplayBack, "replay_back", "Replay: back 30s", Shift, "BracketLeft"),
         (A::ReplayForward, "replay_forward", "Replay: forward 30s", Shift, "BracketRight"),
         (A::ReplayStart, "replay_start", "Replay: restart", Shift, "Home"),
@@ -214,6 +220,11 @@ fn build_table() -> Vec<ActionInfo> {
         (A::HotbuildIntel, "hotbuild_intel", "Hotbuild: cycle intel", Exact, "Alt+R"),
         (A::TemplateSave, "template_save", "Save selected structures as template", Exact, "Alt+S"),
         (A::TemplateCycle, "template_cycle", "Place / cycle build templates", Exact, "Alt+T"),
+        (A::CasterGraphs, "caster_graphs", "Observer: toggle live graphs", Exact, "Alt+G"),
+        (A::CasterGraphSeries, "caster_graph_series", "Observer: next graph series", Exact, "Alt+Shift+G"),
+        (A::CasterPip, "caster_pip", "Observer: toggle overview minimap (PiP)", Exact, "Alt+M"),
+        (A::CasterFollow, "caster_follow", "Follow camera: hovered / selected unit", Exact, "Ctrl+F"),
+        (A::CasterFollowNext, "caster_follow_next", "Follow camera: next commander", Exact, "Ctrl+Shift+F"),
     ];
     let mut out: Vec<ActionInfo> = fixed
         .iter()

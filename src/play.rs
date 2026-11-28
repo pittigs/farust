@@ -638,6 +638,8 @@ pub struct PlaySession {
     pub pending: crate::pending_orders::PendingOrderTracker,
     /// Phase 62: `--latency-probe` input→screen latency tracker (zero overhead when disabled).
     pub latency_probe: crate::pending_orders::LatencyProbe,
+    /// Phase 72: caster view state (graphs, PiP minimap, follow camera, observer POV).
+    pub caster: crate::caster::CasterState,
 }
 
 impl PlaySession {
@@ -687,6 +689,7 @@ impl PlaySession {
             decals: Default::default(),
             pending: Default::default(),
             latency_probe: Default::default(),
+            caster: Default::default(),
         }
     }
 
@@ -723,6 +726,7 @@ impl PlaySession {
             decals: Default::default(),
             pending: Default::default(),
             latency_probe: Default::default(),
+            caster: Default::default(),
         }
     }
 
@@ -758,6 +762,7 @@ impl PlaySession {
                 rec.ai_event(tick, self.human_army, false);
             }
             self.ais.retain(|ai| ai.army != self.human_army);
+            self.caster.pov = None;
             self.status_banner = "Manual command active".to_string();
         }
     }
@@ -857,12 +862,16 @@ impl PlaySession {
                 return;
             }
             let t = self.world.tick();
+            let mut counts: Vec<(ArmyId, u32)> = Vec::new();
             while *cursor < rep.commands.len() && rep.commands[*cursor].tick == t {
                 let rc = &rep.commands[*cursor];
                 self.world.issue(rc.army, rc.command.clone());
+                crate::stats::count_action(&mut counts, rc.army);
                 *cursor += 1;
             }
             self.world.step();
+            // Phase 72: replays feed the caster graphs too (read-only on the world).
+            self.stats.observe(&self.world, &counts);
             self.selected.retain(|id| self.world.unit(*id).is_some());
             return;
         }
@@ -1384,7 +1393,7 @@ pub(crate) fn build_skirmish_render_frame(
     let strategic_zoom = camera.distance > 340.0;
     let world = &session.world;
     let selected_set = &session.selected;
-    let fow_viewer = session.fog_of_war.then_some(session.human_army);
+    let fow_viewer = session.fog_viewer();
     {
         let _p = crate::profiler::scope("render.begin_frame");
         meshes.living.begin_frame(world, scmap, fow_viewer, zoom_boost);
@@ -1500,13 +1509,13 @@ pub(crate) fn build_skirmish_render_frame(
 
     let units_span = crate::profiler::scope("render.units");
     for u in world.units() {
-        let vis = if session.fog_of_war {
+        let vis = if let Some(viewer) = fow_viewer {
             if let Some(cid) = u.carried_by
                 && let Some(carrier) = world.unit(cid)
             {
-                world.intel_visibility(session.human_army, carrier)
+                world.intel_visibility(viewer, carrier)
             } else {
-                world.intel_visibility(session.human_army, u)
+                world.intel_visibility(viewer, u)
             }
         } else {
             IntelVisibility::Visible
@@ -2249,7 +2258,7 @@ pub(crate) fn upload_frame_resources(
         resources.set_unit_batches(device, gpu_batches);
         resources.set_dynamic(device, &dyn_v, &dyn_i);
     }
-    let fow_viewer = session.fog_of_war.then_some(session.human_army);
+    let fow_viewer = session.fog_viewer();
     {
         let _p = crate::profiler::scope("render.upload_living");
         meshes.living.upload(device, resources, &session.world, &map.scmap, fow_viewer, camera, width, height);
@@ -3038,6 +3047,7 @@ impl ApplicationHandler for PlayApp {
                 4.0,
             );
             if dx != 0.0 || dy != 0.0 {
+                self.session.caster.follow = None;
                 let speed = 1.1 * dt as f32;
                 st.smooth_cam.pan_smooth(&st.camera, dx * speed, dy * speed, bounds);
             }
@@ -3073,6 +3083,10 @@ impl ApplicationHandler for PlayApp {
         if nis_anim {
             st.dirty_dynamic = true;
             st.window.request_redraw();
+        }
+        // Phase 72: follow camera keeps gliding onto the followed unit.
+        if let Some((x, z)) = crate::caster::follow_point(&mut self.session) {
+            st.smooth_cam.follow(&st.camera, [x, sample_terrain_y(&self.map.scmap, x, z), z], bounds);
         }
         // Phase 62: step smooth camera pan / zoom / orbit interpolation.
         let cam_anim =
@@ -3271,6 +3285,7 @@ impl ApplicationHandler for PlayApp {
                         let dy = (cur.1 - py) as f32;
                         let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
                         st.smooth_cam.pan_immediate(&mut st.camera, -dx * 0.0018, dy * 0.0018, bounds);
+                        self.session.caster.follow = None;
                         st.resources.update_camera(&st.queue, &st.camera);
                         sync_hover_world(&mut self.session, st, &self.map.scmap);
                         st.dirty_dynamic = true;
@@ -3415,6 +3430,12 @@ impl ApplicationHandler for PlayApp {
                             return;
                         }
                         if pressed {
+                            if let Some(series) = hud_layout.hit_test_caster_tab(cur.0 as f32, cur.1 as f32) {
+                                self.session.caster.series = series;
+                                st.dirty_dynamic = true;
+                                st.window.request_redraw();
+                                return;
+                            }
                             if let Some(act) = hud_layout.hit_test_button(cur.0 as f32, cur.1 as f32) {
                                 self.session.trigger_hud_action(act, shift);
                                 st.dirty_dynamic = true;
@@ -3422,6 +3443,7 @@ impl ApplicationHandler for PlayApp {
                                 return;
                             }
                             if let Some((u, v)) = hud_layout.hit_test_minimap(cur.0 as f32, cur.1 as f32) {
+                                self.session.caster.follow = None;
                                 let wx = u * self.map.scmap.map_width;
                                 let wz = v * self.map.scmap.map_height;
                                 let wy = sample_terrain_y(&self.map.scmap, wx, wz);
@@ -3860,7 +3882,28 @@ impl ApplicationHandler for PlayApp {
                         return;
                     }
                     KA::ReplayPerspective => {
-                        self.session.cycle_replay_perspective();
+                        self.session.cycle_perspective();
+                        ui_changed = true;
+                    }
+                    KA::CasterGraphs => {
+                        self.session.toggle_caster_graphs();
+                        ui_changed = true;
+                    }
+                    KA::CasterGraphSeries => {
+                        self.session.caster.graphs = true;
+                        self.session.caster.series = crate::caster::next_series(self.session.caster.series);
+                        ui_changed = true;
+                    }
+                    KA::CasterPip => {
+                        self.session.toggle_caster_pip();
+                        ui_changed = true;
+                    }
+                    KA::CasterFollow => {
+                        self.session.toggle_follow();
+                        ui_changed = true;
+                    }
+                    KA::CasterFollowNext => {
+                        self.session.follow_next_commander();
                         ui_changed = true;
                     }
                     KA::ReplayBack | KA::ReplayForward | KA::ReplayStart if self.session.is_replay() => {
@@ -3894,6 +3937,10 @@ impl ApplicationHandler for PlayApp {
                     }
                     KA::PanUp | KA::PanDown | KA::PanLeft | KA::PanRight | KA::OrbitLeft | KA::OrbitRight => {
                         use crate::camera::CameraKey as CK;
+                        // Phase 72: panning by hand ends the follow camera (orbiting keeps it).
+                        if !matches!(action, KA::OrbitLeft | KA::OrbitRight) {
+                            self.session.caster.follow = None;
+                        }
                         let ck = match action {
                             KA::PanUp => CK::PanUp,
                             KA::PanDown => CK::PanDown,

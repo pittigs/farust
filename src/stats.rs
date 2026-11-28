@@ -221,6 +221,14 @@ impl ScoreSampler {
     }
 }
 
+/// Adds one command of `army` to a per-step `(army, count)` list (replay playback).
+pub fn count_action(counts: &mut Vec<(ArmyId, u32)>, army: ArmyId) {
+    match counts.iter_mut().find(|(a, _)| *a == army) {
+        Some((_, n)) => *n += 1,
+        None => counts.push((army, 1)),
+    }
+}
+
 /// `(spent, wasted)` for one tick: income is added first and clamped at the cap (waste);
 /// whatever is missing at the end of the tick was spent.
 pub fn spent_and_waste(prev: i64, income: i64, cap: i64, now: i64) -> (i64, i64) {

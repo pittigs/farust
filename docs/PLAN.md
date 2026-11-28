@@ -452,7 +452,8 @@ bumps `SIM_VERSION`, re-baselines golden hashes deliberately, and keeps
 - Exit met: `host --players 2 --observers 1` with a player and an observer joined: all
   three peers end on hash `4f868f25ff409113`, identical to the same match with no observer
   (`live_observer_follows_a_2_player_match_without_desync_or_influence` covers it in tests).
-- Not done: army-value graph over time, follow-unit camera, picture-in-picture minimap.
+- Not done: army-value graph over time, follow-unit camera, picture-in-picture minimap
+  (all done in Phase 72).
 
 ### Phase 39 — Onboarding & accessibility (done)
 - Tutorial: `missions/tutorial.farust-mission` (built into the binary, main menu → TUTORIAL)
@@ -1227,10 +1228,42 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Arc K — Observer & caster II (72–73)
 
-### Phase 72 — Caster tools (planned; closes 38 leftovers)
-- Army-value / income graphs over time, follow-unit camera, picture-in-picture
-  minimap, player-POV fog toggle, unit-count breakdown per tier.
-- Exit: observer session shows graphs + follow cam; render/HUD tests; hashes unchanged.
+### Phase 72 — Caster tools (done; closes 38 leftovers)
+- `src/caster.rs`: per-session `CasterState` (never hashed or sent) for every spectate
+  session — live observers, `play --spectate`, replay playback. HUD-only; reads the world
+  and the Phase 21 `ScoreSampler`, never writes either.
+- Live graph panel under the observer panel (default on, `Alt+G`): army value / mass /
+  energy / unit count over time per army, clickable series tabs (`Alt+Shift+G` cycles),
+  value grid, minute ticks, legend with current values. Only samples ≤ the current tick
+  are drawn. Replay playback and seeking now feed the sampler too (it restarts on a seek
+  back), so replays get graphs and APM totals.
+- Follow camera (`Ctrl+F`): the hovered unit, else the first selected one, else the POV
+  army's commander; the same key on the followed unit stops; `Ctrl+Shift+F` cycles through
+  the commanders. `SmoothCamera::follow` glides onto the unit every frame, so zoom and orbit
+  stay with the user; panning (keys, edge scroll, drag, minimap click) ends it, a dead or
+  fogged-out target clears it. "FOLLOWING …" label, white ring on both minimaps.
+- Picture-in-picture overview minimap (`Alt+M`): a second, larger textured minimap at the
+  left with unit dots, camera reticle and a POV header; clicks move the camera like the
+  main minimap. The minimap dot / reticle drawing is shared (`push_minimap_units`).
+- Player-POV fog: `PlaySession::fog_viewer()` is used by the unit renderer, minimap dots and
+  hover picking. `V` keeps the replay perspective switch and now also cycles live observers
+  through the armies still in the game via `caster.pov`, without touching `human_army`
+  (an observer's army id stays ≥ 200).
+- Observer panel gained mobile unit counts per tier (T1 / T2 / T3 / EXP, commander
+  excluded; `caster::tier_counts`).
+- `farust replay play FILE --snapshot OUT.png --caster graphs,pip,follow[=ID|acu:A],pov=A,series=S`
+  sets the caster HUD for headless snapshots and centres the camera on the followed unit.
+- Exit met: HUD vertex tests (graph lines of every army inside the plot, PiP quad + hit
+  mapping, follow rings, fog-filtered dots, nothing for players or under a menu), layout,
+  polyline, tier census, POV, follow selection / target loss, a follow camera staying
+  within 2 units of a moving commander, `--caster` parsing, and replay graphs restarting on
+  a seek back while every tick hash still matches. Snapshots of a recorded SCMP_009 AI
+  match (seed 7272, 9000 ticks) with graphs, PiP and follow cam at 10:00, and with army 2's
+  POV at 15:00, checked by eye; the playback ends on the recorded `0e5f48df9ebbdac9`.
+  `RULES_VERSION` 12, `PROTOCOL_VERSION` 19 and all golden hashes unchanged; 430/430 tests.
+- Not done: no PiP *3D* view (a second camera pass would touch the main render
+  pipeline); caster toggles are not saved in `settings.ini`; graphs use the 3×5 bitmap
+  font, not the TTF atlas.
 
 ### Phase 73 — Broadcast relay (planned)
 - Delayed (e.g. 2–5 min) observer stream through the rendezvous: many observers fed
