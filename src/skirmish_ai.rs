@@ -557,8 +557,8 @@ fn role_of(w: &Skirmish, id: &str) -> Option<Role> {
     w.catalog().get(id).map(|t| t.role)
 }
 
-fn radius_of(w: &Skirmish, id: &str) -> i64 {
-    w.catalog().get(id).map(|t| t.radius).unwrap_or(2 * U)
+fn box_half_of(w: &Skirmish, id: &str) -> (i64, i64) {
+    w.catalog().get(id).map(crate::skirmish::UnitType::box_half).unwrap_or((2 * U, 2 * U))
 }
 
 fn mass_index(w: &Skirmish, p: (i64, i64)) -> Option<usize> {
@@ -790,7 +790,7 @@ struct View<'a> {
     have: [u32; ROLES],
     planned: [u32; ROLES],
     contacts: Vec<Contact>,
-    reserved: Vec<(i64, i64, i64)>,
+    reserved: Vec<crate::skirmish::RectBox>,
     tgt_mass: BTreeSet<usize>,
     tgt_hydro: BTreeSet<usize>,
     eng_queued: usize,
@@ -1147,7 +1147,7 @@ impl Smart {
                 for (k, o) in u.orders.iter().enumerate() {
                     if let UnitOrder::Build { unit_type, x, y } = o {
                         let role = role_of(w, unit_type);
-                        v.reserved.push((*x, *y, radius_of(w, unit_type)));
+                        v.reserved.push(crate::skirmish::RectBox::from_center(*x, *y, box_half_of(w, unit_type)));
                         match role {
                             Some(Role::Extractor) => {
                                 if let Some(i) = mass_index(w, (*x, *y)) {
@@ -1182,7 +1182,7 @@ impl Smart {
             }
             for &(role, site) in &job.items {
                 v.planned[role.code() as usize] += 1;
-                v.reserved.push((site.0, site.1, 4 * U));
+                v.reserved.push(crate::skirmish::RectBox::from_center(site.0, site.1, (4 * U, 4 * U)));
                 if role == Role::Extractor
                     && let Some(i) = mass_index(w, site)
                 {
@@ -1473,21 +1473,30 @@ impl Smart {
 
     // ----- placement ----------------------------------------------------------
 
-    /// Ring search for a free, reachable, unreserved site around `anchor`.
+    /// Ring search for a free, reachable, unreserved site around `anchor` (Phase 60:
+    /// grid-snapped rectangular box placement).
     fn find_site(&self, v: &mut View, type_id: &str, anchor: (i64, i64), max_ring: i64) -> Option<(i64, i64)> {
         let w = v.w;
         let t = w.catalog().get(type_id)?;
-        let naval = t.role == Role::NavalFactory;
-        let r = t.radius;
-        let step = ((r * 2 + 2 * U).max(4 * U) / U) * U;
+        let naval = t.role == Role::NavalFactory || t.ext.water_only;
+        let half = t.box_half();
+        let (bw, bh) = t.box_size();
+        // Step by whole grid cells: eco structures pack flush box-to-box (adjacency),
+        // factories / experimentals keep a 2 m lane so their units can roll out; at least
+        // 3 m for 1×1 structures so forward defenses still scan a wide enough area.
+        let gap = if t.role.is_factory() || t.role == Role::Experimental { 2 * U } else { 0 };
+        let step_x = (bw + gap).max(3 * U);
+        let step_z = (bh + gap).max(3 * U);
+        let base = t.snap_pos(anchor.0, anchor.1);
         for ring in 0..=max_ring {
             for dy in -ring..=ring {
                 for dx in -ring..=ring {
                     if dx.abs() != ring && dy.abs() != ring {
                         continue;
                     }
-                    let (x, y) = (anchor.0 + dx * step, anchor.1 + dy * step);
-                    if v.reserved.iter().any(|&(rx, ry, rr)| d2((rx, ry), (x, y)) < sq(rr + r + U)) {
+                    let (x, y) = (base.0 + dx * step_x, base.1 + dy * step_z);
+                    let cand = crate::skirmish::RectBox::from_center(x, y, half);
+                    if v.reserved.iter().any(|rb| rb.overlaps(&cand)) {
                         continue;
                     }
                     if !naval && self.amph.as_ref().is_some_and(|a| !a.near((x, y), 1)) {
@@ -1642,7 +1651,7 @@ impl Smart {
             }
             _ => self.find_site(v, &ty, v.start, 14)?,
         };
-        v.reserved.push((site.0, site.1, radius_of(v.w, &ty)));
+        v.reserved.push(crate::skirmish::RectBox::from_center(site.0, site.1, box_half_of(v.w, &ty)));
         Some((ty, site))
     }
 
@@ -1741,7 +1750,7 @@ impl Smart {
         let mut job = Job { tick: v.tick, items: Vec::new() };
         for (k, (ty, (x, y))) in items.into_iter().enumerate() {
             let Some(role) = role_of(w, &ty) else { break };
-            let r = radius_of(w, &ty);
+            let half = box_half_of(w, &ty);
             if !out.push(Command::Build {
                 builder,
                 unit_type: ty,
@@ -1752,7 +1761,7 @@ impl Smart {
                 break;
             }
             v.planned[role.code() as usize] += 1;
-            v.reserved.push((x, y, r));
+            v.reserved.push(crate::skirmish::RectBox::from_center(x, y, half));
             job.items.push((role, (x, y)));
         }
         if !job.items.is_empty() {
@@ -2929,7 +2938,7 @@ mod tests {
         let (_, rep) = crate::sim::run_selftest(10_000, crate::sim::DEFAULT_SEED);
         assert_eq!(rep.hash, 0x35db_8f2b_d7a6_faf2, "Phase 4 synthetic sim");
         let w = play(4242, [Difficulty::Hard, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x3c9c_66c0_199c_c7fb, "AI match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0x1709_36b7_ded4_ec95, "AI match on the test catalog: {:016x}", w.state_hash());
         let atan: Vec<i64> = [(1, 0), (0, 1), (-7, 3), (12345, -6789), (-1, -1)]
             .iter()
             .map(|&(y, x)| crate::combat::atan2_mrad(y, x))

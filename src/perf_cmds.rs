@@ -544,6 +544,8 @@ pub fn build_synthetic_probe_scene(unit_count: usize) -> Result<(MapContext, Ski
         missile_stun: None,
         intercept_radius: 0,
         radius: if role.is_structure() { 3 * SCALE } else { SCALE / 2 },
+        footprint_cells: if role.is_structure() { (6, 6) } else { (1, 1) },
+        skirt_cells: if role.is_structure() { (6, 6) } else { (1, 1) },
         size: [SCALE; 3],
         ext: UnitTypeExt {
             transport_class: if role.is_structure() { 0 } else { 1 },

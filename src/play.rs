@@ -867,11 +867,17 @@ impl PlaySession {
                     }
                 }
             } else {
-                if !self.world.site_is_free(btype, world_xz.0, world_xz.1) {
+                // Phase 60: clicking directly on a compatible anchor (mex, fabricator, pgen)
+                // fills all free flush neighbour slots in one "ring" click.
+                if let Some(anchor) = self.adjacency_hover_anchor(world_xz, btype) {
+                    return self.queue_adjacency_ring(anchor, btype, queue);
+                }
+                let snapped = self.snap_single_build_pos(btype, world_xz);
+                if !self.world.site_is_free(btype, snapped.0, snapped.1) {
                     self.status_banner = "Blocked build site".to_string();
                     return true;
                 }
-                world_xz
+                snapped
             };
             self.issue_local(Command::Build {
                 builder: builder_id,
@@ -1041,7 +1047,7 @@ impl PlaySession {
         self.attack_move_mode = false;
         self.ui.unload_mode = false;
         self.build_mode = Some(tid.clone());
-        self.status_banner = format!("Place {tid} (LMB place, Shift+LMB queue, RMB cancel)");
+        self.status_banner = format!("Place {tid} (LMB place/ring, drag = row, Shift queue, RMB cancel)");
     }
 
     pub fn trigger_produce_engineer(&mut self, count: u32) {
@@ -1715,38 +1721,9 @@ pub(crate) fn build_skirmish_render_frame(
         &|id| meshes.mesh_for(id, Role::Mobile).albedo.is_some(),
     );
 
-    // 5. Build placement ghost
-    if let (Some(btype), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
-        let mut hx = world_f32_to_milli(hover);
-        let is_mex = world
-            .catalog()
-            .get(btype)
-            .is_some_and(|t| t.role == Role::Extractor);
-        let valid = if is_mex {
-            if let Some((_, p)) = world.snap_extractor(hx.0, hx.1) {
-                hx = p;
-                true
-            } else {
-                false
-            }
-        } else {
-            world.site_is_free(btype, hx.0, hx.1)
-        };
-        let gx = hx.0 as f32 / scale;
-        let gz = hx.1 as f32 / scale;
-        let gy = sample_terrain_y(scmap, gx, gz) + 0.25;
-        let radius = world
-            .catalog()
-            .get(btype)
-            .map(|t| t.radius as f32 / scale)
-            .unwrap_or(2.0);
-        let gcol = if valid {
-            [0.25, 0.95, 0.45, 0.35]
-        } else {
-            [0.98, 0.22, 0.22, 0.35]
-        };
-        append_ring(&mut verts, &mut indices, [gx, gy, gz], radius, 0.5 * zoom_boost.sqrt(), gcol, 20);
-    }
+    // 5. Phase 60: rectangular build placement ghost (grid-snapped per-cell green/red box,
+    //    or flush neighbour ring slots when hovering a compatible mex/fabricator/pgen)
+    append_build_placement_ghost(session, scmap, &mut verts, &mut indices, zoom_boost);
 
     // 6. Box selection rectangle
     if let Some((a, b)) = session.drag_box_world {
@@ -1922,6 +1899,174 @@ pub(crate) fn append_beam(
         GpuVertex { position: [b[0] - px, b[1], b[2] - pz], normal: n, uv: [0.5, 0.5], color },
     ]);
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+/// Phase 60: the build placement ghost under the cursor (`hover_world`): a grid-snapped
+/// per-cell green/red box, or the flush neighbour ring slots when hovering a compatible
+/// anchor (mex, fabricator, pgen). Rebuilt every frame from the live cursor.
+pub(crate) fn append_build_placement_ghost(
+    session: &PlaySession,
+    scmap: &ScMap,
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    zoom_boost: f32,
+) {
+    let world = &session.world;
+    if let (Some(btype), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
+        let hx = world_f32_to_milli(hover);
+        let role = world.catalog().get(btype).map(|t| t.role);
+        if role == Some(Role::Extractor) {
+            let (pos, ok) = match world.snap_extractor(hx.0, hx.1) {
+                Some((_, p)) => (p, true),
+                None => (world.snap_build_pos(btype, hx.0, hx.1), false),
+            };
+            if let Some(mut grid) = world.site_cell_grid(btype, pos.0, pos.1) {
+                grid.cells.fill(ok);
+                append_build_box_ghost(verts, indices, scmap, &grid, zoom_boost, false);
+            }
+        } else if role == Some(Role::Hydro) {
+            let (pos, ok) = match world.snap_hydro(hx.0, hx.1) {
+                Some((_, p)) => (p, true),
+                None => (world.snap_build_pos(btype, hx.0, hx.1), false),
+            };
+            if let Some(mut grid) = world.site_cell_grid(btype, pos.0, pos.1) {
+                grid.cells.fill(ok);
+                append_build_box_ghost(verts, indices, scmap, &grid, zoom_boost, false);
+            }
+        } else if let Some(anchor_id) = session.adjacency_hover_anchor(hx, btype) {
+            if let Some(anchor) = world.unit(anchor_id) {
+                append_box_outline(
+                    verts,
+                    indices,
+                    scmap,
+                    anchor.footprint_box(),
+                    (0.11 * zoom_boost.sqrt()).clamp(0.08, 0.38),
+                    0.34,
+                    [0.35, 0.92, 1.0, 0.35],
+                );
+            }
+            for ((sx, sz), ok) in session.adjacency_ring_preview(anchor_id, btype) {
+                if let Some(mut grid) = world.site_cell_grid(btype, sx, sz) {
+                    if !ok && grid.all_free() {
+                        grid.cells.fill(false);
+                    }
+                    append_build_box_ghost(verts, indices, scmap, &grid, zoom_boost, true);
+                }
+            }
+        } else {
+            let (sx, sz) = session.snap_single_build_pos(btype, hx);
+            if let Some(grid) = world.site_cell_grid(btype, sx, sz) {
+                append_build_box_ghost(verts, indices, scmap, &grid, zoom_boost, false);
+            }
+        }
+    }
+}
+
+/// Phase 60: terrain-draped rectangular outline for `rect` (subdivided per metre so edges
+/// follow uneven ground cleanly).
+pub(crate) fn append_box_outline(
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    scmap: &ScMap,
+    rect: crate::skirmish::RectBox,
+    half_width: f32,
+    y_bias: f32,
+    color: [f32; 4],
+) {
+    let scale = SCALE as f32;
+    let x0 = rect.x0 as f32 / scale;
+    let z0 = rect.z0 as f32 / scale;
+    let x1 = rect.x1 as f32 / scale;
+    let z1 = rect.z1 as f32 / scale;
+    let sx = ((x1 - x0).round() as u32).max(1);
+    let sz = ((z1 - z0).round() as u32).max(1);
+    let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + y_bias, z];
+
+    for i in 0..sx {
+        let a = x0 + (x1 - x0) * (i as f32 / sx as f32);
+        let b = x0 + (x1 - x0) * ((i + 1) as f32 / sx as f32);
+        append_beam(verts, indices, pt(a, z0), pt(b, z0), half_width, color);
+        append_beam(verts, indices, pt(a, z1), pt(b, z1), half_width, color);
+    }
+    for i in 0..sz {
+        let a = z0 + (z1 - z0) * (i as f32 / sz as f32);
+        let b = z0 + (z1 - z0) * ((i + 1) as f32 / sz as f32);
+        append_beam(verts, indices, pt(x0, a), pt(x0, b), half_width, color);
+        append_beam(verts, indices, pt(x1, a), pt(x1, b), half_width, color);
+    }
+}
+
+/// Phase 60: terrain-draped rectangular placement ghost showing every 1 m cell of `grid`
+/// in green (free) or red with an X cross (blocked), framed by a bold perimeter box.
+pub(crate) fn append_build_box_ghost(
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    scmap: &ScMap,
+    grid: &crate::skirmish::SiteCellGrid,
+    zoom_boost: f32,
+    highlight_ring: bool,
+) {
+    let scale = SCALE as f32;
+    let base_x = grid.rect.x0 as f32 / scale;
+    let base_z = grid.rect.z0 as f32 / scale;
+    let all_ok = grid.all_free();
+    let free_col = if highlight_ring {
+        [0.16, 0.98, 0.64, 0.35]
+    } else {
+        [0.20, 0.92, 0.40, 0.30]
+    };
+    let blocked_col = [0.98, 0.16, 0.16, 0.35];
+    let cross_col = [1.0, 0.32, 0.24, 0.40];
+    let border_col = if all_ok {
+        if highlight_ring {
+            [0.24, 1.0, 0.76, 0.40]
+        } else {
+            [0.26, 1.0, 0.48, 0.35]
+        }
+    } else {
+        [1.0, 0.20, 0.18, 0.40]
+    };
+
+    let n = [0.0, 1.0, 0.0];
+    let cross_w = (0.07 * zoom_boost.sqrt()).clamp(0.05, 0.24);
+    for iz in 0..grid.nz {
+        let cz0 = base_z + iz as f32;
+        for ix in 0..grid.nx {
+            let cx0 = base_x + ix as f32;
+            let ok = grid.cell_free(ix, iz);
+            let inset = if ok { 0.18 } else { 0.08 };
+            let x0 = cx0 + inset;
+            let x1 = cx0 + 1.0 - inset;
+            let z0 = cz0 + inset;
+            let z1 = cz0 + 1.0 - inset;
+            let col = if ok { free_col } else { blocked_col };
+            let y_off = if ok { 0.22 } else { 0.25 };
+            let p00 = [x0, sample_terrain_y(scmap, x0, z0) + y_off, z0];
+            let p10 = [x1, sample_terrain_y(scmap, x1, z0) + y_off, z0];
+            let p11 = [x1, sample_terrain_y(scmap, x1, z1) + y_off, z1];
+            let p01 = [x0, sample_terrain_y(scmap, x0, z1) + y_off, z1];
+            let b = verts.len() as u32;
+            verts.extend_from_slice(&[
+                GpuVertex { position: p00, normal: n, uv: [0.5, 0.5], color: col },
+                GpuVertex { position: p10, normal: n, uv: [0.5, 0.5], color: col },
+                GpuVertex { position: p11, normal: n, uv: [0.5, 0.5], color: col },
+                GpuVertex { position: p01, normal: n, uv: [0.5, 0.5], color: col },
+            ]);
+            indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+
+            if !ok {
+                let c00 = [x0, p00[1] + 0.08, z0];
+                let c10 = [x1, p10[1] + 0.08, z0];
+                let c11 = [x1, p11[1] + 0.08, z1];
+                let c01 = [x0, p01[1] + 0.08, z1];
+                append_beam(verts, indices, c00, c11, cross_w, cross_col);
+                append_beam(verts, indices, c10, c01, cross_w, cross_col);
+            }
+        }
+    }
+
+    let edge_w = (0.09 * zoom_boost.sqrt()).clamp(0.06, 0.34);
+    append_box_outline(verts, indices, scmap, grid.rect, edge_w, 0.30, border_col);
 }
 
 fn normalize_or_up(v: [f32; 3]) -> [f32; 3] {
@@ -2459,6 +2604,31 @@ struct PlayGpuState {
     prop_cpu: Vec<crate::scene::PropMeshBatch>,
     props_hidden: usize,
     props_filtered_at: Instant,
+}
+
+/// Phase 60: re-projects the current window cursor into world terrain coordinates so the
+/// build ghost stays locked to the cursor even while the camera pans/zooms/orbits or when
+/// entering build mode via hotkey without moving the mouse.
+fn sync_hover_world(session: &mut PlaySession, st: &PlayGpuState, scmap: &ScMap) -> bool {
+    let Some((cx, cy)) = st.cursor_px else {
+        return session.hover_world.take().is_some();
+    };
+    let hud_layout = HudLayout::compute(session, st.config.width, st.config.height);
+    let new_hit = if hud_layout.over_hud(cx as f32, cy as f32) {
+        None
+    } else {
+        pick_terrain_point(
+            &st.camera,
+            scmap,
+            cx as f32,
+            cy as f32,
+            st.config.width,
+            st.config.height,
+        )
+    };
+    let changed = session.hover_world != new_hit;
+    session.hover_world = new_hit;
+    changed
 }
 
 /// Phase 34: `batches` without the props whose `.scmap` (x, z) position bits are in `gone`.
@@ -3029,6 +3199,15 @@ impl ApplicationHandler for PlayApp {
             }
             WindowEvent::ModifiersChanged(mods) => {
                 st.modifiers = mods.state();
+                let shift = st.modifiers.shift_key();
+                if self.session.ui.shift_held != shift {
+                    self.session.ui.shift_held = shift;
+                    if self.session.ui.build_drag.is_some() {
+                        self.session.ui.build_drag_shift = shift;
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
+                    }
+                }
             }
             WindowEvent::Focused(f) => {
                 st.focused = f;
@@ -3039,7 +3218,10 @@ impl ApplicationHandler for PlayApp {
             WindowEvent::CursorLeft { .. } => {
                 st.cursor_px = None;
                 self.session.ui.cursor_px = None;
-                if self.session.ui.hud_hover.take().is_some() {
+                let had_hover = self.session.hover_world.take().is_some();
+                if self.session.ui.hud_hover.take().is_some()
+                    || (had_hover && self.session.build_mode.is_some())
+                {
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                 }
@@ -3109,7 +3291,11 @@ impl ApplicationHandler for PlayApp {
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                 }
-                let hover_xz = if over_hud { None } else { hit.map(world_f32_to_milli) };
+                let world_hit = if over_hud { None } else { hit };
+                let hover_xz = world_hit.map(world_f32_to_milli);
+                // Phase 60: keep `hover_world` live on every cursor move so entering build
+                // mode via hotkey shows the ghost immediately under the cursor.
+                self.session.hover_world = world_hit;
                 if self
                     .session
                     .update_hover_unit(hover_xz, pick_radius_for_camera(&st.camera))
@@ -3118,7 +3304,6 @@ impl ApplicationHandler for PlayApp {
                     st.window.request_redraw();
                 }
                 if self.session.build_mode.is_some() || st.lmb_down_px.is_some() {
-                    self.session.hover_world = hit;
                     if let (Some(start_px), Some(cur_w)) = (st.lmb_down_px, hit) {
                         let d = (cur.0 - start_px.0).hypot(cur.1 - start_px.1);
                         if d > 6.0
@@ -3126,6 +3311,7 @@ impl ApplicationHandler for PlayApp {
                             && let Some(start_xz) = self.session.ui.lmb_down_world
                         {
                             self.session.ui.build_drag = Some((start_xz, world_f32_to_milli(cur_w)));
+                            self.session.ui.build_drag_shift = st.modifiers.shift_key();
                         }
                         if d > 6.0
                             && self.session.build_mode.is_none()
@@ -3192,6 +3378,7 @@ impl ApplicationHandler for PlayApp {
                         let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
                         st.smooth_cam.pan_immediate(&mut st.camera, -dx * 0.0018, dy * 0.0018, bounds);
                         st.resources.update_camera(&st.queue, &st.camera);
+                        sync_hover_world(&mut self.session, st, &self.map.scmap);
                         st.dirty_dynamic = true;
                         st.window.request_redraw();
                     }
@@ -3204,6 +3391,7 @@ impl ApplicationHandler for PlayApp {
                         let dy = (cur.1 - py) as f32;
                         st.smooth_cam.orbit_immediate(&mut st.camera, -dx * 0.006, dy * 0.006);
                         st.resources.update_camera(&st.queue, &st.camera);
+                        sync_hover_world(&mut self.session, st, &self.map.scmap);
                         st.dirty_dynamic = true;
                         st.window.request_redraw();
                     }
@@ -3581,6 +3769,7 @@ impl ApplicationHandler for PlayApp {
                     st.smooth_cam.add_zoom(&mut st.camera, steps);
                     self.session.latency_probe.end_input(self.session.selected.len());
                     st.resources.update_camera(&st.queue, &st.camera);
+                    sync_hover_world(&mut self.session, st, &self.map.scmap);
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                 }
@@ -3981,11 +4170,15 @@ impl ApplicationHandler for PlayApp {
                 }
                 if cam_changed {
                     st.resources.update_camera(&st.queue, &st.camera);
+                    sync_hover_world(&mut self.session, st, &self.map.scmap);
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                 }
                 if ui_changed {
                     crate::audio_play::pump_immediate_acks(&mut self.session);
+                    if self.session.build_mode.is_some() {
+                        sync_hover_world(&mut self.session, st, &self.map.scmap);
+                    }
                     st.dirty_dynamic = true;
                     st.window
                         .set_title(&self.session.window_title(&self.map.map_name));
@@ -4052,6 +4245,13 @@ impl ApplicationHandler for PlayApp {
                     st.props_filtered_at = Instant::now();
                 }
                 if crate::profiler::overlay_visible() || self.session.latency_probe.enabled() {
+                    st.dirty_dynamic = true;
+                }
+                // Phase 60: re-project cursor every frame while placing so the ghost stays
+                // locked to the pointer even across camera moves or window resizes.
+                if self.session.build_mode.is_some()
+                    && sync_hover_world(&mut self.session, st, &self.map.scmap)
+                {
                     st.dirty_dynamic = true;
                 }
                 let mut prep_ms = 0.0;
@@ -4246,5 +4446,82 @@ mod tests {
         assert!(!v.is_empty() && !i.is_empty());
         assert!(v.iter().all(|vx| vx.position.iter().all(|c| c.is_finite())));
         assert!(i.iter().all(|&ix| (ix as usize) < v.len()));
+    }
+
+    #[test]
+    fn build_ghost_box_follows_cursor_every_frame_and_marks_blocked_cells() {
+        let mex_pos = (100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let mut cat = crate::skirmish::tests::test_catalog();
+        let mut ms = cat.get("RP").unwrap().clone();
+        ms.id = "RMS".into();
+        ms.role = Role::MassStorage;
+        ms.energy_per_tick = 0;
+        ms.storage_mass = 500 * SCALE;
+        cat.types.insert("RMS".into(), ms);
+        cat.factions[0].mass_storage = "RMS".into();
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![mex_pos],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (94 * SCALE, 100 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (220 * SCALE, 220 * SCALE), team: 1 },
+            ],
+            104,
+        )
+        .unwrap();
+        w.spawn_unit(0, "RM", mex_pos).unwrap();
+        w.step();
+
+        let scmap = test_scmap();
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let ghost = |sess: &PlaySession| {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            append_build_placement_ghost(sess, &scmap, &mut v, &mut i, 1.0);
+            assert!(i.iter().all(|&ix| (ix as usize) < v.len()));
+            v
+        };
+
+        // No build mode / no cursor → no ghost.
+        sess.hover_world = Some([110.0, 20.0, 110.0]);
+        assert!(ghost(&sess).is_empty());
+
+        // 2×2 Mass Storage: the box snaps to the 1 m grid under each cursor position.
+        sess.build_mode = Some("RMS".into());
+        for (raw_x, raw_z, exp_x, exp_z) in [
+            (110.2f32, 110.8f32, 110.5f32, 110.5f32),
+            (114.9, 112.1, 114.5, 112.5),
+            (102.6, 100.4, 102.5, 100.5), // flush east of the mex
+        ] {
+            sess.hover_world = Some([raw_x, 20.0, raw_z]);
+            let g = ghost(&sess);
+            assert!(!g.is_empty(), "ghost emitted for ({raw_x}, {raw_z})");
+            let (mut x0, mut x1, mut z0, mut z1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+            for vx in &g {
+                x0 = x0.min(vx.position[0]);
+                x1 = x1.max(vx.position[0]);
+                z0 = z0.min(vx.position[2]);
+                z1 = z1.max(vx.position[2]);
+            }
+            let (cx, cz) = (0.5 * (x0 + x1), 0.5 * (z0 + z1));
+            assert!(
+                (cx - exp_x).abs() < 0.2 && (cz - exp_z).abs() < 0.2,
+                "ghost snapped to ({cx:.2}, {cz:.2}), expected ({exp_x}, {exp_z})"
+            );
+            assert!((x1 - x0 - 2.0).abs() < 0.5 && (z1 - z0 - 2.0).abs() < 0.5, "2×2 box, not a ring");
+            assert!(g.iter().all(|vx| vx.color[1] > vx.color[0]), "open / flush site is all green");
+        }
+
+        // Half-overlapping the mex: the overlapping column is red, the other green.
+        sess.hover_world = Some([101.6, 20.0, 100.5]);
+        let part = ghost(&sess);
+        assert!(part.iter().any(|vx| vx.color[0] > 0.8 && vx.color[1] < 0.4), "red cells");
+        assert!(part.iter().any(|vx| vx.color[1] > 0.8 && vx.color[0] < 0.4), "green cells");
+
+        // Hovering the mex itself previews its 4 free neighbour slots.
+        sess.hover_world = Some([100.5, 20.0, 100.5]);
+        let ring = ghost(&sess);
+        assert!(ring.len() > part.len() * 3, "4 ring slot boxes ({} vs single {})", ring.len(), part.len());
     }
 }

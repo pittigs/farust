@@ -975,7 +975,7 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
             note: &'static str,
         }
         let mut jobs: Vec<Job> = Vec::new();
-        let mut reserved: Vec<((i64, i64), i64)> = Vec::new();
+        let mut reserved: Vec<crate::skirmish::RectBox> = Vec::new();
         let playable: Vec<String> = r.playable.get(ri).map(|s| s.iter().cloned().collect()).unwrap_or_default();
         for x in &playable {
             if *x == f.commander {
@@ -1027,25 +1027,23 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
                     let (tx, ty) = match tgt_role {
                         Some(Role::Extractor) | Some(Role::Hydro) => (p.0 - 3 * SCALE, p.1),
                         _ => {
-                            // First free site on a small spiral around the builder that no
-                            // other queued job reserved.
-                            let r = tgt.map(|t| t.radius).unwrap_or(SCALE);
-                            let mut site = (p.0, p.1 + 10 * SCALE);
-                            'search: for ring in 0..8i64 {
+                            // First free grid-snapped box on a small spiral around the
+                            // builder that no other queued job reserved.
+                            let half = tgt.map(crate::skirmish::UnitType::box_half).unwrap_or((SCALE, SCALE));
+                            let mut site = tgt.map(|t| t.snap_pos(p.0, p.1 + 10 * SCALE)).unwrap_or((p.0, p.1 + 10 * SCALE));
+                            'search: for ring in 0..12i64 {
                                 for (dx, dy) in [(0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
-                                    let c = (p.0 + dx * (6 + 4 * ring) * SCALE, p.1 + dy * (6 + 4 * ring) * SCALE);
-                                    let clear = reserved.iter().all(|&(q, qr): &((i64, i64), i64)| {
-                                        let d = (r + qr + 2 * SCALE) as i128;
-                                        let (ex, ey) = ((q.0 - c.0) as i128, (q.1 - c.1) as i128);
-                                        ex * ex + ey * ey >= d * d
-                                    });
+                                    let raw = (p.0 + dx * (6 + 4 * ring) * SCALE, p.1 + dy * (6 + 4 * ring) * SCALE);
+                                    let c = tgt.map(|t| t.snap_pos(raw.0, raw.1)).unwrap_or(raw);
+                                    let cb = crate::skirmish::RectBox::from_center(c.0, c.1, half);
+                                    let clear = reserved.iter().all(|rb| !rb.overlaps(&cb));
                                     if clear && w.site_is_free(x, c.0, c.1) {
                                         site = c;
                                         break 'search;
                                     }
                                 }
                             }
-                            reserved.push((site, r));
+                            reserved.push(crate::skirmish::RectBox::from_center(site.0, site.1, half));
                             site
                         }
                     };

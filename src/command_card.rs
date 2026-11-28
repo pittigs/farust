@@ -1031,7 +1031,7 @@ impl PlaySession {
             .map(|t| t.name.trim().to_string())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| unit_type.to_string());
-        self.status_banner = format!("Place {name} (LMB place, drag = line, Shift queue, RMB cancel)");
+        self.status_banner = format!("Place {name} (LMB place/ring, drag = row, Shift queue, RMB cancel)");
     }
 
     /// Queues `count` × `unit_type` on every selected factory able to build it.
