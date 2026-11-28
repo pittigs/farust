@@ -178,6 +178,287 @@ impl OrbitCamera {
     }
 }
 
+/// Keyboard pan/orbit direction tracked for continuous smooth camera motion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraKey {
+    PanLeft,
+    PanRight,
+    PanUp,
+    PanDown,
+    OrbitLeft,
+    OrbitRight,
+}
+
+/// Frame-rate-independent exponential smoothing controller for [`OrbitCamera`] (Phase 62).
+///
+/// - Zoom interpolates in log-distance space so zooming feels uniform from close-up to
+///   strategic zoom.
+/// - Keyboard pan / orbit keys drive continuous smooth targets (no OS key-repeat stutter),
+///   with a small immediate first-frame impulse so input→screen response stays ≤ 1 frame.
+/// - RMB drag / MMB drag can update directly via `pan_immediate` / `orbit_immediate` so
+///   terrain stays tightly locked under the cursor.
+#[derive(Debug, Clone)]
+pub struct SmoothCamera {
+    pub desired_target: [f32; 3],
+    pub desired_distance: f32,
+    pub desired_yaw: f32,
+    pub desired_pitch: f32,
+    pan_left: bool,
+    pan_right: bool,
+    pan_up: bool,
+    pan_down: bool,
+    orbit_left: bool,
+    orbit_right: bool,
+}
+
+impl SmoothCamera {
+    /// Exponential decay rates (1/s): crisp, responsive, zero overshoot.
+    const PAN_LAMBDA: f32 = 20.0;
+    const ZOOM_LAMBDA: f32 = 18.0;
+    const ORBIT_LAMBDA: f32 = 22.0;
+    const KEY_PAN_SPEED: f32 = 1.05;
+    const KEY_ORBIT_SPEED: f32 = 1.85;
+    const TAP_PAN_IMPULSE: f32 = 0.025;
+    const TAP_ORBIT_IMPULSE: f32 = 0.035;
+
+    pub fn new(cam: &OrbitCamera) -> Self {
+        Self {
+            desired_target: cam.target,
+            desired_distance: cam.distance,
+            desired_yaw: cam.yaw,
+            desired_pitch: cam.pitch,
+            pan_left: false,
+            pan_right: false,
+            pan_up: false,
+            pan_down: false,
+            orbit_left: false,
+            orbit_right: false,
+        }
+    }
+
+    /// Immediately synchronizes desired targets to `cam` (no glide).
+    pub fn sync_from(&mut self, cam: &OrbitCamera) {
+        self.desired_target = cam.target;
+        self.desired_distance = cam.distance.clamp(cam.min_distance, cam.max_distance);
+        self.desired_yaw = cam.yaw;
+        self.desired_pitch = cam.pitch.clamp(-1.52, 1.52);
+    }
+
+    /// Clears all held movement keys (e.g., on focus loss, opening chat or pause menu).
+    pub fn clear_keys(&mut self) {
+        self.pan_left = false;
+        self.pan_right = false;
+        self.pan_up = false;
+        self.pan_down = false;
+        self.orbit_left = false;
+        self.orbit_right = false;
+    }
+
+    /// Queues an exponential zoom step (`wheel_steps > 0` zooms in) and applies an
+    /// immediate partial step so the very next frame reflects the wheel input.
+    pub fn add_zoom(&mut self, cam: &mut OrbitCamera, wheel_steps: f32) {
+        if wheel_steps == 0.0 {
+            return;
+        }
+        self.desired_distance = (self.desired_distance * 0.85_f32.powf(wheel_steps))
+            .clamp(cam.min_distance, cam.max_distance);
+        // Immediate 1-frame kick (~26%, matching a 16.67ms step at ZOOM_LAMBDA=18) so
+        // the very first rendered frame after a wheel notch already moves smoothly.
+        let alpha = 1.0 - (-Self::ZOOM_LAMBDA * (1.0 / 60.0)).exp();
+        let ln_cur = cam.distance.max(1e-4).ln();
+        let ln_dst = self.desired_distance.max(1e-4).ln();
+        cam.distance = (ln_cur + (ln_dst - ln_cur) * alpha).exp().clamp(cam.min_distance, cam.max_distance);
+    }
+
+    /// Smoothly translates the desired target along the camera's XZ basis, clamped to map bounds.
+    pub fn pan_smooth(&mut self, cam: &OrbitCamera, right_delta: f32, forward_delta: f32, bounds: (f32, f32)) {
+        let (sin_yaw, cos_yaw) = self.desired_yaw.sin_cos();
+        let scale = self.desired_distance.max(cam.min_distance);
+        let dx = (cos_yaw * right_delta - sin_yaw * forward_delta) * scale;
+        let dz = (-sin_yaw * right_delta - cos_yaw * forward_delta) * scale;
+        self.desired_target[0] = (self.desired_target[0] + dx).clamp(0.0, bounds.0.max(1.0));
+        self.desired_target[2] = (self.desired_target[2] + dz).clamp(0.0, bounds.1.max(1.0));
+    }
+
+    /// Immediate drag-pan (RMB drag) keeping terrain locked under the cursor without lag.
+    pub fn pan_immediate(&mut self, cam: &mut OrbitCamera, right_delta: f32, forward_delta: f32, bounds: (f32, f32)) {
+        cam.pan(right_delta, forward_delta);
+        cam.target[0] = cam.target[0].clamp(0.0, bounds.0.max(1.0));
+        cam.target[2] = cam.target[2].clamp(0.0, bounds.1.max(1.0));
+        self.desired_target[0] = cam.target[0];
+        self.desired_target[2] = cam.target[2];
+    }
+
+    /// Immediate drag-orbit (MMB drag) keeping desired orientation synchronized.
+    pub fn orbit_immediate(&mut self, cam: &mut OrbitCamera, delta_yaw: f32, delta_pitch: f32) {
+        cam.orbit(delta_yaw, delta_pitch);
+        self.desired_yaw = cam.yaw;
+        self.desired_pitch = cam.pitch;
+    }
+
+    /// Smoothly glides the camera to a world point (and optional distance / orientation).
+    pub fn glide_to(
+        &mut self,
+        cam: &OrbitCamera,
+        target: [f32; 3],
+        distance: Option<f32>,
+        yaw_pitch: Option<(f32, f32)>,
+        bounds: (f32, f32),
+    ) {
+        self.desired_target = [
+            target[0].clamp(0.0, bounds.0.max(1.0)),
+            target[1],
+            target[2].clamp(0.0, bounds.1.max(1.0)),
+        ];
+        if let Some(d) = distance {
+            self.desired_distance = d.clamp(cam.min_distance, cam.max_distance);
+        }
+        if let Some((y, p)) = yaw_pitch {
+            self.desired_yaw = y;
+            self.desired_pitch = p.clamp(-1.52, 1.52);
+        }
+    }
+
+    /// Updates a held pan/orbit key. On a fresh press, applies a small immediate impulse
+    /// so frame 1 already responds without waiting for the next `about_to_wait`.
+    pub fn set_key(
+        &mut self,
+        key: CameraKey,
+        pressed: bool,
+        cam: &mut OrbitCamera,
+        bounds: (f32, f32),
+    ) -> bool {
+        let slot = match key {
+            CameraKey::PanLeft => &mut self.pan_left,
+            CameraKey::PanRight => &mut self.pan_right,
+            CameraKey::PanUp => &mut self.pan_up,
+            CameraKey::PanDown => &mut self.pan_down,
+            CameraKey::OrbitLeft => &mut self.orbit_left,
+            CameraKey::OrbitRight => &mut self.orbit_right,
+        };
+        let fresh_press = pressed && !*slot;
+        *slot = pressed;
+        if fresh_press {
+            match key {
+                CameraKey::PanLeft => self.pan_smooth(cam, -Self::TAP_PAN_IMPULSE, 0.0, bounds),
+                CameraKey::PanRight => self.pan_smooth(cam, Self::TAP_PAN_IMPULSE, 0.0, bounds),
+                CameraKey::PanUp => self.pan_smooth(cam, 0.0, Self::TAP_PAN_IMPULSE, bounds),
+                CameraKey::PanDown => self.pan_smooth(cam, 0.0, -Self::TAP_PAN_IMPULSE, bounds),
+                CameraKey::OrbitLeft => self.desired_yaw -= Self::TAP_ORBIT_IMPULSE,
+                CameraKey::OrbitRight => self.desired_yaw += Self::TAP_ORBIT_IMPULSE,
+            }
+            // Apply a tiny immediate 1-frame interpolation so the next redraw visibly moves.
+            self.step_lerp(cam, 1.0 / 60.0, None);
+            return true;
+        }
+        false
+    }
+
+    pub fn any_key_held(&self) -> bool {
+        self.pan_left
+            || self.pan_right
+            || self.pan_up
+            || self.pan_down
+            || self.orbit_left
+            || self.orbit_right
+    }
+
+    /// True while keys are held or `cam` is still gliding toward desired targets.
+    pub fn is_active(&self, cam: &OrbitCamera) -> bool {
+        if self.any_key_held() {
+            return true;
+        }
+        let dx = self.desired_target[0] - cam.target[0];
+        let dy = self.desired_target[1] - cam.target[1];
+        let dz = self.desired_target[2] - cam.target[2];
+        let d_dist = (self.desired_distance - cam.distance).abs();
+        let d_yaw = (self.desired_yaw - cam.yaw).abs();
+        let d_pitch = (self.desired_pitch - cam.pitch).abs();
+        (dx * dx + dy * dy + dz * dz) > 1e-4
+            || d_dist > 1e-2 * cam.distance.max(1.0) * 1e-2
+            || d_yaw > 1e-4
+            || d_pitch > 1e-4
+    }
+
+    /// Advances held keys and smoothly interpolates `cam` over `dt` seconds.
+    /// Returns `true` if `cam` changed this step.
+    pub fn step(
+        &mut self,
+        cam: &mut OrbitCamera,
+        dt: f32,
+        bounds: (f32, f32),
+        sample_y: impl Fn(f32, f32) -> f32,
+    ) -> bool {
+        let dt = dt.clamp(0.0, 0.1);
+        if dt <= 0.0 {
+            return false;
+        }
+        let pan_x = (if self.pan_right { 1.0 } else { 0.0 }) - (if self.pan_left { 1.0 } else { 0.0 });
+        let pan_y = (if self.pan_up { 1.0 } else { 0.0 }) - (if self.pan_down { 1.0 } else { 0.0 });
+        if pan_x != 0.0 || pan_y != 0.0 {
+            let norm = if pan_x != 0.0 && pan_y != 0.0 {
+                std::f32::consts::FRAC_1_SQRT_2
+            } else {
+                1.0
+            };
+            let s = Self::KEY_PAN_SPEED * dt * norm;
+            self.pan_smooth(cam, pan_x * s, pan_y * s, bounds);
+        }
+        let orb = (if self.orbit_right { 1.0 } else { 0.0 }) - (if self.orbit_left { 1.0 } else { 0.0 });
+        if orb != 0.0 {
+            self.desired_yaw += orb * Self::KEY_ORBIT_SPEED * dt;
+        }
+        if !self.is_active(cam) {
+            return false;
+        }
+        let ty = sample_y(self.desired_target[0], self.desired_target[2]);
+        self.step_lerp(cam, dt, Some(ty));
+        true
+    }
+
+    fn step_lerp(&mut self, cam: &mut OrbitCamera, dt: f32, target_y: Option<f32>) {
+        if let Some(y) = target_y {
+            self.desired_target[1] = y;
+        }
+        let a_pan = 1.0 - (-Self::PAN_LAMBDA * dt).exp();
+        let a_zoom = 1.0 - (-Self::ZOOM_LAMBDA * dt).exp();
+        let a_orb = 1.0 - (-Self::ORBIT_LAMBDA * dt).exp();
+
+        for i in 0..3 {
+            let d = self.desired_target[i] - cam.target[i];
+            if d.abs() < 5e-3 {
+                cam.target[i] = self.desired_target[i];
+            } else {
+                cam.target[i] += d * a_pan;
+            }
+        }
+
+        let ln_cur = cam.distance.max(1e-4).ln();
+        let ln_dst = self.desired_distance.clamp(cam.min_distance, cam.max_distance).max(1e-4).ln();
+        if (ln_dst - ln_cur).abs() < 1e-4 {
+            cam.distance = self.desired_distance.clamp(cam.min_distance, cam.max_distance);
+        } else {
+            cam.distance = (ln_cur + (ln_dst - ln_cur) * a_zoom)
+                .exp()
+                .clamp(cam.min_distance, cam.max_distance);
+        }
+
+        let dy = self.desired_yaw - cam.yaw;
+        if dy.abs() < 1e-4 {
+            cam.yaw = self.desired_yaw;
+        } else {
+            cam.yaw += dy * a_orb;
+        }
+
+        let dp = self.desired_pitch - cam.pitch;
+        if dp.abs() < 1e-4 {
+            cam.pitch = self.desired_pitch;
+        } else {
+            cam.pitch = (cam.pitch + dp * a_orb).clamp(-1.52, 1.52);
+        }
+    }
+}
+
 fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -427,5 +708,58 @@ mod tests {
         assert!((hit[0] - cam.target[0]).abs() < 1e-3);
         assert!((hit[1] - cam.target[1]).abs() < 1e-3);
         assert!((hit[2] - cam.target[2]).abs() < 1e-3);
+    }
+
+    #[test]
+    fn smooth_camera_zoom_and_pan_are_monotonic_clamped_and_settle() {
+        let mut cam = OrbitCamera::for_map(512.0, 512.0, 20.0, 1.6);
+        let start_dist = cam.distance;
+        let mut smooth = SmoothCamera::new(&cam);
+        assert!(!smooth.is_active(&cam));
+
+        // Zoom in 3 notches: immediate frame-1 response, then smooth monotonic convergence.
+        smooth.add_zoom(&mut cam, 3.0);
+        assert!(cam.distance < start_dist, "zoom responds immediately on frame 1");
+        assert!(cam.distance > smooth.desired_distance, "still smoothly converging");
+        let mut prev_d = cam.distance;
+        for _ in 0..60 {
+            smooth.step(&mut cam, 1.0 / 60.0, (512.0, 512.0), |_, _| 20.0);
+            assert!(cam.distance <= prev_d + 1e-5, "zoom must not overshoot");
+            prev_d = cam.distance;
+        }
+        assert!((cam.distance - smooth.desired_distance).abs() < 0.05);
+        assert!(!smooth.is_active(&cam), "camera settles cleanly");
+
+        // Held pan key responds on first press and glides cleanly, clamped to map bounds.
+        let x0 = cam.target[0];
+        assert!(smooth.set_key(CameraKey::PanRight, true, &mut cam, (512.0, 512.0)));
+        assert!(cam.target[0] > x0, "pan key responds on first frame");
+        for _ in 0..30 {
+            smooth.step(&mut cam, 1.0 / 60.0, (512.0, 512.0), |_, _| 20.0);
+        }
+        smooth.set_key(CameraKey::PanRight, false, &mut cam, (512.0, 512.0));
+        for _ in 0..60 {
+            smooth.step(&mut cam, 1.0 / 60.0, (512.0, 512.0), |_, _| 20.0);
+        }
+        assert!(cam.target[0] <= 512.0 && cam.target[0] > x0);
+        assert!(!smooth.is_active(&cam));
+    }
+
+    #[test]
+    fn smooth_camera_exponential_smoothing_is_framerate_independent() {
+        let mut cam_60 = OrbitCamera::for_map(512.0, 512.0, 20.0, 1.6);
+        let mut cam_120 = cam_60.clone();
+        let mut s60 = SmoothCamera::new(&cam_60);
+        let mut s120 = SmoothCamera::new(&cam_120);
+        s60.glide_to(&cam_60, [400.0, 20.0, 120.0], Some(90.0), None, (512.0, 512.0));
+        s120.glide_to(&cam_120, [400.0, 20.0, 120.0], Some(90.0), None, (512.0, 512.0));
+        for _ in 0..6 {
+            s60.step(&mut cam_60, 1.0 / 60.0, (512.0, 512.0), |_, _| 20.0);
+        }
+        for _ in 0..12 {
+            s120.step(&mut cam_120, 1.0 / 120.0, (512.0, 512.0), |_, _| 20.0);
+        }
+        assert!((cam_60.target[0] - cam_120.target[0]).abs() < 0.05);
+        assert!((cam_60.distance - cam_120.distance).abs() < 0.05);
     }
 }

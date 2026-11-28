@@ -48,6 +48,8 @@ const SPEC_SHIELD: CueSpec = CueSpec::sfx(0.35, 0.15, 2, 0.8);
 const SPEC_ENHANCE: CueSpec = CueSpec::sfx(0.8, 0.3, 2, 3.0);
 const SPEC_GATE_IN: CueSpec = CueSpec::sfx(0.9, 0.5, 2, 5.0);
 const SPEC_SELECT: CueSpec = CueSpec::voice(0.9, 0.15);
+/// Phase 62: immediate unit order-acknowledgement sound (short cooldown prevents rapid-click spam).
+const SPEC_ORDER_ACK: CueSpec = CueSpec::voice(0.82, 0.16);
 const SPEC_UI: CueSpec = CueSpec::ui(0.6, 0.04);
 /// Phase 43: announcer callout voice spec (high priority so SFX never steals it; queue
 /// enforces single-instance playback and per-event cooldowns).
@@ -89,6 +91,7 @@ const UI_ORDER_ATTACK: &str = "UI_Action_MouseDown";
 const UI_ORDER_BUILD: &str = "UI_Main_IG_Click";
 const UI_ORDER_PRODUCE: &str = "UI_MFD_Click";
 const UI_ORDER_STOP: &str = "UI_Menu_Cancel_02";
+const UI_ORDER_ENHANCE: &str = "UI_Enhancements_Click";
 const UI_MODE_TOGGLE: &str = "UI_Tab_Click_01";
 const UI_TOGGLE: &str = "UI_Menu_Select_01";
 const UI_VOLUME: &str = "UI_Menu_Rollover_Sml";
@@ -226,6 +229,49 @@ fn selection_rank(role: Role) -> u8 {
         r if r.is_factory() => 3,
         r if r.is_structure() => 1,
         _ => 2,
+    }
+}
+
+fn feedback_ui_cue(kind: crate::pending_orders::OrderFeedbackKind) -> &'static str {
+    use crate::pending_orders::OrderFeedbackKind as K;
+    match kind {
+        K::Move | K::AttackMove | K::Patrol | K::Rally | K::Load | K::Unload | K::Dock | K::Guard
+        | K::MoveWaypoint | K::Ferry | K::Ping => UI_ORDER_MOVE,
+        K::Attack | K::AttackGround | K::Overcharge | K::LaunchMissile => UI_ORDER_ATTACK,
+        K::Build | K::Reclaim | K::Repair | K::Assist | K::Upgrade => UI_ORDER_BUILD,
+        K::Enhance => UI_ORDER_ENHANCE,
+        K::Produce => UI_ORDER_PRODUCE,
+        K::Stop | K::CancelProduce | K::Toggle => UI_ORDER_STOP,
+    }
+}
+
+/// Resolves unit-specific acknowledgement cue candidates for a locally issued order
+/// (tried in priority order: per-unit move/construct/stop cue, then faction category voice).
+pub fn unit_ack_cues(
+    kind: crate::pending_orders::OrderFeedbackKind,
+    faction_key: &str,
+    unit: &crate::pending_orders::AckUnitInfo,
+) -> Vec<String> {
+    use crate::pending_orders::OrderFeedbackKind as K;
+    let upper = unit.type_id.to_ascii_uppercase();
+    let fac = Fac::from_key(faction_key);
+    let cat = select_category(unit.role, unit.domain, unit.tier);
+    let sel_cat = format!("{}_Select_{cat}", fac.select_name());
+    let sel_fb = format!("{}_Select_Vehicle", fac.select_name());
+    match kind {
+        K::Move | K::AttackMove | K::Patrol | K::Guard | K::Load | K::Unload | K::Dock | K::Ferry
+        | K::MoveWaypoint => vec![format!("{upper}_Move_Start"), sel_cat, sel_fb],
+        K::Attack | K::AttackGround | K::Overcharge | K::LaunchMissile => {
+            vec![format!("{upper}_Move_Start"), sel_cat, sel_fb]
+        }
+        K::Build | K::Reclaim | K::Repair | K::Assist => {
+            vec![format!("{upper}_Construct_Start"), sel_cat, sel_fb]
+        }
+        K::Stop => vec![format!("{upper}_Move_Stop"), UI_ORDER_STOP.to_string()],
+        K::Rally | K::Upgrade | K::Enhance | K::Produce | K::CancelProduce => {
+            vec![sel_cat, sel_fb]
+        }
+        K::Toggle | K::Ping => Vec::new(),
     }
 }
 
@@ -1318,6 +1364,11 @@ pub struct GameAudio {
     selection: Vec<UnitId>,
     ui: Option<UiFlags>,
     pending_seen: usize,
+    /// Phase 62: monotonic sequence of the last [`PendingAck`] already voiced.
+    last_ack_seq: u64,
+    /// Phase 62: `last_ack_seq` as of the previous `before_step` (acks voiced in between by
+    /// [`pump_immediate_acks`] still suppress the legacy pending-queue click).
+    step_ack_seq: u64,
     music_dir: MusicDirector,
     music: Option<u64>,
     music_retry: u32,
@@ -1383,6 +1434,8 @@ impl GameAudio {
             selection: Vec::new(),
             ui: None,
             pending_seen: 0,
+            last_ack_seq: 0,
+            step_ack_seq: 0,
             music_dir: MusicDirector::new(),
             music: None,
             music_retry: 0,
@@ -1536,7 +1589,58 @@ impl GameAudio {
         self.selection = s.selected.clone();
         self.last_tick = s.world.tick();
         self.pending_seen = s.world.pending_view().len();
+        self.last_ack_seq = s.pending.last_ack_seq();
+        self.step_ack_seq = self.last_ack_seq;
         self.primed = true;
+    }
+
+    /// Plays immediate local order acknowledgements (UI click + unit-specific move/construct/
+    /// stop/voice cue) from [`PlaySession::pending`]. Works identically in lockstep before
+    /// the command executes on its turn.
+    pub fn pump_pending_acks(&mut self, s: &PlaySession) -> bool {
+        let mut played_any = false;
+        let mut ui_cue: Option<&'static str> = None;
+        let mut unit_ack: Option<(crate::pending_orders::OrderFeedbackKind, ArmyId, crate::pending_orders::AckUnitInfo)> = None;
+        let mut load_onto_full = false;
+        let mut max_seq = self.last_ack_seq;
+        for ack in s.pending.acks_since(self.last_ack_seq) {
+            max_seq = max_seq.max(ack.seq);
+            played_any = true;
+            if ui_cue.is_none() {
+                ui_cue = Some(feedback_ui_cue(ack.kind));
+            }
+            if unit_ack.is_none()
+                && let Some(ref unit) = ack.lead_unit
+            {
+                unit_ack = Some((ack.kind, ack.army, unit.clone()));
+            }
+            if ack.load_onto_full {
+                load_onto_full = true;
+            }
+        }
+        self.last_ack_seq = max_seq;
+        if let Some(cue) = ui_cue {
+            self.play(cue, SPEC_UI, None, 1.0);
+        }
+        if let Some((kind, army, unit)) = unit_ack {
+            let fkey = s
+                .world
+                .faction(army)
+                .map(|f| f.key.as_str())
+                .unwrap_or("uef");
+            let cues = unit_ack_cues(kind, fkey, &unit);
+            if !cues.is_empty() {
+                self.play_first(&cues, SPEC_ORDER_ACK, None, 1.0);
+            }
+        }
+        if load_onto_full {
+            self.announcer.enqueue(
+                AnnouncerEvent::TransportFull,
+                AnnouncerEvent::TransportFull.default_cues().iter().copied(),
+                self.audio_clock,
+            );
+        }
+        played_any
     }
 
     /// Call once per frame *before* stepping the sim: selection voices, order
@@ -1562,13 +1666,30 @@ impl GameAudio {
         self.ui = Some(flags);
 
         if s.selected != self.selection {
-            let best = s
-                .selected
-                .iter()
-                .filter(|id| !self.selection.contains(id))
-                .filter_map(|id| s.world.unit(*id))
-                .max_by_key(|u| selection_rank(u.role));
-            if let Some(u) = best {
+            // O(N) diff via HashSet for large selections (avoids O(N^2) hitch at 2,000 units).
+            let prev_set: Option<HashSet<UnitId>> =
+                (self.selection.len() > 16).then(|| self.selection.iter().copied().collect());
+            let mut best: Option<(u8, &crate::skirmish::Unit)> = None;
+            for id in &s.selected {
+                let already = match &prev_set {
+                    Some(set) => set.contains(id),
+                    None => self.selection.contains(id),
+                };
+                if already {
+                    continue;
+                }
+                let Some(u) = s.world.unit(*id) else {
+                    continue;
+                };
+                let r = selection_rank(u.role);
+                if best.is_none_or(|(br, _)| r > br) {
+                    best = Some((r, u));
+                    if r == 5 {
+                        break;
+                    }
+                }
+            }
+            if let Some((_, u)) = best {
                 let fac = Self::faction(&s.world, u.army);
                 let cat = select_category(u.role, u.domain, u.tier);
                 let names = [
@@ -1581,36 +1702,45 @@ impl GameAudio {
             self.selection = s.selected.clone();
         }
 
+        // Phase 62: consume monotonic client-side order acknowledgements (survives lockstep drain
+        // and voices unit-specific cues immediately).
+        self.pump_pending_acks(s);
+        let handled_via_tracker = self.last_ack_seq != self.step_ack_seq;
+        self.step_ack_seq = self.last_ack_seq;
+
+        // Fallback for any commands queued directly via `world.issue` (tests / non-UI paths).
         let pending = s.world.pending_view();
         if pending.len() < self.pending_seen {
             self.pending_seen = 0;
         }
-        let mut load_onto_full = false;
-        let mut ack: Option<&'static str> = None;
-        for (army, cmd) in &pending[self.pending_seen..] {
-            if *army == s.human_army {
-                if ack.is_none() {
-                    ack = Some(order_cue(cmd));
+        if !handled_via_tracker {
+            let mut load_onto_full = false;
+            let mut ack: Option<&'static str> = None;
+            for (army, cmd) in &pending[self.pending_seen..] {
+                if *army == s.human_army {
+                    if ack.is_none() {
+                        ack = Some(order_cue(cmd));
+                    }
+                    if let Command::Load { transport, .. } = cmd
+                        && let Some(tu) = s.world.unit(*transport)
+                        && Self::is_transport_full(&s.world, tu)
+                    {
+                        load_onto_full = true;
+                    }
                 }
-                if let Command::Load { transport, .. } = cmd
-                    && let Some(tu) = s.world.unit(*transport)
-                    && Self::is_transport_full(&s.world, tu)
-                {
-                    load_onto_full = true;
-                }
+            }
+            if let Some(cue) = ack {
+                self.play(cue, SPEC_UI, None, 1.0);
+            }
+            if load_onto_full {
+                self.announcer.enqueue(
+                    AnnouncerEvent::TransportFull,
+                    AnnouncerEvent::TransportFull.default_cues().iter().copied(),
+                    self.audio_clock,
+                );
             }
         }
         self.pending_seen = pending.len();
-        if let Some(cue) = ack {
-            self.play(cue, SPEC_UI, None, 1.0);
-        }
-        if load_onto_full {
-            self.announcer.enqueue(
-                AnnouncerEvent::TransportFull,
-                AnnouncerEvent::TransportFull.default_cues().iter().copied(),
-                self.audio_clock,
-            );
-        }
     }
 
     /// Call once per frame *after* stepping: updates the listener from `cam`, turns the
@@ -2378,6 +2508,16 @@ pub fn window_event(s: &mut PlaySession, event: &WindowEvent) {
     }
 }
 
+/// Immediately plays any queued local order acknowledgement sounds without waiting for the
+/// next `about_to_wait` or lockstep turn.
+pub fn pump_immediate_acks(s: &mut PlaySession) {
+    let mut slot = std::mem::take(&mut s.audio);
+    if let SessionAudio::On(ga) = &mut slot {
+        ga.pump_pending_acks(s);
+    }
+    s.audio = slot;
+}
+
 // ---------------------------------------------------------------------------
 // Headless tooling
 // ---------------------------------------------------------------------------
@@ -3118,6 +3258,8 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             selection: Vec::new(),
             ui: None,
             pending_seen: 0,
+            last_ack_seq: 0,
+            step_ack_seq: 0,
             music_dir: MusicDirector::new(),
             music: None,
             music_retry: 0,
@@ -3152,5 +3294,36 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             assert_eq!(real_ga.dialogue_queue.len(), 1, "second line waits until first finishes");
             assert_eq!(w.state_hash(), hash_before);
         }
+    }
+
+    #[test]
+    fn unit_ack_cues_resolve_for_move_build_attack_and_stop_before_sim_tick() {
+        use crate::pending_orders::{AckUnitInfo, OrderFeedbackKind};
+        let tank = AckUnitInfo {
+            type_id: "uel0201".into(),
+            role: Role::Mobile,
+            domain: NavDomain::Land,
+            tier: 1,
+        };
+        let eng = AckUnitInfo {
+            type_id: "uel0105".into(),
+            role: Role::Engineer,
+            domain: NavDomain::Land,
+            tier: 1,
+        };
+        assert_eq!(unit_ack_cues(OrderFeedbackKind::Move, "uef", &tank)[0], "UEL0201_Move_Start");
+        assert_eq!(unit_ack_cues(OrderFeedbackKind::Build, "uef", &eng)[0], "UEL0105_Construct_Start");
+        assert_eq!(unit_ack_cues(OrderFeedbackKind::Stop, "uef", &tank)[0], "UEL0201_Move_Stop");
+        assert_eq!(unit_ack_cues(OrderFeedbackKind::Attack, "cybran", &tank)[1], "Cybran_Select_Tank");
+
+        // Even when lockstep drains `world.pending` immediately, pending acks still trigger.
+        let w = crate::skirmish::tests::test_world(6209);
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        sess.issue_right_click((120 * SCALE, 120 * SCALE), false, 3 * SCALE);
+        let _ = sess.world.drain_pending(); // simulates lockstep draining pending before tick executes
+        assert_eq!(sess.pending.acks_since(0).count(), 1);
+        let ack = sess.pending.acks_since(0).next().unwrap();
+        assert_eq!(ack.kind, OrderFeedbackKind::Move);
+        assert!(ack.lead_unit.is_some());
     }
 }

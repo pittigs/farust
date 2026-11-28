@@ -1463,6 +1463,91 @@ struct ScenePipelines {
     vfx_pipeline: wgpu::RenderPipeline,
 }
 
+/// Phase 62: grow-only reusable GPU vertex/index buffer pair (avoids per-frame buffer alloc/free).
+struct DynamicMeshBuf {
+    vb: wgpu::Buffer,
+    vb_cap: u64,
+    ib: wgpu::Buffer,
+    ib_cap: u64,
+    index_count: u32,
+}
+
+impl DynamicMeshBuf {
+    fn upload<V: bytemuck::Pod>(
+        slot: &mut Option<Self>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[V],
+        indices: &[u32],
+        label: &'static str,
+    ) {
+        if vertices.is_empty() || indices.is_empty() {
+            if let Some(buf) = slot.as_mut() {
+                buf.index_count = 0;
+            }
+            return;
+        }
+        let vbytes: &[u8] = bytemuck::cast_slice(vertices);
+        let ibytes: &[u8] = bytemuck::cast_slice(indices);
+        let vneed = vbytes.len() as u64;
+        let ineed = ibytes.len() as u64;
+        if let Some(buf) = slot.as_mut() {
+            if vneed > buf.vb_cap {
+                let cap = vneed.next_power_of_two().max(4096);
+                buf.vb = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: cap,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                buf.vb_cap = cap;
+            }
+            if ineed > buf.ib_cap {
+                let cap = ineed.next_power_of_two().max(2048);
+                buf.ib = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: cap,
+                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                buf.ib_cap = cap;
+            }
+            queue.write_buffer(&buf.vb, 0, vbytes);
+            queue.write_buffer(&buf.ib, 0, ibytes);
+            buf.index_count = indices.len() as u32;
+        } else {
+            let vcap = vneed.next_power_of_two().max(4096);
+            let icap = ineed.next_power_of_two().max(2048);
+            let vb = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: vcap,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let ib = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: icap,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&vb, 0, vbytes);
+            queue.write_buffer(&ib, 0, ibytes);
+            *slot = Some(Self {
+                vb,
+                vb_cap: vcap,
+                ib,
+                ib_cap: icap,
+                index_count: indices.len() as u32,
+            });
+        }
+    }
+
+    #[inline]
+    fn active(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u32)> {
+        (self.index_count > 0).then_some((&self.vb, &self.ib, self.index_count))
+    }
+}
+
 pub(crate) struct GpuSceneResources {
     scene_pipes: ScenePipelines,
     shadow_pipeline: wgpu::RenderPipeline,
@@ -1571,14 +1656,14 @@ pub(crate) struct GpuSceneResources {
     shield_mesh: (wgpu::Buffer, wgpu::Buffer, u32),
     shield_instances: Option<(wgpu::Buffer, u32)>,
     vfx_draw: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
-    dynamic: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    dynamic: Option<DynamicMeshBuf>,
 
     hud_strat_icons: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
-    hud_minimap: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
-    hud_bg: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
-    hud_icons: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
-    hud_text: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
-    hud_ttf: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    hud_minimap: Option<DynamicMeshBuf>,
+    hud_bg: Option<DynamicMeshBuf>,
+    hud_icons: Option<DynamicMeshBuf>,
+    hud_text: Option<DynamicMeshBuf>,
+    hud_ttf: Option<DynamicMeshBuf>,
 
     lighting: ScMapLighting,
     map_size: [f32; 2],
@@ -4179,23 +4264,7 @@ impl GpuSceneResources {
         verts: &[HudVertex],
         indices: &[u32],
     ) {
-        self.hud_ttf = if verts.is_empty() || indices.is_empty() {
-            None
-        } else {
-            Some((
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("hud_ttf"),
-                    contents: bytemuck::cast_slice(verts),
-                    usage: wgpu::BufferUsages::VERTEX,
-                }),
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("hud_ttf"),
-                    contents: bytemuck::cast_slice(indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                }),
-                indices.len() as u32,
-            ))
-        };
+        DynamicMeshBuf::upload(&mut self.hud_ttf, device, &self.queue, verts, indices, "hud_ttf");
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4211,29 +4280,10 @@ impl GpuSceneResources {
         text_v: &[HudVertex],
         text_i: &[u32],
     ) {
-        let make = |v: &[HudVertex], i: &[u32], lbl: &str| {
-            if v.is_empty() || i.is_empty() {
-                None
-            } else {
-                Some((
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(lbl),
-                        contents: bytemuck::cast_slice(v),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(lbl),
-                        contents: bytemuck::cast_slice(i),
-                        usage: wgpu::BufferUsages::INDEX,
-                    }),
-                    i.len() as u32,
-                ))
-            }
-        };
-        self.hud_minimap = make(minimap_v, minimap_i, "hud_minimap");
-        self.hud_bg = make(bg_v, bg_i, "hud_bg");
-        self.hud_icons = make(icons_v, icons_i, "hud_icons");
-        self.hud_text = make(text_v, text_i, "hud_text");
+        DynamicMeshBuf::upload(&mut self.hud_minimap, device, &self.queue, minimap_v, minimap_i, "hud_minimap");
+        DynamicMeshBuf::upload(&mut self.hud_bg, device, &self.queue, bg_v, bg_i, "hud_bg");
+        DynamicMeshBuf::upload(&mut self.hud_icons, device, &self.queue, icons_v, icons_i, "hud_icons");
+        DynamicMeshBuf::upload(&mut self.hud_text, device, &self.queue, text_v, text_i, "hud_text");
     }
 
     /// Replaces the main terrain vertex/index buffers after live heightmap edits.
@@ -4372,23 +4422,9 @@ impl GpuSceneResources {
         self.prop_batches = uploaded;
     }
 
-    /// Replace the per-frame dynamic geometry (empty input clears it).
+    /// Replace the per-frame dynamic geometry (reusing grow-only GPU buffers).
     pub(crate) fn set_dynamic(&mut self, device: &wgpu::Device, vertices: &[GpuVertex], indices: &[u32]) {
-        if vertices.is_empty() || indices.is_empty() {
-            self.dynamic = None;
-            return;
-        }
-        let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("dyn_vertex_buf"),
-            contents: bytemuck::cast_slice(vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("dyn_index_buf"),
-            contents: bytemuck::cast_slice(indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-        self.dynamic = Some((vb, ib, indices.len() as u32));
+        DynamicMeshBuf::upload(&mut self.dynamic, device, &self.queue, vertices, indices, "dyn_buf");
     }
 
     pub(crate) fn set_bone_palette(
@@ -4858,7 +4894,8 @@ impl GpuSceneResources {
         }
 
         // Static & Dynamic 3D Overlays (bars, mass pads, selection rings, tracers)
-        if self.static_overlay.is_some() || self.dynamic.is_some() {
+        let dyn_active = self.dynamic.as_ref().and_then(DynamicMeshBuf::active);
+        if self.static_overlay.is_some() || dyn_active.is_some() {
             rpass.set_pipeline(&self.scene_pipes.pipeline);
             if let Some((vb, ib, n)) = &self.static_overlay {
                 rpass.set_bind_group(0, &self.overlay_mat_bind_group, &[]);
@@ -4866,11 +4903,11 @@ impl GpuSceneResources {
                 rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 { st.add(*n, 1); rpass.draw_indexed(0..*n, 0, 0..1); }
             }
-            if let Some((vb, ib, n)) = &self.dynamic {
+            if let Some((vb, ib, n)) = dyn_active {
                 rpass.set_bind_group(0, &self.overlay_mat_bind_group, &[]);
                 rpass.set_vertex_buffer(0, vb.slice(..));
                 rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                { st.add(*n, 1); rpass.draw_indexed(0..*n, 0, 0..1); }
+                { st.add(n, 1); rpass.draw_indexed(0..n, 0, 0..1); }
             }
         }
 
@@ -4896,12 +4933,17 @@ impl GpuSceneResources {
 
         // Pass 3: Bloom bright-pass -> downsampled mip chain -> additive tent upsample
         let run_bloom = self.bloom_strength > 0.0 && !self.post.bloom_views.is_empty();
+        let hud_minimap = self.hud_minimap.as_ref().and_then(DynamicMeshBuf::active);
+        let hud_bg = self.hud_bg.as_ref().and_then(DynamicMeshBuf::active);
+        let hud_icons = self.hud_icons.as_ref().and_then(DynamicMeshBuf::active);
+        let hud_text = self.hud_text.as_ref().and_then(DynamicMeshBuf::active);
+        let hud_ttf = self.hud_ttf.as_ref().and_then(DynamicMeshBuf::active);
         let has_hud = self.hud_strat_icons.is_some()
-            || self.hud_minimap.is_some()
-            || self.hud_bg.is_some()
-            || self.hud_icons.is_some()
-            || self.hud_text.is_some()
-            || self.hud_ttf.is_some();
+            || hud_minimap.is_some()
+            || hud_bg.is_some()
+            || hud_icons.is_some()
+            || hud_text.is_some()
+            || hud_ttf.is_some();
         let mut post_begin_written = false;
         let post_ts = |is_begin: bool, is_end: bool| -> Option<wgpu::RenderPassTimestampWrites<'_>> {
             if !is_begin && !is_end {
@@ -5064,35 +5106,35 @@ impl GpuSceneResources {
                 hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 { st.add(*n, 1); hpass.draw_indexed(0..*n, 0, 0..1); }
             }
-            if let Some((vb, ib, n)) = &self.hud_minimap {
+            if let Some((vb, ib, n)) = hud_minimap {
                 hpass.set_bind_group(0, &self.minimap_bind_group, &[]);
                 hpass.set_vertex_buffer(0, vb.slice(..));
                 hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                { st.add(*n, 1); hpass.draw_indexed(0..*n, 0, 0..1); }
+                { st.add(n, 1); hpass.draw_indexed(0..n, 0, 0..1); }
             }
-            if let Some((vb, ib, n)) = &self.hud_bg {
+            if let Some((vb, ib, n)) = hud_bg {
                 hpass.set_bind_group(0, &self.overlay_bind_group, &[]);
                 hpass.set_vertex_buffer(0, vb.slice(..));
                 hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                { st.add(*n, 1); hpass.draw_indexed(0..*n, 0, 0..1); }
+                { st.add(n, 1); hpass.draw_indexed(0..n, 0, 0..1); }
             }
-            if let Some((vb, ib, n)) = &self.hud_icons {
+            if let Some((vb, ib, n)) = hud_icons {
                 hpass.set_bind_group(0, &self.hud_icons_bind_group, &[]);
                 hpass.set_vertex_buffer(0, vb.slice(..));
                 hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                { st.add(*n, 1); hpass.draw_indexed(0..*n, 0, 0..1); }
+                { st.add(n, 1); hpass.draw_indexed(0..n, 0, 0..1); }
             }
-            if let Some((vb, ib, n)) = &self.hud_text {
+            if let Some((vb, ib, n)) = hud_text {
                 hpass.set_bind_group(0, &self.overlay_bind_group, &[]);
                 hpass.set_vertex_buffer(0, vb.slice(..));
                 hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                { st.add(*n, 1); hpass.draw_indexed(0..*n, 0, 0..1); }
+                { st.add(n, 1); hpass.draw_indexed(0..n, 0, 0..1); }
             }
-            if let Some((vb, ib, n)) = &self.hud_ttf {
+            if let Some((vb, ib, n)) = hud_ttf {
                 hpass.set_bind_group(0, &self.hud_font_bind_group, &[]);
                 hpass.set_vertex_buffer(0, vb.slice(..));
                 hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                { st.add(*n, 1); hpass.draw_indexed(0..*n, 0, 0..1); }
+                { st.add(n, 1); hpass.draw_indexed(0..n, 0, 0..1); }
             }
         }
 

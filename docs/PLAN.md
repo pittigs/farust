@@ -910,13 +910,42 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 - Exit: coverage report lists ≥ 90 % of roster units with a working move animation
   or flight model; snapshot set of construction, firing and banking.
 
-### Phase 62 — Responsiveness & order feedback (planned)
-- Instant local feedback for every order: move/attack markers, queued-order paths,
-  build ghosts that stay until the site starts, unit acknowledgement sounds, even in
-  lockstep (shown immediately, executed at the turn).
-- Input→screen latency measured (`--latency-probe`) and kept to one frame; camera
-  pan/zoom smoothing; no hitches when selecting or ordering large groups.
-- Exit: latency probe ≤ 1 frame for local feedback at 60 fps with 2000 units selected.
+### Phase 62 — Responsiveness & order feedback (done)
+- `src/pending_orders.rs` (client-side only; sim, golden hashes, `RULES_VERSION` 10 and
+  `PROTOCOL_VERSION` 17 unchanged): every UI order goes through
+  `PlaySession::issue_local`, which records it at input time before `world.issue`.
+  It drives animated markers per order kind, queued-order paths (committed `Unit::orders`
+  plus in-flight orders; capped at 64 drawn selected units), and one grouped in-flight
+  order per formation drag carrying each unit's slot. In lockstep the pending state
+  stays until the turn applies it (6 s / 48-tick safety horizon).
+- Build ghosts persist from click until the builder's `Unit::build` starts that site,
+  and a Stop or non-queued order clears them at once.
+  `PendingOrderTracker::persistent_build_ghosts` is the read API for the ghost renderer
+  (Phase 60 footprints); the placement/drag ghost drawing is untouched.
+- Unit acknowledgements: `PendingAck` queue → UI click plus a per-unit
+  `<ID>_Move_Start` / `_Construct_Start` / `_Move_Stop` cue (falling back to the faction
+  select voice), played in the same input handler (`pump_immediate_acks`), so the click
+  is heard before the order executes in lockstep too.
+- `SmoothCamera`: frame-rate-independent exponential pan/zoom/orbit (zoom in log
+  distance), held-key panning without OS key-repeat stutter, a first-frame impulse on
+  wheel/key, drags stay direct. The surface uses `desired_maximum_frame_latency: 1`.
+- No hitches on large groups: selection/control-group merges are O(N) (hash set),
+  `order_buttons` / queue panel / upgrade / enhancement checks run in one pass,
+  build/production option checks deduplicate identical builders, HUD layout is cached
+  for cursor-move hit tests, selection rings/bars are simplified above 64/256 selected,
+  and dynamic/HUD GPU buffers are reused (grow-only) instead of reallocated every frame.
+- `farust latency-probe [MAP] [GAME_DIR] [--units N] [--synthetic] [--no-gpu] [--json]`
+  (also `play --latency-probe --headless`; in a window `--latency-probe` adds a HUD
+  readout and prints a summary on exit). It box-selects, then issues move, shift-queue,
+  attack and build orders and camera pan/zoom with no sim tick in between (the lockstep
+  case), timing input + frame prep + GPU per sample. The synthetic 2000-unit scene
+  needs no game data; test
+  `latency_probe_passes_one_frame_at_60fps_with_2000_selected_units_headless`.
+- Exit met: feedback lands in the next frame (`feedback_frames_max=1`) with 2000
+  selected. Synthetic scene, 2000 units: total p95 2.4 ms offscreen GPU (RTX 5080),
+  1.9 ms CPU headless. SCMP_001 real data, 4000 units (2001 selected): p95 5.8 ms
+  (0.35 frames @ 60 fps). That run is CPU-bound frame prep and goes over 16.7 ms when
+  the machine is heavily loaded. 380 tests pass with `FA_PATH=/nonexistent`.
 
 ### Arc I — Ship 1.0 (63–66)
 
