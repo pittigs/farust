@@ -25,6 +25,7 @@ use winit::window::{Window, WindowId};
 
 use crate::camera::OrbitCamera;
 use crate::dds_decode::{RgbaImage, SpecGlowMap, decode_dds_rgba8};
+use crate::gpu_cull::UnitDrawList;
 use crate::hud::{self, HudAction, HudLayout};
 use crate::replay::Replay;
 use crate::scd;
@@ -296,6 +297,24 @@ impl UnitMeshCache {
     }
 
     pub fn mesh_for(&self, type_id: &str, role: Role) -> &NormalizedMesh {
+        self.tex_lookup().mesh_for(type_id, role)
+    }
+
+    /// Thread-shareable view of the meshes (the render-state half of the cache is not `Sync`).
+    pub(crate) fn tex_lookup(&self) -> MeshLookup<'_> {
+        MeshLookup { by_type: &self.by_type, fallback: &self.fallback }
+    }
+}
+
+/// Read-only mesh lookup usable from the parallel unit pass.
+#[derive(Clone, Copy)]
+pub(crate) struct MeshLookup<'a> {
+    by_type: &'a BTreeMap<String, NormalizedMesh>,
+    fallback: &'a [(Role, NormalizedMesh)],
+}
+
+impl<'a> MeshLookup<'a> {
+    pub(crate) fn mesh_for(&self, type_id: &str, role: Role) -> &'a NormalizedMesh {
         self.by_type.get(type_id).unwrap_or_else(|| {
             let target = match role {
                 Role::AirFactory | Role::NavalFactory => Role::Factory,
@@ -307,6 +326,10 @@ impl UnitMeshCache {
             };
             &self.fallback.iter().find(|(r, _)| *r == target).unwrap_or(&self.fallback[0]).1
         })
+    }
+
+    pub(crate) fn has_albedo(&self, type_id: &str, role: Role) -> bool {
+        self.mesh_for(type_id, role).albedo.is_some()
     }
 }
 
@@ -1374,9 +1397,11 @@ pub(crate) fn build_skirmish_render_frame(
     scmap: &ScMap,
     meshes: &UnitMeshCache,
     camera: &OrbitCamera,
-) -> (BTreeMap<String, Vec<GpuUnitInstance>>, Vec<GpuVertex>, Vec<u32>) {
+) -> (UnitDrawList, DynSegments) {
     let _p = crate::profiler::scope("render.build_frame");
-    let mut batches: BTreeMap<String, Vec<GpuUnitInstance>> = BTreeMap::new();
+    // Phase 74: every candidate mesh instance with its cull sphere; culled on the GPU
+    // (compute + indirect draws) or by `UnitDrawList::cpu_cull` with the same predicate.
+    let mut batches = UnitDrawList::default();
     let mut verts = Vec::with_capacity(8192);
     let mut indices = Vec::with_capacity(16384);
     let scale = SCALE as f32;
@@ -1385,12 +1410,12 @@ pub(crate) fn build_skirmish_render_frame(
     let world = &session.world;
     let selected_set = &session.selected;
     let fow_viewer = session.fog_of_war.then_some(session.human_army);
+    let alive: Vec<&crate::skirmish::Unit> = world.units().collect();
     {
         let _p = crate::profiler::scope("render.begin_frame");
-        meshes.living.begin_frame(world, scmap, fow_viewer, zoom_boost);
+        meshes.living.begin_frame(world, &alive, scmap, fow_viewer, zoom_boost);
     }
     let frame_time = meshes.living.frame_time();
-    let eye = camera.eye_position();
     // CPU frustum culling of unit/wreck mesh instances, bone poses and bars (generous margin so
     // shadows of units just off-screen still land in view).
     let frustum = viewer::Frustum::from_view_proj(&camera.view_proj_matrix());
@@ -1429,6 +1454,7 @@ pub(crate) fn build_skirmish_render_frame(
     }
 
     // 2. Reclaimable wrecks (charred real unit .scm meshes; box fallback in strategic zoom or missing type)
+    let wreck_span = crate::profiler::scope("render.wrecks");
     for w in world.wrecks() {
         let Some(wt) = meshes.living.wreck_pose(w, scmap) else {
             continue;
@@ -1445,50 +1471,29 @@ pub(crate) fn build_skirmish_render_frame(
                 .yaw
                 .unwrap_or_else(|| ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU);
             let render_scale = zoom_boost * 1.10;
-            if !frustum.sphere_visible([wx, wy, wz], 6.0 * render_scale + 4.0) {
-                continue;
-            }
             let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch, wt.roll);
-            batches.entry(w.type_id.clone()).or_default().push(GpuUnitInstance::from_basis(
-                [wx, wy - 0.12 * render_scale, wz],
-                l,
-                up,
-                fw,
-                [render_scale; 3],
-                [0.45, 0.42, 0.40, 0.12],
-                [use_tex, 0.0, 1.0, 0.10],
-            ));
+            let b = batches.batch(&w.type_id);
+            batches.push(
+                GpuUnitInstance::from_basis(
+                    [wx, wy - 0.12 * render_scale, wz],
+                    l,
+                    up,
+                    fw,
+                    [render_scale; 3],
+                    [0.45, 0.42, 0.40, 0.12],
+                    [use_tex, 0.0, 1.0, 0.10],
+                ),
+                [wx, wy, wz],
+                6.0 * render_scale + 4.0,
+                b,
+                None,
+            );
         }
     }
 
-    // 3. Units (instanced real .scm meshes at close/mid zoom, crisp strategic icons when zoomed far out)
-    struct TypeBatchCache {
-        use_tex: f32,
-        lod_cutoff_sq: f32,
-        lod0_idx: usize,
-        lod1_idx: Option<usize>,
-    }
-    fn intern_batch(
-        key: &str,
-        keys: &mut Vec<String>,
-        vecs: &mut Vec<Vec<GpuUnitInstance>>,
-        map: &mut std::collections::HashMap<String, usize>,
-    ) -> usize {
-        if let Some(&idx) = map.get(key) {
-            idx
-        } else {
-            let idx = keys.len();
-            keys.push(key.to_string());
-            vecs.push(Vec::new());
-            map.insert(key.to_string(), idx);
-            idx
-        }
-    }
-    let mut batch_keys: Vec<String> = Vec::with_capacity(32);
-    let mut batch_vecs: Vec<Vec<GpuUnitInstance>> = Vec::with_capacity(32);
-    let mut batch_key_to_idx: std::collections::HashMap<String, usize> = std::collections::HashMap::with_capacity(32);
-    let mut type_cache: std::collections::HashMap<&str, TypeBatchCache> = std::collections::HashMap::with_capacity(32);
-
+    drop(wreck_span);
+    // 3. Units (instanced real .scm meshes at close/mid zoom, crisp strategic icons when zoomed far
+    //    out). Phase 74: one parallel pass over the live units (chunk outputs merged in unit order).
     let sel_ring_segs: u32 = if selected_set.len() > 256 {
         8
     } else if selected_set.len() > 64 {
@@ -1497,24 +1502,37 @@ pub(crate) fn build_skirmish_render_frame(
         16
     };
     let draw_full_hp_sel_bars = selected_set.len() <= 256;
+    let fog_of_war = session.fog_of_war;
+    let human_army = session.human_army;
+    let tex_lookup = meshes.tex_lookup();
+    let tick = world.tick();
 
     let units_span = crate::profiler::scope("render.units");
-    for u in world.units() {
-        let vis = if session.fog_of_war {
+    // One fixed record slot per live unit (dead when drawn as icon / blip / not at all), so the
+    // workers write their records in place and nothing is merged afterwards.
+    let unit_rec_base = batches.records.len();
+    batches.records.resize(unit_rec_base + alive.len(), crate::gpu_cull::DEAD_RECORD);
+    let unit_body = |view: &crate::render_prep::UnitPassView<'_>,
+                     out: &mut UnitChunk,
+                     i: usize,
+                     u: &crate::skirmish::Unit,
+                     slot: &mut crate::render_prep::UnitSlot<'_>,
+                     rec: &mut crate::gpu_cull::CullRecord| {
+        let vis = if fog_of_war {
             if let Some(cid) = u.carried_by
                 && let Some(carrier) = world.unit(cid)
             {
-                world.intel_visibility(session.human_army, carrier)
+                world.intel_visibility(human_army, carrier)
             } else {
-                world.intel_visibility(session.human_army, u)
+                world.intel_visibility(human_army, u)
             }
         } else {
             IntelVisibility::Visible
         };
         if vis == IntelVisibility::Hidden {
-            continue;
+            return;
         }
-        let (lift, pos_ovr, yaw_ovr) = meshes.living.unit_render_pose_override(u, frame_time);
+        let (lift, pos_ovr, yaw_ovr) = slot.pose_override(u, frame_time);
         let (wx, wy, wz) = match pos_ovr {
             Some(p) => (p[0], p[1], p[2]),
             None => {
@@ -1527,11 +1545,11 @@ pub(crate) fn build_skirmish_render_frame(
 
         if vis == IntelVisibility::RadarBlip {
             if u.carried_by.is_some() {
-                continue;
+                return;
             }
             let r = 1.8 * zoom_boost.sqrt();
-            append_box_world(&mut verts, &mut indices, [wx, wy + 0.6, wz], r, r * 1.4, [1.0, 0.3, 0.25, 0.2]);
-            continue;
+            append_box_world(&mut out.verts, &mut out.indices, [wx, wy + 0.6, wz], r, r * 1.4, [1.0, 0.3, 0.25, 0.2]);
+            return;
         }
 
         let render_scale = if u.role.is_structure() { zoom_boost.powf(0.45) } else { zoom_boost * 1.15 };
@@ -1541,67 +1559,47 @@ pub(crate) fn build_skirmish_render_frame(
 
         if strategic_zoom {
             if u.carried_by.is_some() {
-                continue;
+                return;
             }
-            if !meshes.living.push_strategic_icon(u, [wx, wy + 0.5, wz], [color[0], color[1], color[2]], is_sel) {
-                let s = (u.radius as f32 / scale).max(1.2) * (zoom_boost * 0.75);
-                let h = if u.role == Role::Commander {
-                    s * 1.6
-                } else if u.role.is_structure() {
-                    s * 0.9
-                } else {
-                    s * 1.1
-                };
-                append_box_world(&mut verts, &mut indices, [wx, wy + 0.3, wz], s, h, color);
+            match view.strategic_icon(u, [wx, wy + 0.5, wz], [color[0], color[1], color[2]], is_sel) {
+                Some(icon) => out.icons.push(icon),
+                None => {
+                    let s = (u.radius as f32 / scale).max(1.2) * (zoom_boost * 0.75);
+                    let h = if u.role == Role::Commander {
+                        s * 1.6
+                    } else if u.role.is_structure() {
+                        s * 0.9
+                    } else {
+                        s * 1.1
+                    };
+                    append_box_world(&mut out.verts, &mut out.indices, [wx, wy + 0.3, wz], s, h, color);
+                }
             }
         } else {
             let yaw = yaw_ovr.unwrap_or_else(|| if u.role.is_structure() { 0.0 } else { unit_yaw(world, u) });
-            if on_screen {
-                let (use_tex, lod_cutoff_sq, lod0_idx, lod1_idx) = if let Some(c) = type_cache.get(u.type_id.as_str()) {
-                    (c.use_tex, c.lod_cutoff_sq, c.lod0_idx, c.lod1_idx)
-                } else {
-                    let use_tex = if meshes.mesh_for(&u.type_id, u.role).albedo.is_some() { 1.0 } else { 0.0 };
-                    let lod0_idx = intern_batch(&u.type_id, &mut batch_keys, &mut batch_vecs, &mut batch_key_to_idx);
-                    let (lod_cutoff_sq, lod1_idx) = match meshes.living.asset_lod_info(&u.type_id) {
-                        Some((_, cutoff_sq, Some(l1_key))) => (
-                            cutoff_sq,
-                            Some(intern_batch(l1_key, &mut batch_keys, &mut batch_vecs, &mut batch_key_to_idx)),
-                        ),
-                        _ => (f32::INFINITY, None),
-                    };
-                    type_cache
-                        .insert(u.type_id.as_str(), TypeBatchCache { use_tex, lod_cutoff_sq, lod0_idx, lod1_idx });
-                    (use_tex, lod_cutoff_sq, lod0_idx, lod1_idx)
+            let tb = out.type_batch(&u.type_id, || {
+                let use_tex = if tex_lookup.has_albedo(&u.type_id, u.role) { 1.0 } else { 0.0 };
+                let lod1 = match view.lod_info(&u.type_id) {
+                    Some((cutoff_sq, Some(l1_key))) => Some((l1_key.to_string(), cutoff_sq)),
+                    _ => None,
                 };
-                let batch_idx = if let Some(l1) = lod1_idx {
-                    let dx = wx - eye[0];
-                    let dy = wy - eye[1];
-                    let dz = wz - eye[2];
-                    if dx * dx + dy * dy + dz * dz > lod_cutoff_sq { l1 } else { lod0_idx }
-                } else {
-                    lod0_idx
-                };
-                let inst = GpuUnitInstance::from_pos_yaw_scale(
-                    [wx, wy, wz],
-                    yaw,
-                    0.0,
-                    render_scale,
-                    color,
-                    [use_tex, 0.0, 0.0, 0.85],
-                );
-                let slot = batch_vecs[batch_idx].len();
-                let inst = meshes.living.skin_instance(u, yaw, inst, Some((batch_idx, slot)));
-                batch_vecs[batch_idx].push(inst);
-            } else {
-                let inst = GpuUnitInstance::from_pos_yaw_scale(
-                    [wx, wy, wz],
-                    yaw,
-                    0.0,
-                    render_scale,
-                    color,
-                    [0.0, 0.0, 0.0, 0.85],
-                );
-                meshes.living.skin_instance(u, yaw, inst, None);
+                (use_tex, lod1)
+            });
+            let inst = GpuUnitInstance::from_pos_yaw_scale(
+                [wx, wy, wz],
+                yaw,
+                0.0,
+                render_scale,
+                color,
+                [tb.0, 0.0, 0.0, 0.85],
+            );
+            // Bone palettes are sampled on the CPU, so the pose is gated by a conservative sphere
+            // test (a superset of what either cull path draws); culled units only keep history.
+            let pose_gate = frustum.sphere_visible([wx, wy, wz], cull_r * POSE_GATE_SCALE + POSE_GATE_PAD);
+            let (inst, pose) = slot.skin(view, u, yaw, inst, pose_gate);
+            *rec = crate::gpu_cull::make_record(inst, [wx, wy, wz], cull_r, tb.1, tb.2);
+            if let Some(p) = pose {
+                out.poses.push((unit_rec_base + i, p));
             }
         }
 
@@ -1609,8 +1607,8 @@ pub(crate) fn build_skirmish_render_frame(
 
         if is_sel && on_screen && u.carried_by.is_none() {
             append_ring(
-                &mut verts,
-                &mut indices,
+                &mut out.verts,
+                &mut out.indices,
                 [wx, wy + 0.18, wz],
                 radius_m.max(1.2) + 0.55 * zoom_boost.sqrt(),
                 0.35 * zoom_boost.sqrt(),
@@ -1634,7 +1632,7 @@ pub(crate) fn build_skirmish_render_frame(
             } else {
                 [0.95, 0.22, 0.20, 0.10]
             };
-            append_bar_billboard(&mut verts, &mut indices, [wx, bar_y, wz], bar_w, bar_h, frac, hp_col);
+            append_bar_billboard(&mut out.verts, &mut out.indices, [wx, bar_y, wz], bar_w, bar_h, frac, hp_col);
         }
 
         if let Some(ref job) = u.build {
@@ -1642,33 +1640,33 @@ pub(crate) fn build_skirmish_render_frame(
             let bar_y = wy + (radius_m * 1.25).max(2.4) + 2.0;
             let bar_w = (radius_m * 1.6).clamp(2.4, 8.0);
             append_bar_billboard(
-                &mut verts,
-                &mut indices,
+                &mut out.verts,
+                &mut out.indices,
                 [wx, bar_y, wz],
                 bar_w,
                 0.4 * zoom_boost.sqrt(),
                 prog,
                 [0.20, 0.85, 1.0, 0.15],
             );
-            if (u.role.is_builder() || u.role.is_factory()) && !meshes.living.has_effect_library() {
+            if (u.role.is_builder() || u.role.is_factory()) && !view.has_effect_library() {
                 let bx = job.x as f32 / scale;
                 let bz = job.y as f32 / scale;
                 let by = sample_terrain_y(scmap, bx, bz) + 1.2;
-                let origins = meshes.living.builder_beam_origins(u.id);
+                let origins = view.builder_beam_origins(u.id);
                 if origins.is_empty() {
                     append_beam(
-                        &mut verts,
-                        &mut indices,
+                        &mut out.verts,
+                        &mut out.indices,
                         [wx, wy + 1.6 * render_scale, wz],
                         [bx, by, bz],
                         0.22 * zoom_boost.sqrt(),
                         [1.0, 0.85, 0.25, 0.80],
                     );
                 } else {
-                    for orig in origins {
+                    for &orig in origins {
                         append_beam(
-                            &mut verts,
-                            &mut indices,
+                            &mut out.verts,
+                            &mut out.indices,
                             orig,
                             [bx, by, bz],
                             0.22 * zoom_boost.sqrt(),
@@ -1680,8 +1678,8 @@ pub(crate) fn build_skirmish_render_frame(
         }
 
         if let Some((tid, shot_tick)) = u.last_shot
-            && world.tick().saturating_sub(shot_tick) <= 2
-            && !meshes.living.has_weapon_beam(&u.type_id)
+            && tick.saturating_sub(shot_tick) <= 2
+            && !view.has_weapon_beam(&u.type_id)
             && let Some(t) = world.unit(tid)
         {
             let tx = t.pos.x as f32 / scale;
@@ -1691,34 +1689,46 @@ pub(crate) fn build_skirmish_render_frame(
                 + crate::render_prep::LivingBattlefield::unit_lift_with_time(t, frame_time);
             let is_cybran = army_is_cybran.get(usize::from(u.army)).copied().unwrap_or(false);
             let tracer_col = if is_cybran { [1.0, 0.28, 0.22, 0.95] } else { [0.45, 0.88, 1.0, 0.95] };
-            let muzzle = meshes.living.unit_muzzle_pos(u.id).unwrap_or([wx, wy + 1.3 * render_scale, wz]);
-            append_beam(&mut verts, &mut indices, muzzle, [tx, ty, tz], 0.28 * zoom_boost.sqrt(), tracer_col);
+            let muzzle = slot.muzzle_pos().unwrap_or([wx, wy + 1.3 * render_scale, wz]);
+            append_beam(&mut out.verts, &mut out.indices, muzzle, [tx, ty, tz], 0.28 * zoom_boost.sqrt(), tracer_col);
         }
-    }
-
-    // 4. Death clips, construction build-up ghosts & projectile meshes (glows/trails: VFX pass)
+    };
+    let chunks = meshes.living.par_unit_pass(&alive, &mut batches.records[unit_rec_base..], unit_body);
     drop(units_span);
-    meshes.living.resolve_pose_jobs(&mut batch_vecs);
-    for (key, vec) in batch_keys.into_iter().zip(batch_vecs) {
-        if vec.is_empty() {
-            continue;
-        }
-        match batches.entry(key) {
-            std::collections::btree_map::Entry::Vacant(e) => {
-                e.insert(vec);
-            }
-            std::collections::btree_map::Entry::Occupied(mut e) => {
-                e.get_mut().extend(vec);
-            }
-        }
+
+    let merge_span = crate::profiler::scope("render.units_merge");
+    // 4. Merge the unit chunks (unit order), then death clips, construction build-up ghosts &
+    //    projectile meshes (glows/trails: VFX pass).
+    let mut dyn_mesh = DynSegments::default();
+    dyn_mesh.segs.push((std::mem::take(&mut verts), std::mem::take(&mut indices)));
+    let mut poses = Vec::with_capacity(chunks.len());
+    let mut icons = Vec::new();
+    for (start, n, c) in chunks {
+        let r0 = unit_rec_base + start;
+        batches.remap_range(r0..r0 + n, &c.keys);
+        dyn_mesh.segs.push((c.verts, c.indices));
+        poses.push(c.poses);
+        icons.extend(c.icons);
     }
+    meshes.living.push_icons(icons);
+    drop(merge_span);
+    meshes.living.resolve_poses(&mut batches, poses);
     let _pfi = crate::profiler::scope("render.frame_instances");
-    meshes.living.append_frame_instances(world, scmap, fow_viewer, zoom_boost, strategic_zoom, &mut batches, &|id| {
-        meshes.mesh_for(id, Role::Mobile).albedo.is_some()
-    });
+    meshes.living.append_frame_instances(
+        world,
+        &alive,
+        scmap,
+        fow_viewer,
+        zoom_boost,
+        strategic_zoom,
+        &mut batches,
+        &|id| meshes.mesh_for(id, Role::Mobile).albedo.is_some(),
+    );
 
     // 5. Phase 60: rectangular build placement ghost (grid-snapped per-cell green/red box,
     //    or flush neighbour ring slots when hovering a compatible mex/fabricator/pgen)
+    drop(_pfi);
+    let _ov = crate::profiler::scope("render.ui_overlays");
     append_build_placement_ghost(session, scmap, &mut verts, &mut indices, zoom_boost);
 
     // 6. Box selection rectangle
@@ -1747,7 +1757,68 @@ pub(crate) fn build_skirmish_render_frame(
     // 8. Phase 62 overlays: queued-order paths (sim + pending), persistent build ghosts, order markers
     crate::pending_orders::append_pending_overlays(session, scmap, &mut verts, &mut indices, zoom_boost);
 
-    (batches, verts, indices)
+    dyn_mesh.segs.push((verts, indices));
+    (batches, dyn_mesh)
+}
+
+/// Phase 74: the frame's dynamic overlay mesh as segments with local indices (unit chunks
+/// are uploaded as they come out of the parallel pass, drawn with `base_vertex`).
+#[derive(Debug, Default)]
+pub(crate) struct DynSegments {
+    pub segs: Vec<(Vec<GpuVertex>, Vec<u32>)>,
+}
+
+impl DynSegments {
+    /// One mesh with global indices (tests and CPU-only callers).
+    pub(crate) fn flatten(self) -> (Vec<GpuVertex>, Vec<u32>) {
+        let mut v = Vec::new();
+        let mut i = Vec::new();
+        for (sv, si) in self.segs {
+            let base = v.len() as u32;
+            v.extend(sv);
+            i.extend(si.into_iter().map(|x| x + base));
+        }
+        (v, i)
+    }
+}
+
+/// Pose sampling gate = cull sphere × this + pad (a superset of both cull paths' visible set).
+const POSE_GATE_SCALE: f32 = 1.25;
+const POSE_GATE_PAD: f32 = 2.0;
+
+/// `(use_tex, LOD0 batch, LOD1 batch + cutoff²)` of one unit type in a [`UnitChunk`].
+type TypeBatch = (f32, u32, Option<(u32, f32)>);
+
+/// One worker chunk of the parallel unit pass in [`build_skirmish_render_frame`].
+#[derive(Default)]
+struct UnitChunk {
+    verts: Vec<GpuVertex>,
+    indices: Vec<u32>,
+    /// Chunk-local batch table (remapped into the frame's [`UnitDrawList`] on merge).
+    keys: Vec<String>,
+    /// Per type: `(use_tex, LOD0 batch, LOD1 batch + cutoff²)`.
+    types: std::collections::HashMap<String, TypeBatch>,
+    poses: Vec<(usize, crate::render_prep::PendingPose)>,
+    icons: Vec<crate::render_prep::IconAnchor>,
+}
+
+impl UnitChunk {
+    fn type_batch(&mut self, type_id: &str, info: impl FnOnce() -> (f32, Option<(String, f32)>)) -> TypeBatch {
+        if let Some(&t) = self.types.get(type_id) {
+            return t;
+        }
+        let (use_tex, lod1) = info();
+        let mut intern = |k: &str| {
+            let i = self.keys.len() as u32;
+            self.keys.push(k.to_string());
+            i
+        };
+        let lod0 = intern(type_id);
+        let lod1 = lod1.map(|(k, cut)| (intern(&k), cut));
+        let t = (use_tex, lod0, lod1);
+        self.types.insert(type_id.to_string(), t);
+        t
+    }
 }
 
 #[allow(dead_code)]
@@ -1757,8 +1828,8 @@ pub fn build_skirmish_dynamic_mesh(
     meshes: &UnitMeshCache,
     camera: &OrbitCamera,
 ) -> (Vec<GpuVertex>, Vec<u32>) {
-    let (_batches, verts, indices) = build_skirmish_render_frame(session, scmap, meshes, camera);
-    (verts, indices)
+    let (_batches, dyn_mesh) = build_skirmish_render_frame(session, scmap, meshes, camera);
+    dyn_mesh.flatten()
 }
 
 fn append_box_world(
@@ -2241,13 +2312,15 @@ pub(crate) fn upload_frame_resources(
             resources.dyn_decal_rev = t.revision;
         }
     }
-    let (batches, dyn_v, dyn_i) = build_skirmish_render_frame(session, &map.scmap, meshes, camera);
+    let (batches, dyn_mesh) = build_skirmish_render_frame(session, &map.scmap, meshes, camera);
     {
         let _p = crate::profiler::scope("render.upload_units");
-        let gpu_batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])> =
-            batches.iter().filter_map(|(tid, insts)| templates.get(tid).map(|tpl| (tpl, insts.as_slice()))).collect();
-        resources.set_unit_batches(device, gpu_batches);
-        resources.set_dynamic(device, &dyn_v, &dyn_i);
+        let view = crate::gpu_cull::CullView::new(&camera.view_proj_matrix(), camera.eye_position());
+        let pool = Some(meshes.living.render_pool());
+        resources.set_unit_draw_list(device, &batches, templates, &view, pool);
+        let segs: Vec<(&[GpuVertex], &[u32])> =
+            dyn_mesh.segs.iter().map(|(v, i)| (v.as_slice(), i.as_slice())).collect();
+        resources.set_dynamic_segments(device, &segs, pool);
     }
     let fow_viewer = session.fog_of_war.then_some(session.human_army);
     {
@@ -2396,6 +2469,7 @@ pub fn render_skirmish_snapshot(
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let msaa4_ok = viewer::hdr_msaa4_supported(&adapter);
     let mut resources = GpuSceneResources::new(&device, &queue, &scene, format, width, height, msaa4_ok, &camera);
+    resources.enable_gpu_culling(&adapter, &device);
     if let Some(ref mm) = minimap_img {
         resources.set_minimap_texture(&device, &queue, mm);
     }
@@ -2695,6 +2769,7 @@ impl PlayApp {
         let mut resources =
             GpuSceneResources::new(&device, &queue, &terrain_scene, format, width, height, msaa4_ok, &camera);
         resources.enable_gpu_timer(&device, &queue);
+        resources.enable_gpu_culling(&adapter, &device);
         if let Some(ref mm) = minimap_img {
             resources.set_minimap_texture(&device, &queue, mm);
         }
@@ -4349,7 +4424,8 @@ mod tests {
         sess.step_sim();
 
         let cam = initial_army_camera(&sess.world, &scmap, 0, 1.6);
-        let (batches, v, i) = build_skirmish_render_frame(&sess, &scmap, &cache, &cam);
+        let (batches, dyn_mesh) = build_skirmish_render_frame(&sess, &scmap, &cache, &cam);
+        let (v, i) = dyn_mesh.flatten();
         assert!(!batches.is_empty());
         assert!(!v.is_empty() && !i.is_empty());
         assert!(v.iter().all(|vx| vx.position.iter().all(|c| c.is_finite())));

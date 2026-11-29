@@ -17,6 +17,7 @@ mod economy;
 mod effects;
 mod flowfield;
 mod fuzz;
+mod gpu_cull;
 mod hud;
 mod jobs;
 mod keymap;
@@ -119,7 +120,7 @@ fn print_usage() {
     eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
     eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
     eprintln!(
-        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--no-sim] [--snapshot OUT.png] [--json]"
+        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--no-sim] [--cull gpu|cpu] [--snapshot OUT.png] [--json]"
     );
     eprintln!(
         "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]"

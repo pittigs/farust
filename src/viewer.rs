@@ -1455,6 +1455,8 @@ struct DynamicMeshBuf {
     ib: wgpu::Buffer,
     ib_cap: u64,
     index_count: u32,
+    /// Phase 74: `(first_index, index_count, base_vertex)` per uploaded segment.
+    ranges: Vec<(u32, u32, i32)>,
 }
 
 impl DynamicMeshBuf {
@@ -1500,6 +1502,8 @@ impl DynamicMeshBuf {
             queue.write_buffer(&buf.vb, 0, vbytes);
             queue.write_buffer(&buf.ib, 0, ibytes);
             buf.index_count = indices.len() as u32;
+            buf.ranges.clear();
+            buf.ranges.push((0, indices.len() as u32, 0));
         } else {
             let vcap = vneed.next_power_of_two().max(4096);
             let icap = ineed.next_power_of_two().max(2048);
@@ -1517,8 +1521,80 @@ impl DynamicMeshBuf {
             });
             queue.write_buffer(&vb, 0, vbytes);
             queue.write_buffer(&ib, 0, ibytes);
-            *slot = Some(Self { vb, vb_cap: vcap, ib, ib_cap: icap, index_count: indices.len() as u32 });
+            *slot = Some(Self {
+                vb,
+                vb_cap: vcap,
+                ib,
+                ib_cap: icap,
+                index_count: indices.len() as u32,
+                ranges: vec![(0, indices.len() as u32, 0)],
+            });
         }
+    }
+
+    /// Phase 74: uploads consecutive `(vertices, local indices)` segments without merging them
+    /// on the CPU; each segment is drawn with its own `base_vertex`.
+    fn upload_segments<V: bytemuck::Pod>(
+        slot: &mut Option<Self>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        segs: &[(&[V], &[u32])],
+        label: &'static str,
+        pool: Option<&crate::jobs::WorkerPool>,
+    ) {
+        let vsize = std::mem::size_of::<V>() as u64;
+        let vtotal: u64 = segs.iter().map(|(v, _)| v.len() as u64).sum();
+        let itotal: u64 = segs.iter().map(|(_, i)| i.len() as u64).sum();
+        if vtotal == 0 || itotal == 0 {
+            if let Some(buf) = slot.as_mut() {
+                buf.index_count = 0;
+                buf.ranges.clear();
+            }
+            return;
+        }
+        let vneed = vtotal * vsize;
+        let ineed = itotal * 4;
+        let make = |size: u64, usage: wgpu::BufferUsages| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let buf = slot.get_or_insert_with(|| Self {
+            vb: make(4096, wgpu::BufferUsages::VERTEX),
+            vb_cap: 4096,
+            ib: make(2048, wgpu::BufferUsages::INDEX),
+            ib_cap: 2048,
+            index_count: 0,
+            ranges: Vec::new(),
+        });
+        if vneed > buf.vb_cap {
+            buf.vb_cap = vneed.next_power_of_two().max(4096);
+            buf.vb = make(buf.vb_cap, wgpu::BufferUsages::VERTEX);
+        }
+        if ineed > buf.ib_cap {
+            buf.ib_cap = ineed.next_power_of_two().max(2048);
+            buf.ib = make(buf.ib_cap, wgpu::BufferUsages::INDEX);
+        }
+        buf.ranges.clear();
+        let (mut voff, mut ioff) = (0u64, 0u64);
+        let mut vparts: Vec<&[u8]> = Vec::with_capacity(segs.len());
+        let mut iparts: Vec<&[u8]> = Vec::with_capacity(segs.len());
+        for (v, i) in segs {
+            if v.is_empty() || i.is_empty() {
+                continue;
+            }
+            vparts.push(bytemuck::cast_slice(v));
+            iparts.push(bytemuck::cast_slice(i));
+            buf.ranges.push((ioff as u32, i.len() as u32, voff as i32));
+            voff += v.len() as u64;
+            ioff += i.len() as u64;
+        }
+        crate::gpu_cull::write_segments(queue, &buf.vb, 0, &vparts, pool);
+        crate::gpu_cull::write_segments(queue, &buf.ib, 0, &iparts, pool);
+        buf.index_count = ioff as u32;
     }
 
     #[inline]
@@ -1627,6 +1703,12 @@ pub(crate) struct GpuSceneResources {
     static_overlay: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     prop_batches: Vec<PropBatchGpu>,
     unit_batches: Vec<(wgpu::Buffer, wgpu::Buffer, u32, wgpu::BindGroup, wgpu::Buffer, u32)>,
+    /// Phase 74: compute-shader frustum + LOD culling into indirect draws (`None` = CPU
+    /// fallback through `unit_batches`), and whether this frame's units went through it.
+    unit_cull: Option<crate::gpu_cull::GpuCuller>,
+    unit_cull_active: bool,
+    /// Adapter supports non-zero `base_vertex` (segmented dynamic overlay uploads).
+    base_vertex_ok: bool,
     shield_mesh: (wgpu::Buffer, wgpu::Buffer, u32),
     shield_instances: Option<(wgpu::Buffer, u32)>,
     vfx_draw: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
@@ -1661,6 +1743,10 @@ pub(crate) struct DrawStats {
     /// Unit/wreck/projectile instanced batches in the main pass.
     pub unit_batches: u32,
     pub unit_instances: u64,
+    /// Phase 74: GPU-culled indirect unit draws (their instance / triangle counts live on the
+    /// GPU and are not in `instances` / `triangles`) and the records they were culled from.
+    pub indirect_draws: u32,
+    pub cull_candidates: u64,
 }
 
 impl DrawStats {
@@ -3747,6 +3833,9 @@ impl GpuSceneResources {
             static_overlay,
             prop_batches,
             unit_batches: Vec::new(),
+            unit_cull: None,
+            unit_cull_active: false,
+            base_vertex_ok: false,
             shield_mesh,
             shield_instances: None,
             vfx_draw: None,
@@ -3772,6 +3861,66 @@ impl GpuSceneResources {
     /// Counters recorded by the last [`Self::encode_draw`].
     pub(crate) fn draw_stats(&self) -> DrawStats {
         self.draw_stats.get()
+    }
+
+    /// Phase 74: enables GPU-driven unit culling when the adapter has compute shaders and
+    /// indirect execution (and `FARUST_CULL` does not force the CPU path). Returns whether the
+    /// GPU path is on.
+    /// Also records whether the adapter supports non-zero `base_vertex` draws.
+    pub(crate) fn enable_gpu_culling(&mut self, adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
+        self.base_vertex_ok = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::BASE_VERTEX);
+        self.set_gpu_culling(
+            device,
+            crate::gpu_cull::gpu_cull_requested() && crate::gpu_cull::CullSupport::of(adapter).gpu,
+        )
+    }
+
+    /// Switches between the GPU culling path (`on`, caller checked support) and the CPU fallback.
+    pub(crate) fn set_gpu_culling(&mut self, device: &wgpu::Device, on: bool) -> bool {
+        if on && self.unit_cull.is_none() {
+            self.unit_cull = Some(crate::gpu_cull::GpuCuller::new(device));
+        } else if !on {
+            self.unit_cull = None;
+            self.unit_cull_active = false;
+        }
+        self.unit_cull.is_some()
+    }
+
+    /// Phase 74: this frame's unit / wreck / projectile instances. With GPU culling the records
+    /// go to the compute pass as they are; otherwise they are culled here on the CPU (same
+    /// predicate) into classic instanced batches.
+    pub(crate) fn set_unit_draw_list(
+        &mut self,
+        device: &wgpu::Device,
+        list: &crate::gpu_cull::UnitDrawList,
+        templates: &std::collections::BTreeMap<String, GpuMeshTemplate>,
+        view: &crate::gpu_cull::CullView,
+        pool: Option<&crate::jobs::WorkerPool>,
+    ) {
+        if let Some(c) = self.unit_cull.as_mut() {
+            c.upload(device, &self.queue, list, view, |k| templates.get(k), pool);
+            self.unit_cull_active = true;
+            // Release the CPU-path instance buffers' draw entries (buffers are recycled).
+            self.unit_batches.clear();
+            return;
+        }
+        self.unit_cull_active = false;
+        let per_batch = list.cpu_cull(view);
+        let batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])> = list
+            .keys
+            .iter()
+            .zip(&per_batch)
+            .filter_map(|(k, insts)| templates.get(k).map(|tpl| (tpl, insts.as_slice())))
+            .collect();
+        self.set_unit_batches(device, batches);
+    }
+
+    /// Blocking readback of the last GPU cull (`None` on the CPU path): sorted
+    /// `(record, batch)` visible set and per-batch counts.
+    #[allow(dead_code)] // bench statistics and tests
+    pub(crate) fn read_gpu_cull(&self, device: &wgpu::Device) -> Option<crate::gpu_cull::CullReadback> {
+        let c = self.unit_cull.as_ref().filter(|_| self.unit_cull_active)?;
+        Some(c.read_visible(device, &self.queue))
     }
 
     /// Enables render-pass timestamp queries when the device has `TIMESTAMP_QUERY`.
@@ -4123,6 +4272,28 @@ impl GpuSceneResources {
         DynamicMeshBuf::upload(&mut self.dynamic, device, &self.queue, vertices, indices, "dyn_buf");
     }
 
+    /// Phase 74: the dynamic overlay mesh as segments (local indices per segment).
+    pub(crate) fn set_dynamic_segments(
+        &mut self,
+        device: &wgpu::Device,
+        segs: &[(&[GpuVertex], &[u32])],
+        pool: Option<&crate::jobs::WorkerPool>,
+    ) {
+        if self.base_vertex_ok || segs.len() <= 1 {
+            DynamicMeshBuf::upload_segments(&mut self.dynamic, device, &self.queue, segs, "dyn_buf", pool);
+            return;
+        }
+        // No `DownlevelFlags::BASE_VERTEX`: merge on the CPU with offset indices.
+        let mut v = Vec::with_capacity(segs.iter().map(|s| s.0.len()).sum());
+        let mut i = Vec::with_capacity(segs.iter().map(|s| s.1.len()).sum());
+        for (sv, si) in segs {
+            let base = v.len() as u32;
+            v.extend_from_slice(sv);
+            i.extend(si.iter().map(|&x| x + base));
+        }
+        DynamicMeshBuf::upload(&mut self.dynamic, device, &self.queue, &v, &i, "dyn_buf");
+    }
+
     pub(crate) fn set_bone_palette(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mats: &[[[f32; 4]; 4]]) {
         if mats.is_empty() {
             return;
@@ -4149,6 +4320,29 @@ impl GpuSceneResources {
         } else {
             queue.write_buffer(&self.bone_buf, 0, bytemuck::cast_slice(mats));
         }
+    }
+
+    /// Phase 74: [`Self::set_bone_palette`] from consecutive segments of `total` matrices: one
+    /// staging write, the segments copied into it in parallel on `pool` when given.
+    pub(crate) fn set_bone_palette_segments(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        segs: &[Vec<[[f32; 4]; 4]>],
+        total: usize,
+        pool: Option<&crate::jobs::WorkerPool>,
+    ) {
+        if total == 0 {
+            return;
+        }
+        if total > self.bone_buf_cap || segs.len() == 1 {
+            let flat: Vec<[[f32; 4]; 4]> = if segs.len() == 1 { Vec::new() } else { segs.concat() };
+            let mats = if segs.len() == 1 { segs[0].as_slice() } else { flat.as_slice() };
+            self.set_bone_palette(device, queue, mats);
+            return;
+        }
+        let bytes: Vec<&[u8]> = segs.iter().map(|m| bytemuck::cast_slice::<_, u8>(m)).collect();
+        crate::gpu_cull::write_segments(queue, &self.bone_buf, 0, &bytes, pool);
     }
 
     pub(crate) fn update_fow_texture(&self, queue: &wgpu::Queue, rgba_128x128: &[u8]) {
@@ -4372,9 +4566,14 @@ impl GpuSceneResources {
         if let Some(t) = timer {
             t.shadow_written.set(false);
         }
+        let gpu_cull = self.unit_cull.as_ref().filter(|_| self.unit_cull_active);
+        if let Some(c) = gpu_cull {
+            c.encode(encoder);
+        }
+        let has_units = !self.unit_batches.is_empty() || gpu_cull.is_some_and(|c| !c.draws.is_empty());
 
         // Pass 1: Directional Shadow Map (props + units), skipped when shadows are off.
-        if self.shadows_enabled && (!self.prop_batches.is_empty() || !self.unit_batches.is_empty()) {
+        if self.shadows_enabled && (!self.prop_batches.is_empty() || has_units) {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow_pass"),
                 color_attachments: &[],
@@ -4414,6 +4613,12 @@ impl GpuSceneResources {
                 {
                     st.add(*idx_n, *inst_n);
                     spass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
+                }
+            }
+            if let Some(c) = gpu_cull {
+                for d in &c.draws {
+                    st.add(0, 0);
+                    c.draw(&mut spass, d);
                 }
             }
         }
@@ -4507,7 +4712,7 @@ impl GpuSceneResources {
         }
 
         // Instanced Props (frustum-culled 8x8 XZ chunks) + Units & Wrecks (GPU skinned + SpecGlow)
-        if !self.prop_batches.is_empty() || !self.unit_batches.is_empty() {
+        if !self.prop_batches.is_empty() || has_units {
             let planes = extract_frustum_planes(&self.last_view_proj);
             rpass.set_pipeline(&self.scene_pipes.instanced_pipeline);
             rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
@@ -4536,6 +4741,16 @@ impl GpuSceneResources {
                     st.add(*idx_n, *inst_n);
                     rpass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
                 }
+            }
+            if let Some(c) = gpu_cull {
+                for d in &c.draws {
+                    st.unit_batches += 1;
+                    st.indirect_draws += 1;
+                    rpass.set_bind_group(0, &d.bind_group, &[]);
+                    st.add(0, 0);
+                    c.draw(&mut rpass, d);
+                }
+                st.cull_candidates = u64::from(c.candidates());
             }
         }
 
@@ -4566,13 +4781,13 @@ impl GpuSceneResources {
                     rpass.draw_indexed(0..*n, 0, 0..1);
                 }
             }
-            if let Some((vb, ib, n)) = dyn_active {
+            if let Some((vb, ib, _)) = dyn_active {
                 rpass.set_bind_group(0, &self.overlay_mat_bind_group, &[]);
                 rpass.set_vertex_buffer(0, vb.slice(..));
                 rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                {
+                for &(first, n, base) in self.dynamic.as_ref().map_or(&[][..], |d| d.ranges.as_slice()) {
                     st.add(n, 1);
-                    rpass.draw_indexed(0..n, 0, 0..1);
+                    rpass.draw_indexed(first..first + n, base, 0..1);
                 }
             }
         }
@@ -4961,6 +5176,10 @@ impl Frustum {
             }
         }
         Self { planes }
+    }
+
+    pub(crate) fn planes(&self) -> [[f32; 4]; 6] {
+        self.planes
     }
 
     /// `true` unless the sphere lies completely outside one plane.

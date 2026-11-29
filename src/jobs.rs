@@ -250,6 +250,52 @@ impl WorkerPool {
         }
         results
     }
+
+    /// Phase 74: runs `f(i)` for every `i in 0..n` on the persistent workers plus the caller,
+    /// like `std::thread::scope` but without spawning threads, so `f` may borrow the caller's
+    /// stack (per-frame render data). Blocks until every call returned; a panic inside `f` is
+    /// caught on the thread that raised it and resumed here after all workers finished.
+    /// Must not be called from inside a job running on the same pool (it would wait on itself).
+    pub fn scoped_for_each<F>(&self, n: usize, f: &F)
+    where
+        F: Fn(usize) + Sync,
+    {
+        if n == 0 {
+            return;
+        }
+        if self.workers.is_empty() || n == 1 {
+            (0..n).for_each(f);
+            return;
+        }
+        type Panic = Box<dyn std::any::Any + Send>;
+        let panic: Arc<Mutex<Option<Panic>>> = Arc::new(Mutex::new(None));
+        let erased: &(dyn Fn(usize) + Sync) = f;
+        // SAFETY: the reference is only used by the job closure below. `par_for_chunks` does not
+        // return before every worker has run (and left) `run_job_chunks` for this job, the
+        // closure never lets a panic unwind (so neither the caller nor a worker can leave early),
+        // and dropping the closure after that (workers release their `Arc` lazily) only drops
+        // the reference itself, never the referent. So no use of `f` outlives this call.
+        let erased: &'static (dyn Fn(usize) + Sync) = unsafe { std::mem::transmute(erased) };
+        let slot = Arc::clone(&panic);
+        self.par_for_chunks(
+            n,
+            1,
+            Arc::new(move |start, end| {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    for i in start..end {
+                        erased(i);
+                    }
+                }));
+                if let Err(p) = r {
+                    slot.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(p);
+                }
+            }),
+        );
+        let payload = panic.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(p) = payload {
+            std::panic::resume_unwind(p);
+        }
+    }
 }
 
 impl Drop for WorkerPool {
@@ -397,6 +443,27 @@ pub fn decode_assets_batch(entries: &[(String, Vec<u8>)], threads: usize) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_for_each_borrows_stack_data_and_resumes_panics() {
+        let pool = WorkerPool::new(4);
+        let input: Vec<u64> = (0..1000).collect();
+        let out: Vec<Mutex<u64>> = (0..input.len()).map(|_| Mutex::new(0)).collect();
+        for _ in 0..20 {
+            pool.scoped_for_each(input.len(), &|i| *out[i].lock().unwrap() += input[i] * 2);
+        }
+        assert!(out.iter().enumerate().all(|(i, v)| *v.lock().unwrap() == i as u64 * 40));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.scoped_for_each(64, &|i| assert!(i != 37, "boom"));
+        }));
+        assert!(r.is_err());
+        // The pool still works after a caught panic.
+        let sum = AtomicUsize::new(0);
+        pool.scoped_for_each(100, &|i| {
+            sum.fetch_add(i, Ordering::Relaxed);
+        });
+        assert_eq!(sum.load(Ordering::Relaxed), 4950);
+    }
 
     fn make_synthetic_scm() -> Vec<u8> {
         let mut buf = Vec::with_capacity(512);

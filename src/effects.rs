@@ -1491,7 +1491,7 @@ pub struct UnitWeaponFx {
     pub muzzle: Vec<CompiledEmitter>,
     pub impact: Vec<CompiledEmitter>,
     pub trail_emitters: Vec<CompiledEmitter>,
-    pub poly_trail: Option<CompiledTrail>,
+    pub poly_trail: Option<std::sync::Arc<CompiledTrail>>,
     pub beam: Option<CompiledBeam>,
 }
 
@@ -1974,7 +1974,7 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
         let muzzle = compile_emitters(&m.muzzle, 3);
         let impact = compile_emitters(&m.impact, 4);
         let trail_emitters = compile_emitters(&m.trails, 2);
-        let poly_trail = m.trails.iter().find_map(|p| compile_trail(p));
+        let poly_trail = m.trails.iter().find_map(|p| compile_trail(p)).map(std::sync::Arc::new);
         let beam = m.beams.iter().find_map(|p| compile_beam(p));
         by_unit.insert(uid, UnitWeaponFx { muzzle, impact, trail_emitters, poly_trail, beam });
     }

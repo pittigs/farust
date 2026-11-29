@@ -1239,9 +1239,45 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Arc L — Rendering IV (74–78)
 
-### Phase 74 — GPU-driven culling (planned; closes 55 leftover)
-- Compute-shader frustum + LOD culling into indirect draws; CPU prep < 2 ms at 10k.
-- Exit: 20k units ≥ 60 fps at the bench camera on the reference GPU.
+### Phase 74 — GPU-driven culling (partial: culling + parallel prep done; 60 fps at 20k borderline, < 2 ms prep not reached)
+- `src/gpu_cull.rs`: the frame builder emits one `UnitDrawList` (every unit / wreck /
+  projectile / death-clip / ghost instance with cull sphere and LOD0/LOD1 batch). A WGSL
+  compute pass tests the six frustum planes, picks the LOD by eye distance, appends each
+  visible record to its batch region with an atomic counter, and every batch is one
+  `draw_indexed_indirect` (no readback; counters reset by a copy in each encode, so
+  re-encoding a frame is safe). Needs `DownlevelFlags::COMPUTE_SHADERS |
+  INDIRECT_EXECUTION` and 5 storage buffers; `MULTI_DRAW_INDIRECT` /
+  `INDIRECT_FIRST_INSTANCE` are not needed (each batch binds its own mesh, material and
+  instance slice) and only reported. Without them, or with `FARUST_CULL=cpu` /
+  `bench-render --cull cpu`, `UnitDrawList::cpu_cull` runs the same predicate into classic
+  instanced batches. Test `gpu_cull_matches_cpu_fallback_visible_set` compares both
+  visible sets (record + LOD batch) for 1…20,000 records, encoding each upload twice.
+- CPU prep: `begin_frame` and the unit pass run in parallel chunks on the render pool
+  (`WorkerPool::scoped_for_each`), side effects (particles, beams, icons, overlay geometry)
+  merged in unit order; per-unit render state lives in an id-sorted table aligned with
+  `world.units()`; bone palettes are only sampled for units inside a padded frustum
+  (culled units keep their animation history); palette, cull records and the segmented
+  dynamic overlay (`base_vertex` per segment, merged when `BASE_VERTEX` is missing) are
+  copied in parallel into one staging write each; projectile trails share their
+  `CompiledTrail` (`Arc`) instead of cloning three strings each; build ghosts scan the
+  army once instead of twice.
+- Render-only: sim, golden hashes, `RULES_VERSION` 12 and `PROTOCOL_VERSION` 19
+  unchanged. Animation snapshots (`anim --snapshots`: construction, firing, banking) are
+  byte-identical to the previous build on both cull paths; `bench-render --snapshot` at
+  10k / 20k differs from it in < 0.02 % of pixels (sub-pixel distant units).
+  `latency-probe --synthetic` still lands feedback in the next frame. 425 tests pass with
+  `FA_PATH=/nonexistent`.
+- Measured (`bench-render SCMP_001 --units 10000,20000 --frames 120 --no-sim`, RTX 5080,
+  1920x1080, medians of 3 interleaved runs; a game was using the same GPU at ~70 %, so
+  GPU wait was ~2× the timed passes): 10k: CPU prep p50 8.86 → 4.76 ms (p95 9.99 →
+  5.85), frame p50 13.02 → 9.33 ms (p95 15.16 → 11.08); 20k: prep 22.46 → 10.32 ms (p95
+  27.15 → 11.52), frame p50 29.53 → 16.94 ms (p95 32.65 → 19.10), runs 16.1 / 16.9 /
+  18.8 ms. Unit draws: 9 indirect draws for 20,790 candidates → 15,479 visible.
+- Exit borderline: 20k sits at ~59–62 fps under that contention (16.3–16.9 ms in quieter
+  runs). Not reached: prep < 2 ms at 10k — the HUD alone is ~1.6 ms at 10k / 3.4 ms at
+  20k (observer `army_summary`, minimap dots; left alone because Phase 72 rewrites that
+  code). Next levers: HUD per-army caches, wreck / projectile instance passes in
+  parallel, sampling poses straight into the staging buffer.
 
 ### Phase 75 — Shadows (planned)
 - Cascaded shadow maps for terrain + units + props, PCF, map-driven sun direction.
