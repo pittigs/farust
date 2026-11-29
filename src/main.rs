@@ -40,6 +40,7 @@ mod perf_cmds;
 mod platform;
 mod play;
 mod profiler;
+mod rating;
 mod render_prep;
 mod rendezvous;
 mod replay;
