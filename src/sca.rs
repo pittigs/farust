@@ -193,12 +193,22 @@ impl ScaAnimation {
     /// Samples local bone poses at `time_sec` using linear position interpolation and shortest-arc SLERP.
     #[allow(dead_code)]
     pub fn sample_local(&self, time_sec: f32, looping: bool) -> Vec<ScaBonePose> {
+        let mut out = Vec::new();
+        self.sample_local_into(time_sec, looping, &mut out);
+        out
+    }
+
+    /// Phase 74: [`Self::sample_local`] into a reused vector (`out` is replaced).
+    pub fn sample_local_into(&self, time_sec: f32, looping: bool, out: &mut Vec<ScaBonePose>) {
+        out.clear();
         let nbones = self.bone_names.len();
         if self.frames.is_empty() {
-            return vec![ScaBonePose::default(); nbones];
+            out.resize(nbones, ScaBonePose::default());
+            return;
         }
         if self.frames.len() == 1 || self.duration <= 1e-6 {
-            return self.frames[0].bones.clone();
+            out.extend_from_slice(&self.frames[0].bones);
+            return;
         }
 
         let t = if looping {
@@ -228,20 +238,18 @@ impl ScaAnimation {
 
         let f0 = &self.frames[f0_idx].bones;
         let f1 = &self.frames[f1_idx].bones;
-        (0..nbones)
-            .map(|bi| {
-                let p0 = f0.get(bi).copied().unwrap_or_default();
-                let p1 = f1.get(bi).copied().unwrap_or(p0);
-                ScaBonePose {
-                    position: [
-                        p0.position[0] + (p1.position[0] - p0.position[0]) * alpha,
-                        p0.position[1] + (p1.position[1] - p0.position[1]) * alpha,
-                        p0.position[2] + (p1.position[2] - p0.position[2]) * alpha,
-                    ],
-                    rotation_wxyz: slerp_wxyz(p0.rotation_wxyz, p1.rotation_wxyz, alpha),
-                }
-            })
-            .collect()
+        out.extend((0..nbones).map(|bi| {
+            let p0 = f0.get(bi).copied().unwrap_or_default();
+            let p1 = f1.get(bi).copied().unwrap_or(p0);
+            ScaBonePose {
+                position: [
+                    p0.position[0] + (p1.position[0] - p0.position[0]) * alpha,
+                    p0.position[1] + (p1.position[1] - p0.position[1]) * alpha,
+                    p0.position[2] + (p1.position[2] - p0.position[2]) * alpha,
+                ],
+                rotation_wxyz: slerp_wxyz(p0.rotation_wxyz, p1.rotation_wxyz, alpha),
+            }
+        }));
     }
 
     /// Maps each target skeleton bone name to an optional index in this `.sca`'s bone table.
@@ -437,11 +445,78 @@ fn skin_from_local_mats(
     norm_scale: f32,
 ) -> Vec<[[f32; 4]; 4]> {
     let n = bones.len().min(local_mats.len());
-    let mut globals = vec![mat4_identity(); n];
-    let mut visited = vec![0u8; n];
-    fn resolve(
+    let mut out = vec![mat4_identity(); n];
+    skin_from_local_mats_into(bones, local_mats, norm_offset, norm_scale, &mut out);
+    out
+}
+
+/// Phase 74: what skinning reads of a bone (lets the rig skin its own `ScmBone`s without
+/// building a `SkinBoneRef` list per pose).
+trait SkinBone {
+    fn parent(&self) -> i32;
+    fn inv_bind(&self) -> &[f32; 16];
+}
+
+impl SkinBone for SkinBoneRef<'_> {
+    fn parent(&self) -> i32 {
+        self.parent_index
+    }
+    fn inv_bind(&self) -> &[f32; 16] {
+        &self.inv_bind_pose
+    }
+}
+
+impl SkinBone for crate::scm::ScmBone {
+    fn parent(&self) -> i32 {
+        self.parent_index
+    }
+    fn inv_bind(&self) -> &[f32; 16] {
+        &self.inv_bind_pose
+    }
+}
+
+/// Phase 74: per-thread scratch of [`skin_from_local_mats_into`] (globals, visit marks).
+type SkinScratch = (Vec<[[f32; 4]; 4]>, Vec<u8>);
+
+thread_local! {
+    static SKIN_SCRATCH: std::cell::RefCell<SkinScratch> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// Phase 74: [`skin_from_local_mats`] writing the `min(bones, locals)` matrices into `out`
+/// (each written once, never read back: `out` may be a mapped GPU staging buffer).
+fn skin_from_local_mats_into<B: SkinBone>(
+    bones: &[B],
+    local_mats: &[[[f32; 4]; 4]],
+    norm_offset: [f32; 3],
+    norm_scale: f32,
+    out: &mut [[[f32; 4]; 4]],
+) {
+    SKIN_SCRATCH.with(|sc| match sc.try_borrow_mut() {
+        Ok(mut sc) => {
+            let (globals, visited) = &mut *sc;
+            skin_with_scratch(bones, local_mats, norm_offset, norm_scale, out, globals, visited);
+        }
+        Err(_) => skin_with_scratch(bones, local_mats, norm_offset, norm_scale, out, &mut Vec::new(), &mut Vec::new()),
+    });
+}
+
+fn skin_with_scratch<B: SkinBone>(
+    bones: &[B],
+    local_mats: &[[[f32; 4]; 4]],
+    norm_offset: [f32; 3],
+    norm_scale: f32,
+    out: &mut [[[f32; 4]; 4]],
+    globals: &mut Vec<[[f32; 4]; 4]>,
+    visited: &mut Vec<u8>,
+) {
+    let n = bones.len().min(local_mats.len()).min(out.len());
+    globals.clear();
+    globals.resize(n, mat4_identity());
+    visited.clear();
+    visited.resize(n, 0);
+    fn resolve<B: SkinBone>(
         idx: usize,
-        bones: &[SkinBoneRef<'_>],
+        bones: &[B],
         locals: &[[[f32; 4]; 4]],
         globals: &mut [[[f32; 4]; 4]],
         visited: &mut [u8],
@@ -456,7 +531,7 @@ fn skin_from_local_mats(
             return;
         }
         visited[idx] = 1;
-        let p = bones[idx].parent_index;
+        let p = bones[idx].parent();
         if p >= 0 && (p as usize) < bones.len() && (p as usize) != idx {
             let pi = p as usize;
             resolve(pi, bones, locals, globals, visited);
@@ -469,7 +544,7 @@ fn skin_from_local_mats(
 
     let bones = &bones[..n];
     for i in 0..n {
-        resolve(i, bones, local_mats, &mut globals, &mut visited);
+        resolve(i, bones, local_mats, globals, visited);
     }
 
     let s = if norm_scale.is_finite() && norm_scale.abs() > 1e-6 { norm_scale } else { 1.0 };
@@ -489,14 +564,12 @@ fn skin_from_local_mats(
         [norm_offset[0], norm_offset[1], norm_offset[2], 1.0],
     ];
 
-    (0..n)
-        .map(|i| {
-            let inv_b = inv_bind_to_col_mat4(&bones[i].inv_bind_pose);
-            let skin_raw = mat4_mul(&globals[i], &inv_b);
-            let tmp = mat4_mul(&norm_m, &skin_raw);
-            mat4_mul(&tmp, &norm_inv)
-        })
-        .collect()
+    for (i, o) in out[..n].iter_mut().enumerate() {
+        let inv_b = inv_bind_to_col_mat4(bones[i].inv_bind());
+        let skin_raw = mat4_mul(&globals[i], &inv_b);
+        let tmp = mat4_mul(&norm_m, &skin_raw);
+        *o = mat4_mul(&tmp, &norm_inv);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -659,19 +732,25 @@ pub fn crossfade_weight(elapsed: f32, duration: f32) -> f32 {
 }
 
 /// Per-bone blend `a -> b` (`w = 0` keeps `a`): lerped translation, shortest-arc SLERP rotation.
+#[cfg_attr(not(test), allow(dead_code))] // the renderer blends into reused buffers (`blend_poses_into`)
 pub fn blend_poses(a: &[ScaBonePose], b: &[ScaBonePose], w: f32) -> Vec<ScaBonePose> {
+    let mut out = Vec::with_capacity(a.len().min(b.len()));
+    blend_poses_into(a, b, w, &mut out);
+    out
+}
+
+/// Phase 74: [`blend_poses`] into a reused vector (`out` is replaced).
+pub fn blend_poses_into(a: &[ScaBonePose], b: &[ScaBonePose], w: f32, out: &mut Vec<ScaBonePose>) {
     let w = if w.is_finite() { w.clamp(0.0, 1.0) } else { 1.0 };
-    a.iter()
-        .zip(b.iter())
-        .map(|(pa, pb)| ScaBonePose {
-            position: [
-                pa.position[0] + (pb.position[0] - pa.position[0]) * w,
-                pa.position[1] + (pb.position[1] - pa.position[1]) * w,
-                pa.position[2] + (pb.position[2] - pa.position[2]) * w,
-            ],
-            rotation_wxyz: slerp_wxyz(pa.rotation_wxyz, pb.rotation_wxyz, w),
-        })
-        .collect()
+    out.clear();
+    out.extend(a.iter().zip(b.iter()).map(|(pa, pb)| ScaBonePose {
+        position: [
+            pa.position[0] + (pb.position[0] - pa.position[0]) * w,
+            pa.position[1] + (pb.position[1] - pa.position[1]) * w,
+            pa.position[2] + (pb.position[2] - pa.position[2]) * w,
+        ],
+        rotation_wxyz: slerp_wxyz(pa.rotation_wxyz, pb.rotation_wxyz, w),
+    }));
 }
 
 /// Barrel recoil curve `t` seconds after a shot: instant kick to `1`, quadratic ease back to rest
@@ -1085,6 +1164,30 @@ impl UnitRig {
         pose
     }
 
+    /// Phase 74: [`Self::sample_pose`] into reused vectors (`out` is replaced, `scratch` holds
+    /// the clip's own bone samples).
+    pub fn sample_pose_into(
+        &self,
+        clip: Option<&AnimClip>,
+        t: f32,
+        looping: bool,
+        out: &mut Vec<ScaBonePose>,
+        scratch: &mut Vec<ScaBonePose>,
+    ) {
+        out.clear();
+        out.extend(self.bones.iter().map(|b| ScaBonePose { position: b.position, rotation_wxyz: b.rotation }));
+        if let Some(c) = clip {
+            c.anim.sample_local_into(t, looping, scratch);
+            for (i, p) in out.iter_mut().enumerate() {
+                if let Some(Some(si)) = c.remap.get(i).copied()
+                    && let Some(s) = scratch.get(si)
+                {
+                    *p = *s;
+                }
+            }
+        }
+    }
+
     /// Skinning palette for a local `pose` with weapon `aim` layered on top: yaw about the yaw
     /// bones' local Y, elevation about the pitch bones' local X, recoil along the racks' local Z.
     pub fn palette_from_pose(&self, pose: &[ScaBonePose], aim: AimPose) -> Vec<[[f32; 4]; 4]> {
@@ -1094,17 +1197,14 @@ impl UnitRig {
     /// Extended skinning palette with procedural layers (alternating multi-barrel recoil, wheels,
     /// rotating radar/spinners, procedural factory doors, landing gear, and VTOL nacelles).
     pub fn palette_from_pose_ex(&self, pose: &[ScaBonePose], pp: ProceduralPose) -> Vec<[[f32; 4]; 4]> {
-        let refs: Vec<SkinBoneRef<'_>> = self
-            .bones
-            .iter()
-            .map(|b| SkinBoneRef {
-                name: &b.name,
-                parent_index: b.parent_index,
-                position: b.position,
-                rotation_wxyz: b.rotation,
-                inv_bind_pose: b.inv_bind_pose,
-            })
-            .collect();
+        let mut out = vec![mat4_identity(); self.bones.len()];
+        self.palette_from_pose_ex_into(pose, pp, &mut out);
+        out
+    }
+
+    /// Phase 74: [`Self::palette_from_pose_ex`] written into `out` (one matrix per rig bone,
+    /// `out.len() >= self.bones.len()`), e.g. straight into the GPU staging buffer.
+    pub fn palette_from_pose_ex_into(&self, pose: &[ScaBonePose], pp: ProceduralPose, out: &mut [[[f32; 4]; 4]]) {
         let aim = pp.aim;
         let yaw = wrap_angle_pi(aim.yaw);
         let recoil_n = self.controls.recoil_bones.len();
@@ -1166,7 +1266,7 @@ impl UnitRig {
                 m
             })
             .collect();
-        skin_from_local_mats(&refs, &locals, self.norm_offset, self.norm_scale)
+        skin_from_local_mats_into(&self.bones, &locals, self.norm_offset, self.norm_scale, out);
     }
 
     /// Clip time for `mode` at render time `t_sec` with a per-unit `phase` in `[0, 1)`.

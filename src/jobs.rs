@@ -1,8 +1,9 @@
 //! Phase 5 scoped worker pool (`std::thread::scope`) and parallel asset batch decoding.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::blueprint;
 use crate::dds_decode::decode_dds_rgba8;
@@ -92,7 +93,10 @@ struct ActiveJob {
     len: usize,
     chunk_size: usize,
     next: AtomicUsize,
-    pending_workers: AtomicUsize,
+    /// Phase 74: chunks not finished yet. The submitter returns once this reaches zero, not
+    /// when every worker has woken up and looked at the job (idle workers may arrive late and
+    /// only find the job exhausted, so they never call `func`).
+    remaining: AtomicUsize,
     done_mu: Mutex<()>,
     done_cv: Condvar,
     func: Arc<dyn Fn(usize, usize) + Send + Sync>,
@@ -110,6 +114,8 @@ pub struct WorkerPool {
     threads: usize,
     submit_lock: Mutex<()>,
     queue: Arc<(Mutex<PoolQueue>, Condvar)>,
+    /// Phase 74: mirror of `PoolQueue::seq` that spinning workers poll without the lock.
+    seq: Arc<AtomicU64>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -121,15 +127,38 @@ impl std::fmt::Debug for WorkerPool {
 
 impl WorkerPool {
     pub fn new(threads: usize) -> Self {
+        Self::with_spin(threads, Duration::ZERO)
+    }
+
+    /// Phase 74: a pool whose idle workers poll for the next job for `spin` before they block
+    /// on the condvar. Back-to-back dispatches (the render prep issues several per frame) then
+    /// start without a futex wake-up per worker; between frames the workers still sleep.
+    pub fn with_spin(threads: usize, spin: Duration) -> Self {
         let threads = threads.max(1);
         let extra_workers = threads.saturating_sub(1);
         let queue = Arc::new((Mutex::new(PoolQueue { seq: 0, shutdown: false, job: None }), Condvar::new()));
+        let seq = Arc::new(AtomicU64::new(0));
         let mut workers = Vec::with_capacity(extra_workers);
         for _ in 0..extra_workers {
             let q = Arc::clone(&queue);
+            let seq = Arc::clone(&seq);
             workers.push(thread::spawn(move || {
                 let mut last_seq = 0u64;
                 loop {
+                    if !spin.is_zero() {
+                        let t0 = Instant::now();
+                        let mut k = 0u32;
+                        while seq.load(Ordering::Acquire) == last_seq {
+                            std::hint::spin_loop();
+                            k = k.wrapping_add(1);
+                            if k.is_multiple_of(64) {
+                                if t0.elapsed() >= spin {
+                                    break;
+                                }
+                                std::thread::yield_now();
+                            }
+                        }
+                    }
                     let job = {
                         let (lock, cv) = &*q;
                         let mut guard = lock.lock().expect("pool mutex poisoned");
@@ -144,15 +173,11 @@ impl WorkerPool {
                     };
                     if let Some(job) = job {
                         Self::run_job_chunks(&job);
-                        if job.pending_workers.fetch_sub(1, Ordering::AcqRel) == 1 {
-                            let _g = job.done_mu.lock().expect("done mutex poisoned");
-                            job.done_cv.notify_all();
-                        }
                     }
                 }
             }));
         }
-        Self { threads, submit_lock: Mutex::new(()), queue, workers }
+        Self { threads, submit_lock: Mutex::new(()), queue, seq, workers }
     }
 
     pub fn threads(&self) -> usize {
@@ -167,6 +192,10 @@ impl WorkerPool {
             }
             let end = (start + job.chunk_size).min(job.len);
             (job.func)(start, end);
+            if job.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                let _g = job.done_mu.lock().expect("done mutex poisoned");
+                job.done_cv.notify_all();
+            }
         }
     }
 
@@ -186,7 +215,7 @@ impl WorkerPool {
             len,
             chunk_size,
             next: AtomicUsize::new(0),
-            pending_workers: AtomicUsize::new(self.workers.len()),
+            remaining: AtomicUsize::new(len.div_ceil(chunk_size)),
             done_mu: Mutex::new(()),
             done_cv: Condvar::new(),
             func: f,
@@ -196,14 +225,20 @@ impl WorkerPool {
             let mut guard = lock.lock().expect("pool mutex poisoned");
             guard.job = Some(Arc::clone(&job));
             guard.seq += 1;
+            self.seq.store(guard.seq, Ordering::Release);
             cv.notify_all();
         }
 
         // Caller helps execute chunks too so no core sits idle.
         Self::run_job_chunks(&job);
 
+        // Chunks still running on workers: spin briefly (they are short), then block.
+        let t0 = Instant::now();
+        while job.remaining.load(Ordering::Acquire) > 0 && t0.elapsed() < Duration::from_micros(50) {
+            std::hint::spin_loop();
+        }
         let mut g = job.done_mu.lock().expect("done mutex poisoned");
-        while job.pending_workers.load(Ordering::Acquire) > 0 {
+        while job.remaining.load(Ordering::Acquire) > 0 {
             g = job.done_cv.wait(g).expect("done condvar wait failed");
         }
         drop(g);
@@ -271,10 +306,12 @@ impl WorkerPool {
         let panic: Arc<Mutex<Option<Panic>>> = Arc::new(Mutex::new(None));
         let erased: &(dyn Fn(usize) + Sync) = f;
         // SAFETY: the reference is only used by the job closure below. `par_for_chunks` does not
-        // return before every worker has run (and left) `run_job_chunks` for this job, the
-        // closure never lets a panic unwind (so neither the caller nor a worker can leave early),
-        // and dropping the closure after that (workers release their `Arc` lazily) only drops
-        // the reference itself, never the referent. So no use of `f` outlives this call.
+        // return before every chunk's call of the closure has returned (`remaining` is
+        // decremented after each call, with release/acquire ordering); a worker that picks the
+        // job up later only finds it exhausted and never calls the closure. The closure never
+        // lets a panic unwind (so neither the caller nor a worker can leave early), and dropping
+        // it afterwards (workers release their `Arc` lazily) only drops the reference itself,
+        // never the referent. So no use of `f` outlives this call.
         let erased: &'static (dyn Fn(usize) + Sync) = unsafe { std::mem::transmute(erased) };
         let slot = Arc::clone(&panic);
         self.par_for_chunks(
@@ -463,6 +500,33 @@ mod tests {
             sum.fetch_add(i, Ordering::Relaxed);
         });
         assert_eq!(sum.load(Ordering::Relaxed), 4950);
+    }
+
+    #[test]
+    fn spinning_pool_finishes_every_chunk_before_returning() {
+        // Phase 74: the submitter waits for finished chunks, not for idle workers to wake up;
+        // late workers must find the job exhausted. Many tiny back-to-back jobs stress that.
+        let pool = WorkerPool::with_spin(8, std::time::Duration::from_micros(200));
+        for round in 0..2000usize {
+            let n = 1 + round % 37;
+            let hits: Vec<AtomicUsize> = (0..n).map(|_| AtomicUsize::new(0)).collect();
+            pool.scoped_for_each(n, &|i| {
+                hits[i].fetch_add(1, Ordering::Relaxed);
+            });
+            assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 1), "round {round}");
+        }
+        for _ in 0..200 {
+            let total = Arc::new(AtomicUsize::new(0));
+            let t = Arc::clone(&total);
+            pool.par_for_chunks(
+                10_000,
+                7,
+                Arc::new(move |a, b| {
+                    t.fetch_add(b - a, Ordering::Relaxed);
+                }),
+            );
+            assert_eq!(total.load(Ordering::Relaxed), 10_000);
+        }
     }
 
     fn make_synthetic_scm() -> Vec<u8> {

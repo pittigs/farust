@@ -42,7 +42,21 @@ pub struct HudGeometry {
     pub fg_i: Vec<u32>,
     pub ttf_v: Vec<HudVertex>,
     pub ttf_i: Vec<u32>,
+    /// Phase 74: minimap dot layers kept out of `fg_*` (render path only, see
+    /// [`build_hud_geometry_split`]): `(fg_i.len() at the insertion point, layer)`. The renderer
+    /// draws each layer at that point of the foreground pass, uploading it only when it changed.
+    pub dots: Vec<(u32, Arc<DotMesh>)>,
 }
+
+/// Phase 74: one cached minimap dot layer (`id` unique per rebuilt layer, process-wide).
+#[derive(Debug)]
+pub struct DotMesh {
+    pub id: u64,
+    pub v: Vec<HudVertex>,
+    pub i: Vec<u32>,
+}
+
+static NEXT_DOT_MESH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudAction {
@@ -809,6 +823,33 @@ pub fn build_hud_geometry_ex(
     height: u32,
     theme: crate::settings::UiTheme,
 ) -> HudGeometry {
+    build_hud_geometry_impl(session, map, camera, width, height, theme, false)
+}
+
+/// Phase 74: [`build_hud_geometry_ex`] with the minimap dot layers left out of `fg_*` and
+/// returned in [`HudGeometry::dots`] (they only change with the sim, so the renderer keeps them
+/// in their own GPU buffer instead of copying and uploading ~4 vertices per unit every frame).
+pub(crate) fn build_hud_geometry_split(
+    session: &PlaySession,
+    map: &MapContext,
+    camera: &OrbitCamera,
+    width: u32,
+    height: u32,
+    theme: crate::settings::UiTheme,
+) -> HudGeometry {
+    build_hud_geometry_impl(session, map, camera, width, height, theme, true)
+}
+
+fn build_hud_geometry_impl(
+    session: &PlaySession,
+    map: &MapContext,
+    camera: &OrbitCamera,
+    width: u32,
+    height: u32,
+    theme: crate::settings::UiTheme,
+    split_dots: bool,
+) -> HudGeometry {
+    let mut dots: Vec<(u32, Arc<DotMesh>)> = Vec::new();
     let layout = HudLayout::compute_with_theme(session, width, height, theme);
     let w = layout.width;
     let h = layout.height;
@@ -876,7 +917,7 @@ pub fn build_hud_geometry_ex(
 
         let secs = session.world.tick() / TICK_HZ;
         let speed_str = if session.paused { "PAUSED".to_string() } else { format!("{}X", session.speed) };
-        let n_units = session.world.units().filter(|u| u.army == session.human_army && !u.role.is_structure()).count();
+        let n_units = session.hud_cache.borrow_mut().own_mobile_units(&session.world, session.human_army);
         let top_txt = format!("{} {:02}:{:02} [{}]", p.name, secs / 60, secs % 60, speed_str);
         draw_text(&mut fg_v, &mut fg_i, clock[0] + 10.0, clock[1] + 10.0, 1.55, &top_txt, p.title_gold, w, h);
         let sub_txt = format!("UNITS:{n_units} SEL:{}", session.selected.len());
@@ -957,7 +998,7 @@ pub fn build_hud_geometry_ex(
 
         let secs = session.world.tick() / TICK_HZ;
         let speed_str = if session.paused { "PAUSED".to_string() } else { format!("{}X", session.speed) };
-        let n_units = session.world.units().filter(|u| u.army == session.human_army && !u.role.is_structure()).count();
+        let n_units = session.hud_cache.borrow_mut().own_mobile_units(&session.world, session.human_army);
         let mid_txt = format!(
             "{:02}:{:02} [{}] UNITS:{} SEL:{}",
             secs / 60,
@@ -1292,7 +1333,8 @@ pub fn build_hud_geometry_ex(
     let map_w = (map.size.0 as f32 / SCALE as f32).max(1.0);
     let map_h = (map.size.1 as f32 / SCALE as f32).max(1.0);
 
-    push_minimap_units(session, layout.minimap, (map_w, map_h), 1.0, &mut fg_v, &mut fg_i, w, h);
+    let dots_out = split_dots.then_some(&mut dots);
+    push_minimap_units(session, layout.minimap, (map_w, map_h), 1.0, &mut fg_v, &mut fg_i, dots_out, w, h);
     // Phase 23 map pings (allies) on the minimap
     for (p, age) in session.chat.active_pings(Instant::now()) {
         let ux = mx + ((p.x as f32 / SCALE as f32) / map_w).clamp(0.0, 1.0) * mw;
@@ -1442,11 +1484,13 @@ pub fn build_hud_geometry_ex(
         push_rect(&mut fg_v, &mut fg_i, bx + 18.0, by + 42.0, (bw - 36.0) * frac, 16.0, [0.28, 0.78, 0.95, 0.95], w, h);
     }
 
+    let _hs = crate::profiler::scope("hud.observer");
     // 6a. Phase 38 observer/caster panel: per-army economy, army size/value and APM.
     if session.spectate && !session.menu.is_open() {
-        let rows = observer_rows(&session.world);
+        let mut cache = session.hud_cache.borrow_mut();
+        let rows = cache.observer_rows(&session.world);
         if let Some(ref fonts) = ttf_fonts {
-            draw_observer_panel_ttf(fonts, &mut ttf_v, &mut ttf_i, &rows, pal, w, h);
+            draw_observer_panel_ttf(fonts, &mut ttf_v, &mut ttf_i, rows, pal, w, h);
         } else {
             let mut hb = HudBufs {
                 v: &mut v,
@@ -1459,10 +1503,11 @@ pub fn build_hud_geometry_ex(
                 h,
                 pal,
             };
-            draw_observer_panel(&mut hb, &rows);
+            draw_observer_panel(&mut hb, rows);
         }
     }
 
+    drop(_hs);
     // 6a'. Phase 72 caster tools: live graphs, PiP overview minimap, follow-camera label.
     if let Some(cl) = &layout.caster {
         let brd = pal.map(|p| p.border_outer);
@@ -1471,7 +1516,8 @@ pub fn build_hud_geometry_ex(
         if let Some(r) = cl.pip {
             push_quad_uv(&mut mm_v, &mut mm_i, r[0], r[1], r[2], r[3], [1.0, 1.0, 1.0, 0.98], w, h);
             crate::caster::draw_pip_frame(&mut c, session, r, brd);
-            push_minimap_units(session, r, (map_w, map_h), 1.35, &mut fg_v, &mut fg_i, w, h);
+            let dots_out = split_dots.then_some(&mut dots);
+            push_minimap_units(session, r, (map_w, map_h), 1.35, &mut fg_v, &mut fg_i, dots_out, w, h);
             push_camera_reticle(camera, r, (map_w, map_h), &mut fg_v, &mut fg_i, w, h);
         }
     }
@@ -1686,13 +1732,56 @@ pub fn build_hud_geometry_ex(
         draw_text(&mut fg_v, &mut fg_i, w - text_w(hint, 1.3) - 16.0, h - 18.0, 1.3, hint, [0.6, 0.6, 0.6, 1.0], w, h);
     }
 
-    HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i }
+    HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i, dots }
 }
 
 /// Mass points and (fog-filtered) unit dots on a minimap rectangle; `dot_scale` enlarges the
 /// dots on the bigger Phase 72 PiP map. The followed unit gets a white ring.
 #[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, map size, viewport size
 fn push_minimap_units(
+    session: &PlaySession,
+    rect: [f32; 4],
+    (map_w, map_h): (f32, f32),
+    dot_scale: f32,
+    fg_v: &mut Vec<HudVertex>,
+    fg_i: &mut Vec<u32>,
+    split: Option<&mut Vec<(u32, Arc<DotMesh>)>>,
+    w: f32,
+    h: f32,
+) {
+    let _p = crate::profiler::scope("hud.minimap_units");
+    // Phase 74: the dots only move with the sim, so each layer is rebuilt when the world stamp
+    // (or the rect / viewer / followed unit) changes and appended from the cache otherwise.
+    let viewer = session.fog_viewer();
+    let geom = [rect[0], rect[1], rect[2], rect[3], map_w, map_h, dot_scale, w, h].map(f32::to_bits);
+    let key = (WorldStamp::of(&session.world), viewer, session.caster.follow, geom);
+    let mut cache = session.hud_cache.borrow_mut();
+    let layer = match cache.dots.iter().position(|d| d.key == key) {
+        Some(k) => k,
+        None => {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            build_minimap_units(session, rect, (map_w, map_h), dot_scale, &mut v, &mut i, w, h);
+            // Main minimap + PiP: a handful of layers at most.
+            if cache.dots.len() >= 4 {
+                cache.dots.remove(0);
+            }
+            let id = NEXT_DOT_MESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            cache.dots.push(DotLayer { key, mesh: Arc::new(DotMesh { id, v, i }) });
+            cache.dots.len() - 1
+        }
+    };
+    let d = &cache.dots[layer].mesh;
+    if let Some(split) = split {
+        split.push((fg_i.len() as u32, Arc::clone(d)));
+        return;
+    }
+    let base = fg_v.len() as u32;
+    fg_v.extend_from_slice(&d.v);
+    fg_i.extend(d.i.iter().map(|&k| k + base));
+}
+
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, scales, viewport size
+fn build_minimap_units(
     session: &PlaySession,
     rect: [f32; 4],
     (map_w, map_h): (f32, f32),
@@ -1711,6 +1800,15 @@ fn push_minimap_units(
         push_rect(fg_v, fg_i, ux - d * 0.5, uy - d * 0.5, d, d, [0.22, 0.90, 0.42, 0.75], w, h);
     }
     let viewer = session.fog_viewer();
+    let mut army_rgbs = [[0.0f32; 3]; 8];
+    for (a, rgb) in army_rgbs.iter_mut().enumerate() {
+        *rgb = army_rgb(&session.world, a as crate::skirmish::ArmyId);
+    }
+    let rgb_of = |army: crate::skirmish::ArmyId| {
+        army_rgbs.get(usize::from(army)).copied().unwrap_or_else(|| army_rgb(&session.world, army))
+    };
+    fg_v.reserve(session.world.unit_slots() * 4);
+    fg_i.reserve(session.world.unit_slots() * 6);
     for u in session.world.units() {
         if let Some(v) = viewer
             && u.army != v
@@ -1735,7 +1833,7 @@ fn push_minimap_units(
             } else {
                 2.5
             };
-        let rgb = army_rgb(&session.world, u.army);
+        let rgb = rgb_of(u.army);
         push_rect(fg_v, fg_i, ux - dot * 0.5, uy - dot * 0.5, dot, dot, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
         if session.caster.follow == Some(u.id) {
             let r = 5.0 * dot_scale;
@@ -2042,7 +2140,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         b.fg([r[0], r[1], 3.0, r[3]], [rgb[0], rgb[1], rgb[2], 0.95]);
         b.outline(r, 1.2, if btn.active { slot_brd_active } else { slot_brd });
         let label = if kind == OrderKind::IdleEngineer {
-            format!("IDLE:{}", session.idle_engineers().len())
+            format!("IDLE:{}", session.hud_cache.borrow_mut().idle_engineers(session))
         } else if kind == OrderKind::LaunchMissile {
             let n: u32 = session
                 .selected
@@ -2379,6 +2477,7 @@ fn draw_tooltip_ttf(
 }
 
 /// Phase 38: one observer-panel row (already formatted) plus the army colour swatch.
+#[derive(Debug, Clone)]
 pub(crate) struct ObserverRow {
     pub rgb: [f32; 3],
     pub text: String,
@@ -2397,11 +2496,14 @@ const OBSERVER_COL_X: [f32; OBSERVER_NCOLS] = [0.0, 138.0, 196.0, 244.0, 294.0, 
 
 /// Phase 38: rows of the observer panel, one per army, in army order.
 pub(crate) fn observer_rows(world: &crate::skirmish::Skirmish) -> Vec<ObserverRow> {
+    // Phase 74: one census pass over the units for every army.
+    let census = crate::caster::army_census(world);
     world
         .armies()
         .iter()
-        .map(|a| {
-            let (mobile, _structs, value) = world.army_summary(a.id);
+        .zip(census)
+        .map(|(a, c)| {
+            let (mobile, value) = (c.mobile, c.value);
             // income_* is milli-resource per tick at 10 Hz -> resource per second.
             let m = a.income_mass as f64 * 10.0 / crate::sim::SCALE as f64;
             let e = a.income_energy as f64 * 10.0 / crate::sim::SCALE as f64;
@@ -2410,7 +2512,7 @@ pub(crate) fn observer_rows(world: &crate::skirmish::Skirmish) -> Vec<ObserverRo
                 name = format!("{} X", name.chars().take(10).collect::<String>());
             }
             let apm = world.apm(a.id);
-            let [t1, t2, t3, t4] = crate::caster::tier_counts(world, a.id);
+            let [t1, t2, t3, t4] = c.tiers;
             ObserverRow {
                 rgb: crate::play::army_rgb(world, a.id),
                 text: format!(
@@ -2432,6 +2534,94 @@ pub(crate) fn observer_rows(world: &crate::skirmish::Skirmish) -> Vec<ObserverRo
             }
         })
         .collect()
+}
+
+/// Phase 74: what the sim-derived HUD pieces depend on. Everything they read only changes in a
+/// sim tick, an applied command or a unit spawn/removal, so a render frame between two ticks
+/// reuses them (never more than the current tick old).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WorldStamp {
+    tick: u64,
+    commands: u64,
+    unit_slots: usize,
+    colorblind: bool,
+}
+
+impl WorldStamp {
+    pub(crate) fn of(world: &crate::skirmish::Skirmish) -> Self {
+        Self {
+            tick: world.tick(),
+            commands: world.commands_applied(),
+            unit_slots: world.unit_slots(),
+            colorblind: crate::settings::colorblind(),
+        }
+    }
+}
+
+/// Phase 74: one cached minimap dot layer (both minimaps, keyed by their rect and viewer).
+#[derive(Debug, Clone)]
+struct DotLayer {
+    key: (WorldStamp, Option<crate::skirmish::ArmyId>, Option<crate::skirmish::UnitId>, [u32; 9]),
+    mesh: Arc<DotMesh>,
+}
+
+/// Phase 74: per-session cache of the sim-derived HUD geometry and numbers (observer panel
+/// rows, the player's unit count, minimap dots), rebuilt when the [`WorldStamp`] moves.
+/// Render-only; never hashed or sent.
+#[derive(Debug, Clone, Default)]
+pub struct HudCache {
+    observer: Option<(WorldStamp, Vec<ObserverRow>)>,
+    own_units: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
+    idle_engineers: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
+    dots: Vec<DotLayer>,
+    /// Unclaimed mass pad overlay of the 3D frame: `(stamp, zoom boost bits, map)` key.
+    mass_pads: Option<(MassPadKey, MassPads)>,
+}
+
+/// Key of [`HudCache::mass_pads`]: world stamp, zoom boost (`f32` bits), map address.
+pub(crate) type MassPadKey = (WorldStamp, u32, usize);
+type MassPads = (Vec<crate::scene::GpuVertex>, Vec<u32>);
+
+impl HudCache {
+    fn observer_rows(&mut self, world: &crate::skirmish::Skirmish) -> &[ObserverRow] {
+        let stamp = WorldStamp::of(world);
+        if self.observer.as_ref().is_none_or(|(s, _)| *s != stamp) {
+            self.observer = Some((stamp, observer_rows(world)));
+        }
+        self.observer.as_ref().map_or(&[], |(_, rows)| rows.as_slice())
+    }
+
+    /// Phase 74: the mass pad overlay for `key`, rebuilt by `build` when the key changed.
+    pub(crate) fn mass_pads(&mut self, key: MassPadKey, build: impl FnOnce() -> MassPads) -> &MassPads {
+        if self.mass_pads.as_ref().is_some_and(|(k, _)| *k != key) {
+            self.mass_pads = None;
+        }
+        &self.mass_pads.get_or_insert_with(|| (key, build())).1
+    }
+
+    fn idle_engineers(&mut self, session: &PlaySession) -> usize {
+        let stamp = WorldStamp::of(&session.world);
+        match self.idle_engineers {
+            Some((s, a, n)) if s == stamp && a == session.human_army => n,
+            _ => {
+                let n = session.idle_engineers().len();
+                self.idle_engineers = Some((stamp, session.human_army, n));
+                n
+            }
+        }
+    }
+
+    fn own_mobile_units(&mut self, world: &crate::skirmish::Skirmish, army: crate::skirmish::ArmyId) -> usize {
+        let stamp = WorldStamp::of(world);
+        match self.own_units {
+            Some((s, a, n)) if s == stamp && a == army => n,
+            _ => {
+                let n = world.units().filter(|u| u.army == army && !u.role.is_structure()).count();
+                self.own_units = Some((stamp, army, n));
+                n
+            }
+        }
+    }
 }
 
 fn observer_panel_rect(rows: usize, row_h: f32, pw: f32, w: f32) -> [f32; 4] {
@@ -2934,6 +3124,60 @@ mod tests {
         assert!(HudLayout::compute_with_theme(&sess, 1280, 800, theme).caster.is_none());
         assert_eq!(player.mm_v.len(), 4);
         assert!(player.fg_v.len() < base.fg_v.len());
+    }
+
+    #[test]
+    fn hud_cache_tracks_every_sim_tick_and_split_dots_draw_like_inline_ones() {
+        // Phase 74: the cached observer rows / unit count / minimap dots are never older than the
+        // current tick, and the render path's separate dot layers draw exactly the triangles of
+        // the inline foreground, in the same order.
+        let map = dummy_map();
+        let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
+        let theme = crate::settings::UiTheme::Modern;
+        let mut sess = PlaySession::new(test_world(74), 0, true, 1);
+        sess.caster.pip = true;
+        let tri_bytes = |v: &[HudVertex], i: &[u32]| -> Vec<u8> {
+            i.iter().flat_map(|&k| bytemuck::bytes_of(&v[k as usize]).to_vec()).collect()
+        };
+        for round in 0..12 {
+            build_hud_geometry_ex(&sess, &map, &cam, 1280, 800, theme);
+            let cached: Vec<String> =
+                sess.hud_cache.borrow_mut().observer_rows(&sess.world).iter().map(|r| r.text.clone()).collect();
+            let fresh: Vec<String> = observer_rows(&sess.world).iter().map(|r| r.text.clone()).collect();
+            assert_eq!(cached, fresh, "round {round}: observer rows match this tick");
+            let own = sess.world.units().filter(|u| u.army == 0 && !u.role.is_structure()).count();
+            assert_eq!(sess.hud_cache.borrow_mut().own_mobile_units(&sess.world, 0), own);
+
+            // Other tests may switch process-wide HUD state (language, fonts) concurrently: compare
+            // a split build only against inline builds taken right before and after it that agree.
+            let mut compared = false;
+            for _attempt in 0..50 {
+                let before = build_hud_geometry_ex(&sess, &map, &cam, 1280, 800, theme);
+                let split = build_hud_geometry_split(&sess, &map, &cam, 1280, 800, theme);
+                let after = build_hud_geometry_ex(&sess, &map, &cam, 1280, 800, theme);
+                let inline = tri_bytes(&before.fg_v, &before.fg_i);
+                if inline != tri_bytes(&after.fg_v, &after.fg_i) {
+                    continue;
+                }
+                assert_eq!(split.dots.len(), 2, "main minimap + PiP layers");
+                assert!(split.fg_v.len() < before.fg_v.len());
+                let mut spliced = Vec::new();
+                let mut cur = 0usize;
+                for (pos, m) in &split.dots {
+                    spliced.extend(tri_bytes(&split.fg_v, &split.fg_i[cur..*pos as usize]));
+                    spliced.extend(tri_bytes(&m.v, &m.i));
+                    cur = *pos as usize;
+                }
+                spliced.extend(tri_bytes(&split.fg_v, &split.fg_i[cur..]));
+                assert!(spliced == inline, "round {round}: same triangles, same order");
+                compared = true;
+                break;
+            }
+            assert!(compared, "round {round}: no stable HUD build to compare");
+            for _ in 0..60 {
+                sess.step_sim();
+            }
+        }
     }
 
     #[test]

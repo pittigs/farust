@@ -115,6 +115,7 @@ impl UnitDrawList {
     }
 
     /// Appends a culled candidate with an optional LOD1 batch beyond `lod_cutoff_sq`.
+    #[cfg_attr(not(test), allow(dead_code))] // the frame builder writes records in parallel chunks
     pub(crate) fn push(
         &mut self,
         inst: GpuUnitInstance,
@@ -130,6 +131,11 @@ impl UnitDrawList {
     /// clips, construction ghosts and projectile meshes).
     pub(crate) fn push_always(&mut self, key: &str, inst: GpuUnitInstance) {
         let b = self.batch(key);
+        self.push_always_in(b, inst);
+    }
+
+    /// [`Self::push_always`] into batch `b` (from [`Self::batch`]).
+    pub(crate) fn push_always_in(&mut self, b: u32, inst: GpuUnitInstance) {
         let c = [inst.row0[3], inst.row1[3], inst.row2[3]];
         self.records.push(make_record(inst, c, ALWAYS_VISIBLE, b, None));
     }
