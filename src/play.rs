@@ -4188,6 +4188,10 @@ impl ApplicationHandler for PlayApp {
                         self.session.trigger_hud_action(HudAction::ToggleShield, shift);
                         ui_changed = true;
                     }
+                    KA::GiveToAlly => {
+                        self.session.trigger_give_to_ally();
+                        ui_changed = true;
+                    }
                     KA::Pause => {
                         self.session.trigger_hud_action(HudAction::TogglePause, shift);
                         ui_changed = true;

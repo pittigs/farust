@@ -58,6 +58,8 @@ pub enum Action {
     EnhanceCycle,
     ToggleShield,
     ToggleRepeat,
+    /// Phase 70: lend the selected units to the co-op partner / nearest ally.
+    GiveToAlly,
     Pause,
     SpeedUp,
     SpeedDown,
@@ -198,6 +200,7 @@ fn build_table() -> Vec<ActionInfo> {
         (A::EnhanceCycle, "enhance_cycle", "Cycle enhancement choice", Exact, "Shift+K"),
         (A::ToggleShield, "toggle_shield", "Toggle shields", Shift, "X"),
         (A::ToggleRepeat, "toggle_repeat", "Toggle factory repeat", Shift, "Z,Ctrl+R"),
+        (A::GiveToAlly, "give_ally", "Give selected units to your ally (co-op)", Exact, "Ctrl+Shift+G"),
         (A::Pause, "pause", "Pause", Shift, "Space"),
         (A::SpeedUp, "speed_up", "Game speed +", Shift, "Equal,NumpadAdd"),
         (A::SpeedDown, "speed_down", "Game speed -", Shift, "Minus,NumpadSubtract"),

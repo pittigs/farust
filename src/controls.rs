@@ -1592,6 +1592,42 @@ impl PlaySession {
         self.status_banner = format!("Starting enhancement: {label}");
     }
 
+    /// Phase 70: lends the selection (commanders stay) to the co-op partner — the lowest
+    /// allied human peer of a lockstep match — or else the lowest allied army still alive.
+    pub fn trigger_give_to_ally(&mut self) {
+        if self.is_replay() || self.spectate {
+            return;
+        }
+        let me = self.human_army;
+        let humans = self.net.as_ref().map_or(0, |n| n.player_count());
+        let allies: Vec<ArmyId> = self
+            .world
+            .armies()
+            .iter()
+            .filter(|a| a.id != me && !a.defeated && self.world.are_allies(a.id, me))
+            .map(|a| a.id)
+            .collect();
+        let Some(to) = allies.iter().copied().find(|a| usize::from(*a) < humans).or(allies.first().copied()) else {
+            self.status_banner = "No ally to give units to".to_string();
+            return;
+        };
+        let units: Vec<UnitId> = self
+            .selected
+            .iter()
+            .copied()
+            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == me && u.role != Role::Commander))
+            .collect();
+        if units.is_empty() {
+            self.status_banner = "Select units to give (commanders stay)".to_string();
+            return;
+        }
+        let n = units.len();
+        self.issue_local(Command::GiveUnits { units, to });
+        self.selected.retain(|id| self.world.unit(*id).is_some_and(|u| u.role == Role::Commander));
+        let name = self.world.army(to).map(|a| a.name.clone()).unwrap_or_default();
+        self.status_banner = format!("Gave {n} unit(s) to {name} (army {to})");
+    }
+
     pub fn trigger_toggle_shield(&mut self) {
         let units = self.selected_shield_units();
         if units.is_empty() {
@@ -2266,5 +2302,26 @@ mod tests {
             s.pump_replay_seek(Duration::from_millis(50));
         }
         assert_eq!(s.world.tick(), 25);
+    }
+
+    /// Phase 70: Ctrl+Shift+G lends the selection (not the commander) to the co-op partner.
+    #[test]
+    fn give_to_ally_lends_the_selection_to_the_coop_partner() {
+        let map = crate::mission::test_map_context("TEST_MAP");
+        let src = crate::mission::source_with_coop(crate::mission::COOP_TEST_MISSION, 2, &[]);
+        let m = crate::mission::Mission::parse(&src).unwrap();
+        let w = crate::mission::build_world(&m, crate::skirmish::tests::test_catalog(), &map, 1).unwrap();
+        let mut s = PlaySession::new(w, 0, false, 1);
+        let _ = s.world.drain_pending();
+        s.trigger_give_to_ally();
+        assert!(s.status_banner.contains("Select units"), "{}", s.status_banner);
+        let acu = s.world.commander_of(0).unwrap().id;
+        let tank = s.world.units().find(|u| u.army == 0 && u.type_id == "RT").unwrap().id;
+        s.selected = vec![acu, tank];
+        s.trigger_give_to_ally();
+        let cmds = s.world.drain_pending();
+        assert_eq!(cmds, vec![(0, Command::GiveUnits { units: vec![tank], to: 1 })]);
+        assert_eq!(s.selected, vec![acu], "the lent unit leaves the selection");
+        assert!(s.status_banner.contains("Coop1"), "{}", s.status_banner);
     }
 }

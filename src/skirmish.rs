@@ -494,8 +494,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// 8 = Phase 35 fire states, ground fire, guard & build pause; 9 = Phase 36 ferries;
 /// 10 = Phase 53 pings as sim commands (allied AIs react);
 /// 11 = Phase 59 air speeds, blueprint acceleration/turn rates & aircraft flight model;
-/// 12 = Phase 60 rectangular structure boxes & grid snapping.
-pub const RULES_VERSION: u32 = 12;
+/// 12 = Phase 60 rectangular structure boxes & grid snapping;
+/// 13 = Phase 70 lend units to allies (`Command::GiveUnits`) and up to 16 armies (co-op).
+pub const RULES_VERSION: u32 = 13;
+
+/// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
+/// operations that already declare 8 armies).
+pub const MAX_ARMIES: usize = 16;
 
 /// Phase 60: axis-aligned rectangular structure box in milli-units (`[x0, x1] × [z0, z1]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2596,6 +2601,13 @@ pub enum Command {
         x: i64,
         y: i64,
     },
+    /// Phase 70: lend units to an allied army (co-op "give units"). Commanders, units being
+    /// carried and drones stay; cargo and a station's drones go with their carrier. Orders,
+    /// build jobs and factory queues are cleared; the receiver's unit cap is respected.
+    GiveUnits {
+        units: Vec<UnitId>,
+        to: ArmyId,
+    },
     /// Phase 18: `transports` fly to `(x, y)` and drop their cargo.
     Unload {
         transports: Vec<UnitId>,
@@ -2753,7 +2765,7 @@ pub struct Unit {
     pub intercept_cd: u32,
     still_ticks: u32,
     /// Armies (bit = army id) whose omni sensors (or allies') reveal this cloaked unit.
-    omni_mask: u8,
+    omni_mask: u16,
     /// Phase 29: hit-box height (milli, blueprint `SizeY`) for line-of-fire tests.
     pub height: i64,
     /// Phase 29: ground displacement during the last tick (milli), used to lead targets.
@@ -2806,7 +2818,7 @@ impl Unit {
     /// Whether army `army` may target this unit (not aboard a transport, and not cloaked
     /// unless revealed by `army`'s or its allies' omni sensors).
     pub fn targetable_by(&self, army: ArmyId) -> bool {
-        !self.untargetable && self.carried_by.is_none() && (!self.cloaked || (self.omni_mask >> (army & 7)) & 1 == 1)
+        !self.untargetable && self.carried_by.is_none() && (!self.cloaked || (self.omni_mask >> (army & 15)) & 1 == 1)
     }
 
     /// Phase 60: this unit's axis-aligned rectangular footprint/skirt box.
@@ -2847,13 +2859,13 @@ struct UnitSpatialSnap {
     max_range: i64,
     /// Phase 18: cloaked, and the armies whose omni reveals it.
     cloaked: bool,
-    omni_mask: u8,
+    omni_mask: u16,
 }
 
 impl UnitSpatialSnap {
     /// Phase 18: cloak blocks automatic target acquisition unless omni reveals it.
     fn hidden_from(&self, army: ArmyId) -> bool {
-        self.untargetable || (self.cloaked && (self.omni_mask >> (army & 7)) & 1 == 0)
+        self.untargetable || (self.cloaked && (self.omni_mask >> (army & 15)) & 1 == 0)
     }
 }
 
@@ -3199,8 +3211,8 @@ impl Skirmish {
         setups: &[ArmySetup],
         seed: u64,
     ) -> Result<Self, String> {
-        if setups.len() < 2 || setups.len() > 8 {
-            return Err("a skirmish needs 2..=8 armies".into());
+        if setups.len() < 2 || setups.len() > MAX_ARMIES {
+            return Err(format!("a skirmish needs 2..={MAX_ARMIES} armies"));
         }
         let claims = vec![None; mass_points.len()];
         let spatial = Arc::new(SpatialGrid::new(size.0, size.1, SPATIAL_CELL_MILLI));
@@ -3394,6 +3406,14 @@ impl Skirmish {
     }
 
     /// Phase 49: removes an army's tick-0 commander (`no_acu` campaign armies).
+    /// Test helper: `id` dies in the next tick's cleanup.
+    #[cfg(test)]
+    pub(crate) fn kill_unit_for_test(&mut self, id: UnitId) {
+        if let Some(u) = self.units.get_mut(&id) {
+            u.hp = 0;
+        }
+    }
+
     pub fn remove_initial_commander(&mut self, army: ArmyId) {
         self.units.retain(|_, u| !(u.army == army && u.role == Role::Commander));
     }
@@ -4488,6 +4508,69 @@ impl Skirmish {
         }
     }
 
+    /// Phase 70: transfers `ids` (owned by `from`) to the allied army `to`; returns how many
+    /// units changed hands (carried cargo and drones included).
+    fn give_units(&mut self, from: ArmyId, ids: &[UnitId], to: ArmyId) -> usize {
+        if to == from || !self.army(to).is_some_and(|a| !a.defeated) || !self.are_allies(from, to) {
+            return 0;
+        }
+        let mut ids: Vec<UnitId> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.unit(*id).is_some_and(|u| {
+                    u.alive
+                        && u.army == from
+                        && u.role != Role::Commander
+                        && u.carried_by.is_none()
+                        && u.drone_of.is_none()
+                })
+            })
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut moved = 0;
+        for id in ids {
+            if self.at_unit_cap(to) {
+                break;
+            }
+            // The unit with everything it carries and its pod drones.
+            let mut group = vec![id];
+            let mut i = 0;
+            while i < group.len() {
+                let g = group[i];
+                let mut more: Vec<UnitId> = self.units.get(&g).map(|u| u.cargo.clone()).unwrap_or_default();
+                more.extend(self.pods_of(g));
+                more.sort_unstable();
+                for c in more {
+                    if !group.contains(&c) {
+                        group.push(c);
+                    }
+                }
+                i += 1;
+            }
+            for g in group {
+                self.cancel_build(g);
+                let Some(u) = self.units.get_mut(&g) else { continue };
+                if !u.alive || u.army != from {
+                    continue;
+                }
+                u.army = to;
+                if u.carried_by.is_none() {
+                    u.orders.clear();
+                    u.path.clear();
+                    u.path_goal = None;
+                }
+                u.production.clear();
+                u.repeat_queue = false;
+                u.rally = None;
+                u.last_shot = None;
+                moved += 1;
+            }
+        }
+        moved
+    }
+
     fn apply_commands(&mut self) {
         let pending = std::mem::take(&mut self.pending);
         for (army, cmd) in pending {
@@ -4881,6 +4964,7 @@ impl Skirmish {
                 self.pings.push_back((self.tick, army, kind, p));
                 true
             }
+            Command::GiveUnits { units, to } => self.give_units(army, &units, to) > 0,
             Command::MoveWaypoint { units, index, x, y } => {
                 let p = self.clamp_cmd(x, y);
                 let mut any = false;
@@ -7622,12 +7706,12 @@ impl Skirmish {
             return;
         }
         let teams: Vec<u8> = self.armies.iter().map(|a| a.team).collect();
-        let n_armies = teams.len().min(8);
+        let n_armies = teams.len().min(MAX_ARMIES);
         for u in self.units.values_mut() {
             if !u.alive || !u.cloaked {
                 continue;
             }
-            let mut mask = 0u8;
+            let mut mask = 0u16;
             for &(army, ox, oy, r) in &omni {
                 let reach = (r + u.radius) as i128;
                 if dist_sq((ox, oy), (u.pos.x, u.pos.y)) <= reach * reach {
@@ -10602,5 +10686,68 @@ pub(crate) mod tests {
                 "UEA0102 crossed SCMP_001 ({dist_m} m) in {rt} ticks, expected {fa_ticks:.1} ± 10% ({lo}..={hi})"
             );
         }
+    }
+
+    /// Phase 70: lend units to an ally (co-op "give units").
+    #[test]
+    fn give_units_transfers_to_allies_only_with_cargo_and_drops_orders() {
+        let setups = [
+            ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 0, start: (70 * SCALE, 50 * SCALE), team: 0 },
+            ArmySetup { name: "C".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+        ];
+        let mut w = Skirmish::new(
+            test_catalog(),
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &setups,
+            3,
+        )
+        .unwrap();
+        let t1 = w.spawn_unit(0, "RT", (60 * SCALE, 60 * SCALE)).unwrap();
+        let t2 = w.spawn_unit(0, "RT", (62 * SCALE, 60 * SCALE)).unwrap();
+        let fac = w.spawn_unit(0, "RF", (40 * SCALE, 70 * SCALE)).unwrap();
+        let acu = w.commander_of(0).unwrap().id;
+        w.issue(0, Command::Move { units: vec![t1, t2], x: 120 * SCALE, y: 60 * SCALE, queue: false });
+        w.issue(0, Command::Produce { factory: fac, unit_type: "RT".into(), count: 3 });
+        w.step();
+        assert!(!w.unit(t1).unwrap().orders.is_empty());
+        // To the enemy, to itself or the commander: refused.
+        for (to, units) in [(2, vec![t1]), (0, vec![t1]), (1, vec![acu])] {
+            w.issue(0, Command::GiveUnits { units, to });
+        }
+        // Someone else's units cannot be given away.
+        w.issue(1, Command::GiveUnits { units: vec![t2], to: 1 });
+        w.step();
+        assert!(w.units().filter(|u| [t1, t2, acu].contains(&u.id)).all(|u| u.army == 0));
+        let before = w.commands_rejected;
+        w.issue(0, Command::GiveUnits { units: vec![t1, fac, t1], to: 1 });
+        w.step();
+        assert_eq!(w.commands_rejected, before);
+        let (u1, f) = (w.unit(t1).unwrap(), w.unit(fac).unwrap());
+        assert_eq!((u1.army, f.army), (1, 1));
+        assert!(u1.orders.is_empty() && f.production.is_empty(), "orders and queues are dropped");
+        assert_eq!(w.unit(t2).unwrap().army, 0);
+        // The receiver commands the lent unit; the giver no longer can.
+        w.issue(0, Command::Move { units: vec![t1], x: 10 * SCALE, y: 10 * SCALE, queue: false });
+        w.issue(1, Command::Move { units: vec![t1], x: 90 * SCALE, y: 90 * SCALE, queue: false });
+        w.step();
+        assert!(matches!(w.unit(t1).unwrap().orders.front(), Some(UnitOrder::Move { x, .. }) if *x == 90 * SCALE));
+        // Cargo goes with its carrier; the receiver's unit cap is respected.
+        let tr = w.spawn_unit(0, "RT", (64 * SCALE, 64 * SCALE)).unwrap();
+        let rider = w.spawn_unit(0, "RT", (64 * SCALE, 64 * SCALE)).unwrap();
+        w.units.get_mut(&tr).unwrap().cargo.push(rider);
+        w.units.get_mut(&rider).unwrap().carried_by = Some(tr);
+        w.issue(0, Command::GiveUnits { units: vec![rider], to: 1 });
+        w.step();
+        assert_eq!(w.unit(rider).unwrap().army, 0, "carried units go only with their carrier");
+        w.issue(0, Command::GiveUnits { units: vec![tr], to: 1 });
+        w.step();
+        assert_eq!((w.unit(tr).unwrap().army, w.unit(rider).unwrap().army), (1, 1));
+        w.set_options(GameOptions { unit_cap: w.army_unit_count(1), ..w.options() });
+        w.issue(0, Command::GiveUnits { units: vec![t2], to: 1 });
+        w.step();
+        assert_eq!(w.unit(t2).unwrap().army, 0, "receiver at its unit cap");
     }
 }

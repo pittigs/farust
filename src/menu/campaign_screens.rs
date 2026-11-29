@@ -119,6 +119,11 @@ impl MenuState {
                 Ok(l) => return MenuEvent::StartCampaign(l),
                 Err(e) => self.set_status(e, true),
             },
+            Action::CampaignHostCoop => {
+                if let Err(e) = self.start_coop_lobby() {
+                    self.set_status(format!("Co-op lobby failed: {e}"), true);
+                }
+            }
             Action::CampaignBack => match self.screen {
                 ScreenId::Campaign => self.navigate(ScreenId::Main),
                 _ => self.navigate(ScreenId::Campaign),
@@ -287,6 +292,7 @@ impl MenuState {
         vec![
             (f.footer_button(0, false, 150.0), Action::CampaignBack),
             (f.footer_button(0, true, 230.0), Action::CampaignStart),
+            (f.footer_button(1, true, 230.0), Action::CampaignHostCoop),
         ]
     }
 
@@ -384,7 +390,12 @@ impl MenuState {
 
         for (r, act) in self.briefing_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), primary: act == Action::CampaignStart, ..Default::default() };
-            c.button(r, if act == Action::CampaignStart { "START OPERATION" } else { "BACK" }, st);
+            let label = match act {
+                Action::CampaignStart => "START OPERATION",
+                Action::CampaignHostCoop => "HOST CO-OP",
+                _ => "BACK",
+            };
+            c.button(r, label, st);
         }
         c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::DIM });
     }

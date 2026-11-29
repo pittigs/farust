@@ -718,6 +718,7 @@ mod tests {
             observers: 0,
             join_turn: 0,
             mods: Vec::new(),
+            mission: None,
         }
     }
 

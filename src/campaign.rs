@@ -16,9 +16,16 @@
 //! attempts = 2
 //! victories = 1
 //! last_result = victory
+//! coop_victories = 1     # Phase 70: wins in co-op (only written when > 0)
 //! ```
 //!
 //! An operation is unlocked when it is the first one or the previous one is completed.
+//!
+//! Phase 70 co-op: every player keeps their own progress file. The host can only host an
+//! operation unlocked for them; a partner may join any operation. A co-op attempt is
+//! recorded for each player like a solo one (attempts, last result), and a co-op victory
+//! completes the operation for each player at the host's difficulty — so the partner
+//! unlocks the next operation too — and also counts in `coop_victories`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -71,6 +78,8 @@ pub struct OpProgress {
     pub attempts: u32,
     pub victories: u32,
     pub last_result: Option<Outcome>,
+    /// Phase 70: victories in co-op operations (also counted in `victories`).
+    pub coop_victories: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -110,6 +119,7 @@ impl Progress {
                 "attempts" => op.attempts = v.parse().unwrap_or(0),
                 "victories" => op.victories = v.parse().unwrap_or(0),
                 "last_result" => op.last_result = Outcome::parse(v),
+                "coop_victories" => op.coop_victories = v.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -129,6 +139,9 @@ impl Progress {
             s.push_str(&format!("attempts = {}\nvictories = {}\n", op.attempts, op.victories));
             if let Some(r) = op.last_result {
                 s.push_str(&format!("last_result = {}\n", r.key()));
+            }
+            if op.coop_victories > 0 {
+                s.push_str(&format!("coop_victories = {}\n", op.coop_victories));
             }
         }
         s
@@ -163,6 +176,9 @@ impl Progress {
         }
         let first = op.completed.is_none();
         op.victories += 1;
+        if report.players > 1 {
+            op.coop_victories += 1;
+        }
         op.completed = Some(op.completed.map_or(report.difficulty, |c| c.max(report.difficulty)));
         op.best_ticks = Some(op.best_ticks.map_or(report.ticks, |b| b.min(report.ticks)));
         first
@@ -248,6 +264,8 @@ pub struct MatchReport {
     pub phase: Option<String>,
     /// The mission's `debrief victory|defeat` text.
     pub text: Option<String>,
+    /// Phase 70: human players (`> 1` = a co-op operation).
+    pub players: usize,
 }
 
 impl MatchReport {
@@ -299,6 +317,7 @@ impl MatchReport {
             stats,
             phase: rt.and_then(|rt| rt.current_phase().map(|p| p.title.clone())),
             text,
+            players: mission.map_or(1, |m| m.players),
         }
     }
 
@@ -410,6 +429,8 @@ pub struct Launch {
     pub difficulty: MissionDifficulty,
     /// Mission source with the `difficulty` line appended (travels with replays / saves).
     pub source: String,
+    /// Phase 70: human players (`> 1`: the source also carries a `coop N` line).
+    pub players: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -526,9 +547,42 @@ impl CampaignFlow {
             op_id: op.id.clone(),
             difficulty,
             source: crate::mission::source_with_difficulty(&op.source, difficulty),
+            players: 1,
         };
         self.stage = Stage::Playing;
         Ok(launch)
+    }
+
+    /// Phase 70: the briefed operation as a co-op source for `players` (host side, still in
+    /// the briefing while the lobby fills; [`Self::begin_coop`] starts it).
+    pub fn coop_launch(&self, players: usize, partner_factions: &[&str]) -> Result<Launch, String> {
+        if self.stage != Stage::Briefing {
+            return Err("no briefing open".into());
+        }
+        let op = self.op().ok_or("no operation selected")?;
+        let difficulty = self.difficulty();
+        let source = crate::mission::source_with_difficulty(&op.source, difficulty);
+        Ok(Launch {
+            op_id: op.id.clone(),
+            difficulty,
+            source: crate::mission::source_with_coop(&source, players, partner_factions),
+            players,
+        })
+    }
+
+    /// Phase 70: a co-op match of `op_id` started (host or partner): select it — a partner
+    /// may play an operation still locked for them — and enter the playing stage so the
+    /// match end records progress and opens the debrief.
+    pub fn begin_coop(&mut self, op_id: &str) -> Result<(), String> {
+        let i = self
+            .ops
+            .iter()
+            .position(|o| o.id.eq_ignore_ascii_case(op_id))
+            .ok_or_else(|| format!("unknown operation {op_id}"))?;
+        self.selected = i;
+        self.debrief = None;
+        self.stage = Stage::Playing;
+        Ok(())
     }
 
     /// The match could not be started: back to the briefing.
@@ -580,6 +634,7 @@ mod tests {
 
     fn report(outcome: Outcome, d: MissionDifficulty, ticks: u64) -> MatchReport {
         MatchReport {
+            players: 1,
             outcome,
             ticks,
             difficulty: d,
@@ -594,6 +649,42 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("farust-campaign-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("campaign").join("progress.ini")
+    }
+
+    /// Phase 70: co-op completion counts for each player (host and partner files).
+    #[test]
+    fn coop_victory_completes_the_operation_for_host_and_partner() {
+        let ops = vec![op("OP_A", "Alpha"), op("OP_B", "Bravo"), op("OP_C", "Charlie")];
+        let coop_win = |d| MatchReport { players: 2, ..report(Outcome::Victory, d, 500) };
+        // Host: briefed operation, co-op source, then the match.
+        let mut host = CampaignFlow::new(ops.clone(), None);
+        assert!(host.coop_launch(2, &[]).is_err(), "needs an open briefing");
+        host.set_difficulty(MissionDifficulty::Hard);
+        host.open_briefing().unwrap();
+        let l = host.coop_launch(2, &["cybran"]).unwrap();
+        assert_eq!((l.op_id.as_str(), l.players, l.difficulty), ("OP_A", 2, MissionDifficulty::Hard));
+        let m = Mission::parse(&l.source).unwrap();
+        assert_eq!((m.players, m.difficulty, m.armies[1].faction.as_str()), (2, MissionDifficulty::Hard, "cybran"));
+        assert_eq!(host.stage, Stage::Briefing, "still briefing while the lobby fills");
+        host.begin_coop(&l.op_id).unwrap();
+        host.finish(coop_win(MissionDifficulty::Hard)).unwrap();
+        let a = host.progress.op("OP_A");
+        assert_eq!((a.completed, a.victories, a.coop_victories), (Some(MissionDifficulty::Hard), 1, 1));
+        assert!(host.progress.to_text().contains("coop_victories = 1"));
+        assert_eq!(Progress::parse(&host.progress.to_text()), host.progress);
+        // Partner: joins Bravo although it is still locked for them; the win unlocks Charlie.
+        let mut partner = CampaignFlow::new(ops, None);
+        assert!(!partner.unlocked(1));
+        assert!(partner.begin_coop("nope").is_err());
+        partner.begin_coop("OP_B").unwrap();
+        assert!(partner.finish(coop_win(MissionDifficulty::Normal)).unwrap().first_completion);
+        assert_eq!(partner.progress.op("OP_B").completed, Some(MissionDifficulty::Normal));
+        assert!(partner.unlocked(2), "the next operation unlocks for the partner too");
+        // A solo win never counts as co-op; files without co-op wins do not mention it.
+        let mut solo = Progress::default();
+        solo.record("OP_A", &report(Outcome::Victory, MissionDifficulty::Easy, 9));
+        assert_eq!(solo.op("OP_A").coop_victories, 0);
+        assert!(!solo.to_text().contains("coop"));
     }
 
     #[test]

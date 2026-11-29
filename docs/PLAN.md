@@ -1323,10 +1323,67 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   path-following escort AI); normal AI does not finish Op 6 within 2 h; nukes, the control
   centre and faction-specific secondaries of ops 4–6 are left out.
 
-### Phase 70 — Co-op campaign (planned)
-- Operations playable by 2 humans over lockstep (shared player team, mission
-  runtime inside the deterministic sim already); co-op pings and lend-units.
-- Exit: 2-peer co-op X1CA_001 ends on the same hash on both peers with Victory.
+### Phase 70 — Co-op campaign (done)
+- Design: each human gets their own army on one shared player team (FA's co-op feel: own
+  commander, economy and base; lend-units only makes sense between armies). Mission DSL
+  `coop N [FACTION ...]` (2–4 players; appended by the shell like `difficulty`, so it
+  travels with handshake, replays and saves) inserts partner armies right after the human
+  army and renumbers every later army and every script reference at parse time — scripts
+  stay single-player text and lockstep peers stay armies `0..players`. Partners gate in
+  6 m east of the player's start per partner (`coop_start PLACE` overrides), with the
+  player's team and faction (or the chosen one), ACU only. Conditions on the human army
+  count for the whole group: `count` sums it, `no units` needs all empty, `dead commander`
+  fires when any player's ACU is dead (the operation is lost), `defeat` defeats all;
+  reinforcements and `order` still go to army 0. Sim limit 8 → 16 armies (`MAX_ARMIES`;
+  ops 2–3 already declare 8; `omni_mask` u8 → u16).
+- `Command::GiveUnits { units, to }` (replay tag 30): lends own units to an allied,
+  undefeated army — commanders, carried units and drones refused; cargo and a station's
+  pods go along; orders, build jobs, factory queues and rally cleared; receiver unit cap
+  respected. In play Ctrl+Shift+G gives the selection to the co-op partner (else the lowest
+  ally). Co-op pings are the Phase 53 `Command::Ping` + chat pings, unchanged; a test
+  checks the partner's ping lands in both worlds.
+- Net (protocol v20): `Handshake.mission` carries the operation script;
+  `world_from_handshake` installs it (`mission::install_world`, same path as
+  `build_world`), `ensure_handshake_types` loads its campaign blueprints first,
+  `net::coop_handshake` builds the host handshake from `mission_setups`. Shared AIs in a
+  mission world are only its `ai D` armies (script-only `ai none` armies get none). Menu
+  lobby state carries a `CoopLobby` (op, title, difficulty); a co-op lobby has 2 seats, no
+  team rules, the partner's seat faction becomes the partner army's faction
+  (`into_coop_transport`).
+- Start: briefing → HOST CO-OP opens the lobby (invite code or address, as any lobby) →
+  partner joins from MULTIPLAYER → START; both enter the match with campaign tracking and
+  get the debrief. CLI: `farust host [ADDR] --mission OP_ID|FILE [--difficulty D]
+  [--players 2..4] [--partner-faction F] [--human-ai D] [--code] [--udp] [--play]`, `farust
+  join … [--human-ai D]` (headless peers print the co-op outcome); `farust mission … --coop
+  N` and `--suite campaign --coop N` play all partners with `--human-ai` in one process.
+- Progress: each player keeps their own file; the host can host only unlocked operations, a
+  partner may join any. A co-op attempt is recorded for each player like a solo one, and a
+  co-op victory completes the operation for each player at the host's difficulty (so the
+  partner unlocks the next one too) and counts in a new `coop_victories` key (written only
+  when > 0, so solo files are unchanged).
+- Exit met. Loopback (no game data, synthetic operation on a flat test map, port 0,
+  event-based): `coop_operation_ends_in_victory_on_one_hash_with_lend_and_ping` (2 peers,
+  scripted plan: both ACUs to the rendezvous, army 0 lends a tank, army 1 pings and moves
+  it → `Victory(0)` at tick 463 on one hash, both debriefs Victory),
+  `coop_partner_rejoins_and_the_operation_ends_on_the_uninterrupted_hash`,
+  `coop_operation_survives_host_loss` (3 peers, host killed, migrated relay = reference
+  relay hash), `coop_lobby_starts_the_operation_and_both_peers_win_on_one_hash` (menu
+  lobby path), plus mission/campaign/menu/controls tests. Real data (X1CA_001, two headless
+  peers, `--human-ai hard` both): TCP normal → `Victory(0)` at 23:53, 9/9 objectives,
+  `6d67ab6ffa56fc6a` on both; invite code over punched UDP via a local rendezvous → same
+  hash; client `kill -9`'d ~3 s in and `--rejoin 1` (held at turn 2361) → same hash;
+  `--difficulty hard` → 25:49, `87444c0152fa8c82` on both; 3-player co-op with the host
+  `kill -9`'d → survivors migrate to army 1 at turn 2504, Victory at 26:46 on
+  `7943dbad1bf212ac`. `mission --suite campaign --coop 2 --human-ai hard --seeds
+  64087,1,7`: 18/18 wins, all primaries (ops 1–6: 26:50–30:01, 18:22–18:28, 54:11–56:43,
+  35:29–38:17, 47:31–59:57, 54:43–58:24).
+- Rules v13 (new command, 16 armies), protocol v20. Single-player hashes unchanged (no
+  re-baseline): `sim-run --ticks 10000` `35db8f2bd7a6faf2`, AI match `0x7f12_b2d3_2c96_8cc9`,
+  `hold_the_line` `9d6d7d5e0d135125`, X1CA_001 hard `5b265a8f2dbbff7d`. 462/462 tests (run
+  twice, once as two parallel copies).
+- Not done: partners start with an ACU only (no share of the scripted base) and ops have
+  no hand-placed `coop_start` spots; no lend UI beyond the hotkey (no per-unit target
+  picker); menu co-op is 2 seats (CLI up to 4); NIS cameras play for both players.
 
 ### Phase 71 — Campaign AI base managers (planned)
 - Scripted enemy armies rebuild bases, send waves from build templates and react to
