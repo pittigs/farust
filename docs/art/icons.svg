@@ -1,0 +1,304 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1560" height="1880" viewBox="0 0 1560 1880">
+  <title>Strategic icon grid — new factions</title>
+  <desc>Role x faction grid of 32x32 strategic icons for the Verdant Bloom, Rustborn Salvage Fleets and the Lattice (farust original factions), with tier pips, :rest/:sel states, mechanic state pips, army tinting and the stack-count corner. The left column shows the plain plate shapes reserved for FA and generic icons, which the new factions never use. CC-BY-SA 4.0. Rules: docs/ART_STYLE.md section 5.</desc>
+  <style>
+    text { font-family: 'Inter', 'Helvetica Neue', Arial, sans-serif; fill: #DDE3EC; }
+    .h1 { font-size: 32px; font-weight: 700; fill: #FFFFFF; }
+    .sub { font-size: 15px; fill: #9AA6B6; }
+    .colh { font-size: 18px; font-weight: 700; }
+    .role { font-size: 15px; font-weight: 700; }
+    .rsub { font-size: 12px; fill: #9AA6B6; }
+    .nm { font-size: 13px; }
+    .tr { font-size: 12px; fill: #9AA6B6; }
+    .sm { font-size: 12px; fill: #9AA6B6; }
+    .fr { fill: #E8EEF5; stroke: #10141A; stroke-width: 2; stroke-linejoin: round; }
+    .frs { fill: #FFFFFF; stroke: #FFE060; stroke-width: 2; stroke-linejoin: round; }
+    .froff { fill: #E8EEF5; stroke: #10141A; stroke-width: 2; stroke-linejoin: round; stroke-dasharray: 5 3; }
+    .xin { fill: none; stroke: #10141A; stroke-width: 1.4; stroke-linejoin: round; }
+    .xin-s { fill: none; stroke: #FFE060; stroke-width: 1.4; stroke-linejoin: round; }
+    .cr { fill: none; stroke: #10141A; stroke-width: 1.6; stroke-linejoin: round; }
+    .crs { fill: none; stroke: #FFE060; stroke-width: 1.6; stroke-linejoin: round; }
+    .pl { fill: none; stroke: #6B7688; stroke-width: 1.5; stroke-dasharray: 3 2; }
+    .gl { fill: #12161E; }
+    .glS { fill: none; stroke: #12161E; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+    .selg .gl { fill: #FFE060; }
+    .selg .glS { stroke: #FFE060; }
+        .nodeg .glS { stroke-width: 3.2; }
+    .pip { fill: #E8EEF5; stroke: #10141A; stroke-width: 0.7; }
+    .rowbg { fill: #161B23; }
+    .colbg-bl { fill: #1B2216; }
+    .colbg-rb { fill: #221A15; }
+    .colbg-la { fill: #1A1928; }
+  </style>
+  <defs>
+    <path id="bl-land" d="M16 3 C22 7 27 12 27 18 C27 24 22 28 16 29 C10 28 5 24 5 18 C5 12 10 7 16 3 Z"/>
+    <path id="bl-air" d="M16 5 C22 6 28 10 30 18 L23 16 L16 27 L9 16 L2 18 C4 10 10 6 16 5 Z"/>
+    <path id="bl-naval" d="M3 11 Q8 11 10.5 15 Q12.5 8 16 6 Q19.5 8 21.5 15 Q24 11 29 11 Q28 25 16 27 Q4 25 3 11 Z"/>
+    <path id="bl-struct" d="M5 27 L5 17 C5 6 27 6 27 17 L27 27 L21.5 25 L16 27.5 L10.5 25 Z"/>
+    <path id="bl-root" d="M11.7 13.5 C8 9 11 3 16 3 C21 3 24 9 20.3 13.5 C25.5 12.5 29.5 17 27.3 22.5 C25 27 19 26 16 21 C13 26 7 27 4.7 22.5 C2.5 17 6.5 12.5 11.7 13.5 Z"/>
+    <path id="rb-land" d="M7 7 L25 7 L29 11 L29 14 L27 16 L29 18 L29 21 L25 25 L7 25 L3 21 L3 18 L5 16 L3 14 L3 11 Z"/>
+    <path id="rb-air" d="M2 13 L9 8 L23 8 L30 13 L30 18 L24 18 L21 25 L11 25 L8 18 L2 18 Z"/>
+    <path id="rb-naval" d="M3 9 L29 9 L29 18 L26.5 25 L20.5 25 L18.5 20 L13.5 20 L11.5 25 L5.5 25 L3 18 Z"/>
+    <path id="rb-gantry" d="M3 27 L3 5 L29 5 L29 27 L22 27 L22 22 L10 22 L10 27 Z"/>
+    <path id="rb-clamp" d="M8 4 L24 4 L24 7 L28 7 L28 25 L24 25 L24 28 L8 28 L8 25 L4 25 L4 7 L8 7 Z"/>
+    <path id="la-land" d="M16 3 L29 14 L24 16 L29 18 L16 29 L3 18 L8 16 L3 14 Z"/>
+    <path id="la-air" d="M16 3 L30 28 L16 21 L2 28 Z"/>
+    <path id="la-naval" d="M3 12 L9 6 L23 6 L29 12 L16 29 Z"/>
+    <path id="la-struct" d="M16 2 L26 9 L22 13 L27 18 L16 30 L5 18 L10 13 L6 9 Z"/>
+    <path id="la-node" fill-rule="evenodd" d="M14 2 L18 2 L30 14 L30 18 L18 30 L14 30 L2 18 L2 14 Z M16 7.5 L24.5 16 L16 24.5 L7.5 16 Z M16 10.5 L21.5 16 L16 21.5 L10.5 16 Z"/>
+    <path id="pl-land" d="M5 5 L27 5 L27 27 L5 27 Z"/>
+    <path id="pl-air" d="M16 4 L29 27 L3 27 Z"/>
+    <path id="pl-naval" d="M3 8 L29 8 L24 26 L8 26 Z"/>
+    <path id="pl-struct" d="M4 4 L28 4 L28 28 L4 28 Z"/>
+    <path id="pl-node" d="M16 3 L29 16 L16 29 L3 16 Z"/>
+    <path id="pl-cmd" d="M16 3 A13 13 0 1 1 15.99 3 Z"/>
+    <g id="g-cmd"><path d="M16 8 L17.9 14.1 L24 16 L17.9 17.9 L16 24 L14.1 17.9 L8 16 L14.1 14.1 Z" class="gl"/></g>
+    <g id="g-scout"><path d="M20.5 15 A4.5 4.5 0 1 1 20.49 14.9" class="glS"/><path d="M14.5 15 A1.5 1.5 0 1 0 17.5 15 A1.5 1.5 0 1 0 14.5 15 Z" class="gl"/></g>
+    <g id="g-tank"><path d="M10 19 L16 10 L22 19 L19 19 L16 14.5 L13 19 Z" class="gl"/></g>
+    <g id="g-art"><path d="M10 19 Q16 6 22 16.5" class="glS"/><path d="M20.2 19 A1.8 1.8 0 1 0 23.8 19 A1.8 1.8 0 1 0 20.2 19 Z" class="gl"/></g>
+    <g id="g-aa"><path d="M11 20 L14.6 9 L16 9 L13.3 20 Z M21 20 L17.4 9 L16 9 L18.7 20 Z" class="gl"/></g>
+    <g id="g-eng"><path d="M11 9 L13 9 L13 15 Q13 18 16 18 Q19 18 19 15 L19 9 L21 9 L21 15 Q21 20 16 20 Q11 20 11 15 Z" class="gl"/></g>
+    <g id="g-int"><path d="M13.8 20 L13.8 12 L15.2 9 L15.2 20 Z M18.2 20 L18.2 12 L16.8 9 L16.8 20 Z" class="gl"/></g>
+    <g id="g-bomb"><path d="M11 9 L21 9 L16 16 Z M11 17.5 L21 17.5 L21 19.5 L11 19.5 Z" class="gl"/></g>
+    <g id="g-gun"><path d="M10 9 L22 9 L22 11 L10 11 Z M11 20 L16 13 L21 20 L18.5 20 L16 16.5 L13.5 20 Z" class="gl"/></g>
+    <g id="g-naval"><path d="M10 12.5 Q13 10 16 12.5 T22 12.5 M10 17 Q13 14.5 16 17 T22 17" class="glS"/></g>
+    <g id="g-fac"><path d="M10 20 L10 16 L13 16 L13 13 L16 13 L16 16 L19 16 L19 10 L22 10 L22 20 Z" class="gl"/></g>
+    <g id="g-ext"><path d="M10 9 L22 9 L17.5 15 L17.5 17 L14.5 17 L14.5 15 Z M10 18.5 L22 18.5 L22 20 L10 20 Z" class="gl"/></g>
+    <g id="g-root"><path d="M16 15 Q16 9 20 8 M16 15 Q11 18 10 22 M16 15 Q21 18 23 16" class="glS"/><path d="M14.4 15 A1.6 1.6 0 1 0 17.6 15 A1.6 1.6 0 1 0 14.4 15 Z" class="gl"/></g>
+    <g id="g-socket"><path d="M16 9 L21.2 12 L21.2 18 L16 21 L10.8 18 L10.8 12 Z" class="glS"/><path d="M14.5 15 A1.5 1.5 0 1 0 17.5 15 A1.5 1.5 0 1 0 14.5 15 Z" class="gl"/></g>
+    <g id="g-rings"><path d="M16.8 16 A2.8 2.8 0 1 1 16.79 15.9 M21.8 16 A2.8 2.8 0 1 1 21.79 15.9" class="glS"/></g>
+    <g id="g-core"><path d="M21 16 A5 5 0 1 1 20.99 15.9" class="glS"/><path d="M16 12.5 L19.5 16 L16 19.5 L12.5 16 Z" class="gl"/></g>
+    <g id="g-bin"><path d="M10.5 10 L12.3 20 L19.7 20 L21.5 10" class="glS"/></g>
+  </defs>
+  <rect width="1560" height="1880" fill="#0F1318"/>
+  <text x="30" y="52" class="h1">Strategic icons — Bloom · Rustborn · Lattice</text>
+  <text x="30" y="80" class="sub">32×32 atlas cells (shown at 2× rest and 1× selected). Outline = faction + domain, inner glyph = role (shared), bottom pips = tier. Army colour multiplies the light fill at runtime.</text>
+  <text x="30" y="100" class="sub">Rule: no new frame is a plain square, circle, triangle, diamond or trapezoid. Those stay reserved for FA (loaded from the player's install) and generic UI.</text>
+
+  <rect x="510" y="130" width="320" height="1226" class="colbg-bl"/>
+  <rect x="840" y="130" width="320" height="1226" class="colbg-rb"/>
+  <rect x="1170" y="130" width="320" height="1226" class="colbg-la"/>
+  <text x="30" y="162" class="colh">Role</text>
+  <text x="250" y="162" class="colh" style="fill:#9AA6B6">Reserved plain plates</text>
+  <text x="520" y="162" class="colh" style="fill:#C9EB8F">Verdant Bloom</text>
+  <text x="850" y="162" class="colh" style="fill:#F2B63D">Rustborn Salvage Fleets</text>
+  <text x="1180" y="162" class="colh" style="fill:#D4C7FF">The Lattice</text>
+  <rect x="20" y="174" width="1490" height="84" class="rowbg" opacity="0.55"/>
+  <text x="30" y="210" class="role">Commander</text><text x="30" y="228" class="rsub">ACU</text>
+  <g transform="translate(250,180) scale(2)"><use xlink:href="#pl-cmd" class="pl"/></g>
+  <g transform="translate(520,180) scale(2)"><use xlink:href="#bl-land" class="fr"/><path d="M11 6 L13 2.5 L16 5 L19 2.5 L21 6" class="cr"/><use xlink:href="#g-cmd"/></g>
+  <g transform="translate(600,196) scale(1)"><use xlink:href="#bl-land" class="frs"/><path d="M11 6 L13 2.5 L16 5 L19 2.5 L21 6" class="crs"/><g class="selg"><use xlink:href="#g-cmd"/></g></g>
+  <text x="646" y="208" class="nm">The Gardener</text><text x="646" y="226" class="tr">commander</text>
+  <g transform="translate(850,180) scale(2)"><use xlink:href="#rb-land" class="fr"/><path d="M11 6 L13 2.5 L16 5 L19 2.5 L21 6" class="cr"/><use xlink:href="#g-cmd"/></g>
+  <g transform="translate(930,196) scale(1)"><use xlink:href="#rb-land" class="frs"/><path d="M11 6 L13 2.5 L16 5 L19 2.5 L21 6" class="crs"/><g class="selg"><use xlink:href="#g-cmd"/></g></g>
+  <text x="976" y="208" class="nm">The Foreman</text><text x="976" y="226" class="tr">commander</text>
+  <g transform="translate(1180,180) scale(2)"><use xlink:href="#la-node" class="fr"/><path d="M11 6 L13 2.5 L16 5 L19 2.5 L21 6" class="cr"/><g transform="translate(8.8 8.8) scale(0.45)" class="nodeg"><use xlink:href="#g-cmd"/></g></g>
+  <g transform="translate(1260,196) scale(1)"><use xlink:href="#la-node" class="frs"/><path d="M11 6 L13 2.5 L16 5 L19 2.5 L21 6" class="crs"/><g class="selg"><g transform="translate(8.8 8.8) scale(0.45)" class="nodeg"><use xlink:href="#g-cmd"/></g></g></g>
+  <text x="1306" y="208" class="nm">The Kernel</text><text x="1306" y="226" class="tr">commander</text>
+  <text x="30" y="294" class="role">Scout</text><text x="30" y="312" class="rsub">land</text>
+  <g transform="translate(250,264) scale(2)"><use xlink:href="#pl-land" class="pl"/></g>
+  <g transform="translate(520,264) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-scout"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,280) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="frs"/><g class="selg"><use xlink:href="#g-scout"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="292" class="nm">Gnat</text><text x="646" y="310" class="tr">T1</text>
+  <g transform="translate(850,264) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-scout"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,280) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="frs"/><g class="selg"><use xlink:href="#g-scout"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="292" class="nm">Scrap Buggy</text><text x="976" y="310" class="tr">T1</text>
+  <g transform="translate(1180,264) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="fr"/><use xlink:href="#g-scout"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,280) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="frs"/><g class="selg"><use xlink:href="#g-scout"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="292" class="nm">Ping</text><text x="1306" y="310" class="tr">T1</text>
+  <rect x="20" y="342" width="1490" height="84" class="rowbg" opacity="0.55"/>
+  <text x="30" y="378" class="role">Main tank</text><text x="30" y="396" class="rsub">land, direct fire</text>
+  <g transform="translate(250,348) scale(2)"><use xlink:href="#pl-land" class="pl"/></g>
+  <g transform="translate(520,348) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,364) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="frs"/><g class="selg"><use xlink:href="#g-tank"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="376" class="nm">Thornback</text><text x="646" y="394" class="tr">T1</text>
+  <g transform="translate(850,348) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,364) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="frs"/><g class="selg"><use xlink:href="#g-tank"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="376" class="nm">Clanker</text><text x="976" y="394" class="tr">T1</text>
+  <g transform="translate(1180,348) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="fr"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,364) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="frs"/><g class="selg"><use xlink:href="#g-tank"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="376" class="nm">Prism Drone</text><text x="1306" y="394" class="tr">T1</text>
+  <text x="30" y="462" class="role">Artillery</text><text x="30" y="480" class="rsub">land</text>
+  <g transform="translate(250,432) scale(2)"><use xlink:href="#pl-land" class="pl"/></g>
+  <g transform="translate(520,432) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-art"/></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,448) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="frs"/><g class="selg"><use xlink:href="#g-art"/></g></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="460" class="nm">Boomer Pod</text><text x="646" y="478" class="tr">T2</text>
+  <g transform="translate(850,432) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-art"/></g><rect x="10.5" y="29" width="3" height="2.2" class="pip"/><rect x="14.5" y="29" width="3" height="2.2" class="pip"/><rect x="18.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,448) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="frs"/><g class="selg"><use xlink:href="#g-art"/></g></g><rect x="10.5" y="29" width="3" height="2.2" class="pip"/><rect x="14.5" y="29" width="3" height="2.2" class="pip"/><rect x="18.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="460" class="nm">Wreck Cannon</text><text x="976" y="478" class="tr">T3</text>
+  <g transform="translate(1180,432) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="fr"/><use xlink:href="#g-art"/></g><rect x="10.5" y="29" width="3" height="2.2" class="pip"/><rect x="14.5" y="29" width="3" height="2.2" class="pip"/><rect x="18.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,448) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="frs"/><g class="selg"><use xlink:href="#g-art"/></g></g><rect x="10.5" y="29" width="3" height="2.2" class="pip"/><rect x="14.5" y="29" width="3" height="2.2" class="pip"/><rect x="18.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="460" class="nm">Pylon Lance</text><text x="1306" y="478" class="tr">T3</text>
+  <rect x="20" y="510" width="1490" height="84" class="rowbg" opacity="0.55"/>
+  <text x="30" y="546" class="role">Mobile AA</text><text x="30" y="564" class="rsub">land</text>
+  <g transform="translate(250,516) scale(2)"><use xlink:href="#pl-land" class="pl"/></g>
+  <g transform="translate(520,516) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-aa"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,532) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="frs"/><g class="selg"><use xlink:href="#g-aa"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="544" class="nm">Puffball</text><text x="646" y="562" class="tr">T1</text>
+  <g transform="translate(850,516) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-aa"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,532) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="frs"/><g class="selg"><use xlink:href="#g-aa"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="544" class="nm">Flak Tripod (folded)</text><text x="976" y="562" class="tr">T1</text>
+  <g transform="translate(1180,516) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="fr"/><use xlink:href="#g-aa"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,532) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="frs"/><g class="selg"><use xlink:href="#g-aa"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="544" class="nm">Flak Drone</text><text x="1306" y="562" class="tr">T1</text>
+  <text x="30" y="630" class="role">Engineer</text><text x="30" y="648" class="rsub">land</text>
+  <g transform="translate(250,600) scale(2)"><use xlink:href="#pl-land" class="pl"/></g>
+  <g transform="translate(520,600) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-eng"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,616) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="frs"/><g class="selg"><use xlink:href="#g-eng"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="628" class="nm">Seedling</text><text x="646" y="646" class="tr">T1</text>
+  <g transform="translate(850,600) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-eng"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,616) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="frs"/><g class="selg"><use xlink:href="#g-eng"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="628" class="nm">Picker</text><text x="976" y="646" class="tr">T1</text>
+  <g transform="translate(1180,600) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="fr"/><use xlink:href="#g-eng"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,616) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="frs"/><g class="selg"><use xlink:href="#g-eng"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="628" class="nm">Builder Swarm</text><text x="1306" y="646" class="tr">T1</text>
+  <rect x="20" y="678" width="1490" height="84" class="rowbg" opacity="0.55"/>
+  <text x="30" y="714" class="role">Interceptor</text><text x="30" y="732" class="rsub">air</text>
+  <g transform="translate(250,684) scale(2)"><use xlink:href="#pl-air" class="pl"/></g>
+  <g transform="translate(520,684) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-air" class="fr"/><use xlink:href="#g-int"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,700) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-air" class="frs"/><g class="selg"><use xlink:href="#g-int"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="712" class="nm">Wasp</text><text x="646" y="730" class="tr">T1</text>
+  <g transform="translate(850,684) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-air" class="fr"/><use xlink:href="#g-int"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,700) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-air" class="frs"/><g class="selg"><use xlink:href="#g-int"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="712" class="nm">Buzzard</text><text x="976" y="730" class="tr">T1</text>
+  <g transform="translate(1180,684) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-air" class="fr"/><use xlink:href="#g-int"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,700) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-air" class="frs"/><g class="selg"><use xlink:href="#g-int"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="712" class="nm">Needle</text><text x="1306" y="730" class="tr">T1</text>
+  <text x="30" y="798" class="role">Bomber</text><text x="30" y="816" class="rsub">air</text>
+  <g transform="translate(250,768) scale(2)"><use xlink:href="#pl-air" class="pl"/></g>
+  <g transform="translate(520,768) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-air" class="fr"/><use xlink:href="#g-bomb"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,784) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-air" class="frs"/><g class="selg"><use xlink:href="#g-bomb"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="796" class="nm">Dropper</text><text x="646" y="814" class="tr">T1</text>
+  <g transform="translate(850,768) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-air" class="fr"/><use xlink:href="#g-bomb"/></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,784) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-air" class="frs"/><g class="selg"><use xlink:href="#g-bomb"/></g></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="796" class="nm">Junk Bomber</text><text x="976" y="814" class="tr">T2</text>
+  <g transform="translate(1180,768) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-air" class="fr"/><use xlink:href="#g-bomb"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,784) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-air" class="frs"/><g class="selg"><use xlink:href="#g-bomb"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="796" class="nm">Pulse Bomber</text><text x="1306" y="814" class="tr">T1</text>
+  <rect x="20" y="846" width="1490" height="84" class="rowbg" opacity="0.55"/>
+  <text x="30" y="882" class="role">Gunship</text><text x="30" y="900" class="rsub">air</text>
+  <g transform="translate(250,852) scale(2)"><use xlink:href="#pl-air" class="pl"/></g>
+  <g transform="translate(520,852) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-air" class="fr"/><use xlink:href="#g-gun"/></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,868) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-air" class="frs"/><g class="selg"><use xlink:href="#g-gun"/></g></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="880" class="nm">Stinger Swarm</text><text x="646" y="898" class="tr">T2</text>
+  <g transform="translate(850,852) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-air" class="fr"/><use xlink:href="#g-gun"/></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,868) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-air" class="frs"/><g class="selg"><use xlink:href="#g-gun"/></g></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="880" class="nm">Rotor</text><text x="976" y="898" class="tr">T2</text>
+  <g transform="translate(1180,852) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-air" class="fr"/><use xlink:href="#g-gun"/></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,868) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-air" class="frs"/><g class="selg"><use xlink:href="#g-gun"/></g></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="880" class="nm">Halo</text><text x="1306" y="898" class="tr">T2</text>
+  <text x="30" y="966" class="role">Naval combat</text><text x="30" y="984" class="rsub">destroyer</text>
+  <g transform="translate(250,936) scale(2)"><use xlink:href="#pl-naval" class="pl"/></g>
+  <g transform="translate(520,936) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-naval" class="fr"/><use xlink:href="#g-naval"/></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,952) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-naval" class="frs"/><g class="selg"><use xlink:href="#g-naval"/></g></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="964" class="nm">Kraken Seed</text><text x="646" y="982" class="tr">T2</text>
+  <g transform="translate(850,936) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-naval" class="fr"/><use xlink:href="#g-naval"/></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,952) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-naval" class="frs"/><g class="selg"><use xlink:href="#g-naval"/></g></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="964" class="nm">Ironclad</text><text x="976" y="982" class="tr">T2</text>
+  <g transform="translate(1180,936) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-naval" class="fr"/><use xlink:href="#g-naval"/></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,952) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-naval" class="frs"/><g class="selg"><use xlink:href="#g-naval"/></g></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="964" class="nm">Shard</text><text x="1306" y="982" class="tr">T2</text>
+  <rect x="20" y="1014" width="1490" height="84" class="rowbg" opacity="0.55"/>
+  <text x="30" y="1050" class="role">Factory</text><text x="30" y="1068" class="rsub">land factory</text>
+  <g transform="translate(250,1020) scale(2)"><use xlink:href="#pl-struct" class="pl"/></g>
+  <g transform="translate(520,1020) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-struct" class="fr"/><use xlink:href="#g-fac"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,1036) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-struct" class="frs"/><g class="selg"><use xlink:href="#g-fac"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="1048" class="nm">Land Nursery</text><text x="646" y="1066" class="tr">T1</text>
+  <g transform="translate(850,1020) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-gantry" class="fr"/><use xlink:href="#g-fac"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,1036) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-gantry" class="frs"/><g class="selg"><use xlink:href="#g-fac"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="1048" class="nm">Land Crawler</text><text x="976" y="1066" class="tr">T1</text>
+  <g transform="translate(1180,1020) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-struct" class="fr"/><use xlink:href="#g-fac"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,1036) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-struct" class="frs"/><g class="selg"><use xlink:href="#g-fac"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="1048" class="nm">Factory Matrix</text><text x="1306" y="1066" class="tr">T1</text>
+  <text x="30" y="1134" class="role">Extractor</text><text x="30" y="1152" class="rsub">mass</text>
+  <g transform="translate(250,1104) scale(2)"><use xlink:href="#pl-struct" class="pl"/></g>
+  <g transform="translate(520,1104) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-struct" class="fr"/><use xlink:href="#g-ext"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,1120) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-struct" class="frs"/><g class="selg"><use xlink:href="#g-ext"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="1132" class="nm">Tap Root</text><text x="646" y="1150" class="tr">T1</text>
+  <g transform="translate(850,1104) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-clamp" class="fr"/><use xlink:href="#g-ext"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,1120) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-clamp" class="frs"/><g class="selg"><use xlink:href="#g-ext"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="1132" class="nm">Tapper</text><text x="976" y="1150" class="tr">T1</text>
+  <g transform="translate(1180,1104) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-struct" class="fr"/><use xlink:href="#g-ext"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,1120) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-struct" class="frs"/><g class="selg"><use xlink:href="#g-ext"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="1132" class="nm">Siphon</text><text x="1306" y="1150" class="tr">T1</text>
+  <rect x="20" y="1182" width="1490" height="84" class="rowbg" opacity="0.55"/>
+  <text x="30" y="1218" class="role">Faction special</text><text x="30" y="1236" class="rsub">mechanic</text>
+  <g transform="translate(250,1188) scale(2)"><use xlink:href="#pl-node" class="pl"/></g>
+  <g transform="translate(520,1188) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-root" class="fr"/><use xlink:href="#g-root"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(600,1204) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-root" class="frs"/><g class="selg"><use xlink:href="#g-root"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="646" y="1216" class="nm">Root Node</text><text x="646" y="1234" class="tr">T1</text>
+  <g transform="translate(850,1188) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-clamp" class="fr"/><use xlink:href="#g-socket"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(930,1204) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-clamp" class="frs"/><g class="selg"><use xlink:href="#g-socket"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="976" y="1216" class="nm">Field Depot</text><text x="976" y="1234" class="tr">T1</text>
+  <g transform="translate(1180,1188) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-node" class="fr"/><g transform="translate(8.8 8.8) scale(0.45)" class="nodeg"><use xlink:href="#g-rings"/></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1260,1204) scale(1)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-node" class="frs"/><g class="selg"><g transform="translate(8.8 8.8) scale(0.45)" class="nodeg"><use xlink:href="#g-rings"/></g></g></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1306" y="1216" class="nm">Walker Node (node)</text><text x="1306" y="1234" class="tr">T1</text>
+  <text x="30" y="1302" class="role">Experimental</text><text x="30" y="1320" class="rsub">T4</text>
+  <g transform="translate(250,1272) scale(2)"><use xlink:href="#pl-cmd" class="pl"/></g>
+  <g transform="translate(520,1272) scale(2)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#bl-land" class="xin" transform="translate(3.2 3.2) scale(0.8)"/><use xlink:href="#g-core"/></g>
+  <g transform="translate(600,1288) scale(1)"><use xlink:href="#bl-land" class="frs"/><use xlink:href="#bl-land" class="xin-s" transform="translate(3.2 3.2) scale(0.8)"/><g class="selg"><use xlink:href="#g-core"/></g></g>
+  <text x="646" y="1300" class="nm">The Wandering Grove</text><text x="646" y="1318" class="tr">experimental</text>
+  <g transform="translate(850,1272) scale(2)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#rb-land" class="xin" transform="translate(3.2 3.2) scale(0.8)"/><use xlink:href="#g-core"/></g>
+  <g transform="translate(930,1288) scale(1)"><use xlink:href="#rb-land" class="frs"/><use xlink:href="#rb-land" class="xin-s" transform="translate(3.2 3.2) scale(0.8)"/><g class="selg"><use xlink:href="#g-core"/></g></g>
+  <text x="976" y="1300" class="nm">The Scrap Leviathan</text><text x="976" y="1318" class="tr">experimental</text>
+  <g transform="translate(1180,1272) scale(2)"><use xlink:href="#la-node" class="fr"/><use xlink:href="#la-node" class="xin" transform="translate(3.2 3.2) scale(0.8)"/><g transform="translate(8.8 8.8) scale(0.45)" class="nodeg"><use xlink:href="#g-core"/></g></g>
+  <g transform="translate(1260,1288) scale(1)"><use xlink:href="#la-node" class="frs"/><use xlink:href="#la-node" class="xin-s" transform="translate(3.2 3.2) scale(0.8)"/><g class="selg"><g transform="translate(8.8 8.8) scale(0.45)" class="nodeg"><use xlink:href="#g-core"/></g></g></g>
+  <text x="1306" y="1300" class="nm">The Conduit</text><text x="1306" y="1318" class="tr">experimental</text>
+  <text x="30" y="1406" class="colh">Tiers, states and tinting</text>
+  <text x="30" y="1440" class="sm">Tier pips (below the frame)</text>
+  <g transform="translate(30,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="50" y="1534" class="sm">T1</text>
+  <g transform="translate(110,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-tank"/></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="130" y="1534" class="sm">T2</text>
+  <g transform="translate(190,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-tank"/></g><rect x="10.5" y="29" width="3" height="2.2" class="pip"/><rect x="14.5" y="29" width="3" height="2.2" class="pip"/><rect x="18.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="210" y="1534" class="sm">T3</text>
+  <text x="300" y="1440" class="sm">Bloom: mutated A · mutated B · severed</text>
+  <g transform="translate(300,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-tank"/><path d="M7.5 10 L12.5 11 L9 14.5 Z" class="gl"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(380,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-tank"/><circle cx="9.6" cy="12" r="2.1" class="gl"/></g><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(460,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-struct" class="fr"/><use xlink:href="#g-fac"/><path d="M21 3 L24 6.5 M23.5 2 L27 5.5 M22 7 L25.5 3.5" class="glS" style="stroke-width:1.4"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="560" y="1440" class="sm">Rustborn: Hauler hold empty · half · full</text>
+  <g transform="translate(560,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-bin"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(640,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-bin"/><path d="M11.4 15 L20.6 15 L19.7 20 L12.3 20 Z" class="gl"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(720,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-bin"/><path d="M10.5 10 L21.5 10 L19.7 20 L12.3 20 Z" class="gl"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="820" y="1440" class="sm">Rustborn: Flak Tripod folded → deployed</text>
+  <g transform="translate(820,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-aa"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(900,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-clamp" class="fr"/><use xlink:href="#g-aa"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1060" y="1440" class="sm">Lattice: powered · :off (outside field) · residual</text>
+  <g transform="translate(1060,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="fr"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1140,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="froff"/><path d="M10 19 L16 10 L22 19 Z" fill="none" stroke="#12161E" stroke-width="1.2"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1220,1450) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="froff"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="1220" y="1534" class="sm">blinks 1 Hz</text>
+  <text x="30" y="1580" class="sm">Army tint (fill × army colour) on snow, sand, grass, lava, water — Clanker, Thornback, Prism Drone; default hue, Okabe–Ito yellow, blue, magenta</text>
+  <rect x="30" y="1592" width="286" height="90" fill="#E9EEF2"/>
+  <g transform="translate(40,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" style="fill:#DE6A26;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(110,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" style="fill:#F0E442;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(180,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" style="fill:#0072B2;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(250,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" style="fill:#CC79A7;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <rect x="330" y="1592" width="286" height="90" fill="#CDB68A"/>
+  <g transform="translate(340,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" style="fill:#DE6A26;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(410,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" style="fill:#F0E442;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(480,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" style="fill:#0072B2;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(550,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" style="fill:#CC79A7;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <rect x="630" y="1592" width="286" height="90" fill="#4F6B35"/>
+  <g transform="translate(640,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" style="fill:#DE6A26;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(710,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" style="fill:#F0E442;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(780,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" style="fill:#0072B2;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(850,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" style="fill:#CC79A7;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <rect x="930" y="1592" width="286" height="90" fill="#3A2320"/>
+  <g transform="translate(940,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" style="fill:#DE6A26;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1010,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" style="fill:#F0E442;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1080,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" style="fill:#0072B2;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1150,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" style="fill:#CC79A7;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <rect x="1230" y="1592" width="286" height="90" fill="#1F4A66"/>
+  <g transform="translate(1240,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" style="fill:#DE6A26;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1310,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" style="fill:#F0E442;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1380,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" style="fill:#0072B2;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <g transform="translate(1450,1604) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" style="fill:#CC79A7;stroke:#10141A;stroke-width:2;stroke-linejoin:round"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+  <text x="30" y="1720" class="sm">Stack count corner: bottom-right 10×10 px stays free of glyph detail</text>
+  <g transform="translate(30,1730) scale(3)"><rect x="0" y="0" width="32" height="32" fill="none" stroke="#3A4452" stroke-width="0.5"/><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="fr"/><use xlink:href="#g-tank"/></g><rect x="14.5" y="29" width="3" height="2.2" class="pip"/><rect x="22" y="22" width="10" height="10" fill="none" stroke="#FFE060" stroke-width="0.5" stroke-dasharray="1 1"/><text x="22.5" y="31" style="font-size:7px;font-weight:700;fill:#FFFFFF;stroke:#10141A;stroke-width:0.6;paint-order:stroke">×12</text></g>
+  <text x="150" y="1756" class="sm">Glyph key (same for all three new factions): ★ commander · ring scout · chevron direct fire · arc + dot artillery · twin needles AA</text>
+  <text x="150" y="1776" class="sm">caliper engineer/logistics · split needle interceptor · drop chevron bomber · bar + chevron gunship · waves naval · steps factory</text>
+  <text x="150" y="1796" class="sm">funnel extractor · tri-root spiral Root Node · socket hex Field Depot · linked rings node · diamond in ring experimental core.</text>
+  <text x="150" y="1816" class="sm">Commanders and experimentals use the full cell (crown notch / doubled outline, no pips); all other frames are drawn at 88 % so the pips sit below them.</text>
+</svg>

@@ -1,0 +1,315 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="1320" viewBox="0 0 1600 1320">
+  <title>The Verdant Bloom — concept sheet</title>
+  <desc>Original faction for farust. Palette, team-colour zones, eight roster silhouettes, strategic icon frames and mechanic visuals. CC-BY-SA 4.0. Source of names and mechanics: docs/FACTIONS.md; rules: docs/ART_STYLE.md section 2.</desc>
+  <style>
+    text { font-family: 'DM Sans', 'Helvetica Neue', Arial, sans-serif; fill: #E6E9DA; }
+    .h1 { font-family: 'Fraunces', Georgia, serif; font-size: 36px; font-weight: 700; fill: #C9EB8F; }
+    .sub { font-size: 15px; fill: #A9B596; }
+    .h2 { font-family: 'Fraunces', Georgia, serif; font-size: 21px; font-weight: 700; fill: #C9EB8F; }
+    .lab { font-size: 14px; }
+    .hex { font-family: 'IBM Plex Mono', Consolas, monospace; font-size: 13px; fill: #A9B596; }
+    .sm { font-size: 12px; fill: #A9B596; }
+    .cn { font-size: 15px; font-weight: 700; fill: #1C2116; }
+    .cd { font-size: 12px; fill: #4A503E; }
+    .sil { fill: #1C2116; }
+    .silS { fill: none; stroke: #1C2116; stroke-linecap: round; }
+    .panel { fill: #20271A; stroke: #34402A; stroke-width: 1; }
+    .card { fill: #E4E1D3; }
+    .fr { fill: #E8EEF5; stroke: #10141A; stroke-width: 2; stroke-linejoin: round; }
+    .frs { fill: #FFFFFF; stroke: #FFE060; stroke-width: 2; stroke-linejoin: round; }
+    .gl { fill: #12161E; }
+    .glS { fill: none; stroke: #12161E; stroke-width: 2; stroke-linecap: round; }
+    .pip { fill: #E8EEF5; stroke: #10141A; stroke-width: 0.7; }
+  </style>
+  <defs>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="6" height="6" fill="none"/>
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#C9A27A" stroke-width="2"/>
+    </pattern>
+    <pattern id="stipple" width="8" height="8" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#9CE04B"/>
+      <circle cx="6" cy="6" r="0.9" fill="#9CE04B"/>
+    </pattern>
+    <!-- Bloom strategic icon frames, 32x32 cell -->
+    <path id="bl-land" d="M16 3 C22 7 27 12 27 18 C27 24 22 28 16 29 C10 28 5 24 5 18 C5 12 10 7 16 3 Z"/>
+    <path id="bl-air" d="M16 5 C22 6 28 10 30 18 L23 16 L16 27 L9 16 L2 18 C4 10 10 6 16 5 Z"/>
+    <path id="bl-naval" d="M3 11 Q8 11 10.5 15 Q12.5 8 16 6 Q19.5 8 21.5 15 Q24 11 29 11 Q28 25 16 27 Q4 25 3 11 Z"/>
+    <path id="bl-struct" d="M5 27 L5 17 C5 6 27 6 27 17 L27 27 L21.5 25 L16 27.5 L10.5 25 Z"/>
+    <path id="bl-root" d="M11.7 13.5 C8 9 11 3 16 3 C21 3 24 9 20.3 13.5 C25.5 12.5 29.5 17 27.3 22.5 C25 27 19 26 16 21 C13 26 7 27 4.7 22.5 C2.5 17 6.5 12.5 11.7 13.5 Z"/>
+    <path id="g-tank" d="M10 19 L16 10 L22 19 L19 19 L16 14.5 L13 19 Z"/>
+    <path id="g-art" d="M10 19 Q16 6 22 17"/>
+    <path id="g-gun" d="M10 9 L22 9 L22 11 L10 11 Z M11 20 L16 13 L21 20 L18.5 20 L16 16.5 L13.5 20 Z"/>
+    <path id="g-fac" d="M10 20 L10 16 L13 16 L13 13 L16 13 L16 16 L19 16 L19 10 L22 10 L22 20 Z"/>
+    <path id="g-ext" d="M10 10 L22 10 L17.5 16 L17.5 18 L14.5 18 L14.5 16 Z M10 19.5 L22 19.5 L22 21 L10 21 Z"/>
+    <path id="g-root" d="M16 15 Q16 9 20 8 M16 15 Q11 18 10 22 M16 15 Q21 18 23 16"/>
+    <g id="pips1"><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+    <g id="pips2"><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+    <g id="pips3"><rect x="10.5" y="29" width="3" height="2.2" class="pip"/><rect x="14.5" y="29" width="3" height="2.2" class="pip"/><rect x="18.5" y="29" width="3" height="2.2" class="pip"/></g>
+    <!-- Thornback in colour; team zones use currentColor -->
+    <g id="thornback-c">
+      <ellipse cx="80" cy="132" rx="70" ry="7" fill="#000" opacity="0.3"/>
+      <g fill="none" stroke="#2E241B" stroke-width="7" stroke-linecap="round">
+        <path d="M58 92 Q46 112 36 128"/><path d="M76 98 Q74 116 70 130"/>
+        <path d="M100 98 Q104 116 108 130"/><path d="M118 92 Q130 110 140 126"/>
+      </g>
+      <path d="M30 70 L-6 64 L-6 75 L30 81 Z" fill="#3F5E4D"/>
+      <ellipse cx="85" cy="72" rx="62" ry="30" fill="#5C4938"/>
+      <g fill="none" stroke="#3B2E24" stroke-width="2"><path d="M40 78 Q85 92 140 76"/><path d="M36 70 Q85 84 145 68"/></g>
+      <path d="M44 84 Q85 98 136 82" fill="none" stroke="currentColor" stroke-width="3" opacity="0.5"/>
+      <path d="M46 52 Q58 30 78 44 Q92 22 108 42 Q124 28 134 54 Q90 40 46 52 Z" fill="currentColor"/>
+      <path d="M46 52 Q90 40 134 54" fill="none" stroke="#3B2E24" stroke-width="2.5"/>
+      <polygon points="62,46 70,24 80,44" fill="#7D6752"/>
+      <polygon points="86,40 96,16 106,40" fill="#7D6752"/>
+      <polygon points="110,44 122,24 128,50" fill="#7D6752"/>
+      <rect x="22" y="66" width="10" height="18" rx="3" fill="#3F5E4D"/>
+      <ellipse cx="38" cy="68" rx="11" ry="9" fill="#A8F05A"/>
+      <ellipse cx="35" cy="65" rx="4" ry="3" fill="#E8FFD0" opacity="0.8"/>
+    </g>
+    <!-- Thornback mask view (A channel) -->
+    <g id="thornback-m">
+      <g fill="none" stroke="#000" stroke-width="7" stroke-linecap="round">
+        <path d="M58 92 Q46 112 36 128"/><path d="M76 98 Q74 116 70 130"/>
+        <path d="M100 98 Q104 116 108 130"/><path d="M118 92 Q130 110 140 126"/>
+      </g>
+      <path d="M30 70 L-6 64 L-6 75 L30 81 Z" fill="#000"/>
+      <ellipse cx="85" cy="72" rx="62" ry="30" fill="#000"/>
+      <path d="M44 84 Q85 98 136 82" fill="none" stroke="#595959" stroke-width="3"/>
+      <path d="M46 52 Q58 30 78 44 Q92 22 108 42 Q124 28 134 54 Q90 40 46 52 Z" fill="#FFF"/>
+      <polygon points="62,46 70,24 80,44" fill="#000"/>
+      <polygon points="86,40 96,16 106,40" fill="#000"/>
+      <polygon points="110,44 122,24 128,50" fill="#000"/>
+      <ellipse cx="38" cy="68" rx="11" ry="9" fill="#000" stroke="#333" stroke-width="1"/>
+    </g>
+  </defs>
+
+  <rect width="1600" height="1320" fill="#161B12"/>
+  <text x="40" y="60" class="h1">The Verdant Bloom</text>
+  <text x="40" y="90" class="sub">Concept sheet · original faction for farust · grown carapace shells on arched root legs, bark, verdigris and seed glass · CC-BY-SA 4.0 · rules: docs/ART_STYLE.md §2</text>
+
+  <!-- 1. Palette -->
+  <rect x="40" y="118" width="500" height="404" rx="10" class="panel"/>
+  <text x="60" y="150" class="h2">Palette</text>
+  <g>
+    <rect x="60" y="170" width="64" height="44" rx="4" fill="#5C4938"/><text x="136" y="188" class="lab">Heartwood (chassis)</text><text x="136" y="206" class="hex">#5C4938</text>
+    <rect x="60" y="236" width="64" height="44" rx="4" fill="#3F5E4D"/><text x="136" y="254" class="lab">Verdigris (collars)</text><text x="136" y="272" class="hex">#3F5E4D</text>
+    <rect x="60" y="302" width="64" height="44" rx="4" fill="#557338"/><text x="136" y="320" class="lab">Lichen olive (canopy)</text><text x="136" y="338" class="hex">#557338</text>
+    <rect x="60" y="368" width="64" height="44" rx="4" fill="#9A6B47"/><text x="136" y="386" class="lab">Clay ochre (accent)</text><text x="136" y="404" class="hex">#9A6B47</text>
+    <rect x="60" y="434" width="64" height="44" rx="4" fill="#7AB82E" stroke="#E6E9DA" stroke-width="2"/><text x="136" y="452" class="lab">Moss-chartreuse (army)</text><text x="136" y="470" class="hex">#7AB82E default</text>
+    <rect x="300" y="170" width="64" height="44" rx="4" fill="#A8F05A"/><text x="376" y="188" class="lab">Sap lime (glow)</text><text x="376" y="206" class="hex">#A8F05A</text>
+    <rect x="300" y="236" width="64" height="44" rx="4" fill="#52E0B8"/><text x="376" y="254" class="lab">Spore teal (glow)</text><text x="376" y="272" class="hex">#52E0B8</text>
+    <rect x="300" y="302" width="64" height="44" rx="4" fill="#3D5928"/><text x="376" y="320" class="lab">Peat moss (biomass)</text><text x="376" y="338" class="hex">#3D5928</text>
+    <rect x="300" y="368" width="64" height="44" rx="4" fill="#9CE04B"/><text x="376" y="386" class="lab">Lime vein (overlay)</text><text x="376" y="404" class="hex">#9CE04B</text>
+    <rect x="300" y="434" width="64" height="44" rx="4" fill="#11160D" stroke="#98D44A" stroke-width="2"/><text x="376" y="452" class="lab">UI panel / rim</text><text x="376" y="470" class="hex">#11160D / #98D44A</text>
+  </g>
+  <text x="60" y="506" class="sm">Chassis saturation ≤ 45 %. Glow (sap, spore) never takes team colour: albedo.a = 0.</text>
+
+  <!-- 2. Team colour zones -->
+  <rect x="560" y="118" width="560" height="404" rx="10" class="panel"/>
+  <text x="580" y="150" class="h2">Team-colour zones — Thornback (T1)</text>
+  <g transform="translate(600,200)"><rect x="-12" y="-10" width="166" height="160" rx="6" fill="#2A3122"/><use xlink:href="#thornback-m"/></g>
+  <g transform="translate(780,200)" style="color:#7AB82E"><rect x="-12" y="-10" width="166" height="160" rx="6" fill="#2A3122"/><use xlink:href="#thornback-c"/></g>
+  <g transform="translate(960,200)" style="color:#F0E442"><rect x="-12" y="-10" width="166" height="160" rx="6" fill="#2A3122"/><use xlink:href="#thornback-c"/></g>
+  <text x="590" y="378" class="lab">A channel (mask)</text>
+  <text x="770" y="378" class="lab">army #7AB82E</text>
+  <text x="960" y="378" class="lab">army #F0E442</text>
+  <text x="580" y="412" class="sm">1.0  dorsal petal crest (≈ 24 % of top-projected area)</text>
+  <text x="580" y="432" class="sm">0.35 flank sap vein · 0.0 bark shell, legs, barrel, collar, seed-glass cockpit</text>
+  <text x="580" y="452" class="sm">Base RGB under the mask: neutral grey #C4C4C4, creases from AO.</text>
+  <text x="580" y="472" class="sm">Dark bark frames every team zone, so yellow reads on snow and navy on lava.</text>
+  <text x="580" y="492" class="sm">Mechanic states (charge, branch, severed) use shape and glow, never team colour.</text>
+
+  <!-- 3. Strategic icon frames -->
+  <rect x="1140" y="118" width="420" height="404" rx="10" class="panel"/>
+  <text x="1160" y="150" class="h2">Strategic icon frames</text>
+  <g transform="translate(1166,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-tank" class="gl"/></g><use xlink:href="#pips1"/></g>
+  <g transform="translate(1246,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-air" class="fr"/><use xlink:href="#g-gun" class="gl"/></g><use xlink:href="#pips2"/></g>
+  <g transform="translate(1326,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-naval" class="fr"/><path d="M10 13 Q13 10.5 16 13 T22 13 M10 18 Q13 15.5 16 18 T22 18" class="glS"/></g><use xlink:href="#pips1"/></g>
+  <g transform="translate(1406,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-struct" class="fr"/><use xlink:href="#g-fac" class="gl"/></g><use xlink:href="#pips1"/></g>
+  <text x="1170" y="262" class="sm">land</text><text x="1252" y="262" class="sm">air</text><text x="1328" y="262" class="sm">naval</text><text x="1400" y="262" class="sm">structure</text>
+  <g transform="translate(1166,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-root" class="fr"/><use xlink:href="#g-root" class="glS"/><circle cx="16" cy="15" r="1.6" class="gl"/></g></g>
+  <g transform="translate(1246,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="frs"/><path d="M10 19 L16 10 L22 19 L19 19 L16 14.5 L13 19 Z" fill="#FFE060"/></g></g>
+  <g transform="translate(1326,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-tank" class="gl"/><path d="M7.5 10 L12.5 11 L9 14.5 Z" class="gl"/></g><use xlink:href="#pips1"/></g>
+  <g transform="translate(1406,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#bl-land" class="fr"/><use xlink:href="#g-tank" class="gl"/><circle cx="9.6" cy="12" r="2.1" class="gl"/></g><use xlink:href="#pips2"/></g>
+  <text x="1160" y="372" class="sm">Root Node</text><text x="1252" y="372" class="sm">:sel</text><text x="1316" y="372" class="sm">mutated A</text><text x="1396" y="372" class="sm">mutated B</text>
+  <text x="1160" y="408" class="sm">Leaf-shield land · samara-arc air · lotus-bowl naval</text>
+  <text x="1160" y="428" class="sm">Petal-cup structures · tri-root clover for Root Nodes</text>
+  <text x="1160" y="448" class="sm">Tier pips on the bottom rim; state pips top-left</text>
+  <text x="1160" y="468" class="sm">(A = spur triangle, B = round knot).</text>
+  <text x="1160" y="488" class="sm">Full grid: docs/art/icons.svg</text>
+
+  <!-- 4. Silhouettes -->
+  <rect x="40" y="542" width="1520" height="500" rx="10" class="panel"/>
+  <text x="60" y="574" class="h2">Silhouettes — 3/4 view, solid fill test</text>
+  <text x="560" y="574" class="sm">Tier ladder = shell layers (1 / 2 / 3). Every crewed body carries a seed-glass cockpit blister at the front.</text>
+
+  <!-- card 1: Gnat -->
+  <g transform="translate(60,590)">
+    <rect width="362" height="210" rx="8" class="card"/>
+    <ellipse cx="181" cy="150" rx="60" ry="6" class="sil" opacity="0.18"/>
+    <g class="silS" stroke-width="5"><path d="M165 88 Q140 112 128 148"/><path d="M190 92 Q205 118 220 148"/><path d="M178 95 Q178 122 182 148"/></g>
+    <ellipse cx="180" cy="82" rx="36" ry="17" class="sil"/>
+    <ellipse cx="148" cy="80" rx="10" ry="8" class="sil"/>
+    <path d="M196 70 Q214 30 254 22" class="silS" stroke-width="3"/>
+    <ellipse cx="258" cy="21" rx="9" ry="4" class="sil" transform="rotate(-15 258 21)"/>
+    <text x="16" y="182" class="cn">Gnat</text>
+    <text x="16" y="200" class="cd">T1 scout · smallest shell, three long legs, whip-frond antenna</text>
+  </g>
+  <!-- card 2: Thornback -->
+  <g transform="translate(432,590)">
+    <rect width="362" height="210" rx="8" class="card"/>
+    <ellipse cx="195" cy="150" rx="85" ry="7" class="sil" opacity="0.18"/>
+    <g class="silS" stroke-width="8"><path d="M150 118 Q138 136 128 150"/><path d="M175 124 Q172 140 168 150"/><path d="M210 124 Q214 140 220 150"/><path d="M238 116 Q252 134 262 150"/></g>
+    <path d="M128 92 L60 84 L60 96 L128 106 Z" class="sil"/>
+    <ellipse cx="190" cy="95" rx="70" ry="32" class="sil"/>
+    <ellipse cx="130" cy="92" rx="13" ry="11" class="sil"/>
+    <polygon points="158,70 170,36 186,66" class="sil"/>
+    <polygon points="186,64 202,28 216,64" class="sil"/>
+    <polygon points="216,68 234,40 244,74" class="sil"/>
+    <text x="16" y="182" class="cn">Thornback</text>
+    <text x="16" y="200" class="cd">T1 main tank · domed shell, three thorn plates, long seed barrel</text>
+  </g>
+  <!-- card 3: Boomer Pod -->
+  <g transform="translate(804,590)">
+    <rect width="362" height="210" rx="8" class="card"/>
+    <ellipse cx="190" cy="150" rx="90" ry="7" class="sil" opacity="0.18"/>
+    <g class="silS" stroke-width="6"><path d="M130 125 L118 150"/><path d="M152 130 L146 150"/><path d="M175 132 L172 150"/><path d="M205 132 L208 150"/><path d="M228 130 L234 150"/><path d="M250 125 L262 150"/></g>
+    <ellipse cx="190" cy="114" rx="80" ry="22" class="sil"/>
+    <g transform="rotate(-28 180 100)" class="sil">
+      <rect x="140" y="30" width="12" height="70" rx="6"/><rect x="155" y="22" width="12" height="78" rx="6"/><rect x="170" y="16" width="12" height="84" rx="6"/>
+      <rect x="185" y="16" width="12" height="84" rx="6"/><rect x="200" y="22" width="12" height="78" rx="6"/><rect x="215" y="30" width="12" height="70" rx="6"/>
+    </g>
+    <ellipse cx="190" cy="98" rx="58" ry="14" class="sil"/>
+    <text x="16" y="182" class="cn">Boomer Pod</text>
+    <text x="16" y="200" class="cd">T2 artillery · split carriage, rosette of six seed tubes</text>
+  </g>
+  <!-- card 4: Juggernaut Tusk -->
+  <g transform="translate(1176,590)">
+    <rect width="362" height="210" rx="8" class="card"/>
+    <ellipse cx="185" cy="150" rx="125" ry="8" class="sil" opacity="0.18"/>
+    <g class="silS" stroke-width="12"><path d="M120 124 L108 150"/><path d="M160 128 L156 150"/><path d="M200 128 L202 150"/><path d="M240 126 L248 150"/><path d="M272 118 L286 148"/></g>
+    <path d="M70 118 Q80 70 150 56 Q190 46 230 54 Q290 64 302 104 Q298 124 270 128 L96 130 Q76 128 70 118 Z" class="sil"/>
+    <path d="M128 60 Q170 26 236 40 L230 54 Q190 46 150 56 Z" class="sil"/>
+    <path d="M168 40 Q200 14 248 26 L240 40 Q206 30 176 44 Z" class="sil"/>
+    <path d="M92 112 Q60 120 44 146 Q70 132 100 126 Z" class="sil"/>
+    <path d="M108 118 Q84 132 74 150 Q94 138 116 128 Z" class="sil"/>
+    <polygon points="236,30 262,8 256,36" class="sil"/>
+    <text x="16" y="182" class="cn">Juggernaut Tusk</text>
+    <text x="16" y="200" class="cd">T3 assault · three shell tiers, root tusks, six heavy legs</text>
+  </g>
+  <!-- card 5: Stinger Swarm -->
+  <g transform="translate(60,814)">
+    <rect width="362" height="210" rx="8" class="card"/>
+    <ellipse cx="140" cy="152" rx="22" ry="4" class="sil" opacity="0.15"/><ellipse cx="250" cy="152" rx="22" ry="4" class="sil" opacity="0.15"/><ellipse cx="195" cy="156" rx="22" ry="4" class="sil" opacity="0.15"/>
+    <path d="M150 72 Q200 58 240 62 M150 72 Q170 100 192 112 M240 62 Q220 92 198 112" class="silS" stroke-width="2"/>
+    <g transform="translate(140,72)" class="sil"><ellipse rx="22" ry="7"/><path d="M-6 -3 C2 -26 26 -28 40 -20 C22 -14 8 -8 4 -2 Z"/><path d="M-2 -2 C10 -18 30 -16 44 -8 C26 -6 12 -3 6 0 Z"/></g>
+    <g transform="translate(250,62) scale(0.95)" class="sil"><ellipse rx="22" ry="7"/><path d="M-6 -3 C2 -26 26 -28 40 -20 C22 -14 8 -8 4 -2 Z"/><path d="M-2 -2 C10 -18 30 -16 44 -8 C26 -6 12 -3 6 0 Z"/></g>
+    <g transform="translate(195,114) scale(1.05)" class="sil"><ellipse rx="22" ry="7"/><path d="M-6 -3 C2 -26 26 -28 40 -20 C22 -14 8 -8 4 -2 Z"/><path d="M-2 -2 C10 -18 30 -16 44 -8 C26 -6 12 -3 6 0 Z"/></g>
+    <text x="16" y="182" class="cn">Stinger Swarm</text>
+    <text x="16" y="200" class="cd">T2 gunship · three linked gliders, 3 / 2 / 1 bodies by HP</text>
+  </g>
+  <!-- card 6: Land Nursery -->
+  <g transform="translate(432,814)">
+    <rect width="362" height="210" rx="8" class="card"/>
+    <ellipse cx="185" cy="152" rx="130" ry="7" class="sil" opacity="0.18"/>
+    <path d="M60 152 Q96 116 132 120 L132 132 Q104 134 84 152 Z" class="sil"/>
+    <path d="M310 152 Q274 116 238 120 L238 132 Q266 134 286 152 Z" class="sil"/>
+    <path d="M150 128 L150 140 Q170 144 176 152 L194 152 Q200 144 220 140 L220 128 Z" class="sil"/>
+    <ellipse cx="185" cy="128" rx="92" ry="16" class="sil"/>
+    <path fill-rule="evenodd" d="M112 126 Q96 76 118 40 Q130 78 150 96 Q158 54 185 28 Q212 54 220 96 Q240 78 252 40 Q274 76 258 126 Z M146 124 Q150 100 185 92 Q220 100 224 124 Z" class="sil"/>
+    <text x="16" y="182" class="cn">Land Nursery T1</text>
+    <text x="16" y="200" class="cd">factory · open calyx cradle on buttress roots</text>
+  </g>
+  <!-- card 7: Tap Root -->
+  <g transform="translate(804,814)">
+    <rect width="362" height="210" rx="8" class="card"/>
+    <rect x="40" y="150" width="282" height="2" class="sil" opacity="0.35"/>
+    <path d="M185 152 Q204 158 186 164 Q170 168 182 172" class="silS" stroke-width="3" stroke-dasharray="4 3" opacity="0.6"/>
+    <path d="M162 124 Q130 132 110 150 L128 150 Q150 136 170 128 Z" class="sil"/>
+    <path d="M208 124 Q240 132 260 150 L242 150 Q220 136 200 128 Z" class="sil"/>
+    <path d="M176 126 L194 126 L198 150 L172 150 Z" class="sil"/>
+    <rect x="158" y="114" width="54" height="12" rx="3" class="sil"/>
+    <ellipse cx="185" cy="84" rx="30" ry="36" class="sil"/>
+    <polygon points="177,52 185,30 193,52" class="sil"/>
+    <rect x="152" y="80" width="66" height="7" rx="3" class="sil"/>
+    <text x="16" y="182" class="cn">Tap Root T1</text>
+    <text x="16" y="200" class="cd">extractor · pump bulb over a spiral taproot; tier adds bulbs</text>
+  </g>
+  <!-- card 8: Wandering Grove -->
+  <g transform="translate(1176,814)">
+    <rect width="362" height="210" rx="8" class="card"/>
+    <ellipse cx="185" cy="152" rx="130" ry="8" class="sil" opacity="0.18"/>
+    <g class="silS" stroke-width="6" opacity="0.7"><path d="M180 126 Q170 140 166 152"/><path d="M190 126 Q200 140 206 152"/></g>
+    <g class="silS" stroke-width="9"><path d="M168 118 Q118 110 76 152"/><path d="M176 124 Q150 132 136 152"/><path d="M194 124 Q220 132 234 152"/><path d="M202 118 Q252 110 294 152"/></g>
+    <ellipse cx="185" cy="90" rx="32" ry="40" class="sil"/>
+    <rect x="176" y="124" width="18" height="12" rx="2" class="sil"/>
+    <path d="M63 50 L80 41 L100 46 L118 37 L140 43 L160 35 L185 40 L210 35 L230 43 L252 37 L270 46 L290 41 L307 50 L288 58 L240 61 L185 63 L130 61 L82 58 Z" class="sil"/>
+    <path d="M97 36 L112 28 L130 32 L148 24 L168 29 L185 22 L202 29 L222 24 L240 32 L258 28 L273 36 L250 43 L185 46 L120 43 Z" class="sil"/>
+    <path d="M135 22 L150 15 L168 18 L185 10 L202 18 L220 15 L235 22 L210 28 L185 30 L160 28 Z" class="sil"/>
+    <g class="silS" stroke-width="1.5"><path d="M96 58 L96 70"/><path d="M130 60 L130 74"/><path d="M240 60 L240 74"/><path d="M274 58 L274 70"/></g>
+    <circle cx="96" cy="74" r="5" class="sil"/><circle cx="130" cy="78" r="5" class="sil"/><circle cx="240" cy="78" r="5" class="sil"/><circle cx="274" cy="74" r="5" class="sil"/>
+    <text x="16" y="182" class="cn">The Wandering Grove</text>
+    <text x="16" y="200" class="cd">experimental · stilt roots, seed-bulb trunk, frond decks</text>
+  </g>
+
+  <!-- 5. Mechanics -->
+  <rect x="40" y="1062" width="1520" height="236" rx="10" class="panel"/>
+  <text x="60" y="1094" class="h2">Mechanic visuals</text>
+  <text x="60" y="1120" class="lab">Mutation (ART_STYLE 2.7.4): charge fills the dorsal veins → 6 s cocoon → branch mesh</text>
+  <!-- juvenile with veins -->
+  <g transform="translate(70,1140) scale(0.6)">
+    <g fill="none" stroke="#D9D3BC" stroke-width="10" stroke-linecap="round"><path d="M58 92 Q46 112 36 128"/><path d="M118 92 Q130 110 140 126"/></g>
+    <ellipse cx="85" cy="72" rx="62" ry="30" fill="#5C4938"/>
+    <path d="M40 70 Q85 50 135 66" fill="none" stroke="#A8F05A" stroke-width="5"/>
+    <circle cx="70" cy="44" r="5" fill="#A8F05A"/><circle cx="86" cy="40" r="5" fill="#A8F05A"/><circle cx="102" cy="42" r="5" fill="#A8F05A"/>
+  </g>
+  <text x="70" y="1250" class="sm">Thornback, charge 100:</text><text x="70" y="1266" class="sm">veins lit, buds open</text>
+  <path d="M190 1190 L230 1190" stroke="#A9B596" stroke-width="2"/><polygon points="230,1185 240,1190 230,1195" fill="#A9B596"/>
+  <!-- cocoon -->
+  <g transform="translate(250,1140)">
+    <ellipse cx="60" cy="54" rx="52" ry="40" fill="#5C4938"/>
+    <g fill="none" stroke="#52E0B8" stroke-width="3"><path d="M20 40 Q60 20 100 40"/><path d="M14 60 Q60 44 106 60"/><path d="M22 80 Q60 68 98 80"/></g>
+    <g fill="none" stroke="#3B2E24" stroke-width="2"><path d="M30 30 Q36 54 26 84"/><path d="M60 14 Q66 54 60 94"/><path d="M90 30 Q84 54 94 84"/></g>
+  </g>
+  <text x="250" y="1250" class="sm">cocoon: immobile, 2× regen,</text><text x="250" y="1266" class="sm">teal light pulses faster near 6 s</text>
+  <path d="M380 1170 L420 1150" stroke="#A9B596" stroke-width="2"/><path d="M380 1210 L420 1230" stroke="#A9B596" stroke-width="2"/>
+  <!-- Ripper A -->
+  <g transform="translate(430,1110) scale(0.55)" fill="#D9D3BC">
+    <ellipse cx="110" cy="70" rx="90" ry="22"/>
+    <circle cx="22" cy="78" r="22" fill="none" stroke="#D9D3BC" stroke-width="8"/><path d="M22 52 L30 66 M44 72 L32 80 M10 98 L16 86" stroke="#D9D3BC" stroke-width="6"/>
+    <polygon points="70,52 84,24 96,52"/><polygon points="104,50 120,20 132,52"/>
+    <g fill="none" stroke="#D9D3BC" stroke-width="10" stroke-linecap="round"><path d="M80 88 L70 112"/><path d="M150 88 L162 112"/></g>
+  </g>
+  <text x="560" y="1146" class="lab">A — Ripper (Thorn, offensive)</text>
+  <text x="560" y="1164" class="sm">longer, forward-swept, shred wheels replace the barrel</text>
+  <!-- Bulwark B -->
+  <g transform="translate(430,1196) scale(0.55)" fill="#D9D3BC">
+    <path d="M0 110 Q10 50 100 40 Q190 50 200 110 Z"/>
+    <path d="M70 44 Q100 -6 136 40 Z"/>
+    <path d="M60 48 Q72 10 96 42 M120 40 Q146 6 160 50" fill="none" stroke="#D9D3BC" stroke-width="6"/>
+  </g>
+  <text x="560" y="1232" class="lab">B — Bulwark (Burl, defensive)</text>
+  <text x="560" y="1250" class="sm">+25 % width, bark skirt to the ground, display fan for taunt</text>
+
+  <!-- root / biomass overlay schematic -->
+  <text x="900" y="1120" class="lab">Root reach and biomass overlay (2.7.1–2.7.2), top-down</text>
+  <rect x="900" y="1132" width="640" height="150" rx="6" fill="#3A3A2C"/>
+  <circle cx="1010" cy="1207" r="58" fill="#3D5928" opacity="0.75"/>
+  <circle cx="1010" cy="1207" r="58" fill="url(#stipple)" opacity="0.6"/>
+  <g fill="none" stroke="#6B5A3E" stroke-width="3" stroke-linecap="round">
+    <path d="M1010 1207 Q1060 1190 1110 1200 Q1160 1210 1210 1196"/><path d="M1010 1207 Q990 1170 960 1150"/><path d="M1010 1207 Q1000 1240 970 1265"/>
+    <path d="M1110 1200 Q1130 1170 1150 1150"/>
+  </g>
+  <path d="M1010 1207 Q1060 1190 1110 1200" fill="none" stroke="#9CE04B" stroke-width="2" stroke-dasharray="6 14"/>
+  <path d="M1210 1196 Q1260 1190 1300 1206 Q1340 1222 1370 1212" fill="none" stroke="#8A7A66" stroke-width="3"/>
+  <rect x="1352" y="1186" width="36" height="36" rx="4" fill="#5C4938" opacity="0.6"/>
+  <path d="M1388 1182 L1396 1174 M1392 1186 L1402 1182" stroke="#C9A27A" stroke-width="2"/>
+  <path d="M1080 1155 a14 14 0 0 1 24 -4 a14 14 0 0 1 24 4 a14 14 0 0 1 22 10 a14 14 0 0 1 14 20 a14 14 0 0 1 4 22 a14 14 0 0 1 -12 20 a14 14 0 0 1 -22 10" fill="none" stroke="#9CE04B" stroke-width="2.5"/>
+  <rect x="1440" y="1160" width="60" height="44" fill="url(#hatch)" stroke="#C9A27A" stroke-width="1.5"/>
+  <path d="M1446 1166 L1494 1198 M1494 1166 L1446 1198" stroke="#C9A27A" stroke-width="2.5"/>
+  <g transform="translate(994,1191)"><use xlink:href="#bl-root" fill="#5C4938" stroke="#9CE04B" stroke-width="1.5"/></g>
+  <text x="912" y="1276" class="sm">Root Node + biomass mat</text>
+  <text x="1110" y="1276" class="sm">pulse runs outward from sources · scalloped reach edge</text>
+  <text x="1300" y="1170" class="sm">severed: dry grey</text>
+  <text x="1430" y="1222" class="sm">out of reach:</text><text x="1430" y="1238" class="sm">hatch + cross</text>
+</svg>
