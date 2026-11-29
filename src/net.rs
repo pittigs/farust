@@ -1645,8 +1645,13 @@ impl LockstepClient {
     pub fn connect_udp_retry(addr: &str, netem: NetemConfig, timeout: Duration) -> Result<(Self, Handshake), String> {
         let t0 = Instant::now();
         loop {
+            // One connection attempt gets the whole remaining time: it resends its SYN every
+            // 60 ms by itself, so a host that is not up yet is no reason to start over. Giving
+            // up after 2 s and reconnecting on a fresh socket could leave the host with the
+            // abandoned attempt accepted (its SYN_ACK late under load): the host then sent the
+            // handshake into the void and waited `NET_TIMEOUT` on it.
             let left = timeout.saturating_sub(t0.elapsed()).max(Duration::from_millis(200));
-            match Self::connect_udp(addr, netem.clone(), left.min(Duration::from_secs(2))) {
+            match Self::connect_udp(addr, netem.clone(), left) {
                 Ok(c) => return Ok(c),
                 Err(e) if t0.elapsed() >= timeout => return Err(e),
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),

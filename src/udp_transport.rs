@@ -52,7 +52,17 @@ const MAX_RTO_MS: f64 = 2000.0;
 const FAST_RETX_THRESHOLD: u8 = 3;
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(1000);
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const GRACEFUL_CLOSE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long a graceful close (and the mux shutdown) keeps retransmitting unacked segments
+/// before the FIN. It used to be 1.5 s, below a backed-off RTO (up to [`MAX_RTO_MS`]): one
+/// lost segment of the final turn bundle on a lossy or loaded link was given up and the
+/// peer failed. While closing, retransmits also ignore the backoff (see
+/// [`CLOSING_MAX_RTO_MS`]), so a live peer is flushed long before this.
+const GRACEFUL_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+const CLOSING_MAX_RTO_MS: f64 = 200.0;
+/// After a FIN that announces segments we never got, how long late (reordered) segments may
+/// still arrive. The sender is gone and never retransmits them, so without this limit the
+/// channel only failed at the idle timeout (60 s).
+const FIN_GAP_LINGER: Duration = Duration::from_secs(3);
 const SYN_RETRY_INTERVAL: Duration = Duration::from_millis(60);
 const PUNCH_RETRY_INTERVAL: Duration = Duration::from_millis(40);
 const PUNCH_LINGER: Duration = Duration::from_millis(600);
@@ -353,6 +363,13 @@ impl NetemSocket {
         }
     }
 
+    fn flush_all(&mut self) {
+        self.delayed.sort_by_key(|(due, _, _)| *due);
+        for (_, addr, data) in self.delayed.drain(..) {
+            let _ = self.sock.send_to(&data, addr);
+        }
+    }
+
     fn send_to(&mut self, buf: &[u8], addr: SocketAddr) -> io::Result<usize> {
         let now = Instant::now();
         self.flush_due(now);
@@ -530,6 +547,11 @@ struct PeerState {
     closing: bool,
     close_deadline: Option<Instant>,
     remote_fin_seq: Option<u32>,
+    /// When the remote FIN arrived (see [`FIN_GAP_LINGER`]).
+    remote_fin_at: Option<Instant>,
+    /// The application dropped its receiving end (every `UdpChannel` clone is gone): incoming
+    /// frames are acked and discarded, and the channel closes gracefully (with a FIN).
+    app_gone: bool,
     closed: bool,
 }
 
@@ -574,6 +596,8 @@ impl PeerState {
             closing: false,
             close_deadline: None,
             remote_fin_seq: None,
+            remote_fin_at: None,
+            app_gone: false,
             closed: false,
         }
     }
@@ -672,9 +696,11 @@ impl PeerState {
             },
             &[],
         );
-        // Send twice so a single dropped FIN does not force an idle timeout.
-        let _ = sock.send_to(&pkt, self.remote);
-        let _ = sock.send_to(&pkt, self.remote);
+        // Nobody retransmits a FIN: send it three times so a lost one does not leave the
+        // peer waiting for its idle timeout.
+        for _ in 0..3 {
+            let _ = sock.send_to(&pkt, self.remote);
+        }
         self.last_send = now;
     }
 
@@ -761,7 +787,7 @@ impl PeerState {
         self.drain_send_window(sock, now);
     }
 
-    fn deliver_in_order(&mut self) {
+    fn deliver_in_order(&mut self, sock: &mut NetemSocket, now: Instant) {
         while let Some((flags, chunk)) = self.recv_buf.remove(&(self.recv_ack + 1)) {
             self.recv_ack += 1;
             if (flags & FRAG_START) != 0 {
@@ -775,6 +801,8 @@ impl PeerState {
                 self.reasm.clear();
                 self.reasm_active = false;
                 let _ = self.in_tx.send(Err("udp frame exceeds MAX_FRAME_BYTES".into()));
+                // Tell the peer, or it would only notice after its idle timeout.
+                self.send_fin(sock, now);
                 self.closed = true;
                 return;
             }
@@ -782,9 +810,11 @@ impl PeerState {
             if (flags & FRAG_END) != 0 {
                 let frame = std::mem::take(&mut self.reasm);
                 self.reasm_active = false;
-                if self.in_tx.send(Ok(frame)).is_err() {
-                    self.closed = true;
-                    return;
+                // The application may just have dropped the channel while this frame was in
+                // flight. Closing silently here would leave the peer without a FIN until its
+                // idle timeout (a 60 s stall under load); `tick` closes gracefully instead.
+                if !self.app_gone && self.in_tx.send(Ok(frame)).is_err() {
+                    self.app_gone = true;
                 }
             }
         }
@@ -855,7 +885,7 @@ impl PeerState {
                     self.sync_stats(0, 0, 1);
                 } else if seq <= self.recv_ack.saturating_add(MAX_RECV_WINDOW) {
                     self.recv_buf.insert(seq, (frag_flags, body.to_vec()));
-                    self.deliver_in_order();
+                    self.deliver_in_order(sock, now);
                 }
             }
             PKT_ACK => {
@@ -868,6 +898,7 @@ impl PeerState {
                     self.process_acks(hdr.ack, hdr.ack_bits, sock, now);
                 }
                 self.remote_fin_seq = Some(hdr.seq);
+                self.remote_fin_at.get_or_insert(now);
                 if self.recv_ack >= hdr.seq || self.closing {
                     self.closed = true;
                     let _ = self.in_tx.send(Err("udp peer closed connection".into()));
@@ -896,7 +927,13 @@ impl PeerState {
                         self.close_deadline = Some(now + GRACEFUL_CLOSE_TIMEOUT);
                         break;
                     }
-                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        if self.app_gone {
+                            self.closing = true;
+                            self.close_deadline = Some(now + GRACEFUL_CLOSE_TIMEOUT);
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -931,6 +968,16 @@ impl PeerState {
             return;
         }
 
+        // The peer closed with segments still missing here: give stragglers a moment, then fail.
+        if let (Some(fin_seq), Some(at)) = (self.remote_fin_seq, self.remote_fin_at)
+            && now.duration_since(at) >= FIN_GAP_LINGER
+        {
+            let missing = fin_seq.saturating_sub(self.recv_ack);
+            let _ = self.in_tx.send(Err(format!("udp peer closed connection ({missing} segments lost)")));
+            self.closed = true;
+            return;
+        }
+
         // Idle timeout check.
         let timeout = self.idle_timeout.lock().ok().and_then(|g| *g).unwrap_or(DEFAULT_IDLE_TIMEOUT);
         if now.duration_since(self.last_recv) >= timeout {
@@ -956,7 +1003,8 @@ impl PeerState {
         let mut timed_out: Vec<(u32, u8, Vec<u8>)> = Vec::new();
         for (&seq, seg) in &mut self.send_unacked {
             let elapsed_ms = now.duration_since(seg.last_sent).as_secs_f64() * 1000.0;
-            if elapsed_ms >= seg.rto_ms {
+            let rto_ms = if self.closing { seg.rto_ms.min(CLOSING_MAX_RTO_MS) } else { seg.rto_ms };
+            if elapsed_ms >= rto_ms {
                 seg.last_sent = now;
                 seg.send_count += 1;
                 seg.rto_ms = (seg.rto_ms * 2.0).min(MAX_RTO_MS);
@@ -1222,7 +1270,9 @@ impl UdpMux {
 
 impl Drop for UdpMux {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        // Release: every frame / close command sent before the last handle went away is
+        // visible to the mux thread once it sees the flag.
+        self.stop.store(true, Ordering::Release);
         self.wake();
         if let Ok(mut g) = self.thread.lock()
             && let Some(h) = g.take()
@@ -1387,6 +1437,12 @@ fn mux_loop(
     let mut shutdown_deadline: Option<Instant> = None;
 
     loop {
+        // Read the stop flag *before* this iteration's peer ticks: the shutdown check below
+        // must only run after every peer drained what the application queued before the
+        // flag was set. Checking it after the ticks raced the final `write_frame` + drop: the
+        // FIN went out before that last frame (the peer saw "udp peer closed connection"
+        // instead of the frame).
+        let stopping = stop.load(Ordering::Acquire);
         let now = Instant::now();
         // 1. Drain control commands.
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -1585,7 +1641,7 @@ fn mux_loop(
             ka.last_send = now;
         }
 
-        if stop.load(Ordering::Relaxed) {
+        if stopping {
             let now = Instant::now();
             let dl = *shutdown_deadline.get_or_insert(now + GRACEFUL_CLOSE_TIMEOUT);
             let pending = !sock.delayed.is_empty()
@@ -1596,7 +1652,9 @@ fn mux_loop(
                         peer.send_fin(&mut sock, now);
                     }
                 }
-                sock.flush_due(now);
+                // The socket closes now: hand netem-delayed datagrams (FINs included) to the
+                // OS instead of discarding them (a real link would still deliver them).
+                sock.flush_all();
                 break;
             }
         }
@@ -1756,5 +1814,64 @@ mod tests {
         ch_b.write_frame(b"punched-hello").unwrap();
         assert_eq!(ch_b.read_frame().unwrap(), b"punched-world");
         accept_t.join().unwrap();
+    }
+
+    /// A host that writes its last frame and drops the channel at once (a match ending):
+    /// the frame always arrives before the FIN. The mux used to check "anything left to
+    /// send?" before draining the frame queued right before shutdown, sent the FIN first, and
+    /// the peer saw "udp peer closed connection" instead of the final turn bundle.
+    #[test]
+    fn last_frame_before_drop_arrives_before_the_close() {
+        for round in 0..200 {
+            let mux = UdpMux::bind("127.0.0.1:0", NetemConfig::default()).unwrap();
+            mux.set_accepting(true);
+            let addr = mux.local_addr().to_string();
+            let mut client = UdpChannel::connect(&addr, NetemConfig::default(), Duration::from_secs(20)).unwrap();
+            let mut host = mux.accept(Some(Duration::from_secs(20))).unwrap();
+            drop(mux);
+            client.write_frame(b"hello").unwrap();
+            assert_eq!(host.read_frame().unwrap(), b"hello");
+            host.write_frame(b"last").unwrap();
+            drop(host); // last handle: the mux shuts down
+            assert_eq!(client.read_frame(), Ok(b"last".to_vec()), "round {round}");
+            let end = client.read_frame().unwrap_err();
+            assert!(end.contains("closed"), "round {round}: {end}");
+        }
+    }
+
+    /// A peer whose application dropped the channel while a frame was in flight still
+    /// closes with a FIN. Delivering that frame used to fail on the dropped receiver and
+    /// close the link silently, so the sender only noticed at its idle timeout (60 s: the
+    /// slow path of `udp_match_survives_host_loss` under load).
+    #[test]
+    fn frame_for_a_dropped_channel_still_ends_in_a_fin() {
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let remote = UdpSocket::bind("127.0.0.1:0").unwrap();
+        remote.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut sock = NetemSocket::new(local, NetemConfig::default(), Arc::default());
+        let (out_tx, out_rx) = mpsc::channel();
+        let (in_tx, in_rx) = mpsc::channel();
+        let stats = Arc::new(Mutex::new(ChannelStats::default()));
+        let idle = Arc::new(Mutex::new(Some(DEFAULT_IDLE_TIMEOUT)));
+        let remote_addr = remote.local_addr().unwrap();
+        let mut peer = PeerState::new(7, remote_addr, true, None, None, out_rx, in_tx, stats, idle);
+        // The application goes away (all `UdpChannel` handles dropped)...
+        drop((in_rx, out_tx));
+        // ... and the remote's next data segment arrives before the mux ticks the peer.
+        let hdr = ChanHeader { kind: PKT_DATA, conn_id: 7, seq: 1, ack: 0, ack_bits: 0 };
+        let body = [FRAG_START | FRAG_END, b'x'];
+        let now = Instant::now();
+        peer.on_packet(hdr, &body, remote_addr, &mut sock, now);
+        peer.tick(&mut sock, now);
+        assert!(peer.closed, "the peer closes");
+        let mut buf = [0u8; MAX_DATAGRAM_BYTES];
+        loop {
+            let (n, _) = remote.recv_from(&mut buf).expect("a FIN before the timeout");
+            let (h, _) = decode_chan_header(&buf[..n]).unwrap();
+            if h.kind == PKT_FIN {
+                assert_eq!(h.ack, 1, "the FIN acknowledges the segment");
+                break;
+            }
+        }
     }
 }
