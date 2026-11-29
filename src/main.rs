@@ -40,6 +40,8 @@ mod perf_cmds;
 mod platform;
 mod play;
 mod profiler;
+mod ranked;
+mod rating;
 mod render_prep;
 mod rendezvous;
 mod replay;
@@ -164,7 +166,13 @@ fn print_usage() {
     eprintln!(
         "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--mute] [--size WxH] [--headless-ticks N]"
     );
-    eprintln!("  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N]");
+    eprintln!(
+        "  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B]"
+    );
+    eprintln!(
+        "  farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random] [--human-ai DIFF] [--queue-timeout SECS]"
+    );
+    eprintln!("  farust ratings [1v1|2v2] [--name NAME] [--top N] [--rendezvous ADDR]");
     eprintln!("  global: +connect_lobby <CODE|ADDR:PORT>           (Steam-compatible lobby auto-join arg)");
     eprintln!();
     eprintln!("env:");
@@ -390,6 +398,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "host" => cmd_host(args),
         "join" => cmd_join(args, connect_lobby),
         "watch" => cmd_watch(args),
+        "queue" => ranked::cmd_queue(args),
+        "ratings" => ranked::cmd_ratings(args),
         cmd => Err(format!("unknown command: {cmd}")),
     }
 }
@@ -2162,11 +2172,28 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     if let Some(mb) = flag_usize(args, "--max-storage-mb") {
         cfg.max_total_bytes = (mb.max(1) as u64) * 1024 * 1024;
     }
-    let srv = rendezvous::RendezvousServer::bind_with_replays(bind_addr, cfg)?;
+    // Phase 83: ranked matchmaking (queue, report agreement, rating store).
+    let mut mm = rendezvous::MatchmakingConfig::default();
+    if let Some(d) = flag_str(args, "--ratings-dir") {
+        mm.ratings_dir = PathBuf::from(d);
+    }
+    if let Some(t) = flag_usize(args, "--match-ticks") {
+        mm.match_ticks = t.max(30) as u64;
+    }
+    let pool = |s: &str| s.split(',').map(str::trim).filter(|m| !m.is_empty()).map(str::to_string).collect();
+    if let Some(m) = flag_str(args, "--maps-1v1") {
+        mm.maps_1v1 = pool(m);
+    }
+    if let Some(m) = flag_str(args, "--maps-2v2") {
+        mm.maps_2v2 = pool(m);
+    }
+    let ratings_dir = mm.ratings_dir.clone();
+    let srv = rendezvous::RendezvousServer::bind_with_config(bind_addr, cfg, mm)?;
     println!(
-        "FARust rendezvous (UDP hole-punch + TCP relay + replay sharing) listening on {} (TCP+UDP) | replays={}",
+        "FARust rendezvous (UDP hole-punch + TCP relay + replay sharing + ranked queue) listening on {} (TCP+UDP) | replays={} | ratings={}",
         srv.local_addr(),
-        srv.replay_dir().display()
+        srv.replay_dir().display(),
+        ratings_dir.display()
     );
     srv.run_forever();
     Ok(())

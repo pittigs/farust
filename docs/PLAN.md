@@ -1936,10 +1936,75 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Arc N — Online II (83–86)
 
-### Phase 83 — Matchmaking & ranking (planned)
-- Rendezvous-side 1v1/2v2 queue with ratings (Elo → TrueSkill-like), results
-  confirmed from both peers' final hashes, anti-abuse (mismatching reports void).
-- Exit: 4 headless clients queue, get matched, play, ratings update consistently.
+### Phase 83 — Matchmaking & ranking (done)
+- `farust queue 1v1|2v2 --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random]
+  [--human-ai DIFF] [--queue-timeout SECS]` queues on the rendezvous, plays the assigned match
+  headless (local army on the AI) and prints the verdict; `farust ratings [1v1|2v2] [--name N]
+  [--top N]` prints the ladder. `farust rendezvous` gains `--ratings-dir DIR` (default
+  `<data>/rendezvous-ratings`, env `FARUST_RENDEZVOUS_RATINGS_DIR`), `--match-ticks N` (default
+  36000 = 1 h game time), `--maps-1v1 A,B` / `--maps-2v2 A,B` (defaults: 512×512 maps
+  SCMP_019/023/007/015 and 4-player SCMP_015/017/022/026).
+- Identity is only the chosen name (`[A-Za-z0-9_.-]{1,24}`, case-insensitive); the first queue
+  binds it to a hash of the install's random key (`<data>/matchmaking/player.key`, or
+  `FARUST_MM_KEY`), later queues under that name must present the same key.
+- Rendezvous side (`src/rendezvous_match.rs`, backward-compatible v1 messages `29..=39`:
+  queue join / status / leave, matched, hosted, code, joined, report, result, ratings query /
+  ratings; one `RvMsg::Mm` variant, codec in the child module). Matching runs on a 100 ms
+  ticker: the oldest waiting player is served first with the closest `mu` within the larger of
+  the two players' windows (`150 + 15/s waited`, max 800); 2v2 picks the split of the four with
+  the smallest team-`mu` gap; armies alternate teams (A0 = host army 0, B0, A1, B1); map and
+  seed come from the random match id. Army 0 opens an invite-code lockstep host
+  (`LockstepHost::bind_players_with_code_opts`: code callback + accept deadline) and sends the
+  code; the server releases it to **one joiner at a time**, each confirming the army the host's
+  handshake gave it, so the accept order equals the server's seat order without a lockstep wire
+  change. Joiners refuse a host handshake that differs from the assignment (map, seed, tick
+  limit, player count, teams, own army: `ranked::verify_handshake`).
+- Results: every peer reports `(army, outcome, final tick, final state hash)` with its per-seat
+  ticket on a one-shot connection and waits for the verdict. The outcome is derived from the
+  world (`ranked::ranked_outcome`: the winner's team; at the tick limit the team with more
+  materiel = mass cost of living non-commander units/structures; else a draw). Ratings change
+  only when **all** seats reported and all reports agree; a disagreeing report (hash, tick or
+  outcome), a second different report, a wrong army or an early report voids at once; missing
+  reports void after 120 s (setup steps time out after 90 s, an unreported running match after
+  4 h). Voids go to stderr and `matches.log`, leave every rating untouched, and every reporter
+  gets the same verdict. A name cannot queue twice or while it is in an unresolved match.
+- Rating model (`src/rating.rs`): TrueSkill two-team update (μ 1500, σ 500, β 250, τ 5, 10 %
+  draws, ladder shows μ − 3σ) in integer fixed point (`F = 10⁹`, i128): exp by range
+  reduction + Taylor, normal tail by Abramowitz–Stegun 26.2.17 below 2 and the Laplace
+  continued fraction above, integer Newton square roots — bit-identical everywhere, within
+  0.01 points of a float reference (four new players: ±186.499, σ 466.462; 1v1: ±263.750,
+  σ 430.289). Each player's shift is `σ'²/c · v`, computed per σ and applied with opposite
+  signs, so equal-σ teams are exactly zero-sum. Ratings are per mode, stored in
+  `ratings.farust-ratings` (`FARRT1` text: key hashes + `r MODE NAME MU SIGMA G W L D`),
+  rewritten atomically after every rated match and loaded lazily.
+- No lockstep wire change: `PROTOCOL_VERSION` stays 20, `RULES_VERSION` 14, golden hashes
+  unchanged (`sim-run` `35db8f2bd7a6faf2`).
+- Exit met. Loopback test `four_headless_clients_queue_play_and_ratings_update_consistently`
+  (synthetic world, no game data, 1.6 s): four clients queue 2v2 → one match, every seat plays
+  its own army over invite-code lockstep, all four end on one hash and get one identical rated
+  verdict; winners +186.499, losers −186.499, every σ shrinks, μ total conserved, the store holds
+  exactly the reported values. A second 2v2 is balanced by the new ratings (each team one
+  round-1 winner + one loser) and starts from round 1's ratings; the same four then queue 1v1 →
+  two pairs, both zero-sum, 2v2 ratings untouched; everything survives a server restart.
+  `a_tampered_report_voids_the_played_match`: a played 1v1 where one peer flips its hash →
+  void for both, nobody rated. Protocol-level `mismatching_or_missing_reports_void_and_agreeing_reports_rate`
+  (hash mismatch, outcome claim, lone report → timeout void, forged ticket rejected, then a
+  rated match; log: 3 void + 1 rated), `queue_rejects_name_theft_duplicates_and_far_ratings_until_the_window_widens`,
+  codec round trip, four rating-math tests. 509/509 release tests pass.
+- Real binary (local `farust rendezvous --match-ticks 600`, FA data): four `farust queue 2v2`
+  processes → SCMP_026, all four on `2ce58c79f947941b`, rated (team 1 +186 μ); four
+  `farust queue 1v1 --faction random` → two pairs on the default pool (SCMP_019
+  `282722b02633769a`, SCMP_023 `ed67c42d0758948c`), both peers per pair on one hash, both rated; `farust ratings` shows both ladders; queueing as `Ash` with
+  another key → `name 'Ash' is registered to another player key`.
+- Found on the way (not changed, sim): on the 256×256 duel maps SCMP_013/016 the Seraphim ACU
+  kills the enemy ACU from ~207 units at 00:13 (12 shots, every faction pairing, also in plain
+  `farust skirmish`), hence the 512×512 default 1v1 pool.
+- Leftovers: `--play` (the play window does not hand its final world back for the report);
+  ranked clients use the plain lockstep client (no Phase 64 rejoin / Phase 65 migration yet —
+  a dropped peer just doesn't report and the match voids); no UDP / hole punch for ranked
+  matches (TCP direct or relay via the code); a seat that crashes mid-match locks its name
+  until the match resolves (report timeout, or 4 h if nobody reports); no menu UI (Phase 84/85),
+  no rating decay, no placement or party queue.
 
 ### Phase 84 — Profiles & stats (planned)
 - Persistent player profiles (name, rating history, faction stats) on the

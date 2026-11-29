@@ -79,6 +79,16 @@ mod broadcast;
 pub(crate) use broadcast::dead_broadcast_server;
 pub use broadcast::{BroadcastFeed, BroadcastUplink, FeedItem};
 
+/// Phase 83 ranked matchmaking queue and ratings (child module: same framing and messages).
+#[path = "rendezvous_match.rs"]
+mod matchmaking;
+pub use matchmaking::{
+    MatchAssignment, MatchOutcome, MatchReport, MatchmakingConfig, QueueMode, QueueSession, query_ratings,
+    report_result,
+};
+#[cfg(test)]
+pub(crate) use matchmaking::{MatchResolution, RatingEntry, test_server};
+
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -282,6 +292,9 @@ enum RvMsg {
         label: String,
         handshake: Vec<u8>,
     },
+    /// Phase 83: matchmaking queue, match setup, result reports and rating queries
+    /// (ids `MSG_QUEUE_JOIN..=MSG_RATINGS`, encoded by the child module).
+    Mm(matchmaking::MmMsg),
 }
 
 fn write_u16(out: &mut Vec<u8>, v: u16) {
@@ -490,6 +503,7 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
             write_str(&mut out, label);
             write_blob(&mut out, handshake);
         }
+        RvMsg::Mm(m) => matchmaking::encode(&mut out, m),
     }
     out
 }
@@ -610,6 +624,9 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             label: read_str(data, &mut pos)?,
             handshake: read_blob(data, &mut pos, "broadcast handshake")?,
         },
+        id @ matchmaking::MSG_QUEUE_JOIN..=matchmaking::MSG_RATINGS => {
+            RvMsg::Mm(matchmaking::decode(id, data, &mut pos)?)
+        }
         other => return Err(format!("unknown rendezvous message {other}")),
     };
     if pos != data.len() {
@@ -909,10 +926,12 @@ struct ServerState {
     next_tunnel: AtomicU64,
     /// Phase 73: delayed broadcast relays by broadcast code.
     broadcasts: broadcast::Broadcasts,
+    /// Phase 83: ranked queue, pending matches and the rating store.
+    matchmaker: matchmaking::Matchmaker,
 }
 
 impl ServerState {
-    fn new(replay_cfg: ReplayStoreConfig) -> Self {
+    fn new(replay_cfg: ReplayStoreConfig, mm_cfg: MatchmakingConfig) -> Self {
         Self {
             rooms: Mutex::new(HashMap::new()),
             tunnels: Mutex::new(HashMap::new()),
@@ -920,6 +939,7 @@ impl ServerState {
             replays: Mutex::new(ReplayStore::new(replay_cfg)),
             next_tunnel: AtomicU64::new(1),
             broadcasts: broadcast::Broadcasts::default(),
+            matchmaker: matchmaking::Matchmaker::new(mm_cfg),
         }
     }
 
@@ -944,6 +964,9 @@ pub struct RendezvousServer {
     stop: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
     udp_thread: Option<JoinHandle<()>>,
+    mm_thread: Option<JoinHandle<()>>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    state: Arc<ServerState>,
 }
 
 impl RendezvousServer {
@@ -953,6 +976,15 @@ impl RendezvousServer {
     }
 
     pub fn bind_with_replays(addr: &str, replay_cfg: ReplayStoreConfig) -> Result<Self, String> {
+        Self::bind_with_config(addr, replay_cfg, MatchmakingConfig::default())
+    }
+
+    /// Phase 83: [`Self::bind_with_replays`] with an explicit matchmaking configuration.
+    pub fn bind_with_config(
+        addr: &str,
+        replay_cfg: ReplayStoreConfig,
+        mm_cfg: MatchmakingConfig,
+    ) -> Result<Self, String> {
         let replay_dir = replay_cfg.dir.clone();
         let mut last_err = String::new();
         let (listener, udp_sock, local_addr) = {
@@ -981,7 +1013,7 @@ impl RendezvousServer {
         };
         listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking: {e}"))?;
         udp_sock.set_read_timeout(Some(Duration::from_millis(50))).map_err(|e| format!("udp set_read_timeout: {e}"))?;
-        let state = Arc::new(ServerState::new(replay_cfg));
+        let state = Arc::new(ServerState::new(replay_cfg, mm_cfg));
         let stop = Arc::new(AtomicBool::new(false));
         let (st, sp) = (state.clone(), stop.clone());
         let accept_thread = std::thread::spawn(move || {
@@ -1004,7 +1036,15 @@ impl RendezvousServer {
                 }
             }
         });
-        let (ust, usp) = (state, stop.clone());
+        // Phase 83: matching, setup and report timeouts run on one ticker.
+        let (mst, msp) = (state.clone(), stop.clone());
+        let mm_thread = std::thread::spawn(move || {
+            while !msp.load(Ordering::Relaxed) {
+                mst.matchmaker.tick();
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let (ust, usp) = (state.clone(), stop.clone());
         let udp_thread = std::thread::spawn(move || {
             let mut buf = [0u8; 512];
             while !usp.load(Ordering::Relaxed) {
@@ -1038,7 +1078,15 @@ impl RendezvousServer {
                 }
             }
         });
-        Ok(Self { local_addr, replay_dir, stop, accept_thread: Some(accept_thread), udp_thread: Some(udp_thread) })
+        Ok(Self {
+            local_addr,
+            replay_dir,
+            stop,
+            accept_thread: Some(accept_thread),
+            udp_thread: Some(udp_thread),
+            mm_thread: Some(mm_thread),
+            state,
+        })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -1073,6 +1121,9 @@ impl RendezvousServer {
             let _ = h.join();
         }
         if let Some(h) = self.udp_thread.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.mm_thread.take() {
             let _ = h.join();
         }
     }
@@ -1370,6 +1421,15 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             broadcast::serve_upload(stream, &state.broadcasts, delay_ms, label, handshake);
         }
         RvMsg::BcastWatch { code } => broadcast::serve_watch(stream, &state.broadcasts, &code),
+        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { mode, name, key, faction }) => {
+            matchmaking::serve_queue(stream, &state.matchmaker, mode, name, key, faction);
+        }
+        RvMsg::Mm(matchmaking::MmMsg::Report { match_id, ticket, report }) => {
+            matchmaking::serve_report(stream, &state.matchmaker, match_id, ticket, report);
+        }
+        RvMsg::Mm(matchmaking::MmMsg::RatingsQuery { mode, name, limit }) => {
+            matchmaking::serve_ratings(stream, &state.matchmaker, mode, &name, limit);
+        }
         _ => {
             let _ = send_msg(&mut stream, &RvMsg::Error("unexpected initial rendezvous message".into()));
         }

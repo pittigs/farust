@@ -1348,6 +1348,20 @@ impl LockstepHost {
         addr: &str,
         rendezvous_addr: &str,
         hs: &Handshake,
+        on_join: impl FnMut(ArmyId, SocketAddr, bool),
+    ) -> Result<(Self, SocketAddr, String), String> {
+        Self::bind_players_with_code_opts(addr, rendezvous_addr, hs, &mut |_| Ok(()), None, on_join)
+    }
+
+    /// Phase 83: [`Self::bind_players_with_code`] that hands the registered code to `on_code`
+    /// before accepting (a ranked host tells the matchmaker) and gives up when not every
+    /// player connected within `accept_timeout`.
+    pub fn bind_players_with_code_opts(
+        addr: &str,
+        rendezvous_addr: &str,
+        hs: &Handshake,
+        on_code: &mut dyn FnMut(&str) -> Result<(), String>,
+        accept_timeout: Option<Duration>,
         mut on_join: impl FnMut(ArmyId, SocketAddr, bool),
     ) -> Result<(Self, SocketAddr, String), String> {
         let n = hs.player_count;
@@ -1406,22 +1420,40 @@ impl LockstepHost {
         let code = reg.code.clone();
         println!("Invite code: {code} (rendezvous {rendezvous_addr})");
 
-        let host_mods = crate::mods::active()?;
-        let mut clients = Vec::with_capacity(n - 1 + hs.observers);
-        for slot in 1..n + hs.observers {
-            let (stream, peer, relayed) =
-                rx.recv().map_err(|_| format!("accept slot {slot} failed: listener closed"))?;
-            let _ = stream.set_nodelay(true);
-            let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
-            let army = slot_army(slot, n);
-            let mut client_hs = hs.clone();
-            client_hs.assigned_army = army;
-            let mut ps = PeerStream::Tcp(stream);
-            host_send_handshake_and_sync(&mut ps, &client_hs, &host_mods)?;
-            on_join(army, peer, relayed);
-            clients.push((army, ps));
-        }
+        let deadline = accept_timeout.map(|t| Instant::now() + t);
+        let mut accept_all = || -> Result<Vec<(ArmyId, PeerStream)>, String> {
+            on_code(&code)?;
+            let host_mods = crate::mods::active()?;
+            let mut clients = Vec::with_capacity(n - 1 + hs.observers);
+            for slot in 1..n + hs.observers {
+                let (stream, peer, relayed) = match deadline {
+                    Some(d) => rx
+                        .recv_timeout(d.saturating_duration_since(Instant::now()))
+                        .map_err(|_| format!("accept slot {slot} failed: no player within the accept timeout"))?,
+                    None => rx.recv().map_err(|_| format!("accept slot {slot} failed: listener closed"))?,
+                };
+                let _ = stream.set_nodelay(true);
+                let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
+                let army = slot_army(slot, n);
+                let mut client_hs = hs.clone();
+                client_hs.assigned_army = army;
+                let mut ps = PeerStream::Tcp(stream);
+                host_send_handshake_and_sync(&mut ps, &client_hs, &host_mods)?;
+                on_join(army, peer, relayed);
+                clients.push((army, ps));
+            }
+            Ok(clients)
+        };
+        let clients = match accept_all() {
+            Ok(c) => c,
+            Err(e) => {
+                route.close();
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = accept_thread.join();
+                return Err(e);
+            }
+        };
 
         // Phase 64: the code stays registered (and the listener open) for rejoins.
         route.close();
