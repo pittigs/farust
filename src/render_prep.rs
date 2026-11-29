@@ -1329,6 +1329,7 @@ struct UnitPassCtx<'a> {
     air_factories: &'a [(u32, crate::skirmish::ArmyId, f32, f32, f32)],
     boarding_transports: &'a U32Map<f32>,
     shields: &'a [ShieldSphere],
+    ribbon_wakes: bool,
 }
 
 impl<'a> UnitPassCtx<'a> {
@@ -2000,6 +2001,13 @@ fn update_unit_vis<'a>(
         for i in 0..n {
             let side = if i % 2 == 0 { 1.0 } else { -1.0 };
             let wake_out = add_scaled(add_scaled([0.0; 3], l, side * (0.9 + speed * 0.22)), fw, -0.5);
+            if ctx.ribbon_wakes {
+                // Phase 76: bow spray only (every other step); the ribbon carries the trail.
+                if i % 2 == 0 {
+                    out.vfx.push(VfxOp::Wake(add_scaled(bow, l, side * r * 0.2), wake_out, 0.35 * r));
+                }
+                continue;
+            }
             out.vfx.push(VfxOp::Wake(add_scaled(bow, l, side * r * 0.2), wake_out, 0.45 * r));
             out.vfx.push(VfxOp::Wake(stern, add_scaled([0.0; 3], fw, -0.6), 0.6 * r));
         }
@@ -2164,6 +2172,9 @@ pub struct LivingBattlefield {
     frame: std::cell::RefCell<LivingFrame>,
     /// Lazily created persistent pool for per-frame pose sampling.
     pose_pool: std::sync::OnceLock<Arc<crate::jobs::WorkerPool>>,
+    /// Phase 76: the water path draws wake ribbons, so ships only throw bow spray particles
+    /// (the stern puff trail of the pre-Phase-76 water is left out).
+    ribbon_wakes: std::cell::Cell<bool>,
 }
 
 impl Clone for LivingBattlefield {
@@ -2178,6 +2189,7 @@ impl Clone for LivingBattlefield {
             wall_clock: std::cell::Cell::new(self.wall_clock.get()),
             frame: std::cell::RefCell::new(LivingFrame::default()),
             pose_pool: self.pose_pool.clone(),
+            ribbon_wakes: std::cell::Cell::new(self.ribbon_wakes.get()),
         }
     }
 }
@@ -2722,6 +2734,7 @@ impl LivingBattlefield {
             wall_clock: std::cell::Cell::new(None),
             frame: std::cell::RefCell::new(LivingFrame::default()),
             pose_pool: std::sync::OnceLock::new(),
+            ribbon_wakes: std::cell::Cell::new(false),
         }
     }
 
@@ -3035,6 +3048,11 @@ impl LivingBattlefield {
         (mesh_key, shooter_type)
     }
 
+    /// Phase 76: see `ribbon_wakes` (set by the renderer before each frame).
+    pub fn set_ribbon_wakes(&self, on: bool) {
+        self.ribbon_wakes.set(on);
+    }
+
     /// Starts a render frame: advances the render clock, clears the bone palette / icon list and
     /// turns read-only sim state changes (shots, deaths, impacts, shield hits, construction,
     /// motion) into particles and per-unit render history.
@@ -3207,6 +3225,7 @@ impl LivingBattlefield {
             air_factories: &air_factories,
             boarding_transports: &boarding_transports,
             shields: &shields,
+            ribbon_wakes: self.ribbon_wakes.get(),
         };
         // Per-unit animation state in parallel chunks; side effects come back per chunk and are
         // applied in unit order, so particles (seeded RNG) and beams match a serial pass.

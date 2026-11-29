@@ -263,8 +263,9 @@ pub(crate) fn gpu_cull_requested() -> bool {
 }
 
 const CULL_WORKGROUP: u32 = 64;
-/// Phase 75: shadow cascades culled in the same dispatch as the main view.
-pub(crate) const MAX_SHADOW_VIEWS: usize = crate::shadows::MAX_CASCADES;
+/// Phase 75: shadow cascades culled in the same dispatch as the main view; Phase 76: plus the
+/// water reflection view.
+pub(crate) const MAX_SHADOW_VIEWS: usize = crate::shadows::MAX_CASCADES + 1;
 const RECORD_BYTES: u64 = std::mem::size_of::<CullRecord>() as u64;
 const INST_BYTES: u64 = std::mem::size_of::<GpuUnitInstance>() as u64;
 const ARGS_BYTES: u64 = 20;
@@ -333,7 +334,7 @@ struct Params {
     planes: array<vec4<f32>, 6>,
     eye: vec4<f32>,
     count: vec4<u32>,
-    shadow_planes: array<vec4<f32>, 24>,
+    shadow_planes: array<vec4<f32>, 30>,
 };
 struct DrawArgs {
     index_count: u32,

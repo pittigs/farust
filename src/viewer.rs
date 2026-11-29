@@ -28,7 +28,7 @@ use crate::camera::OrbitCamera;
 use crate::dds_decode::{RgbaImage, SpecGlowMap};
 use crate::scene::{GpuVertex, LoadedScene, TerrainSplatData, WaterGpuData};
 use crate::scmap::ScMapLighting;
-use crate::settings::{AaMode, ShadowQuality};
+use crate::settings::{AaMode, ShadowQuality, WaterQuality};
 use crate::vfx::VfxVertex;
 
 pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -1403,6 +1403,8 @@ struct PostTargets {
     height: u32,
     hdr_msaa_view: Option<wgpu::TextureView>,
     hdr_resolve_view: wgpu::TextureView,
+    /// The resolved HDR texture (Phase 76: copied for the water refraction).
+    hdr_resolve_tex: wgpu::Texture,
     depth_view: wgpu::TextureView,
     bloom_views: Vec<wgpu::TextureView>,
     /// Bind group 0 = `hdr_resolve` (for bright pass), `1..` = `bloom_views[i - 1]` (for down/upsample).
@@ -1688,6 +1690,22 @@ pub(crate) struct GpuSceneResources {
     terrain_bind_group: Option<wgpu::BindGroup>,
 
     water_draw: Option<(wgpu::Buffer, wgpu::Buffer, u32, wgpu::BindGroup)>,
+    /// Phase 76: active water quality, its GPU path (`None` when off or the map is dry), the
+    /// CPU-side water data to (re)build it from, and the terrain layout its pipelines use.
+    water_quality: WaterQuality,
+    water2: Option<crate::water::WaterGpu>,
+    water_src: Option<Box<WaterSource>>,
+    terrain_bgl: wgpu::BindGroupLayout,
+    /// Whether the last [`Self::update_camera`] saw water (reflection pass + split main pass).
+    water_visible: bool,
+    /// Phase 76 wake ribbons and the tracker revision they were built from.
+    wake_mesh: Option<DynamicMeshBuf>,
+    pub wake_rev: u64,
+    /// Phase 76: reflection view of the last unit upload: GPU cull view index, or CPU batches.
+    refl_cull_view: Option<u32>,
+    refl_unit_batches: Option<Vec<UnitBatchGpu>>,
+    /// Shadow cascade views in the last GPU cull upload (views `1..=n`).
+    cull_shadow_views: u32,
     decal_batches: Vec<(wgpu::Buffer, wgpu::Buffer, u32, wgpu::BindGroup)>,
     /// Phase 41: dynamic decal textures (bind groups) and geometry per kind, plus the
     /// tracker revision the geometry was built from.
@@ -1727,12 +1745,18 @@ pub(crate) struct GpuSceneResources {
     water_levels: [f32; 3],
     last_view_proj: [[f32; 4]; 4],
     start_time: Instant,
+    /// Pinned shader clock (tests; `FARUST_FIXED_TIME` does the same from the environment).
+    fixed_time: Option<f32>,
     queue: wgpu::Queue,
     /// Counters of the last [`GpuSceneResources::encode_draw`] call.
     draw_stats: std::cell::Cell<DrawStats>,
     /// Optional render-pass timestamp queries (needs `Features::TIMESTAMP_QUERY`).
     gpu_timer: Option<GpuTimer>,
 }
+
+/// Phase 76: what the water path is (re)built from: the map's water data, its water ramp and
+/// the sky cubemap faces (fallback when the map's water cubemap is missing).
+type WaterSource = (crate::scene::WaterExtData, RgbaImage, Option<[RgbaImage; 6]>);
 
 /// Per-frame draw counters (for `bench-render` and the F10 overlay).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1750,6 +1774,8 @@ pub(crate) struct DrawStats {
     /// Phase 75: cascades rendered and caster draws issued into them (all kinds).
     pub shadow_cascades: u32,
     pub shadow_draws: u32,
+    /// Phase 76: draws issued into the water reflection pass (0 = no pass this frame).
+    pub reflection_draws: u32,
 }
 
 impl DrawStats {
@@ -1762,7 +1788,8 @@ impl DrawStats {
 }
 
 /// Render-pass GPU timing via timestamp queries:
-/// `[shadow begin, shadow end, scene begin, scene end, post begin, post end]`.
+/// `[shadow begin, shadow end, scene begin, scene end, post begin, post end, reflection begin,
+/// reflection end]`.
 /// One readback is in flight at a time; frames encoded while it is pending are not timed.
 pub(crate) struct GpuTimer {
     query_set: wgpu::QuerySet,
@@ -1772,7 +1799,11 @@ pub(crate) struct GpuTimer {
     /// 0 = idle, 1 = written this frame (awaiting map request), 2 = map requested, 3 = mapped.
     state: Arc<std::sync::atomic::AtomicU8>,
     shadow_written: std::cell::Cell<bool>,
+    /// Phase 76: the water reflection pass wrote queries 6 / 7 this frame.
+    refl_written: std::cell::Cell<bool>,
     last_ms: std::cell::Cell<Option<(f64, f64)>>,
+    /// Phase 76: reflection pass GPU time of the last timed frame (part of `last_ms.1`).
+    last_refl_ms: std::cell::Cell<f64>,
 }
 
 impl GpuTimer {
@@ -1783,17 +1814,17 @@ impl GpuTimer {
         let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("gpu_timer_qs"),
             ty: wgpu::QueryType::Timestamp,
-            count: 6,
+            count: 8,
         });
         let resolve_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu_timer_resolve"),
-            size: 48,
+            size: 64,
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu_timer_readback"),
-            size: 48,
+            size: 64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1804,7 +1835,9 @@ impl GpuTimer {
             period_ns: queue.get_timestamp_period(),
             state: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             shadow_written: std::cell::Cell::new(false),
+            refl_written: std::cell::Cell::new(false),
             last_ms: std::cell::Cell::new(None),
+            last_refl_ms: std::cell::Cell::new(0.0),
         })
     }
 
@@ -2046,13 +2079,13 @@ fn create_post_targets(
     let hdr_msaa_view = (sample_count > 1).then(|| {
         create_attachment(device, w, h, HDR_FORMAT, sample_count, wgpu::TextureUsages::RENDER_ATTACHMENT, "hdr_msaa").1
     });
-    let (_, hdr_resolve_view) = create_attachment(
+    let (hdr_resolve_tex, hdr_resolve_view) = create_attachment(
         device,
         w,
         h,
         HDR_FORMAT,
         1,
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         "hdr_resolve",
     );
     let (_, depth_view) = create_attachment(
@@ -2130,6 +2163,7 @@ fn create_post_targets(
         height: h,
         hdr_msaa_view,
         hdr_resolve_view,
+        hdr_resolve_tex,
         depth_view,
         bloom_views,
         bloom_src_bgs,
@@ -2357,7 +2391,7 @@ fn shadow_target_size(quality: ShadowQuality) -> (u32, u32) {
     crate::shadows::CascadeConfig::for_quality(quality).map_or((1, 1), |c| c.atlas_size())
 }
 
-fn gpu_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn gpu_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: &[wgpu::VertexAttribute] = &[
         wgpu::VertexAttribute { offset: 0, shader_location: 0, format: wgpu::VertexFormat::Float32x3 },
         wgpu::VertexAttribute { offset: 12, shader_location: 1, format: wgpu::VertexFormat::Float32x3 },
@@ -2371,7 +2405,7 @@ fn gpu_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-fn gpu_instance_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn gpu_instance_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: &[wgpu::VertexAttribute] = &[
         wgpu::VertexAttribute { offset: 0, shader_location: 4, format: wgpu::VertexFormat::Float32x4 },
         wgpu::VertexAttribute { offset: 16, shader_location: 5, format: wgpu::VertexFormat::Float32x4 },
@@ -3925,6 +3959,19 @@ impl GpuSceneResources {
             index_count: scene.indices.len() as u32,
             terrain_bind_group,
             water_draw,
+            water_quality: WaterQuality::Off,
+            water2: None,
+            water_src: scene.water.as_ref().filter(|w| !w.indices.is_empty()).map(|w| {
+                let sky = if w.ext.water_cube.is_none() { scene.sky_cube.clone() } else { None };
+                Box::new((w.ext.clone(), w.water_ramp.clone(), sky))
+            }),
+            terrain_bgl,
+            water_visible: false,
+            wake_mesh: None,
+            wake_rev: u64::MAX,
+            refl_cull_view: None,
+            refl_unit_batches: None,
+            cull_shadow_views: 0,
             decal_batches,
             dyn_decal_bgs: Vec::new(),
             dyn_decal_geo: Vec::new(),
@@ -3954,12 +4001,15 @@ impl GpuSceneResources {
             water_levels,
             last_view_proj: uniforms.view_proj,
             start_time,
+            fixed_time: None,
             queue: queue.clone(),
             draw_stats: std::cell::Cell::new(DrawStats::default()),
             gpu_timer: None,
         };
+        resources.set_water_quality(device, crate::settings::water_quality());
         // Snapshot paths encode right after construction: fit the cascades for `camera` now.
         resources.refresh_cascades(queue, camera);
+        resources.refresh_water(queue, &uniforms);
         resources
     }
 
@@ -3996,6 +4046,9 @@ impl GpuSceneResources {
     /// predicate) into classic instanced batches.
     /// Phase 75: `shadow` are the shadow cascades' cull views ([`Self::shadow_cull_views`]),
     /// culled with the same predicate (GPU: same dispatch; CPU: one pass per cascade).
+    /// Phase 76: `reflection` ([`Self::reflection_cull_view`]) is culled the same way, as the view
+    /// after the cascades (GPU) or into its own batches (CPU).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn set_unit_draw_list(
         &mut self,
         device: &wgpu::Device,
@@ -4003,19 +4056,34 @@ impl GpuSceneResources {
         templates: &std::collections::BTreeMap<String, GpuMeshTemplate>,
         view: &crate::gpu_cull::CullView,
         shadow: &[crate::gpu_cull::CullView],
+        reflection: Option<&crate::gpu_cull::CullView>,
         pool: Option<&crate::jobs::WorkerPool>,
     ) {
         if let Some(c) = self.unit_cull.as_mut() {
-            c.upload(device, &self.queue, list, view, shadow, |k| templates.get(k), pool);
+            let shadow = &shadow[..shadow.len().min(crate::shadows::MAX_CASCADES)];
+            self.cull_shadow_views = shadow.len() as u32;
+            self.refl_cull_view = reflection.map(|_| 1 + shadow.len() as u32);
+            match reflection {
+                Some(r) => {
+                    let mut extra = shadow.to_vec();
+                    extra.push(*r);
+                    c.upload(device, &self.queue, list, view, &extra, |k| templates.get(k), pool);
+                }
+                None => c.upload(device, &self.queue, list, view, shadow, |k| templates.get(k), pool),
+            }
             self.unit_cull_active = true;
             // Release the CPU-path instance buffers' draw entries (buffers are recycled).
             self.unit_batches.clear();
             if let Some(per) = self.shadow_unit_batches.as_mut() {
                 per.iter_mut().for_each(Vec::clear);
             }
+            if let Some(b) = self.refl_unit_batches.as_mut() {
+                b.clear();
+            }
             return;
         }
         self.unit_cull_active = false;
+        self.refl_cull_view = None;
         let batches_of = |per_batch: &[Vec<GpuUnitInstance>]| -> Vec<(usize, usize)> {
             list.keys
                 .iter()
@@ -4042,6 +4110,19 @@ impl GpuSceneResources {
             fill_unit_batches(device, &self.queue, &mut per_cascade[k], batches);
         }
         self.shadow_unit_batches = Some(per_cascade);
+        let mut refl = self.refl_unit_batches.take().unwrap_or_default();
+        match reflection {
+            Some(rv) => {
+                let per_batch = list.cpu_cull(rv);
+                let batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])> = batches_of(&per_batch)
+                    .into_iter()
+                    .map(|(b, _)| (&templates[&list.keys[b]], per_batch[b].as_slice()))
+                    .collect();
+                fill_unit_batches(device, &self.queue, &mut refl, batches);
+            }
+            None => refl.clear(),
+        }
+        self.refl_unit_batches = Some(refl);
     }
 
     /// Phase 75: cull views of this frame's shadow cascades for `camera` (empty when shadows
@@ -4117,10 +4198,10 @@ impl GpuSceneResources {
         let t = self.gpu_timer.as_ref()?;
         use std::sync::atomic::Ordering;
         if t.state.load(Ordering::Acquire) == 3 {
-            let ts: [u64; 6] = {
+            let ts: [u64; 8] = {
                 let data = t.readback.slice(..).get_mapped_range();
-                let mut ts = [0u64; 6];
-                for (i, &c) in data.as_chunks::<8>().0.iter().take(6).enumerate() {
+                let mut ts = [0u64; 8];
+                for (i, &c) in data.as_chunks::<8>().0.iter().take(8).enumerate() {
                     ts[i] = u64::from_le_bytes(c);
                 }
                 ts
@@ -4128,15 +4209,30 @@ impl GpuSceneResources {
             t.readback.unmap();
             let ms = |a: u64, b: u64| b.saturating_sub(a) as f64 * f64::from(t.period_ns) / 1e6;
             let shadow = if t.shadow_written.get() { ms(ts[0], ts[1]) } else { 0.0 };
+            let refl = if t.refl_written.get() { ms(ts[6], ts[7]) } else { 0.0 };
             let scene = ms(ts[2], ts[3]);
             let post = ms(ts[4], ts[5]);
-            t.last_ms.set(Some((shadow, scene + post)));
+            t.last_ms.set(Some((shadow, refl + scene + post)));
+            t.last_refl_ms.set(refl);
+            crate::profiler::record_ms("gpu.reflection_pass", refl);
             crate::profiler::record_ms("gpu.shadow_pass", shadow);
             crate::profiler::record_ms("gpu.main_pass", scene);
             crate::profiler::record_ms("gpu.post_pass", post);
             t.state.store(0, Ordering::Release);
         }
         t.last_ms.get()
+    }
+
+    /// Pins the shader clock (water waves, shield bands) for byte-comparable renders.
+    #[allow(dead_code)] // tests
+    pub(crate) fn set_fixed_time(&mut self, t: Option<f32>) {
+        self.fixed_time = t;
+    }
+
+    /// Phase 76: water reflection pass GPU time of the last timed frame (0 without one).
+    #[allow(dead_code)] // bench output
+    pub(crate) fn last_reflection_gpu_ms(&self) -> f64 {
+        self.gpu_timer.as_ref().map_or(0.0, |t| t.last_refl_ms.get())
     }
 
     /// Cloned handle of the queue these resources were created with (render-glue uploads).
@@ -4682,6 +4778,106 @@ impl GpuSceneResources {
         true
     }
 
+    /// Phase 76: switches the water path (`off` = the pre-Phase-76 water, nothing else built).
+    /// Returns whether anything changed.
+    pub(crate) fn set_water_quality(&mut self, device: &wgpu::Device, quality: WaterQuality) -> bool {
+        if quality == self.water_quality {
+            return false;
+        }
+        self.water_quality = quality;
+        self.water2 = None;
+        self.water_visible = false;
+        if let (Some(cfg), Some(src)) = (crate::water::WaterConfig::for_quality(quality), self.water_src.as_ref()) {
+            let (terrain_src, inst_src, _) = shadow_variant_sources(self.shadow_quality.enabled());
+            let ctx = self.water_ctx(device, &terrain_src, &inst_src);
+            let shared = crate::water::WaterShared {
+                uniform_buf: &self.uniform_buf,
+                sampler_repeat: &self.sampler_repeat,
+                sampler_clamp: &self.sampler_clamp,
+            };
+            let (ext, ramp, sky) = &**src;
+            self.water2 = Some(crate::water::WaterGpu::new(
+                &ctx,
+                &self.queue,
+                &shared,
+                cfg,
+                ext,
+                ramp,
+                sky.as_ref(),
+                (self.post.width, self.post.height),
+            ));
+        }
+        true
+    }
+
+    /// Active water quality.
+    #[allow(dead_code)] // bench output and tests
+    pub(crate) fn water_quality(&self) -> WaterQuality {
+        self.water_quality
+    }
+
+    /// Whether the Phase 76 water path runs for this map (quality on and the map has water).
+    pub(crate) fn water2_active(&self) -> bool {
+        self.water2.is_some() && self.water_draw.is_some()
+    }
+
+    fn water_ctx<'a>(
+        &'a self,
+        device: &'a wgpu::Device,
+        terrain_src: &'a str,
+        inst_src: &'a str,
+    ) -> crate::water::WaterBuildCtx<'a> {
+        crate::water::WaterBuildCtx {
+            device,
+            sample_count: self.active_aa.sample_count(),
+            terrain_bgl: &self.terrain_bgl,
+            shadow_bgl: &self.shadow_bgl,
+            mat_bgl: &self.mat_bgl,
+            bone_bgl: &self.bone_bgl,
+            inst_pl: &self.inst_pl,
+            terrain_src,
+            inst_src,
+            inst_shader: &self.inst_shader,
+        }
+    }
+
+    /// Phase 76: the reflection's cull view for `camera` (`None` when the water path is off or
+    /// no water is in view).
+    pub(crate) fn reflection_cull_view(&self, camera: &OrbitCamera) -> Option<crate::gpu_cull::CullView> {
+        let w = self.water2.as_ref().filter(|_| self.water_draw.is_some())?;
+        let vp = camera.view_proj_matrix();
+        let (lo, hi) = w.wet_bounds?;
+        aabb_in_frustum(&extract_frustum_planes(&vp), lo, hi)
+            .then(|| crate::water::reflection_cull_view(&vp, camera.eye_position(), w.elevation))
+    }
+
+    /// Phase 76: per-frame water state from this frame's main uniforms: mirrored-camera
+    /// uniforms for the reflection pass, water-in-view flag and the water shader's frame data.
+    fn refresh_water(&mut self, queue: &wgpu::Queue, uniforms: &Uniforms) {
+        let shadows = self.shadow_quality.enabled() && self.cascades.count > 0;
+        let visible = self.water_draw.is_some()
+            && self
+                .water2
+                .as_ref()
+                .and_then(|w| w.wet_bounds)
+                .is_some_and(|(lo, hi)| aabb_in_frustum(&extract_frustum_planes(&uniforms.view_proj), lo, hi));
+        self.water_visible = visible;
+        if let Some(w) = self.water2.as_mut() {
+            w.write_params(queue, shadows);
+            if visible {
+                let mut ru = *uniforms;
+                ru.view_proj = crate::water::reflection_view_proj(&uniforms.view_proj, w.elevation);
+                ru.eye_pos[1] = 2.0 * w.elevation - uniforms.eye_pos[1];
+                queue.write_buffer(&w.refl_uniform_buf, 0, bytemuck::bytes_of(&ru));
+            }
+        }
+    }
+
+    /// Phase 76: this frame's wake ribbons (see [`crate::water::WakeTracker::geometry`]).
+    pub(crate) fn set_wakes(&mut self, device: &wgpu::Device, vertices: &[GpuVertex], indices: &[u32]) {
+        DynamicMeshBuf::upload(&mut self.wake_mesh, device, &self.queue, vertices, indices, "water_wakes");
+    }
+
     /// Rebuilds the 3-D scene pipelines for the current sample count and shadow mode.
     fn rebuild_scene_pipelines(&mut self, device: &wgpu::Device) {
         self.scene_pipes = build_scene_pipelines(
@@ -4704,6 +4900,14 @@ impl GpuSceneResources {
             &self.shield_shader,
             &self.vfx_shader,
         );
+        if let Some(w) = &self.water2 {
+            let (terrain_src, inst_src, _) = shadow_variant_sources(self.shadow_quality.enabled());
+            let ctx = self.water_ctx(device, &terrain_src, &inst_src);
+            let pipes = crate::water::WaterGpu::build_pipelines_for(&ctx, w);
+            if let Some(w) = self.water2.as_mut() {
+                w.pipes = pipes;
+            }
+        }
     }
 
     /// Resizes the internal HDR, depth, bloom mip chain, and optional FXAA targets.
@@ -4723,6 +4927,14 @@ impl GpuSceneResources {
             &self.post_uniform_buf,
             &self.sampler_clamp,
         );
+        if let Some(wg) = self.water2.as_mut() {
+            let shared = crate::water::WaterShared {
+                uniform_buf: &self.uniform_buf,
+                sampler_repeat: &self.sampler_repeat,
+                sampler_clamp: &self.sampler_clamp,
+            };
+            wg.resize(device, &shared, (w, h));
+        }
     }
 
     /// Applies any changed Phase 42 render settings (`bloom`, `aa`, `gamma`) from the lock-free
@@ -4760,11 +4972,12 @@ impl GpuSceneResources {
     }
 
     pub(crate) fn update_camera(&mut self, queue: &wgpu::Queue, camera: &OrbitCamera) {
-        let t = fixed_shader_time().unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
+        let t = self.fixed_time.or_else(fixed_shader_time).unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
         let uniforms = make_uniforms(camera, &self.lighting, self.map_size, self.water_levels, t, self.shadow_params);
         self.last_view_proj = uniforms.view_proj;
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
         self.refresh_cascades(queue, camera);
+        self.refresh_water(queue, &uniforms);
     }
 
     /// Phase 75: renders every cascade into its atlas tile in one depth pass. Casters: the
@@ -4851,7 +5064,7 @@ impl GpuSceneResources {
             spass.set_bind_group(1, &self.bone_bind_group, &[]);
             if let Some(c) = gpu_cull {
                 // View `k + 1` is cascade `k`; an upload without shadow views casts the main view's set.
-                let v = if (k as u32 + 1) < c.views() { k as u32 + 1 } else { 0 };
+                let v = if (k as u32) < self.cull_shadow_views { k as u32 + 1 } else { 0 };
                 for d in &c.draws {
                     spass.set_bind_group(2, &d.bind_group, &[]);
                     st.add(0, 0);
@@ -4875,6 +5088,110 @@ impl GpuSceneResources {
         st.shadow_draws = st.draw_calls - draws_before;
     }
 
+    /// Phase 76: the water reflection pass — terrain (chunks inside the mirrored frustum),
+    /// props (`high`) and units (the reflection cull view: GPU indirect or CPU batches) drawn
+    /// with the mirrored camera into the reflection target; alpha 0 where nothing was drawn.
+    fn encode_reflection_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        w: &crate::water::WaterGpu,
+        gpu_cull: Option<&crate::gpu_cull::GpuCuller>,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        st: &mut DrawStats,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("water_reflection_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &w.targets.refl_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &w.targets.refl_depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: timestamps,
+            occlusion_query_set: None,
+        });
+        let draws_before = st.draw_calls;
+        let mut planes = extract_frustum_planes(&crate::water::reflection_view_proj(&self.last_view_proj, w.elevation));
+        planes[4] = [0.0, 1.0, 0.0, -w.elevation];
+        if let Some(t_bg) = self.terrain_bind_group.as_ref().filter(|_| self.index_count > 0) {
+            pass.set_pipeline(&w.pipes.terrain_refl);
+            pass.set_bind_group(0, t_bg, &[]);
+            pass.set_bind_group(1, &self.shadow_bind_group, &[]);
+            pass.set_bind_group(2, &w.refl_bg, &[]);
+            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+            match self.terrain_chunks.as_ref() {
+                Some((ib, chunks)) => {
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    let mut run: Option<(u32, u32)> = None;
+                    for &(first, n, bmin, bmax) in chunks {
+                        if !aabb_in_frustum(&planes, bmin, bmax) {
+                            continue;
+                        }
+                        run = match run {
+                            Some((a, e)) if e == first => Some((a, first + n)),
+                            Some((a, e)) => {
+                                st.add(e - a, 1);
+                                pass.draw_indexed(a..e, 0, 0..1);
+                                Some((first, first + n))
+                            }
+                            None => Some((first, first + n)),
+                        };
+                    }
+                    if let Some((a, e)) = run {
+                        st.add(e - a, 1);
+                        pass.draw_indexed(a..e, 0, 0..1);
+                    }
+                }
+                None => {
+                    pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                    st.add(self.index_count, 1);
+                    pass.draw_indexed(0..self.index_count, 0, 0..1);
+                }
+            }
+        }
+        pass.set_pipeline(&w.pipes.inst_refl);
+        pass.set_bind_group(1, &self.shadow_bind_group, &[]);
+        pass.set_bind_group(2, &self.bone_bind_group, &[]);
+        pass.set_bind_group(3, &w.refl_bg, &[]);
+        if w.cfg.reflect_props {
+            for (vb, ib, idx_n, bg, inst_b, inst_n, bmin, bmax) in &self.prop_batches {
+                if !aabb_in_frustum(&planes, *bmin, *bmax) {
+                    continue;
+                }
+                pass.set_bind_group(0, bg, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_vertex_buffer(1, inst_b.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                st.add(*idx_n, *inst_n);
+                pass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
+            }
+        }
+        if let (Some(c), Some(v)) = (gpu_cull, self.refl_cull_view.filter(|&v| v < gpu_cull.map_or(0, |c| c.views()))) {
+            for d in &c.draws {
+                pass.set_bind_group(0, &d.bind_group, &[]);
+                st.add(0, 0);
+                c.draw_view(&mut pass, d, v);
+            }
+        }
+        for (vb, ib, idx_n, bg, inst_b, inst_n) in self.refl_unit_batches.iter().flatten() {
+            pass.set_bind_group(0, bg, &[]);
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.set_vertex_buffer(1, inst_b.slice(..));
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            st.add(*idx_n, *inst_n);
+            pass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
+        }
+        // At least 1: the pass ran (and cleared the target) even with nothing above the water.
+        st.reflection_draws = (st.draw_calls - draws_before).max(1);
+    }
+
     pub(crate) fn encode_draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -4895,6 +5212,7 @@ impl GpuSceneResources {
         });
         if let Some(t) = timer {
             t.shadow_written.set(false);
+            t.refl_written.set(false);
         }
         let gpu_cull = self.unit_cull.as_ref().filter(|_| self.unit_cull_active);
         if let Some(c) = gpu_cull {
@@ -4911,11 +5229,37 @@ impl GpuSceneResources {
             }
         }
 
-        // Pass 2: Main 3D HDR Scene Pass (Rgba16Float, MSAA4 or 1x)
+        // Pass 1b (Phase 76): water reflection, only while water is in view.
+        let water = self.water2.as_ref().filter(|_| self.water_visible && self.water_draw.is_some());
+        if let Some(w) = water {
+            let refl_ts = timer.map(|t| wgpu::RenderPassTimestampWrites {
+                query_set: &t.query_set,
+                beginning_of_pass_write_index: Some(6),
+                end_of_pass_write_index: Some(7),
+            });
+            self.encode_reflection_pass(encoder, w, gpu_cull, refl_ts, &mut st);
+            if let Some(t) = timer {
+                t.refl_written.set(true);
+            }
+        }
+
+        // Pass 2: Main 3D HDR Scene Pass (Rgba16Float, MSAA4 or 1x). Phase 76: with water in
+        // view it is split after the opaque geometry (2a), the resolved image is copied for the
+        // refraction, and 2b continues on the stored colour + depth.
         let (hdr_color_view, hdr_resolve_target) = match &self.post.hdr_msaa_view {
             Some(msaa_v) => (msaa_v, Some(&self.post.hdr_resolve_view)),
             None => (&self.post.hdr_resolve_view, None),
         };
+        let final_color_store =
+            if hdr_resolve_target.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
+        let main_ts_part = |begin: bool, end: bool| {
+            timer.map(|t| wgpu::RenderPassTimestampWrites {
+                query_set: &t.query_set,
+                beginning_of_pass_write_index: begin.then_some(2),
+                end_of_pass_write_index: end.then_some(3),
+            })
+        };
+        let main_ts_a = if water.is_some() { main_ts_part(true, false) } else { main_ts };
         let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hdr_scene_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4928,15 +5272,18 @@ impl GpuSceneResources {
                         b: clear_color[2],
                         a: clear_color[3],
                     }),
-                    store: if hdr_resolve_target.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                    store: if water.is_some() { wgpu::StoreOp::Store } else { final_color_store },
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.post.depth_view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: if water.is_some() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
+                }),
                 stencil_ops: None,
             }),
-            timestamp_writes: main_ts,
+            timestamp_writes: main_ts_a,
             occlusion_query_set: None,
         });
 
@@ -5008,7 +5355,11 @@ impl GpuSceneResources {
         // Instanced Props (frustum-culled 8x8 XZ chunks) + Units & Wrecks (GPU skinned + SpecGlow)
         if !self.prop_batches.is_empty() || has_units {
             let planes = extract_frustum_planes(&self.last_view_proj);
-            rpass.set_pipeline(&self.scene_pipes.instanced_pipeline);
+            match water {
+                // Phase 76: props / units carry alpha 0 into the refraction copy.
+                Some(w) => rpass.set_pipeline(&w.pipes.inst_masked),
+                None => rpass.set_pipeline(&self.scene_pipes.instanced_pipeline),
+            }
             rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
             rpass.set_bind_group(2, &self.bone_bind_group, &[]);
             for (vb, ib, idx_n, bg, inst_b, inst_n, bmin, bmax) in &self.prop_batches {
@@ -5048,8 +5399,67 @@ impl GpuSceneResources {
             }
         }
 
+        // Phase 76: end 2a, copy the resolved opaque scene, continue in 2b; water + wakes.
+        if let Some(w) = water {
+            drop(rpass);
+            let (tw, th) = w.targets.size;
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.post.hdr_resolve_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &w.targets.refr_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: tw.min(self.post.width),
+                    height: th.min(self.post.height),
+                    depth_or_array_layers: 1,
+                },
+            );
+            let main_ts_b = main_ts_part(false, true);
+            rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hdr_scene_pass_water"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: hdr_color_view,
+                    resolve_target: hdr_resolve_target,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: final_color_store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.post.depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: main_ts_b,
+                occlusion_query_set: None,
+            });
+            if let Some((wvb, wib, wn, _)) = &self.water_draw {
+                rpass.set_pipeline(&w.pipes.water);
+                rpass.set_bind_group(0, &w.targets.water_bg, &[]);
+                rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
+                rpass.set_vertex_buffer(0, wvb.slice(..));
+                rpass.set_index_buffer(wib.slice(..), wgpu::IndexFormat::Uint32);
+                st.add(*wn, 1);
+                rpass.draw_indexed(0..*wn, 0, 0..1);
+            }
+            if let Some((vb, ib, n)) = self.wake_mesh.as_ref().and_then(DynamicMeshBuf::active) {
+                rpass.set_pipeline(&w.pipes.wake);
+                rpass.set_bind_group(0, &w.wake_bg, &[]);
+                rpass.set_vertex_buffer(0, vb.slice(..));
+                rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                st.add(n, 1);
+                rpass.draw_indexed(0..n, 0, 0..1);
+            }
+        }
+
         // Transparent Water Surface with Wave Normals & Sky Reflections
-        if let Some((wvb, wib, wn, wbg)) = &self.water_draw {
+        if let Some((wvb, wib, wn, wbg)) = self.water_draw.as_ref().filter(|_| water.is_none() && self.water2.is_none())
+        {
             let sky_bg = self.sky_bind_group.as_ref().unwrap_or(&self.sky_fallback_bg);
             rpass.set_pipeline(&self.scene_pipes.water_pipeline);
             rpass.set_bind_group(0, wbg, &[]);
@@ -5369,6 +5779,11 @@ impl GpuSceneResources {
             } else {
                 encoder.resolve_query_set(&t.query_set, 2..6, &t.resolve_buf, 0);
                 encoder.copy_buffer_to_buffer(&t.resolve_buf, 0, &t.readback, 16, 32);
+            }
+            if t.refl_written.get() {
+                // Resolve offsets must be 256-aligned: reuse offset 0 after the copy above.
+                encoder.resolve_query_set(&t.query_set, 6..8, &t.resolve_buf, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve_buf, 0, &t.readback, 48, 16);
             }
             t.state.store(1, std::sync::atomic::Ordering::Release);
         }
@@ -6138,6 +6553,178 @@ mod tests {
             decal_batches: Vec::new(),
         };
         (scene, camera)
+    }
+
+    /// Phase 76: the synthetic shadow scene with water 2 m deep over its western half.
+    fn synthetic_water_scene() -> (LoadedScene, OrbitCamera) {
+        let (mut scene, camera) = synthetic_shadow_scene();
+        let elev = 2.0f32;
+        let n = 61u32;
+        let depth: Vec<f32> = (0..n * n).map(|i| if (i % n) < 30 { elev } else { -1.0 }).collect();
+        let wv = |x: f32, z: f32| GpuVertex {
+            position: [x, elev, z],
+            normal: [0.0, 1.0, 0.0],
+            uv: [x / 120.0, z / 120.0],
+            color: [elev, 0.0, 0.0, 1.0],
+        };
+        let wave = RgbaImage {
+            width: 8,
+            height: 8,
+            pixels: (0..64).flat_map(|i| [100 + (i * 7 % 56) as u8, 128, 250, 90]).collect(),
+        };
+        let ramp = RgbaImage {
+            width: 4,
+            height: 1,
+            pixels: vec![0, 255, 255, 0, 0, 203, 206, 52, 0, 127, 137, 128, 0, 0, 24, 254],
+        };
+        scene.water = Some(crate::scene::WaterGpuData {
+            vertices: vec![wv(0.0, 0.0), wv(60.0, 0.0), wv(60.0, 120.0), wv(0.0, 120.0)],
+            indices: vec![0, 2, 1, 0, 3, 2],
+            waves_normal: wave.clone(),
+            water_ramp: ramp,
+            fresnel_bias: 0.15,
+            fresnel_power: 1.5,
+            surface_color: [0.0, 0.7, 1.5],
+            ext: crate::scene::WaterExtData {
+                params: crate::scmap::ScMapWaterParams::default(),
+                elevation: elev,
+                elevation_abyss: -10.0,
+                depth,
+                depth_size: (n, n),
+                depth_step: [2.0, 2.0],
+                waves: vec![wave; 4],
+                water_cube: None,
+                foam: None,
+            },
+        });
+        (scene, camera)
+    }
+
+    /// Phase 76: `water_quality=off` renders the same image whether the resources were built off
+    /// or switched off live from `high` (nothing of the new path leaks into it); `low` / `high`
+    /// run the reflection pass, change the water pixels and leave the dry ones alone up to the
+    /// bloom halo of the water (props drawn alpha-masked for the refraction keep their colour).
+    /// Skips without a GPU adapter.
+    #[test]
+    fn water_off_is_untouched_and_low_high_change_only_the_water() {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })) else {
+            eprintln!("skipping water render test: no GPU adapter");
+            return;
+        };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+        else {
+            eprintln!("skipping water render test: no device");
+            return;
+        };
+        let (w, h) = (320u32, 200u32);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let msaa4 = hdr_msaa4_supported(&adapter);
+        let (scene, camera) = synthetic_water_scene();
+        let (dry_scene, _) = synthetic_shadow_scene();
+        let (tex, view) = create_attachment(
+            &device,
+            w,
+            h,
+            format,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            "water_test",
+        );
+        let render = |r: &mut GpuSceneResources| -> (Vec<u8>, DrawStats) {
+            r.update_camera(&queue, &camera);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            r.encode_draw(&mut enc, &view, scene.clear_color);
+            let padded = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(padded * h),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            queue.submit(Some(enc.finish()));
+            let slice = buf.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::Maintain::Wait);
+            let data = slice.get_mapped_range();
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            for row in 0..h as usize {
+                px.extend_from_slice(&data[row * padded as usize..row * padded as usize + (w * 4) as usize]);
+            }
+            (px, r.draw_stats())
+        };
+        let make = |sc: &LoadedScene, q| {
+            let mut r = GpuSceneResources::new_with_shadows(
+                &device,
+                &queue,
+                sc,
+                format,
+                w,
+                h,
+                msaa4,
+                &camera,
+                ShadowQuality::High,
+            );
+            r.set_water_quality(&device, q);
+            r.set_fixed_time(Some(3.0));
+            r
+        };
+        let (off, off_stats) = render(&mut make(&scene, WaterQuality::Off));
+        assert_eq!(off_stats.reflection_draws, 0);
+        let mut toggled = make(&scene, WaterQuality::High);
+        let (high, high_stats) = render(&mut toggled);
+        // The box (the ground lies below the water plane and is culled).
+        assert_eq!(high_stats.reflection_draws, 1, "{high_stats:?}");
+        assert!(toggled.set_water_quality(&device, WaterQuality::Off));
+        let (off_again, _) = render(&mut toggled);
+        assert!(off == off_again, "water-off image depends on the water path");
+        let (low, low_stats) = render(&mut make(&scene, WaterQuality::Low));
+        // `low` leaves props out: the pass runs with nothing in it.
+        assert!(low_stats.reflection_draws >= 1, "{low_stats:?}");
+
+        // Dry pixels: those the same scene without water draws identically to the off render.
+        let (dry, _) = render(&mut make(&dry_scene, WaterQuality::High));
+        let n = (w * h) as usize;
+        for (name, img) in [("high", &high), ("low", &low)] {
+            let (mut wet_changed, mut dry_changed, mut dry_max) = (0usize, 0usize, 0u8);
+            for i in 0..n {
+                let r = i * 4..i * 4 + 3;
+                let is_wet = off[r.clone()] != dry[r.clone()];
+                let d = img[r.clone()].iter().zip(&off[r]).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+                if d > 0 {
+                    if is_wet {
+                        wet_changed += 1;
+                    } else {
+                        dry_changed += 1;
+                        dry_max = dry_max.max(d);
+                    }
+                }
+            }
+            assert!(wet_changed > n / 20, "{name}: only {wet_changed} water pixels changed");
+            // Dry pixels only pick up the bloom halo of the changed water (a few levels).
+            assert!(dry_max <= 4, "{name}: {dry_changed} dry pixels changed by up to {dry_max}");
+        }
     }
 
     /// Phase 75: shadows-off output is independent of the shadow path (a fresh `Off` resource

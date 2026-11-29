@@ -21,7 +21,7 @@ use crate::play::{PlayApp, PlayExit, PlaySession, UnitMeshCache};
 use crate::replay::Replay;
 use crate::savegame;
 use crate::settings::{
-    self, FACTION_KEYS, RESOLUTIONS, Settings, ShadowQuality, UiTheme, validate_host_addr, validate_name,
+    self, FACTION_KEYS, RESOLUTIONS, Settings, ShadowQuality, UiTheme, WaterQuality, validate_host_addr, validate_name,
 };
 use crate::skirmish::{Catalog, GameOptions, MapContext, VictoryCondition};
 use crate::skirmish_ai::{Difficulty, ScriptedAi};
@@ -237,6 +237,7 @@ enum Action {
     ToggleFullscreen,
     ToggleVsync,
     CycleShadow,
+    CycleWater,
     ToggleBloom,
     CycleAa,
     SliderGamma(u16),
@@ -2032,21 +2033,22 @@ impl MenuState {
         let lw = 150.0;
         let ctrl_w = (col_w - lw - 28.0).max(160.0);
         let mut y = c.y + 52.0;
-        let step = ((c.h - 68.0) / 12.0).clamp(32.0, 42.0);
+        let step = ((c.h - 68.0) / 13.0).clamp(30.0, 42.0);
         let row_h = (step - 10.0).clamp(24.0, 30.0);
         let mut out = vec![
             (Rect::new(lx + 14.0 + lw, y, ctrl_w, row_h), Action::CycleResolution),
             (Rect::new(lx + 14.0 + lw, y + step, ctrl_w, row_h), Action::ToggleFullscreen),
             (Rect::new(lx + 14.0 + lw, y + step * 2.0, ctrl_w, row_h), Action::ToggleVsync),
             (Rect::new(lx + 14.0 + lw, y + step * 3.0, ctrl_w, row_h), Action::CycleShadow),
-            (Rect::new(lx + 14.0 + lw, y + step * 4.0, ctrl_w, row_h), Action::ToggleBloom),
-            (Rect::new(lx + 14.0 + lw, y + step * 5.0, ctrl_w, row_h), Action::CycleAa),
-            (Rect::new(lx + 14.0 + lw, y + step * 6.0, ctrl_w, row_h), Action::SliderGamma(self.draft.gamma_x100)),
-            (Rect::new(lx + 14.0 + lw, y + step * 7.0, ctrl_w, row_h), Action::SliderMaster(self.draft.master_volume)),
-            (Rect::new(lx + 14.0 + lw, y + step * 8.0, ctrl_w, row_h), Action::SliderMusic(self.draft.music_volume)),
-            (Rect::new(lx + 14.0 + lw, y + step * 9.0, ctrl_w, row_h), Action::SliderSfx(self.draft.sfx_volume)),
-            (Rect::new(lx + 14.0 + lw, y + step * 10.0, ctrl_w, row_h), Action::CycleUiTheme),
-            (Rect::new(lx + 14.0 + lw, y + step * 11.0, ctrl_w, row_h), Action::CycleLanguage),
+            (Rect::new(lx + 14.0 + lw, y + step * 4.0, ctrl_w, row_h), Action::CycleWater),
+            (Rect::new(lx + 14.0 + lw, y + step * 5.0, ctrl_w, row_h), Action::ToggleBloom),
+            (Rect::new(lx + 14.0 + lw, y + step * 6.0, ctrl_w, row_h), Action::CycleAa),
+            (Rect::new(lx + 14.0 + lw, y + step * 7.0, ctrl_w, row_h), Action::SliderGamma(self.draft.gamma_x100)),
+            (Rect::new(lx + 14.0 + lw, y + step * 8.0, ctrl_w, row_h), Action::SliderMaster(self.draft.master_volume)),
+            (Rect::new(lx + 14.0 + lw, y + step * 9.0, ctrl_w, row_h), Action::SliderMusic(self.draft.music_volume)),
+            (Rect::new(lx + 14.0 + lw, y + step * 10.0, ctrl_w, row_h), Action::SliderSfx(self.draft.sfx_volume)),
+            (Rect::new(lx + 14.0 + lw, y + step * 11.0, ctrl_w, row_h), Action::CycleUiTheme),
+            (Rect::new(lx + 14.0 + lw, y + step * 12.0, ctrl_w, row_h), Action::CycleLanguage),
         ];
         let _ = &mut y;
         let rstep = 42.0;
@@ -2104,6 +2106,10 @@ impl MenuState {
                 Action::CycleShadow => {
                     label(&tr("ui.shadows", "Shadows"));
                     c.cycler(r, self.draft.shadow_quality.key(), st);
+                }
+                Action::CycleWater => {
+                    label(&tr("ui.water", "Water"));
+                    c.cycler(r, self.draft.water_quality.key(), st);
                 }
                 Action::ToggleBloom => {
                     label(&tr("ui.bloom", "Bloom"));
@@ -2500,6 +2506,10 @@ impl MenuState {
             Action::CycleShadow => {
                 let i = ShadowQuality::ALL.iter().position(|q| *q == self.draft.shadow_quality).unwrap_or(0);
                 self.draft.shadow_quality = ShadowQuality::ALL[(i + 1) % ShadowQuality::ALL.len()];
+            }
+            Action::CycleWater => {
+                let i = WaterQuality::ALL.iter().position(|q| *q == self.draft.water_quality).unwrap_or(0);
+                self.draft.water_quality = WaterQuality::ALL[(i + 1) % WaterQuality::ALL.len()];
             }
             Action::ToggleBloom => self.draft.bloom = !self.draft.bloom,
             Action::CycleAa => {

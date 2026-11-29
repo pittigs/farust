@@ -657,6 +657,8 @@ pub struct PlaySession {
     pub auto_record: bool,
     /// Phase 41: render-only dynamic decal tracker (observed while preparing frames).
     pub decals: std::cell::RefCell<crate::decals::DecalTracker>,
+    /// Phase 76: render-only naval wake trails (sampled per sim tick from unit motion).
+    pub wakes: std::cell::RefCell<crate::water::WakeTracker>,
     /// Phase 62: client-side pending orders, animated markers, persistent build ghosts & acks.
     pub pending: crate::pending_orders::PendingOrderTracker,
     /// Phase 62: `--latency-probe` input→screen latency tracker (zero overhead when disabled).
@@ -712,6 +714,7 @@ impl PlaySession {
             end_shown: false,
             auto_record: !crate::savegame::recording_disabled(),
             decals: Default::default(),
+            wakes: Default::default(),
             pending: Default::default(),
             latency_probe: Default::default(),
             caster: Default::default(),
@@ -750,6 +753,7 @@ impl PlaySession {
             end_shown: false,
             auto_record: false,
             decals: Default::default(),
+            wakes: Default::default(),
             pending: Default::default(),
             latency_probe: Default::default(),
             caster: Default::default(),
@@ -2394,12 +2398,26 @@ pub(crate) fn upload_frame_resources(
         }
     }
     let shadow_views = resources.shadow_cull_views(camera);
-    let (batches, dyn_mesh) = build_skirmish_render_frame_ex(session, &map.scmap, meshes, camera, &shadow_views);
+    // Phase 76: the water reflection is one more cull view (units posed for it too).
+    let refl_view = resources.reflection_cull_view(camera);
+    let pose_views: Vec<crate::gpu_cull::CullView> = shadow_views.iter().copied().chain(refl_view).collect();
+    meshes.living.set_ribbon_wakes(resources.water2_active());
+    let (batches, dyn_mesh) = build_skirmish_render_frame_ex(session, &map.scmap, meshes, camera, &pose_views);
+    if resources.water2_active() {
+        let _p = crate::profiler::scope("render.wakes");
+        let mut w = session.wakes.borrow_mut();
+        w.observe(&session.world, session.fog_viewer());
+        if w.revision != resources.wake_rev {
+            let (v, i) = w.geometry(map.scmap.water.elevation);
+            resources.set_wakes(device, &v, &i);
+            resources.wake_rev = w.revision;
+        }
+    }
     {
         let _p = crate::profiler::scope("render.upload_units");
         let view = crate::gpu_cull::CullView::new(&camera.view_proj_matrix(), camera.eye_position());
         let pool = Some(meshes.living.render_pool());
-        resources.set_unit_draw_list(device, &batches, templates, &view, &shadow_views, pool);
+        resources.set_unit_draw_list(device, &batches, templates, &view, &shadow_views, refl_view.as_ref(), pool);
         let segs: Vec<(&[GpuVertex], &[u32])> =
             dyn_mesh.segs.iter().map(|(v, i)| (v.as_slice(), i.as_slice())).collect();
         resources.set_dynamic_segments(device, &segs, pool);
@@ -3300,6 +3318,7 @@ impl ApplicationHandler for PlayApp {
                     st.camera.set_aspect(new_size.width, new_size.height);
                     // Window re-config: apply active shadow & HDR post settings live.
                     st.resources.set_shadow_quality(&st.device, crate::settings::shadow_quality());
+                    st.resources.set_water_quality(&st.device, crate::settings::water_quality());
                     st.resources.sync_render_settings(&st.device, &st.queue);
                     st.resources.update_camera(&st.queue, &st.camera);
                     st.dirty_dynamic = true;

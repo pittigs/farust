@@ -51,29 +51,84 @@ impl Default for ScMapLighting {
     }
 }
 
-/// Water shader parameters parsed from `.scmap`.
-#[derive(Debug, Clone)]
+/// Water shader parameters parsed from `.scmap` (the v2.60 `WaterShaderProperties` block:
+/// 20 floats, cubemap + ramp paths, 4 normal repeats and 4 wave layers).
+#[derive(Debug, Clone, PartialEq)]
 #[allow(dead_code)]
 pub struct ScMapWaterParams {
     pub surface_color: [f32; 3],
     pub color_lerp: [f32; 2],
+    /// Phase 76: screen-space refraction distortion (`RefractionScale`).
+    pub refraction_scale: f32,
     pub fresnel_bias: f32,
     pub fresnel_power: f32,
+    /// Phase 76: weight of the planar (unit) reflection and the sky cubemap reflection.
+    pub unit_reflection: f32,
+    pub sky_reflection: f32,
+    /// Phase 76: sun glint (`SunShininess`, `SunStrength`, `SunDirection`, `SunColor`,
+    /// `SunReflection`, `SunGlow`).
+    pub sun_shininess: f32,
+    pub sun_strength: f32,
+    pub sun_direction: [f32; 3],
+    pub sun_color: [f32; 3],
+    pub sun_reflection: f32,
+    pub sun_glow: f32,
     pub water_cubemap: String,
     pub water_ramp: String,
+    /// Phase 76: world-space UV scale of each wave normal layer.
+    pub normal_repeats: [f32; 4],
+    /// Phase 76: UV scroll (per second) of each wave normal layer.
+    pub wave_movements: [[f32; 2]; 4],
     pub wave_textures: Vec<String>,
 }
 
 impl Default for ScMapWaterParams {
     fn default() -> Self {
+        // FA's editor defaults (`WaterShaderProperties` of a new map).
         Self {
-            surface_color: [0.06, 0.09, 0.12],
-            color_lerp: [0.25, 0.05],
-            fresnel_bias: 0.06,
-            fresnel_power: 1.8,
+            surface_color: [0.0, 0.7, 1.5],
+            color_lerp: [0.064, 0.119],
+            refraction_scale: 0.375,
+            fresnel_bias: 0.15,
+            fresnel_power: 1.5,
+            unit_reflection: 0.5,
+            sky_reflection: 1.5,
+            sun_shininess: 50.0,
+            sun_strength: 10.0,
+            sun_direction: [0.09954818, -0.9626309, 0.2518569],
+            sun_color: [0.8, 0.7, 0.5],
+            sun_reflection: 5.0,
+            sun_glow: 0.1,
             water_cubemap: String::new(),
             water_ramp: String::new(),
+            normal_repeats: [0.0009, 0.009, 0.05, 0.5],
+            wave_movements: [[0.5, -0.95], [0.05, -0.095], [0.01, 0.03], [0.0005, 0.0009]],
             wave_textures: Vec::new(),
+        }
+    }
+}
+
+impl ScMapWaterParams {
+    /// Parameters from the 20 shader floats (`wf`), with non-finite values replaced by defaults.
+    fn from_floats(wf: &[f32; 20]) -> Self {
+        let d = Self::default();
+        let f = |v: f32, dv: f32| if v.is_finite() { v } else { dv };
+        let v3 = |i: usize, dv: [f32; 3]| [f(wf[i], dv[0]), f(wf[i + 1], dv[1]), f(wf[i + 2], dv[2])];
+        Self {
+            surface_color: v3(0, d.surface_color),
+            color_lerp: [f(wf[3], d.color_lerp[0]), f(wf[4], d.color_lerp[1])],
+            refraction_scale: f(wf[5], d.refraction_scale),
+            fresnel_bias: f(wf[6], 0.06),
+            fresnel_power: if wf[7].is_finite() && wf[7] > 0.0 { wf[7] } else { 1.8 },
+            unit_reflection: f(wf[8], d.unit_reflection),
+            sky_reflection: f(wf[9], d.sky_reflection),
+            sun_shininess: f(wf[10], d.sun_shininess),
+            sun_strength: f(wf[11], d.sun_strength),
+            sun_direction: v3(12, d.sun_direction),
+            sun_color: v3(15, d.sun_color),
+            sun_reflection: f(wf[18], d.sun_reflection),
+            sun_glow: f(wf[19], d.sun_glow),
+            ..d
         }
     }
 }
@@ -271,11 +326,16 @@ fn parse_terrain_textures(tail: &[u8], hm_w: u32, hm_h: u32) -> Option<TerrainTe
     let water_cubemap = r.read_cstr().ok()?;
     let water_ramp = r.read_cstr().ok()?;
     // 4 wave normal repeats
-    r.skip(16).ok()?;
+    let mut normal_repeats = [0.0_f32; 4];
+    for slot in &mut normal_repeats {
+        *slot = r.read_f32().ok()?;
+    }
     // 4 wave layers (vec2 movement + texture path)
     let mut wave_textures = Vec::with_capacity(4);
-    for _ in 0..4 {
-        r.skip(8).ok()?;
+    let mut wave_movements = [[0.0_f32; 2]; 4];
+    for mv in &mut wave_movements {
+        mv[0] = r.read_f32().ok()?;
+        mv[1] = r.read_f32().ok()?;
         wave_textures.push(r.read_cstr().ok()?);
     }
     let wave_gen_count = usize::try_from(r.read_u32().ok()?).ok()?;
@@ -386,14 +446,20 @@ fn parse_terrain_textures(tail: &[u8], hm_w: u32, hm_h: u32) -> Option<TerrainTe
         None => (Vec::new(), None),
     };
 
+    let defaults = ScMapWaterParams::default();
+    let finite_or = |v: f32, d: f32| if v.is_finite() { v } else { d };
     let water_params = ScMapWaterParams {
-        surface_color: [wf[0], wf[1], wf[2]],
-        color_lerp: [wf[3], wf[4]],
-        fresnel_bias: if wf[6].is_finite() { wf[6] } else { 0.06 },
-        fresnel_power: if wf[7].is_finite() && wf[7] > 0.0 { wf[7] } else { 1.8 },
         water_cubemap,
         water_ramp,
+        normal_repeats: std::array::from_fn(|i| finite_or(normal_repeats[i], defaults.normal_repeats[i])),
+        wave_movements: std::array::from_fn(|i| {
+            [
+                finite_or(wave_movements[i][0], defaults.wave_movements[i][0]),
+                finite_or(wave_movements[i][1], defaults.wave_movements[i][1]),
+            ]
+        }),
         wave_textures,
+        ..ScMapWaterParams::from_floats(&wf)
     };
 
     Some(TerrainTextures {
