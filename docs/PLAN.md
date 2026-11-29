@@ -1601,10 +1601,76 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   heights the map was loaded with until it is reopened); sun glitter under FA's near-vertical water
   sun is strong when looking straight down (strategic top-down zoom). Done.
 
-### Phase 77 — Mesh LOD & strategic zoom polish (planned)
-- FA LOD meshes (`.scm` LOD chain) with distance switch, cross-fade to strategic
-  icons, icon de-cluttering at full zoom-out.
-- Exit: 10k-unit zoom-out sweep without popping artifacts; ≥ 20 % GPU time saved.
+### Phase 77 — Mesh LOD & strategic zoom polish (done)
+- LOD chains from the blueprints (`scene::parse_mesh_lods`: `Display.Mesh.LODs` `MeshName`,
+  `LODCutoff`, `AlbedoName` / `NormalsName` / `SpecularName`, `ShaderName`; `IconFadeInZoom`). Units:
+  LOD0 stays `play::UnitMeshCache`'s mesh, LOD1.. load the named files or FA's `<id>_lod<N>*`
+  names (`render_prep::unit_lod_paths`), templates `<ID>#lod<N>`; the last level is never hidden
+  by distance. Props: every level of the prop blueprint (FA trees: lighter LOD1, top-down impostor
+  cards at LOD2/3), the last `LODCutoff` hides the prop as in FA. Normal maps are parsed but not
+  loaded (the unit / prop shader has no normal mapping).
+- Culling (`gpu_cull.rs`, Phase 74 path): `CullRecord` (160 bytes) holds a chain of up to 4 batches
+  and cutoffs; `CullView::emit` is the shared CPU / WGSL predicate. Every cutoff owns a ±10 % band in
+  which colour views split the screen-space dither range between the two levels (complementary,
+  so each pixel shows exactly one mesh) and fade the record out at the hide cutoff; the culler
+  writes the keep range into the new `GpuUnitInstance::fade` (instance 96 → 112 bytes, vertex
+  location 10). One compute shader loops over all views (main, 4 cascades, reflection), each with
+  its own LOD scale: shadows 2× coarser with a hard switch at the band middle (depth-only pass),
+  water reflection 1.5× coarser and dithered; hide distances always use the plain eye distance.
+  Props became static cull records (uploaded once, views per frame; CPU fallback: chunk AABB
+  prefilter + the same predicate per view, re-culled only when a view changes).
+- Dither (`mesh_lod::dither_variant`, injected into the instanced shader for every shadow / water
+  mode; the pre-Phase-75 pinned source is unchanged): interleaved gradient noise of the pixel,
+  discard outside `[fade.x, 1 - fade.y)`; zero fade skips the test. Shadow casters use the same
+  test in `fs_cutout` while meshes fade into icons.
+- Skinning on every level: coarser skeletons map onto the LOD0 rig by name (`lodN_` prefixes, tabs /
+  spaces ignored), unmatched roots onto the LOD0 root, other bones onto their nearest mapped
+  ancestor. FA's LOD bind poses are inconsistent (some LODs are modelled in LOD0's space, others in
+  their own bind pose), so a level is re-bound into the LOD0 bind pose only when that brings its
+  bounds closer to LOD0's; levels whose bounds are off by more than the mesh span are skipped
+  (UAA0203's LOD1 is ~10× too large). `farust lod --coverage [--verbose]` (Steam install): 376 unit
+  types, 363 with a 2-level chain (LOD1 = 11.8 % of LOD0's triangles), 8 levels skipped for missing
+  albedo, 2 for bounds; 333 levels map every bone by name, 15 via ancestors, 15 leave a part on the
+  root (it does not articulate on LOD1); 33 levels re-bound (those LOD1s were drawn displaced before
+  — real pops); 310 of 324 rigged chained units skin every level fully. SCMP_001: 20 prop blueprints
+  (10 with 2+ levels), 10,939 instances; all at LOD0 7.52 M triangles, all at the coarsest 0.28 M.
+- Strategic zoom: meshes dither out and icons fade in over camera distance 290 → 390 (was a hard
+  switch at 340; `mesh_lod::icon_fade`), wrecks / death clips / construction ghosts fade with the
+  units. De-cluttering (`mesh_lod::declutter_icons`): from distance 450 on, icons of the same kind
+  (icon + selection state) and army that overlap on screen stack (greedy in unit order, merge radius
+  ramping to 1.5 icon widths at 900) at their mean position with a count drawn from new digit tiles
+  in the strategic icon atlas.
+- Tools: `bench-render --sweep N --sweep-range D0,D1 --sweep-out DIR` (zoom sweep: each step is also
+  rendered with the previous step's LOD / icon state via `mesh_lod::set_lod_camera`, so the
+  difference isolates what the transitions changed), `--showcase ID,..` (a row of unit types for
+  LOD close-ups), `FARUST_LOD_BIAS` (scales every LOD switch distance; hide distances unchanged).
+- Render-only: sim, golden hashes (Phase 4 `35db8f2bd7a6faf2`, AI match `0x7f12_b2d3_2c96_8cc9`
+  test), `RULES_VERSION` 12, `PROTOCOL_VERSION` 19 unchanged. Tests: chain sanitising, band
+  cross-fade / hide / hard switch / icon fade intervals, GPU = CPU per view (record, batch and dither
+  interval; 6 views, static records with new views), a prop LOD scene byte-identical through GPU and
+  CPU culling (and different from plain LOD0), bone mapping and re-binding, icon stacking and digit
+  tiles, the dither variant. 466 tests pass with `FA_PATH=/nonexistent`.
+- Exit, sweep (`bench-render SCMP_001 --no-sim --units 10000 --shadows high --water high --sweep 120
+  --sweep-range 60,1400`, `FARUST_FIXED_TIME=10`): the LOD / icon state change alone touches at most
+  0.93 % of the pixels per step through the unit and prop LOD range (60–290), is spread over the icon
+  band (≤ 2.1 % per step) and the stacking ramp (≤ 3.5 % per step, 450–900); the largest step is 1.35×
+  the median of its ±3 neighbours (no spike). Separate-process snapshots of both builds at 80
+  distances: plain frame-to-frame change has its largest outlier at 1.05× its neighbours (pre-phase
+  build: 1.19× at the 340 hard switch). Frames at 129, 310, 344, 383 and 616 checked by eye.
+- Exit, GPU time (`bench-render SCMP_001 --no-sim --frames 120 --units 10000 --shadows high --water
+  high`, RTX 5080, 1920x1080, medians of 3 interleaved runs against the `c1ac3cf` build; a Unity game
+  holding the GPU at 35–90 % and ~3.5 cores, load average 10–13): bench camera (150): GPU 5.46 →
+  3.34 ms (−39 %; main 2.31 → 2.00, shadow pass 1.73 → 0.60, reflection 1.48 → 0.94), frame p50 10.14
+  → 8.74 ms; mid zoom (300): GPU 7.64 → 4.07 ms (−47 %; main 2.73 → 1.93, shadow 2.59 → 1.10,
+  reflection 1.68 → 0.84), frame 12.65 → 8.59 ms. CPU prep 2.44 → 2.77 ms (150) and 2.49 → 2.94 ms
+  (300): larger records and per-type chains in the unit pass. Most of the saving is props (trees at
+  LOD1 / impostor cards, small rocks hidden at FA's cutoffs, coarser casters); at 150 the units were
+  already ~90 % LOD1. `--cull cpu` vs `gpu` snapshots differ in 0.011 % of pixels (two GPU runs:
+  0.008 %, atomic append order).
+- Left: per-type `IconFadeInZoom` is parsed but one global band is used (528 of 563 units use 130);
+  LOD0 `MeshName` overrides are still not loaded (LOD0 comes from `<id>_lod0.scm`); some FA LOD1
+  textures differ in colour / glow from LOD0 (URB2304, XSB2401), visible as a soft change inside the
+  band. Done.
 
 ### Phase 78 — GPU particles (planned)
 - Move FA effect emitters to a compute-simulated particle pool with budgets.

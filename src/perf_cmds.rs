@@ -69,6 +69,24 @@ pub fn spawn_battle(
     Ok(w)
 }
 
+/// Phase 77 (`bench-render --showcase ID,ID,..`): one row of each listed unit type for army 0
+/// (alternating with army 1 per row) near army 0's start, 10 m apart, idle — for LOD close-ups.
+fn spawn_showcase(catalog: &Catalog, map: &MapContext, types: &[String]) -> Result<(Skirmish, (f32, f32)), String> {
+    let setup = vec![(0, 0), (1, 1)];
+    let mut w = Skirmish::on_map(catalog.clone(), map, &setup, sim::DEFAULT_SEED)?;
+    let s0 = w.armies()[0].start;
+    for (i, ty) in types.iter().enumerate() {
+        if !catalog.types.contains_key(ty) {
+            return Err(format!("--showcase: unknown unit type {ty}"));
+        }
+        let x = s0.0 + (i as i64 - types.len() as i64 / 2) * 10 * SCALE;
+        let x = x.clamp(30 * SCALE, map.size.0 - 30 * SCALE);
+        w.spawn_unit((i % 2) as u8, ty, (x, s0.1));
+    }
+    w.rebuild_spatial();
+    Ok((w, (s0.0 as f32 / SCALE as f32, s0.1 as f32 / SCALE as f32)))
+}
+
 /// Phase 76 (`bench-render --naval N`): `n` ships per army in the deep water closest to the map
 /// centre, both groups ordered across it on parallel lanes so they pass each other (wakes).
 /// Returns the fleet centre for the camera, `None` when the map has no open water.
@@ -181,7 +199,8 @@ fn pct(v: &[f64]) -> (f64, f64, f64) {
 
 /// `farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T]
 /// [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu]
-/// [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json]`
+/// [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json]
+/// [--showcase ID,ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR]`
 pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let map_arg = args.get(2).filter(|a| !a.starts_with("--"));
     let map_name = map_arg.map(String::as_str).unwrap_or("SCMP_001").to_string();
@@ -224,10 +243,23 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     // Phase 76: `--naval N` adds N ships per army in open water sailing past each other (wakes);
     // `--camera-target X,Z` overrides the camera target (default: the units' centroid).
     let naval = crate::flag_usize(args, "--naval").unwrap_or(0).min(400);
+    let showcase: Vec<String> = crate::flag_str(args, "--showcase")
+        .map(|s| s.split(',').map(|t| t.trim().to_ascii_uppercase()).filter(|t| !t.is_empty()).collect())
+        .unwrap_or_default();
     let cam_target = crate::flag_str(args, "--camera-target").and_then(|s| {
         let (x, z) = s.split_once(',')?;
         Some((x.trim().parse::<f32>().ok()?, z.trim().parse::<f32>().ok()?))
     });
+    // Phase 77: `--sweep N --sweep-range D0,D1 --sweep-out DIR` renders N camera distances
+    // (geometric, D0 -> D1) instead of the timed frames (see `run_zoom_sweep`).
+    let sweep = crate::flag_usize(args, "--sweep").map(|n| n.clamp(2, 2000));
+    let sweep_range = crate::flag_str(args, "--sweep-range")
+        .and_then(|s| {
+            let (a, b) = s.split_once(',')?;
+            Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
+        })
+        .unwrap_or((60.0, 1400.0));
+    let sweep_out = crate::flag_str(args, "--sweep-out").map(PathBuf::from);
     let cam_pitch = crate::flag_str(args, "--camera-pitch").and_then(|s| s.parse::<f32>().ok());
     let cam_yaw = crate::flag_str(args, "--camera-yaw").and_then(|s| s.parse::<f32>().ok());
 
@@ -278,8 +310,13 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     profiler::set_enabled(true);
     let mut rows = Vec::new();
     for (ci, &n) in counts.iter().enumerate() {
-        let mut world = spawn_battle(&catalog, &map, n, Some(Arc::clone(&pool)))?;
-        let fleet = if naval > 0 { spawn_naval_pass(&mut world, &map, naval) } else { None };
+        let (mut world, show_at) = if showcase.is_empty() {
+            (spawn_battle(&catalog, &map, n, Some(Arc::clone(&pool)))?, None)
+        } else {
+            let (w, at) = spawn_showcase(&catalog, &map, &showcase)?;
+            (w, Some(at))
+        };
+        let fleet = if naval > 0 { spawn_naval_pass(&mut world, &map, naval) } else { show_at };
         world.run(warmup_ticks);
         let mut session = PlaySession::new(world, 0, true, 1);
         session.selected.clear();
@@ -317,6 +354,30 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
         play::upload_hud_icons(Some(&game_dir), &device, &queue, &mut resources, &session);
         let templates = play::upload_unit_templates(&device, &queue, &resources, &meshes);
 
+        if let Some(steps) = sweep {
+            let out = sweep_out.clone().unwrap_or_else(|| PathBuf::from("lod_sweep"));
+            let mut frame = |camera: &OrbitCamera| -> Result<Vec<u8>, String> {
+                play::upload_frame_resources(
+                    &device,
+                    &mut resources,
+                    &templates,
+                    &session,
+                    &map,
+                    &meshes,
+                    camera,
+                    width,
+                    height,
+                );
+                resources.update_camera(&queue, camera);
+                let mut encoder =
+                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sweep_enc") });
+                resources.encode_draw(&mut encoder, &resolve_view, scene.clear_color);
+                queue.submit(Some(encoder.finish()));
+                read_texture_rgba(&device, &queue, &resolve_tex, width, height)
+            };
+            run_zoom_sweep(&mut frame, &camera, steps, sweep_range, (width, height), &out)?;
+            continue;
+        }
         let mut row = RenderBenchRow { units: n, gpu_timed, gpu_cull, water, ..RenderBenchRow::default() };
         profiler::reset();
         let warm = 3usize;
@@ -453,6 +514,83 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Per-pixel change between two RGBA images: `(mean max-channel |Δ| over all pixels, fraction of
+/// pixels with |Δ| > 24)`.
+fn image_change(a: &[u8], b: &[u8]) -> (f64, f64) {
+    let n = (a.len() / 4).max(1);
+    let (mut sum, mut big) = (0u64, 0usize);
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+        let d = (0..3).map(|k| pa[k].abs_diff(pb[k])).max().unwrap_or(0);
+        sum += u64::from(d);
+        big += usize::from(d > 24);
+    }
+    (sum as f64 / n as f64, big as f64 / n as f64)
+}
+
+/// Phase 77 exit check: zooms the camera out over `steps` geometric distances. Each step renders
+/// the frame (saved as `f<i>_<distance>.png`) and the same camera with the LOD / icon state of
+/// the previous step ([`crate::mesh_lod::set_lod_camera`]); their difference is what the LOD
+/// switches, prop fades, mesh → icon fade and icon stacking alone changed in that step (camera
+/// motion cancels). Writes `sweep.csv` with that and the plain frame-to-frame change, and prints
+/// the largest steps against their neighbours (spike = step / median of the ±3 steps around it).
+fn run_zoom_sweep(
+    frame: &mut dyn FnMut(&OrbitCamera) -> Result<Vec<u8>, String>,
+    base: &OrbitCamera,
+    steps: usize,
+    (d0, d1): (f32, f32),
+    (width, height): (u32, u32),
+    out: &Path,
+) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| format!("create {}: {e}", out.display()))?;
+    let mut csv = String::from("step,distance,lod_change_mean,lod_change_frac,frame_change_mean,frame_change_frac\n");
+    let mut prev: Option<(Vec<u8>, OrbitCamera)> = None;
+    let mut lod_means = Vec::new();
+    for i in 0..steps {
+        let d = d0 * (d1 / d0).powf(i as f32 / (steps - 1) as f32);
+        let mut cam = base.clone();
+        cam.distance = d;
+        crate::mesh_lod::set_lod_camera(None);
+        let img = frame(&cam)?;
+        write_png(&img, width, height, &out.join(format!("f{i:03}_{d:07.1}.png")))?;
+        if let Some((pimg, pcam)) = &prev {
+            crate::mesh_lod::set_lod_camera(Some((pcam.eye_position(), pcam.distance)));
+            let frozen = frame(&cam);
+            crate::mesh_lod::set_lod_camera(None);
+            let frozen = frozen?;
+            let (lm, lf) = image_change(&img, &frozen);
+            let (fm, ff) = image_change(&img, pimg);
+            lod_means.push((d, lm, lf));
+            csv.push_str(&format!("{i},{d:.2},{lm:.5},{lf:.6},{fm:.4},{ff:.5}\n"));
+            println!("  sweep {i:3} d={d:7.1}  lod/icon change {lm:7.4} ({:6.3} %)  frame change {fm:6.2}", lf * 100.0);
+        }
+        prev = Some((img, cam));
+    }
+    std::fs::write(out.join("sweep.csv"), csv).map_err(|e| format!("write sweep.csv: {e}"))?;
+    let means: Vec<f64> = lod_means.iter().map(|x| x.1).collect();
+    let mut worst = (0.0f64, 0.0f32, 0.0f64);
+    for (k, &(d, m, _)) in lod_means.iter().enumerate() {
+        let lo = k.saturating_sub(3);
+        let hi = (k + 4).min(means.len());
+        let mut nb: Vec<f64> = (lo..hi).filter(|&j| j != k).map(|j| means[j]).collect();
+        nb.sort_by(f64::total_cmp);
+        let med = nb.get(nb.len() / 2).copied().unwrap_or(0.0).max(0.01);
+        if m / med > worst.0 {
+            worst = (m / med, d, m);
+        }
+    }
+    let max = lod_means.iter().map(|x| x.2).fold(0.0f64, f64::max);
+    println!(
+        "  sweep: {} steps {d0:.0} -> {d1:.0}; largest LOD/icon step touches {:.3} % of pixels; worst spike {:.2}x its neighbours (d={:.0}, mean {:.4}) -> {}",
+        steps,
+        max * 100.0,
+        worst.0,
+        worst.1,
+        worst.2,
+        out.display()
+    );
+    Ok(())
+}
+
 fn print_row(r: &RenderBenchRow) {
     let (c50, c95, c99) = pct(&r.prep_ms);
     let (g50, g95, g99) = pct(&r.gpu_ms);
@@ -501,7 +639,11 @@ fn indent(s: &str, pre: &str) -> String {
 
 /// First positional (non-flag, non-flag-value) argument from `start` (the game dir).
 fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
-    const VALUED: [&str; 15] = [
+    const VALUED: [&str; 19] = [
+        "--sweep",
+        "--sweep-range",
+        "--sweep-out",
+        "--showcase",
         "--shadows",
         "--water",
         "--naval",
@@ -542,6 +684,18 @@ fn save_texture_png(
     height: u32,
     out: &Path,
 ) -> Result<(), String> {
+    let pixels = read_texture_rgba(device, queue, tex, width, height)?;
+    write_png(&pixels, width, height, out)
+}
+
+/// Phase 77: blocking readback of an `Rgba8` texture (tight rows).
+fn read_texture_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, String> {
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let unpadded = width * 4;
     let padded = unpadded.div_ceil(align) * align;
@@ -587,6 +741,10 @@ fn save_texture_png(
     }
     drop(mapped);
     buf.unmap();
+    Ok(pixels)
+}
+
+fn write_png(pixels: &[u8], width: u32, height: u32, out: &Path) -> Result<(), String> {
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
@@ -595,7 +753,7 @@ fn save_texture_png(
     png_enc.set_color(png::ColorType::Rgba);
     png_enc.set_depth(png::BitDepth::Eight);
     let mut writer = png_enc.write_header().map_err(|e| format!("png header error: {e}"))?;
-    writer.write_image_data(&pixels).map_err(|e| format!("png write error: {e}"))?;
+    writer.write_image_data(pixels).map_err(|e| format!("png write error: {e}"))?;
     Ok(())
 }
 

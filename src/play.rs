@@ -1435,7 +1435,11 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let mut indices = Vec::with_capacity(16384);
     let scale = SCALE as f32;
     let zoom_boost = (camera.distance / 320.0).clamp(1.0, 3.2);
-    let strategic_zoom = camera.distance > 340.0;
+    // Phase 77: meshes dither out and strategic icons fade in over a camera-distance band
+    // (`mesh_fade` is applied by the culler to icon-faded records, `icon_alpha` to the icons).
+    let (mesh_fade, icon_alpha) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
+    let strategic_zoom = mesh_fade <= 0.0;
+    let icons_on = icon_alpha > 0.0;
     let world = &session.world;
     let selected_set = &session.selected;
     let fow_viewer = session.fog_viewer();
@@ -1507,6 +1511,18 @@ pub(crate) fn build_skirmish_render_frame_ex(
     }
     let wrecks: Vec<&crate::skirmish::Wreck> = world.wrecks().collect();
     let tex_lookup = meshes.tex_lookup();
+    // Phase 77: wrecks use their unit's LOD chain (looked up once per type, outside the pool).
+    let wreck_lods: std::collections::HashMap<&str, Vec<(String, f32)>> = if strategic_zoom {
+        Default::default()
+    } else {
+        wrecks
+            .iter()
+            .map(|w| w.type_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|t| Some((t, meshes.living.lod_levels(t)?)))
+            .collect()
+    };
     let wreck_chunks: Vec<WreckChunk> = meshes.living.with_wreck_view(|wv| {
         crate::render_prep::par_chunks(meshes.living.render_pool(), &wrecks, 256, |out: &mut WreckChunk, _, w| {
             let Some(wt) = wv.pose(w, scmap) else {
@@ -1532,12 +1548,19 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 });
                 let render_scale = zoom_boost * 1.10;
                 let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch, wt.roll);
-                let b = match out.keys.iter().position(|k| *k == w.type_id) {
+                let mut intern = |k: &str| match out.keys.iter().position(|x| x == k) {
                     Some(b) => b as u32,
                     None => {
-                        out.keys.push(w.type_id.clone());
+                        out.keys.push(k.to_string());
                         (out.keys.len() - 1) as u32
                     }
+                };
+                let chain = match wreck_lods.get(w.type_id.as_str()) {
+                    Some(levels) => {
+                        let lv: Vec<(u32, f32)> = levels.iter().map(|(k, c)| (intern(k), *c)).collect();
+                        crate::gpu_cull::LodChain::new(&lv)
+                    }
+                    None => crate::gpu_cull::LodChain::single(intern(&w.type_id)),
                 };
                 out.records.push(crate::gpu_cull::make_record(
                     GpuUnitInstance::from_basis(
@@ -1548,11 +1571,11 @@ pub(crate) fn build_skirmish_render_frame_ex(
                         [render_scale; 3],
                         [0.45, 0.42, 0.40, 0.12],
                         [use_tex, 0.0, 1.0, 0.10],
-                    ),
+                    )
+                    .icon_faded(),
                     [wx, wy, wz],
                     6.0 * render_scale + 4.0,
-                    b,
-                    None,
+                    chain,
                 ));
             }
         })
@@ -1634,12 +1657,13 @@ pub(crate) fn build_skirmish_render_frame_ex(
         let on_screen = frustum.sphere_visible([wx, wy, wz], cull_r);
         let is_sel = is_unit_selected(u.id);
 
-        if strategic_zoom {
-            if u.carried_by.is_some() {
-                return;
-            }
+        if icons_on && u.carried_by.is_none() {
             match view.strategic_icon(u, [wx, wy + 0.5, wz], [color[0], color[1], color[2]], is_sel) {
-                Some(icon) => out.icons.push(icon),
+                Some(mut icon) => {
+                    icon.2[3] *= icon_alpha;
+                    out.icons.push(icon);
+                }
+                None if !strategic_zoom => {}
                 None => {
                     let s = (u.radius as f32 / scale).max(1.2) * (zoom_boost * 0.75);
                     let h = if u.role == Role::Commander {
@@ -1652,15 +1676,14 @@ pub(crate) fn build_skirmish_render_frame_ex(
                     append_box_world(&mut out.verts, &mut out.indices, [wx, wy + 0.3, wz], s, h, color);
                 }
             }
-        } else {
+        }
+        if !strategic_zoom {
             let yaw = yaw_ovr.unwrap_or_else(|| if u.role.is_structure() { 0.0 } else { unit_yaw(world, u) });
             let tb = out.type_batch(&u.type_id, || {
                 let use_tex = if tex_lookup.has_albedo(&u.type_id, u.role) { 1.0 } else { 0.0 };
-                let lod1 = match view.lod_info(&u.type_id) {
-                    Some((cutoff_sq, Some(l1_key))) => Some((l1_key.to_string(), cutoff_sq)),
-                    _ => None,
-                };
-                (use_tex, lod1)
+                let levels =
+                    view.lod_levels(&u.type_id).unwrap_or_else(|| vec![(u.type_id.clone(), crate::gpu_cull::NEVER)]);
+                (use_tex, levels)
             });
             let inst = GpuUnitInstance::from_pos_yaw_scale(
                 [wx, wy, wz],
@@ -1669,14 +1692,15 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 render_scale,
                 color,
                 [tb.0, 0.0, 0.0, 0.85],
-            );
+            )
+            .icon_faded();
             // Bone palettes are sampled on the CPU, so the pose is gated by a conservative sphere
             // test (a superset of what either cull path draws); culled units only keep history.
             let gate_r = cull_r * POSE_GATE_SCALE + POSE_GATE_PAD;
             let pose_gate = frustum.sphere_visible([wx, wy, wz], gate_r)
                 || shadow_views.iter().any(|v| v.sphere_visible([wx, wy, wz], gate_r));
             let (inst, pose) = slot.skin(view, u, yaw, inst, pose_gate);
-            *rec = crate::gpu_cull::make_record(inst, [wx, wy, wz], cull_r, tb.1, tb.2);
+            *rec = crate::gpu_cull::make_record(inst, [wx, wy, wz], cull_r, tb.1);
             if let Some(p) = pose {
                 out.poses.push((unit_rec_base + i, p));
             }
@@ -1869,8 +1893,8 @@ impl DynSegments {
 const POSE_GATE_SCALE: f32 = 1.25;
 const POSE_GATE_PAD: f32 = 2.0;
 
-/// `(use_tex, LOD0 batch, LOD1 batch + cutoff²)` of one unit type in a [`UnitChunk`].
-type TypeBatch = (f32, u32, Option<(u32, f32)>);
+/// `(use_tex, LOD chain over chunk-local batches)` of one unit type in a [`UnitChunk`].
+type TypeBatch = (f32, crate::gpu_cull::LodChain);
 
 /// One worker chunk of the parallel unit pass in [`build_skirmish_render_frame`].
 #[derive(Default)]
@@ -1879,7 +1903,7 @@ struct UnitChunk {
     indices: Vec<u32>,
     /// Chunk-local batch table (remapped into the frame's [`UnitDrawList`] on merge).
     keys: Vec<String>,
-    /// Per type: `(use_tex, LOD0 batch, LOD1 batch + cutoff²)`.
+    /// Per type: `(use_tex, LOD chain)`.
     types: std::collections::HashMap<String, TypeBatch>,
     poses: Vec<(usize, crate::render_prep::PendingPose)>,
     icons: Vec<crate::render_prep::IconAnchor>,
@@ -1888,19 +1912,18 @@ struct UnitChunk {
 }
 
 impl UnitChunk {
-    fn type_batch(&mut self, type_id: &str, info: impl FnOnce() -> (f32, Option<(String, f32)>)) -> TypeBatch {
+    fn type_batch(&mut self, type_id: &str, info: impl FnOnce() -> (f32, Vec<(String, f32)>)) -> TypeBatch {
         if let Some(&t) = self.types.get(type_id) {
             return t;
         }
-        let (use_tex, lod1) = info();
+        let (use_tex, levels) = info();
         let mut intern = |k: &str| {
             let i = self.keys.len() as u32;
             self.keys.push(k.to_string());
             i
         };
-        let lod0 = intern(type_id);
-        let lod1 = lod1.map(|(k, cut)| (intern(&k), cut));
-        let t = (use_tex, lod0, lod1);
+        let lv: Vec<(u32, f32)> = levels.iter().map(|(k, c)| (intern(k), *c)).collect();
+        let t = (use_tex, crate::gpu_cull::LodChain::new(&lv));
         self.types.insert(type_id.to_string(), t);
         t
     }
@@ -2397,9 +2420,13 @@ pub(crate) fn upload_frame_resources(
             resources.dyn_decal_rev = t.revision;
         }
     }
-    let shadow_views = resources.shadow_cull_views(camera);
+    // Phase 77: every view applies the mesh → icon fade of this camera distance.
+    let (mesh_fade, _) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
+    resources.set_unit_mesh_fade(mesh_fade);
+    let shadow_views: Vec<crate::gpu_cull::CullView> =
+        resources.shadow_cull_views(camera).into_iter().map(|v| v.with_mesh_fade(mesh_fade)).collect();
     // Phase 76: the water reflection is one more cull view (units posed for it too).
-    let refl_view = resources.reflection_cull_view(camera);
+    let refl_view = resources.reflection_cull_view(camera).map(|v| v.with_mesh_fade(mesh_fade));
     let pose_views: Vec<crate::gpu_cull::CullView> = shadow_views.iter().copied().chain(refl_view).collect();
     meshes.living.set_ribbon_wakes(resources.water2_active());
     let (batches, dyn_mesh) = build_skirmish_render_frame_ex(session, &map.scmap, meshes, camera, &pose_views);
@@ -2415,7 +2442,9 @@ pub(crate) fn upload_frame_resources(
     }
     {
         let _p = crate::profiler::scope("render.upload_units");
-        let view = crate::gpu_cull::CullView::new(&camera.view_proj_matrix(), camera.eye_position());
+        let view = crate::gpu_cull::CullView::new(&camera.view_proj_matrix(), crate::mesh_lod::lod_eye(camera))
+            .with_lod(crate::mesh_lod::lod_bias(), true)
+            .with_mesh_fade(mesh_fade);
         let pool = Some(meshes.living.render_pool());
         resources.set_unit_draw_list(device, &batches, templates, &view, &shadow_views, refl_view.as_ref(), pool);
         let segs: Vec<(&[GpuVertex], &[u32])> =
@@ -4450,6 +4479,7 @@ mod tests {
             instances: vec![inst(10.5, 20.25), inst(30.0, 40.0)],
             bounds_min: [0.0; 3],
             bounds_max: [1.0; 3],
+            ..Default::default()
         };
         let out =
             super::filter_reclaimed_props(std::slice::from_ref(&batch), &[(10.5f32.to_bits(), 20.25f32.to_bits())]);

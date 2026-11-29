@@ -584,12 +584,14 @@ struct VsIn {
     @location(7) team_color: vec4<f32>,
     @location(8) flags: vec4<f32>,
     @location(9) extra: vec4<f32>,
+    @location(10) fade: vec4<f32>,
 };
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) cutout: f32,
+    @location(2) @interpolate(flat) fade: vec4<f32>,
 };
 
 @vertex
@@ -610,11 +612,18 @@ fn vs_inst(in: VsIn) -> VsOut {
     out.clip_pos = cs.vp * vec4<f32>(world_p, 1.0);
     out.uv = in.uv;
     out.cutout = in.flags.y;
+    out.fade = in.fade;
     return out;
 }
 
+//LOD_DITHER//
+
 @fragment
 fn fs_cutout(in: VsOut) {
+    // Phase 77: icon-fading casters dither out with their mesh (noise on shadow-map texels).
+    if (lod_dither_discard(in.clip_pos.xy, in.fade)) {
+        discard;
+    }
     let a = textureSample(t_albedo, s_albedo, in.uv).a;
     if (in.cutout > 0.5 && a < 0.35) {
         discard;
@@ -634,7 +643,8 @@ const CASTER_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState { constant: 0, sl
 pub(crate) struct CasterPipelines {
     /// Skinned instances without a fragment stage (units, wrecks, projectiles).
     pub inst_opaque: wgpu::RenderPipeline,
-    /// Skinned instances with the alpha test (props: tree cards, foliage).
+    /// Skinned instances with the alpha test (props: tree cards, foliage) and the Phase 77
+    /// dither (casters fading out with their mesh).
     pub inst_cutout: wgpu::RenderPipeline,
     pub terrain: wgpu::RenderPipeline,
     pub buf: wgpu::Buffer,
@@ -684,7 +694,9 @@ impl CasterPipelines {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("farust_csm_caster_shader"),
-            source: wgpu::ShaderSource::Wgsl(CASTER_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(
+                CASTER_WGSL.replace("//LOD_DITHER//", crate::mesh_lod::DITHER_WGSL).into(),
+            ),
         });
         let inst_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow_caster_inst_pl"),
