@@ -1741,6 +1741,22 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Other known gaps
 - FAF network/replay compatibility stays out of scope (see Risks).
+- Fixed: UDP net test flakes under load (`src/udp_transport.rs`, wire format unchanged,
+  protocol v20). (1) The mux checked "anything left to send?" before draining a frame queued
+  right before the last handle was dropped, so the FIN overtook the final turn bundle
+  ("udp peer closed connection" in the lossy-netem and direct-UDP reference matches). (2) A
+  frame arriving for a channel the app had just dropped closed the link silently, so the
+  peer only noticed after its 60 s idle timeout (the 60 s path of
+  `udp_match_survives_host_loss`, 27/96 runs under load → 0/128). Also: graceful close
+  now waits 3 s instead of 1.5 s (below the 2 s max RTO) and skips the backoff, netem-delayed
+  datagrams are flushed at shutdown, FINs go out three times, a FIN with missing segments fails after 3 s
+  instead of 60 s, and `connect_udp_retry` gives one attempt the whole timeout (fresh 2 s
+  attempts could leave the host holding an abandoned one). Regression tests:
+  `last_frame_before_drop_arrives_before_the_close`,
+  `frame_for_a_dropped_channel_still_ends_in_a_fin` (both fail 10/10 on the old code).
+  Still open: an unaccepted `UdpChannel` in a mux's accept queue keeps that mux alive
+  (reference cycle), and Phase 64 UDP rejoin attempts still use 2 s connects (the host
+  replaces stale rejoin links, so no hang).
 
 ## Risks / non-goals
 
