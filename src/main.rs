@@ -62,6 +62,7 @@ mod ui_kit;
 mod vault;
 mod vfx;
 mod viewer;
+mod water;
 mod xact;
 
 use std::collections::BTreeMap;
@@ -98,7 +99,7 @@ fn print_usage() {
     eprintln!("  farust platform                                   (OS dirs + Forged Alliance install discovery)");
     eprintln!("  farust mods [enable <SPEC> | disable <SPEC> | conflicts] (installed & persisted blueprint mods)");
     eprintln!("  global: --mod <DIR|NAME> (repeatable) enables a blueprint mod for any subcommand");
-    eprintln!("  farust map <NAME> [GAME_DIR]");
+    eprintln!("  farust map <NAME> [GAME_DIR] [--preview-png OUT.png]");
     eprintln!("  farust map-roundtrip [--all | <MAP>] [GAME_DIR]   (.scmap v2.60 byte-exact round-trip check)");
     eprintln!(
         "  farust map-edit <SRC_MAP> <NEW_ID> [GAME_DIR] [--name TITLE] [--raise X,Z,R,H] [--lower X,Z,R,H] [--smooth X,Z,R,S] [--add-mass X,Z] [--del-mass X,Z,R] [--add-hydro X,Z] [--move-start N,X,Z] [--add-prop BP,X,Z[,S]] [--del-prop X,Z,R]"
@@ -107,7 +108,7 @@ fn print_usage() {
     eprintln!("  farust meshes [FILE.scd] [--limit N] [--check]");
     eprintln!("  farust mesh <PATH> [FILE.scd]");
     eprintln!("  farust textures [FILE.scd] [--limit N] [--check]");
-    eprintln!("  farust dds <PATH> [FILE.scd]");
+    eprintln!("  farust dds <PATH> [FILE.scd] [--png OUT.png]");
     eprintln!(
         "  farust effects [GAME_DIR] [--check] [--coverage]  (FA emitter/beam/trail blueprints & weapon coverage)"
     );
@@ -126,7 +127,7 @@ fn print_usage() {
     eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
     eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
     eprintln!(
-        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--snapshot OUT.png] [--json]"
+        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json]"
     );
     eprintln!(
         "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]"
@@ -168,6 +169,7 @@ fn print_usage() {
     eprintln!("  FARUST_PROFILE      enable the scoped profiler (=overlay also shows the F12 overlay)");
     eprintln!("  FARUST_PROFILE_EXIT print the profiler span table on exit");
     eprintln!("  FARUST_SHADOWS      off | low | high (overrides settings.ini shadow_quality)");
+    eprintln!("  FARUST_WATER        off | low | high (overrides settings.ini water_quality)");
     eprintln!("  FARUST_FIXED_TIME   pin the shader clock (seconds) for byte-comparable snapshots");
 }
 
@@ -534,8 +536,50 @@ fn cmd_map(args: &[String]) -> Result<(), String> {
             map_data.water.elevation_deep,
             map_data.water.elevation_abyss
         );
+        if map_data.water.has_water {
+            let (mut wet, mut n) = (0usize, 0usize);
+            for z in (0..=map_data.heightmap_height).step_by(4) {
+                for x in (0..=map_data.heightmap_width).step_by(4) {
+                    if let Some(h) = map_data.height_at(x, z) {
+                        n += 1;
+                        wet += usize::from(h < map_data.water.elevation);
+                    }
+                }
+            }
+            println!("water area:  {:.1} %", 100.0 * wet as f64 / n.max(1) as f64);
+        }
+        if let Some(w) = map_data.terrain_textures.as_ref().map(|t| &t.water_params) {
+            println!(
+                "water look:  surface={:?} lerp={:?} refraction={} fresnel={}/{} reflection unit={} sky={}",
+                w.surface_color,
+                w.color_lerp,
+                w.refraction_scale,
+                w.fresnel_bias,
+                w.fresnel_power,
+                w.unit_reflection,
+                w.sky_reflection
+            );
+            println!(
+                "water sun:   shininess={} strength={} dir={:?} color={:?} reflection={} glow={}",
+                w.sun_shininess, w.sun_strength, w.sun_direction, w.sun_color, w.sun_reflection, w.sun_glow
+            );
+            println!("water maps:  cubemap={} ramp={}", w.water_cubemap, w.water_ramp);
+            for (i, t) in w.wave_textures.iter().enumerate() {
+                println!("wave {i}:      repeat={} move={:?} {}", w.normal_repeats[i], w.wave_movements[i], t);
+            }
+        }
         let preview = dds::parse_dds(&map_data.preview_dds)?;
         println!("preview_dds: {}x{} {} mips={}", preview.width, preview.height, preview.format, preview.mip_count);
+        // FA's own top-down render of the map (reference for colours, e.g. Phase 76 water).
+        if let Some(out) = flag_str(args, "--preview-png") {
+            let img = dds_decode::decode_dds_rgba8(&map_data.preview_dds)?;
+            let file = std::fs::File::create(out).map_err(|e| format!("{out}: {e}"))?;
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width, img.height);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().and_then(|mut w| w.write_image_data(&img.pixels)).map_err(|e| e.to_string())?;
+            println!("preview_png: {out}");
+        }
     } else {
         println!("scmap:       (missing)");
     }
@@ -652,7 +696,7 @@ fn cmd_textures(args: &[String]) -> Result<(), String> {
 
 fn cmd_dds(args: &[String]) -> Result<(), String> {
     if args.len() < 3 {
-        return Err("usage: farust dds <PATH> [FILE.scd]".to_string());
+        return Err("usage: farust dds <PATH> [FILE.scd] [--png OUT.png]".to_string());
     }
     let (actual, bytes) = read_asset(&args[2], positional_after(args, 3))?;
     let hdr = dds::parse_dds(&bytes)?;
@@ -664,6 +708,15 @@ fn cmd_dds(args: &[String]) -> Result<(), String> {
     println!("depth:       {}", hdr.depth);
     println!("flags:       cubemap={} volume={}", hdr.is_cubemap, hdr.is_volume);
     println!("data_bytes:  {} (offset {})", hdr.data_len, hdr.data_offset);
+    if let Some(out) = flag_str(args, "--png") {
+        let img = dds_decode::decode_dds_rgba8(&bytes)?;
+        let file = std::fs::File::create(out).map_err(|e| format!("{out}: {e}"))?;
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width, img.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().and_then(|mut w| w.write_image_data(&img.pixels)).map_err(|e| e.to_string())?;
+        println!("png:         {out} ({}x{} RGBA, first mip / face)", img.width, img.height);
+    }
     Ok(())
 }
 
@@ -1286,6 +1339,8 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--rejoin"
             || a == "--camera-dist"
             || a == "--out"
+            || a == "--png"
+            || a == "--preview-png"
             || a == "--rendezvous"
             || a == "--mission"
             || a == "--personality"

@@ -1533,10 +1533,73 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   ~2.5 ms). `high` shadow-pass cost is mostly alpha-tested tree cards (~1 ms of it under
   contention), then units (~0.5 ms); terrain is negligible. Done.
 
-### Phase 76 — Water II (planned)
-- Planar reflections, refraction with depth tint, shoreline foam, wakes from naval
-  units, map water parameters from `.scmap`.
-- Exit: naval map snapshots match FA's look side-by-side; budget held.
+### Phase 76 — Water II (done)
+- `.scmap` water parameters (`src/scmap.rs`): all 20 `WaterShaderProperties` floats (surface
+  colour, colour lerp, refraction scale, fresnel bias / power, unit / sky reflection, sun
+  shininess / strength / direction / colour / reflection / glow), cubemap + ramp, the four normal
+  repeats and wave layers (movement + texture). `farust map` prints them with the water area;
+  `farust map --preview-png` exports FA's own preview render, `farust dds --png` any texture.
+- `src/water.rs` + `water_quality=off|low|high` (`FARUST_WATER`, Options cycler "Water",
+  default `high`). `low` / `high`:
+  - Reflection pass: the scene mirrored at the water plane (`vp · M`) into an HDR target
+    (`low`: half resolution, terrain + units; `high`: full resolution, + props). Pipelines are
+    the main terrain / instanced shaders (either shadow mode) with the uniform read from an extra
+    bind group and a `discard` below the water plane, clockwise front faces. Terrain chunks and
+    props are culled against the mirrored frustum; units go through the Phase 74 path as one more
+    cull view after the shadow cascades (near plane replaced by the water plane, so submerged
+    units are skipped): GPU indirect (multi-view shader, now up to 5 extra views) or CPU batches.
+    Only when wet map area is in view (wet bounds from the depth map).
+  - Refraction: the main pass is split after the opaque geometry, the resolved HDR image copied;
+    props / units are drawn with alpha 0 in that part, so the wave-offset lookup never pulls a
+    hull or tree into the water and hulls below the waterline get a shallow tint.
+  - Water shader (FA `water2.fx` recipe with the map's values): four wave layers, depth tint from
+    the map's water ramp (per-texel `R16Float` depth map from the heightmap), colour lerp, fresnel,
+    blurred cubemap + planar reflection, sun glint × fresnel, wave crests, the Phase 75 cascades
+    (shadows on the water) and shore foam from FA's `FoamTest001` texture: surf lines and a ragged
+    contact line placed by distance to the shoreline (depth / depth gradient), so the band has the
+    same width on cliffs and beaches.
+  - Wakes (`WakeTracker`, render-only, `PlaySession::wakes`): one point per sim tick at the bow
+    of every moving visible naval unit (not submerged, not carried), 4.5 s life; a ribbon on the
+    water whose edges are the Kelvin arms and whose young centre is the propeller wash, spreading
+    with age × speed, capped by the local turning radius of the (±2-sample smoothed) course and
+    faded where it bends sharply. Ships then throw only bow spray particles (the pre-phase stern
+    puff trail is left out).
+- `off` renders the pre-phase image: old water shader and pass structure, no reflection pass, no
+  wakes, unchanged particles. Checked against a `95bf73f` build (`FARUST_WATER=off`,
+  `FARUST_FIXED_TIME=10`, `--cull cpu`): SCMP_009 / SCMP_021 / X1MP_003 at camera distance 40 and
+  150, all six PNGs byte-identical; `--cull gpu` differs in 0.0095 % of pixels (atomic append order,
+  same as two runs of one build). CPU and GPU culling give byte-identical `high` images with moving
+  ships and reflections.
+- Tests: mirror / reflection view-projection / reflection cull view; reflection shader variants of
+  all four terrain / instanced sources; water uniform from map values, depth-map uv, wet bounds;
+  half floats; mip chains; wake ribbon geometry (width growth, cap, ageing, bow fade); settings
+  round-trip + `FARUST_WATER` hook; a GPU scene with half its ground under water: `off` is the same
+  image built off or switched off live from `high`, `low` / `high` run the reflection pass, change
+  the water pixels and move dry pixels by at most the bloom halo (≤ 3 levels). 455 tests pass with
+  `FA_PATH=/nonexistent` (`udp_lossy_netem_2_and_3_peer_matches_tcp_hash` timed out once under
+  load and passed on rerun).
+- Also new: `bench-render --water off|low|high`, `--naval N` (N ships per army passing each other
+  in open water, for wakes), `--camera-target X,Z`; it prints the camera and the reflection-pass
+  GPU time (timestamp queries 6 / 7).
+- Render-only: sim, golden hashes (Phase 4 `35db8f2bd7a6faf2` via `sim-run --ticks 10000`, AI match
+  `0x7f12_b2d3_2c96_8cc9` test), `RULES_VERSION` 12, `PROTOCOL_VERSION` 19 unchanged.
+- Exit: snapshot set (off / low / high each, `FARUST_FIXED_TIME=10`): shoreline close-ups on
+  SCMP_009 (cliff coast), SCMP_034 (desert beach), X1MP_003 (tundra); moving naval groups with wakes
+  on SCMP_009 / X1MP_003; low-angle open water with ship, shore and sky reflections on SCMP_009 /
+  SCMP_021; SCMP_030 overview and a 10k battle. No FA screenshots were available; "FA's look" was
+  judged against FA's own top-down preview renders stored in each `.scmap` (terrain brightness of
+  ours and FA's match there, so water colour is comparable): SCMP_009 deep water ours
+  (13, 67, 114) vs FA (16, 48, 92), shallows teal over the seabed in both; SCMP_034's muddy brown
+  and X1MP_003's deep blue follow the map ramps as in FA. The pre-phase water was flat cyan.
+  `bench-render <map> --no-sim --frames 120 --units 10000 --shadows high`, RTX 5080, 1920x1080,
+  medians of 3 interleaved runs (no game running, GPU otherwise ~9 % busy, load average 3–5 from a
+  browser and another agent): SCMP_009 frame p50 / CPU prep / GPU: `off` 6.69 / 2.09 / 3.31 ms,
+  `low` 6.99 / 1.85 / 3.76 (reflection pass 0.35), `high` 8.49 / 2.40 / 4.56 (reflection pass 0.95;
+  one run's prep spiked to p95 7.8 under CPU contention); X1MP_003 (88 % water): `off` 5.39 / 1.67 /
+  2.38, `low` 6.15 / 1.81 / 2.80 (0.32), `high` 6.44 / 1.87 / 3.13 (0.66). Budget (≤ 16.6 ms) held.
+- Left: the map editor's live terrain edits do not refresh the water depth map (foam / tint use the
+  heights the map was loaded with until it is reopened); sun glitter under FA's near-vertical water
+  sun is strong when looking straight down (strategic top-down zoom). Done.
 
 ### Phase 77 — Mesh LOD & strategic zoom polish (planned)
 - FA LOD meshes (`.scm` LOD chain) with distance switch, cross-fade to strategic

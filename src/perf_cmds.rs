@@ -69,6 +69,68 @@ pub fn spawn_battle(
     Ok(w)
 }
 
+/// Phase 76 (`bench-render --naval N`): `n` ships per army in the deep water closest to the map
+/// centre, both groups ordered across it on parallel lanes so they pass each other (wakes).
+/// Returns the fleet centre for the camera, `None` when the map has no open water.
+fn spawn_naval_pass(w: &mut Skirmish, map: &MapContext, n: usize) -> Option<(f32, f32)> {
+    let sm = &map.scmap;
+    if !sm.water.has_water {
+        return None;
+    }
+    let s = SCALE as f32;
+    let depth = |x: f32, z: f32| sm.water.elevation - crate::scene::sample_scmap_height(sm, x, z);
+    let (mw, mh) = (sm.map_width.max(1.0), sm.map_height.max(1.0));
+    // Deep water closest to the map centre with a 120 m straight lane through it.
+    let lane = 60.0f32;
+    let mut best: Option<(f32, f32, f32, f32, f32)> = None;
+    let step = (mw.max(mh) / 96.0).max(4.0);
+    let mut z = lane;
+    while z < mh - lane {
+        let mut x = lane;
+        while x < mw - lane {
+            if depth(x, z) > 3.0 {
+                for k in 0..8 {
+                    let a = k as f32 * std::f32::consts::PI / 8.0;
+                    let (dx, dz) = (a.cos(), a.sin());
+                    let clear = (-6..=6).all(|i| {
+                        let t = i as f32 * lane / 6.0;
+                        (-1..=1).all(|j| {
+                            let o = j as f32 * 14.0;
+                            depth(x + dx * t - dz * o, z + dz * t + dx * o) > 2.0
+                        })
+                    });
+                    let d = (x - mw * 0.5).hypot(z - mh * 0.5);
+                    if clear && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, x, z, dx, dz));
+                    }
+                }
+            }
+            x += step;
+        }
+        z += step;
+    }
+    let (_, cx, cz, dx, dz) = best?;
+    for army in 0..2u8 {
+        let ty = w.faction(army).and_then(|f| f.naval_units.first().cloned())?;
+        let dir = if army == 0 { 1.0 } else { -1.0 };
+        let side = if army == 0 { -6.0 } else { 6.0 };
+        let mut ids = Vec::new();
+        for i in 0..n {
+            let (row, col) = ((i / 3) as f32, (i % 3) as f32 - 1.0);
+            let t = -dir * (lane * 0.85 - row * 9.0);
+            let o = side + col * 5.0;
+            let (x, z) = (cx + dx * t - dz * o, cz + dz * t + dx * o);
+            if let Some(id) = w.spawn_unit(army, &ty, ((x * s) as i64, (z * s) as i64)) {
+                ids.push(id);
+            }
+        }
+        let (gx, gz) = (cx + dx * dir * lane * 0.95 - dz * side, cz + dz * dir * lane * 0.95 + dx * side);
+        w.issue(army, skirmish::Command::Move { units: ids, x: (gx * s) as i64, y: (gz * s) as i64, queue: false });
+    }
+    w.rebuild_spatial();
+    Some((cx, cz))
+}
+
 /// Camera over the centroid of all units at `distance` (mid zoom: real meshes, no icons).
 fn battle_camera(world: &Skirmish, map: &MapContext, distance: f32, aspect: f32) -> OrbitCamera {
     let scale = SCALE as f32;
@@ -102,6 +164,9 @@ struct RenderBenchRow {
     gpu_ms: Vec<f64>,
     /// Phase 75: GPU time of the shadow pass alone (part of `gpu_ms`).
     shadow_gpu_ms: Vec<f64>,
+    /// Phase 76: GPU time of the water reflection pass alone (part of `gpu_ms`).
+    refl_gpu_ms: Vec<f64>,
+    water: crate::settings::WaterQuality,
     total_ms: Vec<f64>,
     stats: viewer::DrawStats,
     gpu_timed: bool,
@@ -116,7 +181,7 @@ fn pct(v: &[f64]) -> (f64, f64, f64) {
 
 /// `farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T]
 /// [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu]
-/// [--shadows off|low|high] [--snapshot OUT.png] [--json]`
+/// [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json]`
 pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let map_arg = args.get(2).filter(|a| !a.starts_with("--"));
     let map_name = map_arg.map(String::as_str).unwrap_or("SCMP_001").to_string();
@@ -150,6 +215,19 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
             .ok_or_else(|| format!("--shadows must be off, low or high, got {v}"))?,
         None => crate::settings::shadow_quality(),
     };
+    // Phase 76: water quality (default: settings / `FARUST_WATER`, else high).
+    let water = match crate::flag_str(args, "--water") {
+        Some(v) => crate::settings::WaterQuality::parse(v)
+            .ok_or_else(|| format!("--water must be off, low or high, got {v}"))?,
+        None => crate::settings::water_quality(),
+    };
+    // Phase 76: `--naval N` adds N ships per army in open water sailing past each other (wakes);
+    // `--camera-target X,Z` overrides the camera target (default: the units' centroid).
+    let naval = crate::flag_usize(args, "--naval").unwrap_or(0).min(400);
+    let cam_target = crate::flag_str(args, "--camera-target").and_then(|s| {
+        let (x, z) = s.split_once(',')?;
+        Some((x.trim().parse::<f32>().ok()?, z.trim().parse::<f32>().ok()?))
+    });
     let cam_pitch = crate::flag_str(args, "--camera-pitch").and_then(|s| s.parse::<f32>().ok());
     let cam_yaw = crate::flag_str(args, "--camera-yaw").and_then(|s| s.parse::<f32>().ok());
 
@@ -160,8 +238,9 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let pool = Arc::new(jobs::WorkerPool::new(jobs::default_thread_count()));
     if !json {
         println!(
-            "bench-render: {map_name} {width}x{height} frames={frames} warmup={warmup_ticks} ticks, sim/frame={sim_each_frame} shadows={} (load {:.0} ms)",
+            "bench-render: {map_name} {width}x{height} frames={frames} warmup={warmup_ticks} ticks, sim/frame={sim_each_frame} shadows={} water={} (load {:.0} ms)",
             shadows.key(),
+            water.key(),
             t_load.elapsed().as_secs_f64() * 1000.0
         );
     }
@@ -200,23 +279,34 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let mut rows = Vec::new();
     for (ci, &n) in counts.iter().enumerate() {
         let mut world = spawn_battle(&catalog, &map, n, Some(Arc::clone(&pool)))?;
+        let fleet = if naval > 0 { spawn_naval_pass(&mut world, &map, naval) } else { None };
         world.run(warmup_ticks);
         let mut session = PlaySession::new(world, 0, true, 1);
         session.selected.clear();
         let aspect = width as f32 / height as f32;
         let mut camera = battle_camera(&session.world, &map, cam_dist, aspect);
         camera.set_aspect(width, height);
+        if let Some((x, z)) = cam_target.or(fleet) {
+            camera.target = [x, play::sample_terrain_y(&map.scmap, x, z), z];
+        }
         if let Some(p) = cam_pitch {
             camera.pitch = p.clamp(0.1, 1.52);
         }
         if let Some(y) = cam_yaw {
             camera.yaw = y;
         }
+        if !json {
+            println!(
+                "  camera: target {:.0},{:.0} distance {:.0} pitch {:.2} yaw {:.2}",
+                camera.target[0], camera.target[2], camera.distance, camera.pitch, camera.yaw
+            );
+        }
 
         let (scene, minimap) = play::build_terrain_loaded_scene(Some(&game_dir), &map, camera.clone());
         let mut resources = GpuSceneResources::new_with_shadows(
             &device, &queue, &scene, format, width, height, msaa4_ok, &camera, shadows,
         );
+        resources.set_water_quality(&device, water);
         let gpu_timed = resources.enable_gpu_timer(&device, &queue);
         resources.enable_gpu_culling(&adapter, &device);
         let gpu_cull =
@@ -227,7 +317,7 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
         play::upload_hud_icons(Some(&game_dir), &device, &queue, &mut resources, &session);
         let templates = play::upload_unit_templates(&device, &queue, &resources, &meshes);
 
-        let mut row = RenderBenchRow { units: n, gpu_timed, gpu_cull, ..RenderBenchRow::default() };
+        let mut row = RenderBenchRow { units: n, gpu_timed, gpu_cull, water, ..RenderBenchRow::default() };
         profiler::reset();
         let warm = 3usize;
         for f in 0..frames + warm {
@@ -274,6 +364,7 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
             if let Some((s, m)) = gpu {
                 row.gpu_ms.push(s + m);
                 row.shadow_gpu_ms.push(s);
+                row.refl_gpu_ms.push(resources.last_reflection_gpu_ms());
             }
         }
         row.frames = frames;
@@ -386,6 +477,12 @@ fn print_row(r: &RenderBenchRow) {
     } else {
         println!("  shadows: off");
     }
+    if r.water.enabled() && r.stats.reflection_draws > 0 {
+        let (r50, r95, _) = pct(&r.refl_gpu_ms);
+        println!("  water: reflection pass {} draws, gpu {r50:.2}/{r95:.2} ms (p50/p95)", r.stats.reflection_draws);
+    } else {
+        println!("  water: no reflection pass (water off or not in view)");
+    }
     if r.gpu_cull {
         println!(
             "  cull=gpu: {} indirect draws, {} candidates -> {} visible (instances/triangles above exclude them)",
@@ -404,8 +501,11 @@ fn indent(s: &str, pre: &str) -> String {
 
 /// First positional (non-flag, non-flag-value) argument from `start` (the game dir).
 fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
-    const VALUED: [&str; 12] = [
+    const VALUED: [&str; 15] = [
         "--shadows",
+        "--water",
+        "--naval",
+        "--camera-target",
         "--camera-pitch",
         "--camera-yaw",
         "--units",

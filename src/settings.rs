@@ -61,6 +61,40 @@ impl ShadowQuality {
     }
 }
 
+/// Phase 76 water quality: `off` (the pre-Phase-76 water: alpha-blended, sky cubemap only),
+/// `low` (refraction with depth tint, shore foam, wakes, shadows on the water, half-resolution
+/// planar reflection of terrain and units) or `high` (full-resolution reflection that also
+/// holds props).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WaterQuality {
+    #[default]
+    Off,
+    Low,
+    High,
+}
+
+impl WaterQuality {
+    pub const ALL: [WaterQuality; 3] = [Self::Off, Self::Low, Self::High];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::High => "high",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let t = s.trim();
+        Self::ALL.into_iter().find(|q| q.key().eq_ignore_ascii_case(t))
+    }
+
+    /// Whether the Phase 76 water path (refraction, reflection, foam, wakes) runs.
+    pub fn enabled(self) -> bool {
+        self != Self::Off
+    }
+}
+
 /// Phase 42 anti-aliasing mode (`off`, `fxaa`, `msaa4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AaMode {
@@ -153,6 +187,8 @@ pub struct Settings {
     pub fullscreen: bool,
     pub vsync: bool,
     pub shadow_quality: ShadowQuality,
+    /// Phase 76: water rendering quality.
+    pub water_quality: WaterQuality,
     /// Volumes in percent, `0..=100` (100 = the audio engine's stock mix).
     pub master_volume: u8,
     pub music_volume: u8,
@@ -194,6 +230,7 @@ impl Default for Settings {
             fullscreen: false,
             vsync: true,
             shadow_quality: ShadowQuality::High,
+            water_quality: WaterQuality::High,
             master_volume: 100,
             music_volume: 80,
             sfx_volume: 100,
@@ -219,11 +256,12 @@ impl Default for Settings {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 22] = [
+pub const KEYS: [&str; 23] = [
     "resolution",
     "fullscreen",
     "vsync",
     "shadow_quality",
+    "water_quality",
     "bloom",
     "aa",
     "gamma",
@@ -358,6 +396,9 @@ impl Settings {
             "shadow_quality" => {
                 self.shadow_quality = ShadowQuality::parse(v).ok_or_else(|| format!("'{v}' is not off/low/high"))?
             }
+            "water_quality" => {
+                self.water_quality = WaterQuality::parse(v).ok_or_else(|| format!("'{v}' is not off/low/high"))?
+            }
             "master_volume" => self.master_volume = parse_percent(v)?,
             "music_volume" => self.music_volume = parse_percent(v)?,
             "sfx_volume" => self.sfx_volume = parse_percent(v)?,
@@ -395,6 +436,7 @@ impl Settings {
             "fullscreen" => b(self.fullscreen),
             "vsync" => b(self.vsync),
             "shadow_quality" => self.shadow_quality.key().to_string(),
+            "water_quality" => self.water_quality.key().to_string(),
             "master_volume" => self.master_volume.to_string(),
             "music_volume" => self.music_volume.to_string(),
             "sfx_volume" => self.sfx_volume.to_string(),
@@ -627,6 +669,17 @@ pub fn shadow_quality() -> ShadowQuality {
     active().map(|s| s.shadow_quality).unwrap_or(ShadowQuality::High)
 }
 
+/// Phase 76 water quality for the active settings (`High` when none are active);
+/// `FARUST_WATER=off|low|high` overrides both.
+pub fn water_quality() -> WaterQuality {
+    if let Ok(v) = std::env::var("FARUST_WATER")
+        && let Some(q) = WaterQuality::parse(&v)
+    {
+        return q;
+    }
+    active().map(|s| s.water_quality).unwrap_or(WaterQuality::High)
+}
+
 /// Whether camera edge scrolling is enabled (defaults to on without active settings).
 pub fn edge_scroll_enabled() -> bool {
     active().is_none_or(|s| s.edge_scroll)
@@ -712,6 +765,7 @@ mod tests {
             fullscreen: true,
             vsync: false,
             shadow_quality: ShadowQuality::Low,
+            water_quality: WaterQuality::Low,
             master_volume: 35,
             music_volume: 0,
             sfx_volume: 100,
@@ -763,6 +817,7 @@ mod tests {
                     player_name=\n\
                     last_host=nohost\n\
                     shadow_quality=ultra\n\
+                    water_quality=ocean\n\
                     bogus=1\n\
                     no equals sign\n\
                     vsync=off\n";
@@ -776,10 +831,11 @@ mod tests {
         assert_eq!(s.player_name, d.player_name);
         assert_eq!(s.last_host, d.last_host);
         assert_eq!(s.shadow_quality, d.shadow_quality);
+        assert_eq!(s.water_quality, d.water_quality);
         assert!(!s.vsync);
-        assert_eq!(w.len(), 8, "{w:?}");
+        assert_eq!(w.len(), 9, "{w:?}");
         assert!(w.iter().any(|m| m.contains("unknown key 'bogus'")));
-        assert!(w.iter().any(|m| m.starts_with("line 11") && m.contains("missing '='")));
+        assert!(w.iter().any(|m| m.starts_with("line 12") && m.contains("missing '='")));
     }
 
     #[test]
@@ -800,6 +856,9 @@ mod tests {
         assert_eq!(ShadowQuality::parse("medium"), Some(ShadowQuality::High));
         assert_eq!(ShadowQuality::parse(" Off "), Some(ShadowQuality::Off));
         assert_eq!(ShadowQuality::parse("ultra"), None);
+        assert_eq!(WaterQuality::parse(" LOW "), Some(WaterQuality::Low));
+        assert_eq!(WaterQuality::parse("medium"), None);
+        assert!(!WaterQuality::Off.enabled() && WaterQuality::High.enabled());
     }
 
     #[test]
@@ -818,6 +877,13 @@ mod tests {
         let off = Settings { shadow_quality: ShadowQuality::Off, ..Settings::default() };
         set_active(Some(off));
         assert!(!shadow_quality().enabled());
+        // Phase 76: same hook for the water quality (serialized here: both use the global).
+        if std::env::var_os("FARUST_WATER").is_none() {
+            set_active(None);
+            assert_eq!(water_quality(), WaterQuality::High);
+            set_active(Some(Settings { water_quality: WaterQuality::Off, ..Settings::default() }));
+            assert_eq!(water_quality(), WaterQuality::Off);
+        }
         set_active(prev);
     }
 

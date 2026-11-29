@@ -54,6 +54,110 @@ pub struct WaterGpuData {
     pub fresnel_bias: f32,
     pub fresnel_power: f32,
     pub surface_color: [f32; 3],
+    /// Phase 76 (Water II, `water_quality` low / high): everything the new water shader reads.
+    pub ext: WaterExtData,
+}
+
+/// Phase 76: the map's water parameters and textures beyond the pre-Phase-76 water shader:
+/// all `.scmap` water shader values, the four wave normal layers (with their crest alpha),
+/// the water cubemap, FA's foam texture and a per-texel water depth map.
+#[derive(Debug, Clone)]
+pub struct WaterExtData {
+    pub params: crate::scmap::ScMapWaterParams,
+    pub elevation: f32,
+    pub elevation_abyss: f32,
+    /// Water depth (`elevation - terrain`, metres, negative on land) per heightmap sample,
+    /// `depth_size.0 * depth_size.1` values, row-major, sample `i` at world `i * depth_step`.
+    pub depth: Vec<f32>,
+    pub depth_size: (u32, u32),
+    pub depth_step: [f32; 2],
+    /// Four wave normal layers (`RGB` = tangent normal, `A` = crest), same size.
+    pub waves: Vec<RgbaImage>,
+    pub water_cube: Option<[RgbaImage; 6]>,
+    /// `textures/engine/FoamTest001.dds` (shore foam / wakes), `None` when missing.
+    pub foam: Option<RgbaImage>,
+}
+
+/// Largest water depth map edge (in samples) kept for the Phase 76 shader.
+const WATER_DEPTH_MAX: u32 = 2049;
+
+/// Phase 76: depth map of `scmap` (see [`WaterExtData::depth`]), downsampled to at most
+/// [`WATER_DEPTH_MAX`] samples per edge.
+pub fn water_depth_map(scmap: &ScMap) -> (Vec<f32>, (u32, u32), [f32; 2]) {
+    let hw = scmap.heightmap_width.max(1);
+    let hh = scmap.heightmap_height.max(1);
+    let step = hw.max(hh).div_ceil(WATER_DEPTH_MAX - 1).max(1);
+    let (nx, nz) = (hw / step + 1, hh / step + 1);
+    let mw = if scmap.map_width > 0.0 { scmap.map_width } else { hw as f32 };
+    let mh = if scmap.map_height > 0.0 { scmap.map_height } else { hh as f32 };
+    let elev = scmap.water.elevation;
+    let mut depth = Vec::with_capacity((nx * nz) as usize);
+    for z in 0..nz {
+        for x in 0..nx {
+            let h = scmap.height_at((x * step).min(hw), (z * step).min(hh)).unwrap_or(elev);
+            depth.push(elev - h);
+        }
+    }
+    (depth, (nx, nz), [mw * step as f32 / hw as f32, mh * step as f32 / hh as f32])
+}
+
+/// Decodes the map's water layers, water cubemap and foam texture for [`WaterExtData`].
+fn load_water_ext(gamedata: &Path, scmap: &ScMap) -> WaterExtData {
+    let params = scmap.terrain_textures.as_ref().map(|t| t.water_params.clone()).unwrap_or_default();
+    let norm = |p: &str| p.trim().trim_start_matches('/').replace('\\', "/");
+    let archives = ["textures.scd", "env.scd"];
+    let flat = RgbaImage { width: 4, height: 4, pixels: [128u8, 128, 255, 0].repeat(16) };
+    let mut waves: Vec<RgbaImage> = (0..4)
+        .map(|i| {
+            let mut cands = Vec::new();
+            if let Some(p) = params.wave_textures.get(i).map(|p| norm(p)).filter(|p| !p.is_empty()) {
+                cands.push(p);
+            }
+            cands.push("textures/engine/waves.dds".to_string());
+            decode_first_dds(gamedata, &archives, &cands).unwrap_or_else(|| flat.clone())
+        })
+        .collect();
+    let (w0, h0) = (waves[0].width, waves[0].height);
+    for img in waves.iter_mut().skip(1) {
+        if img.width != w0 || img.height != h0 {
+            *img = resample_nearest(img, w0, h0);
+        }
+    }
+    let cube_path = norm(&params.water_cubemap);
+    let mut cube_cands = Vec::new();
+    if !cube_path.is_empty() {
+        cube_cands.push(cube_path);
+    }
+    cube_cands.push("textures/engine/watercubemap.dds".to_string());
+    let water_cube = find_asset_in_scds(gamedata, &archives, &cube_cands)
+        .and_then(|b| crate::dds_decode::decode_dds_cubemap_rgba8(&b).ok());
+    let foam = decode_first_dds(gamedata, &archives, &["textures/engine/foamtest001.dds".to_string()]);
+    let (depth, depth_size, depth_step) = water_depth_map(scmap);
+    WaterExtData {
+        params,
+        elevation: scmap.water.elevation,
+        elevation_abyss: scmap.water.elevation_abyss,
+        depth,
+        depth_size,
+        depth_step,
+        waves,
+        water_cube,
+        foam,
+    }
+}
+
+/// Nearest-neighbour resample (wave layers of mismatched size into one texture array).
+fn resample_nearest(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let sy = (y * img.height.max(1) / h.max(1)).min(img.height.saturating_sub(1));
+        for x in 0..w {
+            let sx = (x * img.width.max(1) / w.max(1)).min(img.width.saturating_sub(1));
+            let i = ((sy * img.width + sx) * 4) as usize;
+            pixels.extend_from_slice(img.pixels.get(i..i + 4).unwrap_or(&[128, 128, 255, 0]));
+        }
+    }
+    RgbaImage { width: w, height: h, pixels }
 }
 
 /// Instanced environment prop batch (pine trees, boulders, logs) parsed from `.scmap`,
@@ -1326,6 +1430,7 @@ pub fn load_water_gpu_data(game_dir: &Path, scmap: &ScMap) -> Option<WaterGpuDat
         fresnel_bias: wp.map(|w| w.fresnel_bias).unwrap_or(0.06),
         fresnel_power: wp.map(|w| w.fresnel_power).unwrap_or(1.8),
         surface_color: wp.map(|w| w.surface_color).unwrap_or([0.06, 0.09, 0.12]),
+        ext: load_water_ext(&gamedata, scmap),
     })
 }
 
