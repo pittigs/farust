@@ -1993,8 +1993,8 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   codec round trip, four rating-math tests. 509/509 release tests pass.
 - Real binary (local `farust rendezvous --match-ticks 600`, FA data): four `farust queue 2v2`
   processes → SCMP_026, all four on `2ce58c79f947941b`, rated (team 1 +186 μ); four
-  `farust queue 1v1 --faction random` → two pairs (SCMP_023 `861b9c73288db15d`, SCMP_013
-  `9713cf9f94524491`), both rated; `farust ratings` shows both ladders; queueing as `Ash` with
+  `farust queue 1v1 --faction random` → two pairs on the default pool (SCMP_019
+  `282722b02633769a`, SCMP_023 `ed67c42d0758948c`), both peers per pair on one hash, both rated; `farust ratings` shows both ladders; queueing as `Ash` with
   another key → `name 'Ash' is registered to another player key`.
 - Found on the way (not changed, sim): on the 256×256 duel maps SCMP_013/016 the Seraphim ACU
   kills the enemy ACU from ~207 units at 00:13 (12 shots, every faction pairing, also in plain
