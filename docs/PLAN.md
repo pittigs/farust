@@ -2139,6 +2139,93 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 - Exit: zero open "blocker" issues; the full journey passes as a scripted smoke test on
   all three platforms.
 
+## Roadmap — Phases 122–130: new factions (planned)
+
+Goal: original factions next to UEF / Aeon / Cybran / Seraphim, each with its own
+economy twist and play pattern, playable against and with the FA factions. FA data
+stays read from the user's install; new-faction art, audio and text are original
+content under a licence we can ship (no assets copied or traced from FA or other
+games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashes.
+
+### Arc W — Faction framework & content pipeline (122–123)
+
+### Phase 122 — Faction framework (planned)
+- A faction becomes data: roster, build trees per factory/engineer tier, ACU and
+  enhancement set, faction mechanic hooks (economy, construction, movement rules),
+  UI theme, announcer/voice set, AI build-order tables. The four FA factions move
+  onto it unchanged; mods can declare a faction (Phase 89 abilities as building blocks).
+- Exit: all FA goldens unchanged after the move; a test mod adds a fifth faction made of
+  re-skinned FA units purely as data and it plays a full AI-vs-AI skirmish.
+
+### Phase 123 — Original asset pipeline (planned)
+- glTF 2.0 → engine meshes/skeletons/animations, PNG/KTX2 → engine textures with team
+  colour masks, LOD generation (Phase 77 chain), sound import; an art style guide
+  (silhouette readability at strategic zoom, faction colour language, strategic icons);
+  assets in a separate `farust-content` repo/package with its own licence (CC-BY-SA or
+  CC0), downloaded like a mod.
+- Exit: a sample unit authored in Blender goes through the pipeline and renders with LODs,
+  team colour, animation and icon; package verified by hash on install.
+
+### Arc X — Three new factions (124–128)
+
+### Phase 124 — The Verdant Bloom (planned)
+- Bio-engineered colonists. Structures are grown from a root network that must reach
+  the build site; mass extractors spread biomass that slowly heals Bloom units and
+  slows enemies on it; units can mutate in the field into one of two upgrade branches;
+  weak static defence, strong regeneration, expensive to scout through (spore clouds).
+- Roster: T1–T3 land/air, light naval, ACU with 6 enhancements, one experimental (a
+  walking seed-tree that plants forward root nodes).
+- Exit: full roster playable; AI plays Bloom; Bloom vs each FA faction 45–55 % win rate
+  in 200 hard-AI games per pairing.
+
+### Phase 125 — Rustborn Salvage Fleets (planned)
+- Scavenger clans with no fixed bases: crawler factories and mobile refineries;
+  economy is mainly reclaim (wrecks and props reclaimed faster and stored in haulers
+  that can be sniped); modular hardpoints swapped at field depots; deployable instead
+  of static turrets; strong in long games on wreck-heavy maps, weak if pinned early.
+- Roster: T1–T3 land/hover/naval, limited air, ACU, one experimental (a moving
+  scrapyard that rebuilds destroyed units from nearby wrecks).
+- Exit: as 124; plus a reclaim-economy check (≥ 50 % of a Rustborn AI's mass from
+  reclaim after 15 min on a standard map).
+
+### Phase 126 — The Lattice (planned)
+- A distributed machine intelligence. Few expensive node units project control fields;
+  cheap drones only act inside a field (outside they idle and decay); phase gates give
+  in-network teleport logistics; energy-heavy economy with mass from fusion "lattice
+  wells". Killing nodes collapses fronts, so play is about protecting and pushing the net.
+- Roster: T1–T3 drones of every layer, nodes per tier, ACU, one experimental (a mobile
+  field projector that can link two separated networks).
+- Exit: as 124; field rules covered by sim tests (drone outside field stops in 1 tick,
+  gate transit deterministic on 1t/Nt).
+
+### Phase 127 — Cross-faction AI & balance (planned)
+- AI build orders, threat evaluation and counter-composition for the new mechanics
+  (root reach, haul protection, field coverage), Phase 79 tuner run per faction,
+  Phase 97 harness extended with cross-faction TTK tables.
+- Exit: all 7×7 faction pairings within 42–58 % over 100 hard-AI games each; no faction's
+  win rate on any of the 10 ladder maps outside 35–65 %.
+
+### Phase 128 — Faction presentation (planned)
+- Faction select screen with lore blurbs, faction UI themes, announcer and unit voice
+  sets (original recordings or licensed TTS), music stingers, per-faction tutorial
+  challenge (Phase 104), loc strings for every new unit.
+- Exit: each new faction has 100 % voice/icon/tooltip coverage in `anim --coverage`-style
+  audits and its own playable tutorial challenge.
+
+### Arc Y — Faction stories (129–130)
+
+### Phase 129 — Faction mini-campaign (planned)
+- Three-operation campaign per new faction on the mission engine (or one combined
+  campaign where the new factions enter the Infinite-War-style setting through an
+  original storyline), co-op capable, with AI base managers for the new factions.
+- Exit: every op won by hard AI 5/5 seeds and lost by easy AI on hard; co-op playable.
+
+### Phase 130 — Faction modding kit (planned)
+- Documentation and a template so the community can ship a whole faction as a mod:
+  framework (122) + pipeline (123) + AI tables (127) + presentation (128).
+- Exit: a fresh agent following only the docs ships a small 10-unit faction mod that
+  plays a full AI match.
+
 ## Risks / non-goals
 
 - Not a drop-in `ForgedAlliance.exe` replacement; no FAF network/replay
