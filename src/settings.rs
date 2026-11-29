@@ -26,38 +26,38 @@ pub const RESOLUTIONS: [(u32, u32); 9] = [
 ];
 pub const MAX_NAME_LEN: usize = 20;
 
+/// Phase 75 shadow quality: `off` (no shadow pass, the pre-Phase-75 image), `low` (2 cascades of
+/// 1024², 4-tap PCF) or `high` (4 cascades of 2048², 9-tap PCF with blended cascade seams).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShadowQuality {
     Off,
     Low,
-    Medium,
     High,
 }
 
 impl ShadowQuality {
-    pub const ALL: [ShadowQuality; 4] = [Self::Off, Self::Low, Self::Medium, Self::High];
+    pub const ALL: [ShadowQuality; 3] = [Self::Off, Self::Low, Self::High];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Off => "off",
             Self::Low => "low",
-            Self::Medium => "medium",
             Self::High => "high",
         }
     }
 
+    /// Parses `off|low|high`; the pre-Phase-75 `medium` (single 2048² map) reads as `high`.
     pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|q| q.key().eq_ignore_ascii_case(s.trim()))
+        let t = s.trim();
+        if t.eq_ignore_ascii_case("medium") {
+            return Some(Self::High);
+        }
+        Self::ALL.into_iter().find(|q| q.key().eq_ignore_ascii_case(t))
     }
 
-    /// Shadow-map edge length a renderer should use (`0` = shadows disabled).
-    pub fn map_size(self) -> u32 {
-        match self {
-            Self::Off => 0,
-            Self::Low => 1024,
-            Self::Medium => 2048,
-            Self::High => 4096,
-        }
+    /// Whether a shadow pass runs at all.
+    pub fn enabled(self) -> bool {
+        self != Self::Off
     }
 }
 
@@ -356,8 +356,7 @@ impl Settings {
             "fullscreen" => self.fullscreen = parse_bool(v)?,
             "vsync" => self.vsync = parse_bool(v)?,
             "shadow_quality" => {
-                self.shadow_quality =
-                    ShadowQuality::parse(v).ok_or_else(|| format!("'{v}' is not off/low/medium/high"))?
+                self.shadow_quality = ShadowQuality::parse(v).ok_or_else(|| format!("'{v}' is not off/low/high"))?
             }
             "master_volume" => self.master_volume = parse_percent(v)?,
             "music_volume" => self.music_volume = parse_percent(v)?,
@@ -617,9 +616,15 @@ pub fn present_mode() -> wgpu::PresentMode {
     }
 }
 
-/// Shadow quality for the active settings (`Medium` = stock 2048px when none are active).
+/// Shadow quality for the active settings (`High` when none are active); `FARUST_SHADOWS=off|low|high`
+/// overrides both.
 pub fn shadow_quality() -> ShadowQuality {
-    active().map(|s| s.shadow_quality).unwrap_or(ShadowQuality::Medium)
+    if let Ok(v) = std::env::var("FARUST_SHADOWS")
+        && let Some(q) = ShadowQuality::parse(&v)
+    {
+        return q;
+    }
+    active().map(|s| s.shadow_quality).unwrap_or(ShadowQuality::High)
 }
 
 /// Whether camera edge scrolling is enabled (defaults to on without active settings).
@@ -790,23 +795,29 @@ mod tests {
         assert!(validate_host_addr("host:0").is_err());
         assert!(validate_host_addr(":15000").is_err());
         assert!(validate_host_addr("host:99999").is_err());
-        assert_eq!(ShadowQuality::parse("MEDIUM"), Some(ShadowQuality::Medium));
+        assert_eq!(ShadowQuality::parse("HIGH"), Some(ShadowQuality::High));
+        // Pre-Phase-75 settings files may still say `medium`.
+        assert_eq!(ShadowQuality::parse("medium"), Some(ShadowQuality::High));
+        assert_eq!(ShadowQuality::parse(" Off "), Some(ShadowQuality::Off));
+        assert_eq!(ShadowQuality::parse("ultra"), None);
     }
 
     #[test]
     fn shadow_quality_hook_defaults_and_follows_active() {
-        // No active settings: stock Medium (2048px) so plain CLI keeps old behavior.
+        // No active settings: High. (`FARUST_SHADOWS` is not set in the test environment.)
+        if std::env::var_os("FARUST_SHADOWS").is_some() {
+            return;
+        }
         let prev = active();
         set_active(None);
-        assert_eq!(shadow_quality(), ShadowQuality::Medium);
-        assert_eq!(shadow_quality().map_size(), 2048);
+        assert_eq!(shadow_quality(), ShadowQuality::High);
+        assert!(shadow_quality().enabled());
         let low = Settings { shadow_quality: ShadowQuality::Low, ..Settings::default() };
         set_active(Some(low));
         assert_eq!(shadow_quality(), ShadowQuality::Low);
-        assert_eq!(shadow_quality().map_size(), 1024);
         let off = Settings { shadow_quality: ShadowQuality::Off, ..Settings::default() };
         set_active(Some(off));
-        assert_eq!(shadow_quality().map_size(), 0);
+        assert!(!shadow_quality().enabled());
         set_active(prev);
     }
 

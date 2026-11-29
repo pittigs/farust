@@ -1411,6 +1411,18 @@ pub(crate) fn build_skirmish_render_frame(
     meshes: &UnitMeshCache,
     camera: &OrbitCamera,
 ) -> (UnitDrawList, DynSegments) {
+    build_skirmish_render_frame_ex(session, scmap, meshes, camera, &[])
+}
+
+/// [`build_skirmish_render_frame`] with this frame's shadow cascades (Phase 75): units inside a
+/// cascade but off screen still get their bone palette sampled, so their shadows animate.
+pub(crate) fn build_skirmish_render_frame_ex(
+    session: &PlaySession,
+    scmap: &ScMap,
+    meshes: &UnitMeshCache,
+    camera: &OrbitCamera,
+    shadow_views: &[crate::gpu_cull::CullView],
+) -> (UnitDrawList, DynSegments) {
     let _p = crate::profiler::scope("render.build_frame");
     // Phase 74: every candidate mesh instance with its cull sphere; culled on the GPU
     // (compute + indirect draws) or by `UnitDrawList::cpu_cull` with the same predicate.
@@ -1656,7 +1668,9 @@ pub(crate) fn build_skirmish_render_frame(
             );
             // Bone palettes are sampled on the CPU, so the pose is gated by a conservative sphere
             // test (a superset of what either cull path draws); culled units only keep history.
-            let pose_gate = frustum.sphere_visible([wx, wy, wz], cull_r * POSE_GATE_SCALE + POSE_GATE_PAD);
+            let gate_r = cull_r * POSE_GATE_SCALE + POSE_GATE_PAD;
+            let pose_gate = frustum.sphere_visible([wx, wy, wz], gate_r)
+                || shadow_views.iter().any(|v| v.sphere_visible([wx, wy, wz], gate_r));
             let (inst, pose) = slot.skin(view, u, yaw, inst, pose_gate);
             *rec = crate::gpu_cull::make_record(inst, [wx, wy, wz], cull_r, tb.1, tb.2);
             if let Some(p) = pose {
@@ -2379,12 +2393,13 @@ pub(crate) fn upload_frame_resources(
             resources.dyn_decal_rev = t.revision;
         }
     }
-    let (batches, dyn_mesh) = build_skirmish_render_frame(session, &map.scmap, meshes, camera);
+    let shadow_views = resources.shadow_cull_views(camera);
+    let (batches, dyn_mesh) = build_skirmish_render_frame_ex(session, &map.scmap, meshes, camera, &shadow_views);
     {
         let _p = crate::profiler::scope("render.upload_units");
         let view = crate::gpu_cull::CullView::new(&camera.view_proj_matrix(), camera.eye_position());
         let pool = Some(meshes.living.render_pool());
-        resources.set_unit_draw_list(device, &batches, templates, &view, pool);
+        resources.set_unit_draw_list(device, &batches, templates, &view, &shadow_views, pool);
         let segs: Vec<(&[GpuVertex], &[u32])> =
             dyn_mesh.segs.iter().map(|(v, i)| (v.as_slice(), i.as_slice())).collect();
         resources.set_dynamic_segments(device, &segs, pool);

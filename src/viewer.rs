@@ -4,7 +4,7 @@
 //! Renders real Forged Alliance assets:
 //! - 6-face skybox cubemap (`SkyCube_*.dds`) + atmospheric fog
 //! - Per-pixel multi-stratum terrain splatting (10 albedo + 9 tangent-normal strata + tm0/tm1)
-//! - Soft 3x3 PCF directional shadow map (Depth32Float, size from `ShadowQuality`)
+//! - Cascaded PCF shadow maps for terrain, props and units (`crate::shadows`, quality from `ShadowQuality`)
 //! - Hardware-instanced `.scm` props (alpha-cutout pines, rocks, logs) and `_LOD0` units/wrecks
 //! - Depth-faded transparent water surface with animated dual-layer wave normals + sky reflections
 //! - Layered 2D HUD (minimap, unit icon atlas, bitmap font labels)
@@ -124,12 +124,38 @@ fn make_post_uniforms(lighting: &ScMapLighting, bloom_enabled: bool, gamma: f32,
     }
 }
 
-/// `[texel, enabled, 0, 0]` for [`Uniforms::shadow_params`]: PCF tap size in UV
-/// space plus a kill-switch so `Off` renders fully lit without a shadow pass.
+/// `[texel, enabled, 0, 0]` for [`Uniforms::shadow_params`]. Only the pre-Phase-75 shaders
+/// used by `Off` read it, so `Off` keeps its old value `[1, 0, 0, 0]` (PCF returns fully lit);
+/// the cascaded shaders read their own [`crate::shadows::CsmUniform`].
 fn shadow_uniform_params(quality: ShadowQuality) -> [f32; 4] {
-    let edge = quality.map_size().max(1) as f32;
-    let enabled = if quality.map_size() > 0 { 1.0 } else { 0.0 };
-    [1.0 / edge, enabled, 0.0, 0.0]
+    match crate::shadows::CascadeConfig::for_quality(quality) {
+        Some(cfg) => [1.0 / cfg.tile as f32, 1.0, 0.0, 0.0],
+        None => [1.0, 0.0, 0.0, 0.0],
+    }
+}
+
+/// `FARUST_FIXED_TIME=<seconds>` pins the shader clock (water waves, shield bands) so snapshots
+/// of two builds or settings can be compared byte for byte.
+fn fixed_shader_time() -> Option<f32> {
+    static T: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var("FARUST_FIXED_TIME").ok().and_then(|v| v.trim().parse().ok()))
+}
+
+/// Phase 75: terrain / instanced / decal shader sources of a shadow mode. `Off` is the
+/// pre-Phase-75 text (pinned by `shadows::PRE_PHASE_FINGERPRINTS`), `on` its cascaded variant.
+pub(crate) fn shadow_variant_sources(
+    enabled: bool,
+) -> (std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>) {
+    use std::borrow::Cow;
+    if enabled {
+        (
+            Cow::Owned(crate::shadows::terrain_variant(TERRAIN_SHADER_WGSL)),
+            Cow::Owned(crate::shadows::instanced_variant(INSTANCED_SHADER_WGSL)),
+            Cow::Owned(crate::shadows::decal_variant(DECAL_SHADER_WGSL)),
+        )
+    } else {
+        (Cow::Borrowed(TERRAIN_SHADER_WGSL), Cow::Borrowed(INSTANCED_SHADER_WGSL), Cow::Borrowed(DECAL_SHADER_WGSL))
+    }
 }
 
 #[repr(C)]
@@ -312,56 +338,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
     let fog_t = clamp((dist - fog_start) / (fog_end - fog_start), 0.0, 0.35);
     lit = mix(lit, u.fog_color.rgb, fog_t);
     return vec4<f32>(lit, 1.0);
-}
-"#;
-
-const SHADOW_SHADER_WGSL: &str = r#"
-struct Uniforms {
-    view_proj: mat4x4<f32>,
-    shadow_view_proj: mat4x4<f32>,
-    eye_pos: vec4<f32>,
-    sun_dir: vec4<f32>,
-    sun_color: vec4<f32>,
-    ambient_color: vec4<f32>,
-    fog_color: vec4<f32>,
-    fog_params: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(1) @binding(0) var<storage, read> bone_mats: array<mat4x4<f32>>;
-
-struct VsIn {
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) color: vec4<f32>,
-    @location(4) row0: vec4<f32>,
-    @location(5) row1: vec4<f32>,
-    @location(6) row2: vec4<f32>,
-    @location(7) team_color: vec4<f32>,
-    @location(8) flags: vec4<f32>,
-    @location(9) extra: vec4<f32>,
-};
-
-struct VsOut {
-    @builtin(position) clip_pos: vec4<f32>,
-};
-
-@vertex
-fn vs_main(in: VsIn) -> @builtin(position) vec4<f32> {
-    var lpos = in.position;
-    if (in.extra.x >= 0.5) {
-        let base_i = u32(in.extra.x - 0.75);
-        let bone_off = u32(max(in.color.w, 0.0) + 0.5);
-        let bm = bone_mats[base_i + bone_off];
-        lpos = (bm * vec4<f32>(in.position, 1.0)).xyz;
-    }
-    if (in.extra.w > 0.01 && in.extra.w < 0.99) {
-        lpos.y = min(lpos.y, in.extra.w * max(in.extra.y, 0.25));
-    }
-    let p = vec4<f32>(lpos, 1.0);
-    let world_p = vec3<f32>(dot(in.row0, p), dot(in.row1, p), dot(in.row2, p));
-    return u.shadow_view_proj * vec4<f32>(world_p, 1.0);
 }
 "#;
 
@@ -1607,9 +1583,14 @@ impl DynamicMeshBuf {
 /// instance buffer, instance count and the batch's world-space bounds (min, max).
 type PropBatchGpu = (wgpu::Buffer, wgpu::Buffer, u32, wgpu::BindGroup, wgpu::Buffer, u32, [f32; 3], [f32; 3]);
 
+/// One CPU-path unit batch: template vertex / index buffers, index count, material, instance
+/// buffer and instance count.
+type UnitBatchGpu = (wgpu::Buffer, wgpu::Buffer, u32, wgpu::BindGroup, wgpu::Buffer, u32);
+
 pub(crate) struct GpuSceneResources {
     scene_pipes: ScenePipelines,
-    shadow_pipeline: wgpu::RenderPipeline,
+    /// Phase 75: cascaded shadow-map caster pipelines + per-cascade matrices.
+    casters: crate::shadows::CasterPipelines,
     hud_pipeline: wgpu::RenderPipeline,
     bright_pipeline: wgpu::RenderPipeline,
     downsample_pipeline: wgpu::RenderPipeline,
@@ -1621,6 +1602,8 @@ pub(crate) struct GpuSceneResources {
     /// Saved layouts/shaders so switching `AaMode` (`1` <-> `4` MSAA) rebuilds only 3D pipelines.
     mat_pl: wgpu::PipelineLayout,
     decal_pl: wgpu::PipelineLayout,
+    /// Decal layout of the cascaded variant (adds the shadow group).
+    decal_shadow_pl: wgpu::PipelineLayout,
     sky_pl: wgpu::PipelineLayout,
     terrain_pl: wgpu::PipelineLayout,
     water_pl: wgpu::PipelineLayout,
@@ -1674,10 +1657,21 @@ pub(crate) struct GpuSceneResources {
     shadow_view: wgpu::TextureView,
     shadow_bind_group: wgpu::BindGroup,
     shadow_bgl: wgpu::BindGroupLayout,
-    /// Actual shadow-map edge length in texels (`1` = placeholder when `Off`).
-    shadow_size: u32,
-    /// `false` skips the shadow pass and forces PCF to return fully lit.
-    shadows_enabled: bool,
+    /// Active quality; `Off` skips the shadow pass and renders with the pre-Phase-75 shaders.
+    shadow_quality: ShadowQuality,
+    /// Cascade layout of `shadow_quality` (`None` = off).
+    csm_cfg: Option<crate::shadows::CascadeConfig>,
+    /// Receiver uniform ([`crate::shadows::CsmUniform`], `@group(1) @binding(2)`).
+    csm_buf: wgpu::Buffer,
+    /// Caster / receiver box (terrain + headroom); `None` = no shadows can be fitted.
+    shadow_bounds: Option<crate::shadows::ShadowBounds>,
+    /// Cascades fitted by the last [`Self::update_camera`].
+    cascades: crate::shadows::ShadowCascades,
+    /// Terrain indices re-ordered into XZ chunks for per-cascade caster culling.
+    terrain_chunks: Option<(wgpu::Buffer, Vec<crate::shadows::TerrainChunk>)>,
+    /// CPU cull path: per-cascade unit instance batches (`None` = cast `unit_batches` into
+    /// every cascade, e.g. callers that set batches directly).
+    shadow_unit_batches: Option<Vec<Vec<UnitBatchGpu>>>,
     /// Cached [`shadow_uniform_params`] output, written into uniforms each frame.
     shadow_params: [f32; 4],
     sky_vb: wgpu::Buffer,
@@ -1702,7 +1696,9 @@ pub(crate) struct GpuSceneResources {
     pub dyn_decal_rev: u64,
     static_overlay: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     prop_batches: Vec<PropBatchGpu>,
-    unit_batches: Vec<(wgpu::Buffer, wgpu::Buffer, u32, wgpu::BindGroup, wgpu::Buffer, u32)>,
+    /// Phase 75: per prop batch, whether its shadow needs the alpha test (`alpha_cutout`).
+    prop_cutout: Vec<bool>,
+    unit_batches: Vec<UnitBatchGpu>,
     /// Phase 74: compute-shader frustum + LOD culling into indirect draws (`None` = CPU
     /// fallback through `unit_batches`), and whether this frame's units went through it.
     unit_cull: Option<crate::gpu_cull::GpuCuller>,
@@ -1730,7 +1726,6 @@ pub(crate) struct GpuSceneResources {
     map_size: [f32; 2],
     water_levels: [f32; 3],
     last_view_proj: [[f32; 4]; 4],
-    last_shadow_view_proj: [[f32; 4]; 4],
     start_time: Instant,
     queue: wgpu::Queue,
     /// Counters of the last [`GpuSceneResources::encode_draw`] call.
@@ -1752,6 +1747,9 @@ pub(crate) struct DrawStats {
     /// GPU and are not in `instances` / `triangles`) and the records they were culled from.
     pub indirect_draws: u32,
     pub cull_candidates: u64,
+    /// Phase 75: cascades rendered and caster draws issued into them (all kinds).
+    pub shadow_cascades: u32,
+    pub shadow_draws: u32,
 }
 
 impl DrawStats {
@@ -2249,17 +2247,63 @@ fn sky_cube_vertices() -> Vec<[f32; 3]> {
     ]
 }
 
-/// Builds a shadow-map render target plus its sampling bind group.
-/// `size` is clamped to at least 1 so `Off` still yields a valid (unsampled) binding.
+/// Uploads `batches` into `out`, recycling `out`'s previous instance buffers (largest first)
+/// instead of allocating new ones every frame; contents go through `queue.write_buffer`.
+fn fill_unit_batches(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    out: &mut Vec<UnitBatchGpu>,
+    batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])>,
+) {
+    let mut free: Vec<wgpu::Buffer> = out.drain(..).map(|b| b.4).collect();
+    free.sort_by_key(|b| std::cmp::Reverse(b.size()));
+    for (tpl, instances) in batches {
+        if instances.is_empty() || tpl.index_count == 0 {
+            continue;
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(instances);
+        let need = bytes.len() as u64;
+        let inst_buf = match free.iter().rposition(|b| b.size() >= need) {
+            Some(i) => {
+                let b = free.swap_remove(i);
+                free.sort_by_key(|b| std::cmp::Reverse(b.size()));
+                queue.write_buffer(&b, 0, bytes);
+                b
+            }
+            None => {
+                let cap = need.next_power_of_two().max(4096);
+                let b = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("unit_inst_buf"),
+                    size: cap,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&b, 0, bytes);
+                b
+            }
+        };
+        out.push((
+            tpl.vertex_buf.clone(),
+            tpl.index_buf.clone(),
+            tpl.index_count,
+            tpl.bind_group.clone(),
+            inst_buf,
+            instances.len() as u32,
+        ));
+    }
+}
+
+/// Builds a shadow-map render target (`width × height`: the cascade atlas, or a 1-texel
+/// placeholder when `Off`) plus its sampling bind group with the CSM uniform.
 fn create_shadow_target(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    size: u32,
+    (width, height): (u32, u32),
+    csm_buf: &wgpu::Buffer,
 ) -> (wgpu::TextureView, wgpu::BindGroup) {
-    let edge = size.max(1);
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("shadow_map_tex"),
-        size: wgpu::Extent3d { width: edge, height: edge, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -2283,9 +2327,34 @@ fn create_shadow_target(
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+            wgpu::BindGroupEntry { binding: 2, resource: csm_buf.as_entire_binding() },
         ],
     });
     (view, bg)
+}
+
+/// Terrain caster index buffer in 16 × 16 XZ chunks (see [`crate::shadows::chunk_terrain`]).
+fn terrain_shadow_chunks(
+    device: &wgpu::Device,
+    vertices: &[GpuVertex],
+    indices: &[u32],
+) -> Option<(wgpu::Buffer, Vec<crate::shadows::TerrainChunk>)> {
+    if vertices.is_empty() || indices.len() < 3 {
+        return None;
+    }
+    let pos: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
+    let (idx, chunks) = crate::shadows::chunk_terrain(&pos, indices, 16);
+    let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("terrain_shadow_ib"),
+        contents: bytemuck::cast_slice(&idx),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    Some((buf, chunks))
+}
+
+/// Shadow target size of a quality (`(1, 1)` placeholder when off).
+fn shadow_target_size(quality: ShadowQuality) -> (u32, u32) {
+    crate::shadows::CascadeConfig::for_quality(quality).map_or((1, 1), |c| c.atlas_size())
 }
 
 fn gpu_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
@@ -2718,6 +2787,23 @@ impl GpuSceneResources {
         msaa4_supported: bool,
         camera: &OrbitCamera,
     ) -> Self {
+        let q = crate::settings::shadow_quality();
+        Self::new_with_shadows(device, queue, scene, target_format, width, height, msaa4_supported, camera, q)
+    }
+
+    /// [`Self::new`] with an explicit shadow quality instead of the settings' one.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_shadows(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &LoadedScene,
+        target_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        msaa4_supported: bool,
+        camera: &OrbitCamera,
+        shadow_quality: ShadowQuality,
+    ) -> Self {
         let lighting = scene.terrain_splat.as_ref().map(|t| t.lighting.clone()).unwrap_or_default();
         let map_size = scene.terrain_splat.as_ref().map(|t| t.map_size).unwrap_or([1024.0, 1024.0]);
         let water_levels = scene
@@ -2726,7 +2812,6 @@ impl GpuSceneResources {
             .map(|t| [t.water_elevation, t.water_deep, t.water_abyss])
             .unwrap_or([-1000.0, -1000.0, -1000.0]);
         let start_time = Instant::now();
-        let shadow_quality = crate::settings::shadow_quality();
         let shadow_params = shadow_uniform_params(shadow_quality);
         let (bloom_enabled, req_aa, gamma) = crate::settings::render_post();
         let active_aa = resolve_aa_mode(req_aa, msaa4_supported);
@@ -2868,9 +2953,14 @@ impl GpuSceneResources {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() }],
         });
 
-        // Shadow map (Depth32Float + comparison sampler, sized from settings).
-        let shadow_size = shadow_quality.map_size().max(1);
-        let shadows_enabled = shadow_quality.map_size() > 0;
+        // Shadow map (Depth32Float atlas + comparison sampler + CSM uniform, sized from settings).
+        let shadows_enabled = shadow_quality.enabled();
+        let csm_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("csm_uniform"),
+            size: std::mem::size_of::<crate::shadows::CsmUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow_bgl"),
             entries: &[
@@ -2890,9 +2980,28 @@ impl GpuSceneResources {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
-        let (shadow_view, shadow_bind_group) = create_shadow_target(device, &shadow_bgl, shadow_size);
+        let (shadow_view, shadow_bind_group) =
+            create_shadow_target(device, &shadow_bgl, shadow_target_size(shadow_quality), &csm_buf);
+        let shadow_bounds = crate::shadows::ShadowBounds::from_points(
+            scene
+                .vertices
+                .iter()
+                .map(|v| &v.position)
+                .chain(scene.prop_batches.iter().flat_map(|b| [&b.bounds_min, &b.bounds_max])),
+        );
+        let (terrain_src, inst_src, decal_src) = shadow_variant_sources(shadows_enabled);
 
         let white_img = RgbaImage { width: 1, height: 1, pixels: vec![255, 255, 255, 255] };
         let bind_group = create_material_bind_group(
@@ -3041,48 +3150,25 @@ impl GpuSceneResources {
             label: Some("farust_scene_shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER_WGSL.into()),
         });
-        let decal_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("farust_decal_shader"),
-            source: wgpu::ShaderSource::Wgsl(DECAL_SHADER_WGSL.into()),
-        });
-
-        // Shadow pipeline (depth-only single-sample with bone palette skinning)
-        let shadow_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("shadow_pl"),
-            bind_group_layouts: &[&uniform_only_bgl, &bone_bgl],
+        let decal_shadow_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("decal_shadow_pl"),
+            bind_group_layouts: &[&bind_group_layout, &shadow_bgl],
             push_constant_ranges: &[],
         });
-        let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("farust_shadow_shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADOW_SHADER_WGSL.into()),
+        let decal_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("farust_decal_shader"),
+            source: wgpu::ShaderSource::Wgsl(decal_src),
         });
-        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shadow_pipeline"),
-            layout: Some(&shadow_pl),
-            vertex: wgpu::VertexState {
-                module: &shadow_shader,
-                entry_point: Some("vs_main"),
-                buffers: &[vertex_layout, instance_layout],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: None,
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::LessEqual,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+
+        // Phase 75: cascaded shadow casters (depth-only, skinned instances / alpha-tested props / terrain).
+        let casters = crate::shadows::CasterPipelines::new(
+            device,
+            &bone_bgl,
+            &mat_bgl,
+            vertex_layout,
+            instance_layout,
+            DEPTH_FORMAT,
+        );
 
         // Skybox resources
         let sky_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3258,7 +3344,7 @@ impl GpuSceneResources {
         });
         let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("farust_terrain_shader"),
-            source: wgpu::ShaderSource::Wgsl(TERRAIN_SHADER_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(terrain_src),
         });
         let terrain_bind_group = scene.terrain_splat.as_ref().map(|ts| {
             upload_terrain_bind_group(
@@ -3355,7 +3441,7 @@ impl GpuSceneResources {
         });
         let inst_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("farust_instanced_shader"),
-            source: wgpu::ShaderSource::Wgsl(INSTANCED_SHADER_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(inst_src),
         });
 
         // Translucent bubble-shield layout/shader
@@ -3433,7 +3519,7 @@ impl GpuSceneResources {
             device,
             sample_count,
             &mat_pl,
-            &decal_pl,
+            if shadows_enabled { &decal_shadow_pl } else { &decal_pl },
             &sky_pl,
             &terrain_pl,
             &water_pl,
@@ -3702,6 +3788,7 @@ impl GpuSceneResources {
 
         // Upload static environment prop batches (with 8x8 XZ chunk AABBs for frustum culling)
         let mut prop_batches = Vec::with_capacity(scene.prop_batches.len());
+        let mut prop_cutout = Vec::with_capacity(scene.prop_batches.len());
         for pb in &scene.prop_batches {
             if pb.instances.is_empty() || pb.indices.is_empty() {
                 continue;
@@ -3735,6 +3822,7 @@ impl GpuSceneResources {
                 contents: bytemuck::cast_slice(&pb.instances),
                 usage: wgpu::BufferUsages::VERTEX,
             });
+            prop_cutout.push(pb.alpha_cutout);
             prop_batches.push((
                 vb,
                 ib,
@@ -3760,9 +3848,9 @@ impl GpuSceneResources {
         });
         let shield_mesh = (sh_vb, sh_ib, sh_indices.len() as u32);
 
-        Self {
+        let mut resources = Self {
             scene_pipes,
-            shadow_pipeline,
+            casters,
             hud_pipeline,
             bright_pipeline,
             downsample_pipeline,
@@ -3772,6 +3860,7 @@ impl GpuSceneResources {
             fxaa_pipeline,
             mat_pl,
             decal_pl,
+            decal_shadow_pl,
             sky_pl,
             terrain_pl,
             water_pl,
@@ -3817,8 +3906,13 @@ impl GpuSceneResources {
             shadow_view,
             shadow_bind_group,
             shadow_bgl,
-            shadow_size,
-            shadows_enabled,
+            shadow_quality,
+            csm_cfg: crate::shadows::CascadeConfig::for_quality(shadow_quality),
+            csm_buf,
+            shadow_bounds,
+            cascades: crate::shadows::ShadowCascades::EMPTY,
+            terrain_chunks: terrain_shadow_chunks(device, &scene.vertices, &scene.indices),
+            shadow_unit_batches: None,
             shadow_params,
             sky_vb,
             sky_bind_group,
@@ -3837,6 +3931,7 @@ impl GpuSceneResources {
             dyn_decal_rev: u64::MAX,
             static_overlay,
             prop_batches,
+            prop_cutout,
             unit_batches: Vec::new(),
             unit_cull: None,
             unit_cull_active: false,
@@ -3858,12 +3953,14 @@ impl GpuSceneResources {
             map_size,
             water_levels,
             last_view_proj: uniforms.view_proj,
-            last_shadow_view_proj: uniforms.shadow_view_proj,
             start_time,
             queue: queue.clone(),
             draw_stats: std::cell::Cell::new(DrawStats::default()),
             gpu_timer: None,
-        }
+        };
+        // Snapshot paths encode right after construction: fit the cascades for `camera` now.
+        resources.refresh_cascades(queue, camera);
+        resources
     }
 
     /// Counters recorded by the last [`Self::encode_draw`].
@@ -3897,30 +3994,89 @@ impl GpuSceneResources {
     /// Phase 74: this frame's unit / wreck / projectile instances. With GPU culling the records
     /// go to the compute pass as they are; otherwise they are culled here on the CPU (same
     /// predicate) into classic instanced batches.
+    /// Phase 75: `shadow` are the shadow cascades' cull views ([`Self::shadow_cull_views`]),
+    /// culled with the same predicate (GPU: same dispatch; CPU: one pass per cascade).
     pub(crate) fn set_unit_draw_list(
         &mut self,
         device: &wgpu::Device,
         list: &crate::gpu_cull::UnitDrawList,
         templates: &std::collections::BTreeMap<String, GpuMeshTemplate>,
         view: &crate::gpu_cull::CullView,
+        shadow: &[crate::gpu_cull::CullView],
         pool: Option<&crate::jobs::WorkerPool>,
     ) {
         if let Some(c) = self.unit_cull.as_mut() {
-            c.upload(device, &self.queue, list, view, |k| templates.get(k), pool);
+            c.upload(device, &self.queue, list, view, shadow, |k| templates.get(k), pool);
             self.unit_cull_active = true;
             // Release the CPU-path instance buffers' draw entries (buffers are recycled).
             self.unit_batches.clear();
+            if let Some(per) = self.shadow_unit_batches.as_mut() {
+                per.iter_mut().for_each(Vec::clear);
+            }
             return;
         }
         self.unit_cull_active = false;
+        let batches_of = |per_batch: &[Vec<GpuUnitInstance>]| -> Vec<(usize, usize)> {
+            list.keys
+                .iter()
+                .zip(per_batch)
+                .enumerate()
+                .filter(|(_, (k, _))| templates.contains_key(k.as_str()))
+                .map(|(b, (_, insts))| (b, insts.len()))
+                .collect()
+        };
         let per_batch = list.cpu_cull(view);
-        let batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])> = list
-            .keys
-            .iter()
-            .zip(&per_batch)
-            .filter_map(|(k, insts)| templates.get(k).map(|tpl| (tpl, insts.as_slice())))
+        let main: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])> = batches_of(&per_batch)
+            .into_iter()
+            .map(|(b, _)| (&templates[&list.keys[b]], per_batch[b].as_slice()))
             .collect();
-        self.set_unit_batches(device, batches);
+        self.set_unit_batches(device, main);
+        let mut per_cascade = self.shadow_unit_batches.take().unwrap_or_default();
+        per_cascade.resize_with(shadow.len(), Vec::new);
+        for (k, sv) in shadow.iter().enumerate() {
+            let per_batch = list.cpu_cull(sv);
+            let batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])> = batches_of(&per_batch)
+                .into_iter()
+                .map(|(b, _)| (&templates[&list.keys[b]], per_batch[b].as_slice()))
+                .collect();
+            fill_unit_batches(device, &self.queue, &mut per_cascade[k], batches);
+        }
+        self.shadow_unit_batches = Some(per_cascade);
+    }
+
+    /// Phase 75: cull views of this frame's shadow cascades for `camera` (empty when shadows
+    /// are off or nothing is visible). LOD selection stays on the camera eye.
+    pub(crate) fn shadow_cull_views(&self, camera: &OrbitCamera) -> Vec<crate::gpu_cull::CullView> {
+        let c = self.fit_cascades(camera);
+        let eye = camera.eye_position();
+        c.view_proj[..c.count].iter().map(|vp| crate::gpu_cull::CullView::new(vp, eye)).collect()
+    }
+
+    /// Fits this frame's cascades to `camera` and uploads them (nothing when shadows are off).
+    fn refresh_cascades(&mut self, queue: &wgpu::Queue, camera: &OrbitCamera) {
+        if let Some(cfg) = self.csm_cfg {
+            self.cascades = self.fit_cascades(camera);
+            let u = crate::shadows::CsmUniform::new(&self.cascades, &cfg);
+            queue.write_buffer(&self.csm_buf, 0, bytemuck::bytes_of(&u));
+            self.casters.write(queue, &self.cascades);
+        }
+    }
+
+    /// Fits the active quality's cascades to `camera` (empty when off).
+    fn fit_cascades(&self, camera: &OrbitCamera) -> crate::shadows::ShadowCascades {
+        match (&self.csm_cfg, &self.shadow_bounds) {
+            (Some(cfg), Some(b)) => {
+                let sd = norm3_or(self.lighting.sun_direction, [0.46, 0.71, 0.53]);
+                crate::shadows::compute_cascades(camera, sd, b, cfg)
+            }
+            _ => crate::shadows::ShadowCascades::EMPTY,
+        }
+    }
+
+    /// Active shadow quality.
+    #[allow(dead_code)] // bench output and tests
+    pub(crate) fn shadow_quality(&self) -> ShadowQuality {
+        self.shadow_quality
     }
 
     /// Blocking readback of the last GPU cull (`None` on the CPU path): sorted
@@ -4031,44 +4187,9 @@ impl GpuSceneResources {
         device: &wgpu::Device,
         batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])>,
     ) {
-        // Recycle last frame's instance buffers (largest first) instead of allocating new
-        // ones every frame; contents go through `queue.write_buffer`.
-        let mut free: Vec<wgpu::Buffer> = self.unit_batches.drain(..).map(|b| b.4).collect();
-        free.sort_by_key(|b| std::cmp::Reverse(b.size()));
-        for (tpl, instances) in batches {
-            if instances.is_empty() || tpl.index_count == 0 {
-                continue;
-            }
-            let bytes: &[u8] = bytemuck::cast_slice(instances);
-            let need = bytes.len() as u64;
-            let inst_buf = match free.iter().rposition(|b| b.size() >= need) {
-                Some(i) => {
-                    let b = free.swap_remove(i);
-                    free.sort_by_key(|b| std::cmp::Reverse(b.size()));
-                    self.queue.write_buffer(&b, 0, bytes);
-                    b
-                }
-                None => {
-                    let cap = need.next_power_of_two().max(4096);
-                    let b = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("unit_inst_buf"),
-                        size: cap,
-                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    self.queue.write_buffer(&b, 0, bytes);
-                    b
-                }
-            };
-            self.unit_batches.push((
-                tpl.vertex_buf.clone(),
-                tpl.index_buf.clone(),
-                tpl.index_count,
-                tpl.bind_group.clone(),
-                inst_buf,
-                instances.len() as u32,
-            ));
-        }
+        // Batches set directly (not through a draw list) cast into every cascade.
+        self.shadow_unit_batches = None;
+        fill_unit_batches(device, &self.queue, &mut self.unit_batches, batches);
     }
 
     pub(crate) fn set_minimap_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &RgbaImage) {
@@ -4195,6 +4316,7 @@ impl GpuSceneResources {
             usage: wgpu::BufferUsages::INDEX,
         });
         self.index_count = indices.len() as u32;
+        self.terrain_chunks = terrain_shadow_chunks(device, vertices, indices);
     }
 
     /// Replaces the static 3D overlay (marker beacons / legacy water quad).
@@ -4276,6 +4398,7 @@ impl GpuSceneResources {
         prop_batches: &[crate::scene::PropMeshBatch],
     ) {
         let mut uploaded = Vec::with_capacity(prop_batches.len());
+        self.prop_cutout.clear();
         for pb in prop_batches {
             if pb.instances.is_empty() || pb.indices.is_empty() {
                 continue;
@@ -4309,6 +4432,7 @@ impl GpuSceneResources {
                 contents: bytemuck::cast_slice(&pb.instances),
                 usage: wgpu::BufferUsages::VERTEX,
             });
+            self.prop_cutout.push(pb.alpha_cutout);
             uploaded.push((
                 vb,
                 ib,
@@ -4526,22 +4650,60 @@ impl GpuSceneResources {
         self.hud_strat_icons = Some((vb, ib, indices.len() as u32));
     }
 
-    /// Applies a new shadow quality, rebuilding the shadow target when the size
-    /// or enabled state changes. Returns `true` when anything was rebuilt; call
-    /// [`Self::update_camera`] afterwards so the new PCF params reach the GPU.
+    /// Applies a new shadow quality: rebuilds the shadow target, and the terrain / instanced /
+    /// decal pipelines when shadows turn on or off (`Off` renders with the pre-Phase-75
+    /// shaders). Returns `true` when anything changed; call [`Self::update_camera`] afterwards
+    /// so the new cascades reach the GPU.
     pub(crate) fn set_shadow_quality(&mut self, device: &wgpu::Device, quality: ShadowQuality) -> bool {
-        let size = quality.map_size().max(1);
-        let enabled = quality.map_size() > 0;
-        if size == self.shadow_size && enabled == self.shadows_enabled {
+        if quality == self.shadow_quality {
             return false;
         }
-        let (view, bg) = create_shadow_target(device, &self.shadow_bgl, size);
+        let was_enabled = self.shadow_quality.enabled();
+        let (view, bg) = create_shadow_target(device, &self.shadow_bgl, shadow_target_size(quality), &self.csm_buf);
         self.shadow_view = view;
         self.shadow_bind_group = bg;
-        self.shadow_size = size;
-        self.shadows_enabled = enabled;
+        self.shadow_quality = quality;
+        self.csm_cfg = crate::shadows::CascadeConfig::for_quality(quality);
         self.shadow_params = shadow_uniform_params(quality);
+        self.cascades = crate::shadows::ShadowCascades::EMPTY;
+        if quality.enabled() != was_enabled {
+            let (terrain_src, inst_src, decal_src) = shadow_variant_sources(quality.enabled());
+            let module = |label: &str, src| {
+                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(src),
+                })
+            };
+            self.terrain_shader = module("farust_terrain_shader", terrain_src);
+            self.inst_shader = module("farust_instanced_shader", inst_src);
+            self.decal_shader = module("farust_decal_shader", decal_src);
+            self.rebuild_scene_pipelines(device);
+        }
         true
+    }
+
+    /// Rebuilds the 3-D scene pipelines for the current sample count and shadow mode.
+    fn rebuild_scene_pipelines(&mut self, device: &wgpu::Device) {
+        self.scene_pipes = build_scene_pipelines(
+            device,
+            self.active_aa.sample_count(),
+            &self.mat_pl,
+            if self.shadow_quality.enabled() { &self.decal_shadow_pl } else { &self.decal_pl },
+            &self.sky_pl,
+            &self.terrain_pl,
+            &self.water_pl,
+            &self.inst_pl,
+            &self.uniform_only_pl,
+            &self.vfx_pl,
+            &self.scene_shader,
+            &self.decal_shader,
+            &self.sky_shader,
+            &self.terrain_shader,
+            &self.water_shader,
+            &self.inst_shader,
+            &self.shield_shader,
+            &self.vfx_shader,
+        );
     }
 
     /// Resizes the internal HDR, depth, bloom mip chain, and optional FXAA targets.
@@ -4582,26 +4744,7 @@ impl GpuSceneResources {
             let new_samples = next_aa.sample_count();
             self.active_aa = next_aa;
             if old_samples != new_samples {
-                self.scene_pipes = build_scene_pipelines(
-                    device,
-                    new_samples,
-                    &self.mat_pl,
-                    &self.decal_pl,
-                    &self.sky_pl,
-                    &self.terrain_pl,
-                    &self.water_pl,
-                    &self.inst_pl,
-                    &self.uniform_only_pl,
-                    &self.vfx_pl,
-                    &self.scene_shader,
-                    &self.decal_shader,
-                    &self.sky_shader,
-                    &self.terrain_shader,
-                    &self.water_shader,
-                    &self.inst_shader,
-                    &self.shield_shader,
-                    &self.vfx_shader,
-                );
+                self.rebuild_scene_pipelines(device);
             }
             self.post = create_post_targets(
                 device,
@@ -4617,11 +4760,119 @@ impl GpuSceneResources {
     }
 
     pub(crate) fn update_camera(&mut self, queue: &wgpu::Queue, camera: &OrbitCamera) {
-        let t = self.start_time.elapsed().as_secs_f32();
+        let t = fixed_shader_time().unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
         let uniforms = make_uniforms(camera, &self.lighting, self.map_size, self.water_levels, t, self.shadow_params);
         self.last_view_proj = uniforms.view_proj;
-        self.last_shadow_view_proj = uniforms.shadow_view_proj;
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
+        self.refresh_cascades(queue, camera);
+    }
+
+    /// Phase 75: renders every cascade into its atlas tile in one depth pass. Casters: the
+    /// terrain mesh, prop chunks whose bounds touch the cascade, and units culled per cascade
+    /// (GPU views `1..`, the CPU fallback's per-cascade batches, or `unit_batches` as set).
+    fn encode_shadow_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        cfg: &crate::shadows::CascadeConfig,
+        gpu_cull: Option<&crate::gpu_cull::GpuCuller>,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        st: &mut DrawStats,
+    ) {
+        let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("csm_shadow_pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.shadow_view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: timestamps,
+            occlusion_query_set: None,
+        });
+        let draws_before = st.draw_calls;
+        let terrain = self.terrain_bind_group.is_some() && self.index_count > 0;
+        for k in 0..self.cascades.count.min(cfg.count) {
+            let (x, y) = cfg.tile_origin(k);
+            spass.set_viewport(x as f32, y as f32, cfg.tile as f32, cfg.tile as f32, 0.0, 1.0);
+            spass.set_scissor_rect(x, y, cfg.tile, cfg.tile);
+            let off = [(k as u64 * crate::shadows::CASTER_STRIDE) as u32];
+            let planes = extract_frustum_planes(&self.cascades.view_proj[k]);
+            if let Some((ib, chunks)) = self.terrain_chunks.as_ref().filter(|_| terrain) {
+                spass.set_pipeline(&self.casters.terrain);
+                spass.set_bind_group(0, &self.casters.bind_group, &off);
+                spass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                spass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                // Chunks inside the cascade's light frustum; adjacent ranges merged into one draw.
+                let mut run: Option<(u32, u32)> = None;
+                for &(first, n, bmin, bmax) in chunks {
+                    if !aabb_in_frustum(&planes, bmin, bmax) {
+                        continue;
+                    }
+                    run = match run {
+                        Some((a, e)) if e == first => Some((a, first + n)),
+                        Some((a, e)) => {
+                            st.add(e - a, 1);
+                            spass.draw_indexed(a..e, 0, 0..1);
+                            Some((first, first + n))
+                        }
+                        None => Some((first, first + n)),
+                    };
+                }
+                if let Some((a, e)) = run {
+                    st.add(e - a, 1);
+                    spass.draw_indexed(a..e, 0, 0..1);
+                }
+            }
+            // Props: depth-only first, then the alpha-tested ones (tree cards, foliage).
+            for cutout in [false, true] {
+                let mut bound = false;
+                for (i, (vb, ib, idx_n, bg, inst_b, inst_n, bmin, bmax)) in self.prop_batches.iter().enumerate() {
+                    if self.prop_cutout.get(i).copied().unwrap_or(true) != cutout
+                        || !aabb_in_frustum(&planes, *bmin, *bmax)
+                    {
+                        continue;
+                    }
+                    if !bound {
+                        spass.set_pipeline(if cutout { &self.casters.inst_cutout } else { &self.casters.inst_opaque });
+                        spass.set_bind_group(0, &self.casters.bind_group, &off);
+                        spass.set_bind_group(1, &self.bone_bind_group, &[]);
+                        bound = true;
+                    }
+                    spass.set_bind_group(2, bg, &[]);
+                    spass.set_vertex_buffer(0, vb.slice(..));
+                    spass.set_vertex_buffer(1, inst_b.slice(..));
+                    spass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    st.add(*idx_n, *inst_n);
+                    spass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
+                }
+            }
+            spass.set_pipeline(&self.casters.inst_opaque);
+            spass.set_bind_group(0, &self.casters.bind_group, &off);
+            spass.set_bind_group(1, &self.bone_bind_group, &[]);
+            if let Some(c) = gpu_cull {
+                // View `k + 1` is cascade `k`; an upload without shadow views casts the main view's set.
+                let v = if (k as u32 + 1) < c.views() { k as u32 + 1 } else { 0 };
+                for d in &c.draws {
+                    spass.set_bind_group(2, &d.bind_group, &[]);
+                    st.add(0, 0);
+                    c.draw_view(&mut spass, d, v);
+                }
+            }
+            let cpu_batches = match &self.shadow_unit_batches {
+                Some(per) => per.get(k).map_or(&[][..], Vec::as_slice),
+                None => self.unit_batches.as_slice(),
+            };
+            for (vb, ib, idx_n, bg, inst_b, inst_n) in cpu_batches {
+                spass.set_bind_group(2, bg, &[]);
+                spass.set_vertex_buffer(0, vb.slice(..));
+                spass.set_vertex_buffer(1, inst_b.slice(..));
+                spass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                st.add(*idx_n, *inst_n);
+                spass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
+            }
+            st.shadow_cascades += 1;
+        }
+        st.shadow_draws = st.draw_calls - draws_before;
     }
 
     pub(crate) fn encode_draw(
@@ -4651,54 +4902,12 @@ impl GpuSceneResources {
         }
         let has_units = !self.unit_batches.is_empty() || gpu_cull.is_some_and(|c| !c.draws.is_empty());
 
-        // Pass 1: Directional Shadow Map (props + units), skipped when shadows are off.
-        if self.shadows_enabled && (!self.prop_batches.is_empty() || has_units) {
-            let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shadow_pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: shadow_ts,
-                occlusion_query_set: None,
-            });
+        // Pass 1 (Phase 75): cascaded shadow atlas — terrain, props and units per cascade tile,
+        // skipped when shadows are off (or nothing visible lies inside the scene bounds).
+        if let Some(cfg) = self.csm_cfg.filter(|_| self.cascades.count > 0) {
+            self.encode_shadow_pass(encoder, &cfg, gpu_cull, shadow_ts, &mut st);
             if let Some(t) = timer {
                 t.shadow_written.set(true);
-            }
-            spass.set_pipeline(&self.shadow_pipeline);
-            spass.set_bind_group(0, &self.uniform_only_bg, &[]);
-            spass.set_bind_group(1, &self.bone_bind_group, &[]);
-            if !self.prop_batches.is_empty() {
-                let shadow_planes = extract_frustum_planes(&self.last_shadow_view_proj);
-                for (vb, ib, idx_n, _, inst_b, inst_n, bmin, bmax) in &self.prop_batches {
-                    if !aabb_in_frustum(&shadow_planes, *bmin, *bmax) {
-                        continue;
-                    }
-                    spass.set_vertex_buffer(0, vb.slice(..));
-                    spass.set_vertex_buffer(1, inst_b.slice(..));
-                    spass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    {
-                        st.add(*idx_n, *inst_n);
-                        spass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
-                    }
-                }
-            }
-            for (vb, ib, idx_n, _, inst_b, inst_n) in &self.unit_batches {
-                spass.set_vertex_buffer(0, vb.slice(..));
-                spass.set_vertex_buffer(1, inst_b.slice(..));
-                spass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                {
-                    st.add(*idx_n, *inst_n);
-                    spass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
-                }
-            }
-            if let Some(c) = gpu_cull {
-                for d in &c.draws {
-                    st.add(0, 0);
-                    c.draw(&mut spass, d);
-                }
             }
         }
 
@@ -4762,6 +4971,9 @@ impl GpuSceneResources {
         // Terrain Decals (draped albedo craters, scorch marks, roads)
         if !self.decal_batches.is_empty() {
             rpass.set_pipeline(&self.scene_pipes.decal_pipeline);
+            if self.shadow_quality.enabled() {
+                rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
+            }
             for (vb, ib, idx_n, bg) in &self.decal_batches {
                 rpass.set_bind_group(0, bg, &[]);
                 rpass.set_vertex_buffer(0, vb.slice(..));
@@ -4775,6 +4987,9 @@ impl GpuSceneResources {
         // Phase 41: dynamic marks (footprints, treads, craters, scorch) over the map decals.
         if self.dyn_decal_geo.iter().any(Option::is_some) {
             rpass.set_pipeline(&self.scene_pipes.decal_pipeline);
+            if self.shadow_quality.enabled() {
+                rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
+            }
             for k in [3usize, 2, 1, 0] {
                 if let (Some(Some((vb, ib, n))), Some(Some(bg))) =
                     (self.dyn_decal_geo.get(k), self.dyn_decal_bgs.get(k))
@@ -5146,8 +5361,15 @@ impl GpuSceneResources {
         }
 
         if let Some(t) = timer {
-            encoder.resolve_query_set(&t.query_set, 0..6, &t.resolve_buf, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve_buf, 0, &t.readback, 0, 48);
+            // Only resolve queries this frame wrote: without a shadow pass (shadows off) queries
+            // 0/1 stay unavailable and resolving them makes Vulkan wait forever (GPU hang).
+            if t.shadow_written.get() {
+                encoder.resolve_query_set(&t.query_set, 0..6, &t.resolve_buf, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve_buf, 0, &t.readback, 0, 48);
+            } else {
+                encoder.resolve_query_set(&t.query_set, 2..6, &t.resolve_buf, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve_buf, 0, &t.readback, 16, 32);
+            }
             t.state.store(1, std::sync::atomic::Ordering::Release);
         }
         self.draw_stats.set(st);
@@ -5797,17 +6019,227 @@ mod tests {
 
     #[test]
     fn shadow_uniform_params_follow_quality() {
-        // Stock behavior is Medium = 2048px (single source of truth in settings).
-        assert_eq!(ShadowQuality::Medium.map_size(), 2048);
-        let off = shadow_uniform_params(ShadowQuality::Off);
-        assert_eq!(off[0], 1.0);
-        assert_eq!(off[1], 0.0);
-        for (q, edge) in [(ShadowQuality::Low, 1024.0), (ShadowQuality::Medium, 2048.0), (ShadowQuality::High, 4096.0)]
-        {
+        // Off keeps the pre-Phase-75 value the old shaders read: texel 1, disabled.
+        assert_eq!(shadow_uniform_params(ShadowQuality::Off), [1.0, 0.0, 0.0, 0.0]);
+        for (q, edge) in [(ShadowQuality::Low, 1024.0), (ShadowQuality::High, 2048.0)] {
             let p = shadow_uniform_params(q);
             assert!((p[0] - 1.0 / edge).abs() < 1e-9, "{q:?}");
             assert_eq!(p[1], 1.0);
             assert_eq!(&p[2..], &[0.0, 0.0]);
+        }
+        assert_eq!(shadow_target_size(ShadowQuality::Off), (1, 1));
+        assert_eq!(shadow_target_size(ShadowQuality::High), (4096, 4096));
+    }
+
+    /// Phase 75: `Off` renders with the pre-Phase-75 shader sources byte for byte (FNV-1a of
+    /// `TERRAIN_SHADER_WGSL` / `INSTANCED_SHADER_WGSL` / `DECAL_SHADER_WGSL` at `7b4082d`), the
+    /// same uniforms and no shadow pass, so its image is the old one. The cascaded variants
+    /// differ only in the receiver code.
+    #[test]
+    fn shadows_off_uses_the_pre_phase_shaders() {
+        let fnv = |src: &str| {
+            src.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+        };
+        let (t, i, d) = shadow_variant_sources(false);
+        assert_eq!(fnv(&t), 0xd1ef_0b87_8bfe_063a, "terrain shader (shadows off) changed");
+        assert_eq!(fnv(&i), 0xf286_a160_2712_323b, "instanced shader (shadows off) changed");
+        assert_eq!(fnv(&d), 0x7346_6e59_e9bd_4bbe, "decal shader (shadows off) changed");
+        let (t_on, i_on, d_on) = shadow_variant_sources(true);
+        for src in [&t_on, &i_on, &d_on] {
+            assert!(src.contains("fn sample_shadow_csm(") && src.contains("var<uniform> csm: Csm;"));
+            assert!(!src.contains("sample_shadow_pcf"));
+        }
+        // Outside the receiver code the variants are the old text.
+        let strip = |s: &str| s.replace(crate::shadows::CSM_WGSL, "");
+        assert!(strip(&t_on).contains("let shadow = sample_shadow_csm(in.world_pos, g_n);"));
+        assert!(strip(&i_on).len() < i.len());
+    }
+
+    /// Ground slab + one box (both instanced props, so both receive shadows) under the default
+    /// `.scmap` sun, seen from a 3/4 RTS angle.
+    fn synthetic_shadow_scene() -> (LoadedScene, OrbitCamera) {
+        let v = |p: [f32; 3], n: [f32; 3]| GpuVertex { position: p, normal: n, uv: [0.5, 0.5], color: [1.0; 4] };
+        let mut ground = Vec::new();
+        for p in [[-60.0, 0.0, -60.0], [60.0, 0.0, -60.0], [60.0, 0.0, 60.0], [-60.0, 0.0, 60.0]] {
+            ground.push(v(p, [0.0, 1.0, 0.0]));
+        }
+        let ground_i = vec![0u32, 2, 1, 0, 3, 2];
+        let (mut bx, mut bi) = (Vec::new(), Vec::new());
+        let faces: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
+            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            ([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
+            ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ([0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ];
+        let half = [5.0, 10.0, 5.0];
+        for (n, a, b) in faces {
+            let base = bx.len() as u32;
+            for (sa, sb) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let p: [f32; 3] = std::array::from_fn(|k| (n[k] + a[k] * sa + b[k] * sb) * half[k]);
+                bx.push(v(p, n));
+            }
+            bi.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        let inst = |p: [f32; 3], c: [f32; 4]| GpuUnitInstance::from_pos_yaw_scale(p, 0.0, 0.0, 1.0, c, [0.0; 4]);
+        let prop = |label: &str, vertices: Vec<GpuVertex>, indices: Vec<u32>, i: GpuUnitInstance, lo, hi| {
+            crate::scene::PropMeshBatch {
+                label: label.into(),
+                vertices,
+                indices,
+                albedo: None,
+                alpha_cutout: false,
+                instances: vec![i],
+                bounds_min: lo,
+                bounds_max: hi,
+            }
+        };
+        let mut camera = OrbitCamera::for_map(120.0, 120.0, 0.0, 1.6);
+        camera.target = [60.0, 0.0, 60.0];
+        camera.distance = 95.0;
+        camera.pitch = 0.95;
+        camera.yaw = 0.3;
+        let scene = LoadedScene {
+            title: "shadow test".into(),
+            vertices: vec![
+                v([0.0, -1.0, 0.0], [0.0, 1.0, 0.0]),
+                v([1.0, -1.0, 0.0], [0.0, 1.0, 0.0]),
+                v([0.0, -1.0, 1.0], [0.0, 1.0, 0.0]),
+            ],
+            indices: vec![0, 1, 2],
+            overlay_vertices: Vec::new(),
+            overlay_indices: Vec::new(),
+            albedo: RgbaImage { width: 1, height: 1, pixels: vec![255; 4] },
+            spec_glow: None,
+            initial_camera: camera.clone(),
+            clear_color: [0.1, 0.1, 0.12, 1.0],
+            terrain_splat: None,
+            water: None,
+            sky_cube: None,
+            prop_batches: vec![
+                prop(
+                    "ground",
+                    ground,
+                    ground_i,
+                    inst([60.0, 0.0, 60.0], [0.55, 0.6, 0.5, 0.0]),
+                    [0.0, 0.0, 0.0],
+                    [120.0, 0.0, 120.0],
+                ),
+                prop(
+                    "box",
+                    bx,
+                    bi,
+                    inst([60.0, 10.0, 60.0], [0.7, 0.4, 0.3, 0.0]),
+                    [55.0, 0.0, 55.0],
+                    [65.0, 20.0, 65.0],
+                ),
+            ],
+            decal_batches: Vec::new(),
+        };
+        (scene, camera)
+    }
+
+    /// Phase 75: shadows-off output is independent of the shadow path (a fresh `Off` resource
+    /// and one switched live from `High` to `Off` render byte-identical images), and shadows
+    /// only ever darken: `low` / `high` darken a bounded patch next to the box (acne would
+    /// darken the whole lit ground). Skips without a GPU adapter.
+    #[test]
+    fn shadows_off_matches_and_cascades_cast_on_a_synthetic_scene() {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })) else {
+            eprintln!("skipping shadow render test: no GPU adapter");
+            return;
+        };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+        else {
+            eprintln!("skipping shadow render test: no device");
+            return;
+        };
+        let (w, h) = (320u32, 200u32);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let msaa4 = hdr_msaa4_supported(&adapter);
+        let (scene, camera) = synthetic_shadow_scene();
+        let (tex, view) = create_attachment(
+            &device,
+            w,
+            h,
+            format,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            "shadow_test",
+        );
+        let render = |r: &mut GpuSceneResources| -> (Vec<u8>, DrawStats) {
+            r.update_camera(&queue, &camera);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            r.encode_draw(&mut enc, &view, scene.clear_color);
+            let padded = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(padded * h),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            queue.submit(Some(enc.finish()));
+            let slice = buf.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::Maintain::Wait);
+            let data = slice.get_mapped_range();
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            for row in 0..h as usize {
+                px.extend_from_slice(&data[row * padded as usize..row * padded as usize + (w * 4) as usize]);
+            }
+            (px, r.draw_stats())
+        };
+        let make = |q| GpuSceneResources::new_with_shadows(&device, &queue, &scene, format, w, h, msaa4, &camera, q);
+
+        let (off, off_stats) = render(&mut make(ShadowQuality::Off));
+        assert_eq!((off_stats.shadow_cascades, off_stats.shadow_draws), (0, 0));
+        let mut toggled = make(ShadowQuality::High);
+        let (high, high_stats) = render(&mut toggled);
+        assert_eq!(high_stats.shadow_cascades, 4);
+        assert!(high_stats.shadow_draws >= 4, "{high_stats:?}");
+        assert!(toggled.set_shadow_quality(&device, ShadowQuality::Off));
+        let (off_again, _) = render(&mut toggled);
+        assert!(off == off_again, "shadows-off image depends on the shadow path");
+        let (low, low_stats) = render(&mut make(ShadowQuality::Low));
+        assert_eq!(low_stats.shadow_cascades, 2);
+
+        let luma = |p: &[u8]| 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]);
+        for (name, img) in [("high", &high), ("low", &low)] {
+            let (mut darker, mut brighter) = (0usize, 0usize);
+            for (a, b) in off.as_chunks::<4>().0.iter().zip(img.as_chunks::<4>().0) {
+                let d = luma(b) - luma(a);
+                if d < -12.0 {
+                    darker += 1;
+                } else if d > 2.0 {
+                    brighter += 1;
+                }
+            }
+            let n = (w * h) as usize;
+            assert_eq!(brighter, 0, "{name}: shadows brightened pixels");
+            assert!(darker > n / 200 && darker < n / 4, "{name}: {darker} of {n} pixels in shadow");
         }
     }
 
