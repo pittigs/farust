@@ -1056,6 +1056,34 @@ fn vs_main(in: VsIn) -> VsOut {
     return out;
 }
 
+// Phase 78: one compute-pool particle quad per instance (`gpu_particles::GpuBillboard`), six
+// vertices each, corners as in `VfxSystem::build_billboards_into`.
+struct ParticleIn {
+    @builtin(vertex_index) vi: u32,
+    @location(0) center: vec3<f32>,
+    @location(1) mode: f32,
+    @location(2) axis_r: vec3<f32>,
+    @location(3) tex_layer: u32,
+    @location(4) axis_u: vec3<f32>,
+    @location(5) color: vec4<f32>,
+    @location(6) uv: vec4<f32>,
+};
+
+@vertex
+fn vs_particle(in: ParticleIn) -> VsOut {
+    var corners = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    let c = corners[in.vi % 6u];
+    let sx = select(-1.0, 1.0, c == 1u || c == 2u);
+    let sy = select(-1.0, 1.0, c >= 2u);
+    var out: VsOut;
+    out.clip_pos = u.view_proj * vec4<f32>(in.center + in.axis_r * sx + in.axis_u * sy, 1.0);
+    out.uv = vec2<f32>(select(in.uv.x, in.uv.z, sx > 0.0), select(in.uv.y, in.uv.w, sy > 0.0));
+    out.color = in.color;
+    out.mode = in.mode;
+    out.tex_layer = in.tex_layer;
+    return out;
+}
+
 // Uses premultiplied alpha blending (ONE, ONE_MINUS_SRC_ALPHA):
 // - Alpha-blended particles return vec4(rgb * a, a)
 // - Additive particles return vec4(rgb * a, 0.0)
@@ -1448,6 +1476,8 @@ struct ScenePipelines {
     instanced_pipeline: wgpu::RenderPipeline,
     shield_pipeline: wgpu::RenderPipeline,
     vfx_pipeline: wgpu::RenderPipeline,
+    /// Phase 78: compute-pool particle quads (`vs_particle`, instanced, indirect).
+    vfx_particle_pipeline: wgpu::RenderPipeline,
 }
 
 /// Phase 62: grow-only reusable GPU vertex/index buffer pair (avoids per-frame buffer alloc/free).
@@ -1746,6 +1776,10 @@ pub(crate) struct GpuSceneResources {
     /// fallback through `unit_batches`), and whether this frame's units went through it.
     unit_cull: Option<crate::gpu_cull::GpuCuller>,
     unit_cull_active: bool,
+    /// Phase 78: compute particle pool (`None` = CPU fallback through `vfx_draw`) and the
+    /// counters of the pool that fed it last.
+    particles: Option<crate::gpu_particles::GpuParticlePool>,
+    particle_stats: crate::vfx::PoolStats,
     /// Adapter supports non-zero `base_vertex` (segmented dynamic overlay uploads).
     base_vertex_ok: bool,
     shield_mesh: (wgpu::Buffer, wgpu::Buffer, u32),
@@ -3063,6 +3097,43 @@ fn build_scene_pipelines(
         cache: None,
     });
 
+    let vfx_particle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("vfx_particle_pipeline"),
+        layout: Some(vfx_pl),
+        vertex: wgpu::VertexState {
+            module: vfx_shader,
+            entry_point: Some("vs_particle"),
+            buffers: &[crate::gpu_particles::billboard_instance_layout()],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: vfx_shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: HDR_FORMAT,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: false,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: msaa,
+        multiview: None,
+        cache: None,
+    });
+
     ScenePipelines {
         pipeline,
         decal_pipeline,
@@ -3072,6 +3143,7 @@ fn build_scene_pipelines(
         instanced_pipeline,
         shield_pipeline,
         vfx_pipeline,
+        vfx_particle_pipeline,
     }
 }
 
@@ -4251,6 +4323,8 @@ impl GpuSceneResources {
             unit_batches: Vec::new(),
             unit_cull: None,
             unit_cull_active: false,
+            particles: None,
+            particle_stats: crate::vfx::PoolStats::default(),
             base_vertex_ok: false,
             shield_mesh,
             shield_instances: None,
@@ -4291,12 +4365,63 @@ impl GpuSceneResources {
     /// indirect execution (and `FARUST_CULL` does not force the CPU path). Returns whether the
     /// GPU path is on.
     /// Also records whether the adapter supports non-zero `base_vertex` draws.
+    /// Phase 78: also turns on the compute particle pool when supported (`FARUST_PARTICLES`).
     pub(crate) fn enable_gpu_culling(&mut self, adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
         self.base_vertex_ok = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::BASE_VERTEX);
+        self.set_gpu_particles(
+            device,
+            crate::gpu_particles::gpu_particles_requested() && crate::gpu_particles::supported(adapter),
+        );
         self.set_gpu_culling(
             device,
             crate::gpu_cull::gpu_cull_requested() && crate::gpu_cull::CullSupport::of(adapter).gpu,
         )
+    }
+
+    /// Phase 78: switches between the compute particle pool (`on`, caller checked support) and
+    /// the CPU fallback. Returns whether the pool is on.
+    pub(crate) fn set_gpu_particles(&mut self, device: &wgpu::Device, on: bool) -> bool {
+        if on && self.particles.is_none() {
+            self.particles = Some(crate::gpu_particles::GpuParticlePool::new(device, &self.queue));
+        } else if !on {
+            self.particles = None;
+        }
+        self.particles.is_some()
+    }
+
+    pub(crate) fn gpu_particles_active(&self) -> bool {
+        self.particles.is_some()
+    }
+
+    /// Phase 78: this frame's spawns and camera for the compute pool (no-op on the CPU path).
+    pub(crate) fn upload_particles(
+        &mut self,
+        device: &wgpu::Device,
+        frame: &crate::gpu_particles::GpuParticleFrame,
+        cam_right: [f32; 3],
+        cam_up: [f32; 3],
+        planes: &[[f32; 4]; 6],
+    ) {
+        if let Some(p) = self.particles.as_mut() {
+            p.upload(device, frame, cam_right, cam_up, planes);
+        }
+    }
+
+    pub(crate) fn set_particle_stats(&mut self, stats: crate::vfx::PoolStats) {
+        self.particle_stats = stats;
+    }
+
+    pub(crate) fn particle_stats(&self) -> crate::vfx::PoolStats {
+        self.particle_stats
+    }
+
+    /// Test / bench readback of the compute pool's drawn quads (`None` on the CPU path).
+    #[allow(dead_code)]
+    pub(crate) fn read_gpu_particle_quads(
+        &self,
+        device: &wgpu::Device,
+    ) -> Option<Vec<crate::gpu_particles::GpuBillboard>> {
+        self.particles.as_ref().map(|p| p.read_quads(device))
     }
 
     /// Switches between the GPU culling path (`on`, caller checked support) and the CPU fallback.
@@ -5496,6 +5621,9 @@ impl GpuSceneResources {
             c.encode(encoder);
         }
         self.props.encode(encoder);
+        if let Some(p) = &self.particles {
+            p.encode(encoder);
+        }
         let has_units = !self.unit_batches.is_empty() || gpu_cull.is_some_and(|c| !c.draws.is_empty());
 
         // Pass 1 (Phase 75): cascaded shadow atlas — terrain, props and units per cascade tile,
@@ -5775,6 +5903,14 @@ impl GpuSceneResources {
             }
         }
 
+        // Phase 78: compute-pool particles (one indirect draw), then the CPU-built VFX segments
+        // (CPU-fallback particles, streaks, glows, beams, trails).
+        if let Some(p) = &self.particles {
+            rpass.set_pipeline(&self.scene_pipes.vfx_particle_pipeline);
+            rpass.set_bind_group(0, &self.vfx_bind_group, &[]);
+            st.add(0, 0);
+            p.draw(&mut rpass);
+        }
         // GPU Billboard Particle VFX
         if let Some(d) = self.vfx_draw.as_ref()
             && let Some((vb, ib, _)) = d.active()

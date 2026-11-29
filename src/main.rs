@@ -21,6 +21,7 @@ mod flowfield;
 mod fuzz;
 mod gpu_ctx;
 mod gpu_cull;
+mod gpu_particles;
 mod hud;
 mod jobs;
 mod keymap;
