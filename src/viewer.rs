@@ -1860,6 +1860,9 @@ pub(crate) struct GpuTimer {
     shadow_written: std::cell::Cell<bool>,
     /// Phase 76: the water reflection pass wrote queries 6 / 7 this frame.
     refl_written: std::cell::Cell<bool>,
+    /// Phase 78: the particle compute pass wrote queries 8 / 9 this frame.
+    particles_written: std::cell::Cell<bool>,
+    last_particles_ms: std::cell::Cell<f64>,
     last_ms: std::cell::Cell<Option<(f64, f64)>>,
     /// Phase 76: reflection pass GPU time of the last timed frame (part of `last_ms.1`).
     last_refl_ms: std::cell::Cell<f64>,
@@ -1873,17 +1876,17 @@ impl GpuTimer {
         let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("gpu_timer_qs"),
             ty: wgpu::QueryType::Timestamp,
-            count: 8,
+            count: 10,
         });
         let resolve_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu_timer_resolve"),
-            size: 64,
+            size: 80,
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu_timer_readback"),
-            size: 64,
+            size: 80,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1895,6 +1898,8 @@ impl GpuTimer {
             state: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             shadow_written: std::cell::Cell::new(false),
             refl_written: std::cell::Cell::new(false),
+            particles_written: std::cell::Cell::new(false),
+            last_particles_ms: std::cell::Cell::new(0.0),
             last_ms: std::cell::Cell::new(None),
             last_refl_ms: std::cell::Cell::new(0.0),
         })
@@ -4634,10 +4639,10 @@ impl GpuSceneResources {
         let t = self.gpu_timer.as_ref()?;
         use std::sync::atomic::Ordering;
         if t.state.load(Ordering::Acquire) == 3 {
-            let ts: [u64; 8] = {
+            let ts: [u64; 10] = {
                 let data = t.readback.slice(..).get_mapped_range();
-                let mut ts = [0u64; 8];
-                for (i, &c) in data.as_chunks::<8>().0.iter().take(8).enumerate() {
+                let mut ts = [0u64; 10];
+                for (i, &c) in data.as_chunks::<8>().0.iter().take(10).enumerate() {
                     ts[i] = u64::from_le_bytes(c);
                 }
                 ts
@@ -4650,6 +4655,9 @@ impl GpuSceneResources {
             let post = ms(ts[4], ts[5]);
             t.last_ms.set(Some((shadow, refl + scene + post)));
             t.last_refl_ms.set(refl);
+            let particles = if t.particles_written.get() { ms(ts[8], ts[9]) } else { 0.0 };
+            t.last_particles_ms.set(particles);
+            crate::profiler::record_ms("gpu.particles_compute", particles);
             crate::profiler::record_ms("gpu.reflection_pass", refl);
             crate::profiler::record_ms("gpu.shadow_pass", shadow);
             crate::profiler::record_ms("gpu.main_pass", scene);
@@ -4663,6 +4671,13 @@ impl GpuSceneResources {
     #[allow(dead_code)] // tests
     pub(crate) fn set_fixed_time(&mut self, t: Option<f32>) {
         self.fixed_time = t;
+    }
+
+    /// Phase 78: particle compute pass GPU time of the last timed frame (0 without the pool;
+    /// not part of `poll_gpu_timer`'s main time).
+    #[allow(dead_code)] // bench output
+    pub(crate) fn last_particles_gpu_ms(&self) -> f64 {
+        self.gpu_timer.as_ref().map_or(0.0, |t| t.last_particles_ms.get())
     }
 
     /// Phase 76: water reflection pass GPU time of the last timed frame (0 without one).
@@ -5615,6 +5630,7 @@ impl GpuSceneResources {
         if let Some(t) = timer {
             t.shadow_written.set(false);
             t.refl_written.set(false);
+            t.particles_written.set(false);
         }
         let gpu_cull = self.unit_cull.as_ref().filter(|_| self.unit_cull_active);
         if let Some(c) = gpu_cull {
@@ -5622,7 +5638,17 @@ impl GpuSceneResources {
         }
         self.props.encode(encoder);
         if let Some(p) = &self.particles {
-            p.encode(encoder);
+            p.encode(
+                encoder,
+                timer.map(|t| wgpu::ComputePassTimestampWrites {
+                    query_set: &t.query_set,
+                    beginning_of_pass_write_index: Some(8),
+                    end_of_pass_write_index: Some(9),
+                }),
+            );
+            if let Some(t) = timer {
+                t.particles_written.set(true);
+            }
         }
         let has_units = !self.unit_batches.is_empty() || gpu_cull.is_some_and(|c| !c.draws.is_empty());
 
@@ -6186,6 +6212,10 @@ impl GpuSceneResources {
                 // Resolve offsets must be 256-aligned: reuse offset 0 after the copy above.
                 encoder.resolve_query_set(&t.query_set, 6..8, &t.resolve_buf, 0);
                 encoder.copy_buffer_to_buffer(&t.resolve_buf, 0, &t.readback, 48, 16);
+            }
+            if t.particles_written.get() {
+                encoder.resolve_query_set(&t.query_set, 8..10, &t.resolve_buf, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve_buf, 0, &t.readback, 64, 16);
             }
             t.state.store(1, std::sync::atomic::Ordering::Release);
         }

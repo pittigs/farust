@@ -69,7 +69,7 @@ impl GpuParticle {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn to_particle(&self) -> Particle {
+    pub fn to_particle(self) -> Particle {
         Particle {
             pos: self.pos,
             vel: self.vel,
@@ -674,15 +674,19 @@ impl GpuParticlePool {
     }
 
     /// Records the compute pass: pending steps (once), then count / scan / write (every time).
-    pub(crate) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub(crate) fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
+    ) {
         let mut pending = self.pending.borrow_mut();
         if pending.clear {
             encoder.clear_buffer(&self.particles_buf, 0, None);
             pending.clear = false;
         }
         let groups = self.groups();
-        let mut pass = encoder
-            .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("particles"), timestamp_writes: None });
+        let mut pass =
+            encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("particles"), timestamp_writes });
         for (k, &(_, count, _)) in pending.steps.iter().enumerate() {
             let off = (self.param_stride * (k as u64 + 1)) as u32;
             pass.set_bind_group(0, &self.bind_group, &[off]);
@@ -798,7 +802,7 @@ mod tests {
             vfx.spawn_missile_trail([x + k as f32, 6.0, 2.0]);
         }
         vfx.spawn_wake([x, 0.0, 9.0], [1.0, 0.0, 0.5], 1.5);
-        if frame % 7 == 0 {
+        if frame.is_multiple_of(7) {
             vfx.spawn_acu_nuke([x, 0.0, 30.0]);
         }
     }
@@ -845,7 +849,7 @@ mod tests {
             let fr = gpu.take_gpu_frame();
             pool.upload(&device, &fr, right, up, &planes);
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-            pool.encode(&mut enc);
+            pool.encode(&mut enc, None);
             queue.submit(Some(enc.finish()));
             if frame % 15 != 14 {
                 continue;
@@ -921,7 +925,7 @@ mod tests {
         pool.upload(&device, &vfx.take_gpu_frame(), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &all);
         for _ in 0..2 {
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-            pool.encode(&mut enc);
+            pool.encode(&mut enc, None);
             queue.submit(Some(enc.finish()));
         }
         let a = pool.read_particles(&device);
@@ -934,7 +938,7 @@ mod tests {
         vfx.step(0.0);
         pool.upload(&device, &vfx.take_gpu_frame(), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &all);
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        pool.encode(&mut enc);
+        pool.encode(&mut enc, None);
         queue.submit(Some(enc.finish()));
         let b = pool.read_particles(&device);
         assert_eq!(b.iter().filter(|p| p.age < p.lifetime).count(), vfx.active_count());

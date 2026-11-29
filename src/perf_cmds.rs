@@ -195,6 +195,7 @@ struct RenderBenchRow {
     /// timed frames (end − start) and the end state.
     gpu_particles: bool,
     particles_live: Vec<f64>,
+    particles_gpu_ms: Vec<f64>,
     particles_delta: crate::vfx::PoolStats,
     particles_end: crate::vfx::PoolStats,
 }
@@ -207,7 +208,7 @@ fn pct(v: &[f64]) -> (f64, f64, f64) {
 /// [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu]
 /// [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json]
 /// [--showcase ID,ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D]
-/// [--particles gpu|cpu]`
+/// [--particles gpu|cpu] [--sim-every N]`
 pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let map_arg = args.get(2).filter(|a| !a.starts_with("--"));
     let map_name = map_arg.map(String::as_str).unwrap_or("SCMP_001").to_string();
@@ -228,6 +229,9 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let (width, height) = (width.clamp(64, 8192), height.clamp(64, 8192));
     let cam_dist = crate::flag_str(args, "--camera-dist").and_then(|s| s.parse::<f32>().ok()).unwrap_or(150.0);
     let sim_each_frame = !args.iter().any(|a| a == "--no-sim");
+    // Phase 78: `--sim-every N` steps the sim before every Nth frame only (N = 6 is the game's
+    // 10 Hz sim at 60 fps; the default 1 is six times the game's event rate).
+    let sim_every = crate::flag_usize(args, "--sim-every").unwrap_or(1).clamp(1, 1000);
     let json = args.iter().any(|a| a == "--json");
     let snapshot = crate::flag_str(args, "--snapshot").map(PathBuf::from);
     // Phase 74: `--cull gpu` (default when the adapter supports it) or `--cull cpu`.
@@ -288,7 +292,7 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let pool = Arc::new(jobs::WorkerPool::new(jobs::default_thread_count()));
     if !json {
         println!(
-            "bench-render: {map_name} {width}x{height} frames={frames} warmup={warmup_ticks} ticks, sim/frame={sim_each_frame} shadows={} water={} effect density={density} (load {:.0} ms)",
+            "bench-render: {map_name} {width}x{height} frames={frames} warmup={warmup_ticks} ticks, sim/frame={sim_each_frame} (every {sim_every}) shadows={} water={} effect density={density} (load {:.0} ms)",
             shadows.key(),
             water.key(),
             t_load.elapsed().as_secs_f64() * 1000.0
@@ -404,7 +408,7 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
         profiler::reset();
         let warm = 3usize;
         for f in 0..frames + warm {
-            if sim_each_frame {
+            if sim_each_frame && f % sim_every == 0 {
                 let _p = profiler::scope("bench.sim_step");
                 session.world.step();
             }
@@ -453,6 +457,7 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
                 row.gpu_ms.push(s + m);
                 row.shadow_gpu_ms.push(s);
                 row.refl_gpu_ms.push(resources.last_reflection_gpu_ms());
+                row.particles_gpu_ms.push(resources.last_particles_gpu_ms());
             }
         }
         row.frames = frames;
@@ -687,7 +692,12 @@ fn print_row(r: &RenderBenchRow) {
         per(d.dropped_copy),
         per(d.evicted),
         if r.gpu_particles {
-            format!(", uploaded {:.1} records + {:.1} entries", per(d.gpu_records), per(d.gpu_entries))
+            let (c50, c95, _) = pct(&r.particles_gpu_ms);
+            format!(
+                ", uploaded {:.1} records + {:.1} entries, compute pass gpu {c50:.3}/{c95:.3} ms (p50/p95)",
+                per(d.gpu_records),
+                per(d.gpu_entries)
+            )
         } else {
             String::new()
         }
@@ -710,7 +720,8 @@ fn indent(s: &str, pre: &str) -> String {
 
 /// First positional (non-flag, non-flag-value) argument from `start` (the game dir).
 fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
-    const VALUED: [&str; 21] = [
+    const VALUED: [&str; 22] = [
+        "--sim-every",
         "--effect-density",
         "--particles",
         "--sweep",

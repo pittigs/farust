@@ -43,8 +43,8 @@ pub struct PoolBudgets(pub [u32; FX_CLASSES]);
 impl PoolBudgets {
     /// CPU fallback: the old 4,096 cap, split by class.
     pub const CPU: Self = Self([1536, 1024, 768, 768]);
-    /// Compute pool: 64 Ki particles.
-    pub const GPU: Self = Self([24576, 16384, 16384, 8192]);
+    /// Compute pool: 128 Ki particles (30 MiB of state + quads).
+    pub const GPU: Self = Self([53248, 40960, 24576, 12288]);
 
     pub fn total(&self) -> u32 {
         self.0.iter().sum()
@@ -1478,6 +1478,118 @@ mod tests {
         assert_eq!(vfx.active_count(), PoolBudgets::CPU.0[FxClass::Ambient as usize] as usize);
         assert_eq!(PoolBudgets::CPU.total() as usize, MAX_PARTICLES);
         assert!(vfx.stats().dropped_full > 0);
+    }
+
+    /// Phase 78: a full burst class evicts its oldest particle for high-priority requests and
+    /// drops low-priority ones; other classes are unaffected.
+    #[test]
+    fn class_budgets_evict_oldest_bursts_and_drop_the_rest() {
+        let mut vfx = VfxSystem::with_backend(false, PoolBudgets([8, 4, 4, 4]));
+        // 6+ particles per explosion (flash + ring high priority, sparks / smoke low).
+        for i in 0..4 {
+            vfx.spawn_explosion([i as f32, 0.0, 0.0], 2.0);
+            vfx.step(0.01);
+        }
+        let s = vfx.stats();
+        assert_eq!(s.live[FxClass::Burst as usize], 8);
+        assert!(s.evicted > 0 && s.dropped_full > 0, "{s:?}");
+        // The two high-priority particles of the last explosion are live (newest wins).
+        let last: Vec<_> = (0..vfx.slot_count()).filter_map(|k| vfx.particle(k)).filter(|p| p.age < 0.011).collect();
+        assert!(last.len() >= 2);
+        vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        assert_eq!(vfx.stats().live[FxClass::Weapon as usize], 1);
+        // Slots stay inside their class region.
+        for k in 0..vfx.slot_count() {
+            if let Some(p) = vfx.particle(k) {
+                assert_eq!(k >= 8, p.mode == 0.0 && p.size_start < 0.9 && p.lifetime < 0.2, "slot {k}");
+            }
+        }
+    }
+
+    /// Density 3 places three particles per request (jittered copies with the original's
+    /// lifetime) until the class passes the copy threshold; fractional densities accumulate.
+    #[test]
+    fn density_copies_and_copy_threshold() {
+        let mut vfx = VfxSystem::with_backend(false, PoolBudgets([64, 64, 64, 64]));
+        vfx.set_density(3.0);
+        vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        assert_eq!(vfx.active_count(), 3);
+        let ps: Vec<Particle> = (0..vfx.slot_count()).filter_map(|k| vfx.particle(k).cloned()).collect();
+        assert!(ps.iter().all(|p| p.lifetime == ps[0].lifetime && p.age == 0.0));
+        assert!(ps[1].pos != ps[0].pos && ps[2].pos != ps[1].pos);
+        for _ in 0..40 {
+            vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        }
+        let s = vfx.stats();
+        // Copies stop at 80 % (51 of 64), originals fill the class.
+        assert_eq!(s.live[FxClass::Weapon as usize], 64);
+        assert!(s.dropped_copy > 0 && s.dropped_full > 0);
+        let mut half = VfxSystem::with_backend(false, PoolBudgets([64, 64, 64, 64]));
+        half.set_density(1.5);
+        for _ in 0..10 {
+            half.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        }
+        assert_eq!(half.active_count(), 15);
+    }
+
+    /// Under budget pressure, far low-priority requests are thinned; near ones are not.
+    #[test]
+    fn far_requests_thin_under_pressure() {
+        let mut vfx = VfxSystem::with_backend(false, PoolBudgets([4, 100, 4, 4]));
+        vfx.set_eye([0.0, 0.0, 0.0]);
+        for _ in 0..70 {
+            vfx.spawn_muzzle_flash([0.0, 0.0, 10.0], [1.0, 0.0, 0.0], 1.0);
+        }
+        assert_eq!(vfx.stats().dropped_far, 0);
+        for _ in 0..200 {
+            vfx.spawn_muzzle_flash([0.0, 0.0, 900.0], [1.0, 0.0, 0.0], 1.0);
+        }
+        let s = vfx.stats();
+        assert!(s.dropped_far > 20, "{s:?}");
+        // Thinning gets stronger as the class fills (the last slots are reached slowly).
+        assert!((90..=100).contains(&s.live[FxClass::Weapon as usize]), "{s:?}");
+    }
+
+    /// GPU bookkeeping: a slot reallocated before the upload only keeps its newest spawn, ages
+    /// advance without particle state, and switching backends carries live particles over.
+    #[test]
+    fn gpu_frames_supersede_reused_slots_and_migrate() {
+        let mut cpu = VfxSystem::with_backend(false, PoolBudgets::CPU);
+        cpu.spawn_explosion([0.0; 3], 3.0);
+        cpu.step(0.1);
+        let n = cpu.active_count();
+        cpu.set_backend(true);
+        assert!(cpu.is_gpu() && cpu.active_count() == n);
+        let fr = cpu.take_gpu_frame();
+        assert_eq!((fr.records.len(), fr.entries.len()), (n, n));
+        assert_eq!(fr.steps, vec![(n as u32, 0.0)]);
+        assert!(fr.records.iter().all(|r| (r.age - 0.1).abs() < 1e-6));
+
+        let mut vfx = VfxSystem::with_backend(true, PoolBudgets([2, 2, 2, 2]));
+        vfx.spawn_shield_hit([0.0; 3], [1.0; 3]); // ambient slot A (life 0.28)
+        vfx.step(0.3); // dies
+        vfx.spawn_shield_hit([1.0; 3], [1.0; 3]); // reuses A
+        vfx.step(0.0);
+        let fr = vfx.take_gpu_frame();
+        assert_eq!(fr.records.len(), 2);
+        assert_eq!(fr.entries.len(), 1, "superseded spawn dropped");
+        assert_eq!(fr.entries[0].record, 1);
+        assert_eq!(fr.steps, vec![(0, 0.3), (1, 0.0)]);
+        assert_eq!(vfx.active_count(), 1);
+        assert!(vfx.take_gpu_frame().entries.is_empty());
+    }
+
+    #[test]
+    fn copy_jitter_hash_is_stable() {
+        // Pinned values: the WGSL `hash32` must produce the same bits.
+        assert_eq!(hash32(0), 129_708_002);
+        assert_eq!(hash32(1), 2_831_084_092);
+        assert_eq!(hash_signed(7, 0), (hash32(7) >> 8) as f32 / 8_388_608.0 - 1.0);
+        let mut p = Particle { size_start: 1.0, lifetime: 1.0, vel: [1.0, 2.0, 3.0], ..Particle::default() };
+        let q = p.clone();
+        jitter_copy(&mut p, copy_seed(5, 1));
+        assert_eq!(p.lifetime, q.lifetime);
+        assert!(p.pos != q.pos && p.vel != q.vel);
     }
 
     #[test]
