@@ -158,6 +158,16 @@ pub(crate) fn shadow_variant_sources(
     }
 }
 
+/// Phase 77: the sources the scene pipelines are built from: [`shadow_variant_sources`] with
+/// the LOD dither cross-fade ([`crate::mesh_lod::dither_variant`]) injected into the instanced
+/// shader. Instances without a fade (`fade == 0`) skip the test, so their pixels are unchanged.
+pub(crate) fn scene_variant_sources(
+    enabled: bool,
+) -> (std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>) {
+    let (t, i, d) = shadow_variant_sources(enabled);
+    (t, std::borrow::Cow::Owned(crate::mesh_lod::dither_variant(&i)), d)
+}
+
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 struct Uniforms {
@@ -198,7 +208,11 @@ pub struct GpuUnitInstance {
     pub row2: [f32; 4],       // [m20, m21, m22, tz]
     pub team_color: [f32; 4], // rgb = team/tint color, a = spec strength
     pub flags: [f32; 4],      // x = use_tex, y = alpha_cutout, z = wreck_char, w = team_mask_strength
-    pub extra: [f32; 4],      // x = bone_base+1 (0=static), y = lod_fade, z = vet_glow, w = build_progress
+    pub extra: [f32; 4], // x = bone_base+1 (0=static), y = template height (build clip), z = vet_glow, w = build_progress
+    /// Phase 77: dither keep range `[x, 1 - y)` of the screen-space noise (zero = opaque; the
+    /// culler writes it per emitted LOD instance), z = fade class (1 = follows the mesh → icon
+    /// fade), w unused.
+    pub fade: [f32; 4],
 }
 
 impl GpuUnitInstance {
@@ -219,6 +233,7 @@ impl GpuUnitInstance {
             team_color,
             flags,
             extra: [0.0; 4],
+            fade: [0.0; 4],
         }
     }
 
@@ -238,12 +253,19 @@ impl GpuUnitInstance {
             team_color,
             flags,
             extra: [0.0; 4],
+            fade: [0.0; 4],
         }
     }
 
     #[allow(dead_code)]
     pub fn with_extra(mut self, extra: [f32; 4]) -> Self {
         self.extra = extra;
+        self
+    }
+
+    /// Phase 77: marks the instance as following the mesh → strategic-icon fade.
+    pub fn icon_faded(mut self) -> Self {
+        self.fade[2] = crate::gpu_cull::FADE_CLASS_ICON;
         self
     }
 }
@@ -261,6 +283,8 @@ pub(crate) struct GpuMeshTemplate {
     pub index_buf: wgpu::Buffer,
     pub index_count: u32,
     pub bind_group: wgpu::BindGroup,
+    /// Phase 77: alpha-tested material (tree cards) — shadow casters need the alpha test.
+    pub alpha_cutout: bool,
 }
 
 const SHADER_WGSL: &str = r#"
@@ -1581,10 +1605,6 @@ impl DynamicMeshBuf {
     }
 }
 
-/// One uploaded prop batch: vertex / index buffers, index count, material bind group,
-/// instance buffer, instance count and the batch's world-space bounds (min, max).
-type PropBatchGpu = (wgpu::Buffer, wgpu::Buffer, u32, wgpu::BindGroup, wgpu::Buffer, u32, [f32; 3], [f32; 3]);
-
 /// One CPU-path unit batch: template vertex / index buffers, index count, material, instance
 /// buffer and instance count.
 type UnitBatchGpu = (wgpu::Buffer, wgpu::Buffer, u32, wgpu::BindGroup, wgpu::Buffer, u32);
@@ -1713,9 +1733,14 @@ pub(crate) struct GpuSceneResources {
     dyn_decal_geo: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>>,
     pub dyn_decal_rev: u64,
     static_overlay: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
-    prop_batches: Vec<PropBatchGpu>,
-    /// Phase 75: per prop batch, whether its shadow needs the alpha test (`alpha_cutout`).
-    prop_cutout: Vec<bool>,
+    /// Phase 77: props as LOD-chained cull records (GPU indirect or per-view CPU batches).
+    props: PropDraw,
+    /// Phase 77: kept fraction of icon-faded meshes this frame (`< 1` = mesh → icon fade:
+    /// unit shadow casters take the dithering caster pipeline).
+    unit_mesh_fade: f32,
+    device: wgpu::Device,
+    /// Eye of the last [`Self::update_camera`] (prop LOD distances).
+    last_eye: [f32; 3],
     unit_batches: Vec<UnitBatchGpu>,
     /// Phase 74: compute-shader frustum + LOD culling into indirect draws (`None` = CPU
     /// fallback through `unit_batches`), and whether this frame's units went through it.
@@ -2327,6 +2352,282 @@ fn fill_unit_batches(
     }
 }
 
+/// Phase 77: the map's props as static LOD-chained cull records (FA `Display.Mesh.LODs`: LOD
+/// switches and the last `LODCutoff` as hide distance), culled every frame with the unit
+/// culler's predicate: one GPU dispatch + indirect draws when GPU culling is on, otherwise the
+/// CPU fallback per view (chunk AABB prefilter, then the exact per-record test).
+pub(crate) struct PropDraw {
+    templates: std::collections::BTreeMap<String, GpuMeshTemplate>,
+    list: crate::gpu_cull::UnitDrawList,
+    /// Record ranges (one per scene prop batch) with an AABB holding all their cull spheres.
+    chunks: Vec<(std::ops::Range<usize>, [f32; 3], [f32; 3])>,
+    gpu: Option<crate::gpu_cull::GpuCuller>,
+    gpu_uploaded: bool,
+    /// CPU path: per view (main, cascades, reflection) the batches and their alpha-test flags.
+    cpu: Vec<(Vec<UnitBatchGpu>, Vec<bool>)>,
+    /// Views the last cull used (bit pattern digest; the CPU path re-culls only on change).
+    cpu_key: u64,
+    /// Shadow cascade views `1..=n` and the reflection view index of the last cull.
+    shadow_views: u32,
+    refl_view: Option<u32>,
+}
+
+/// Material inputs of prop templates (shared by scene creation and live prop edits).
+struct PropMaterialCtx<'a> {
+    mat_bgl: &'a wgpu::BindGroupLayout,
+    uniform_buf: &'a wgpu::Buffer,
+    sampler: &'a wgpu::Sampler,
+    default_spec_glow_view: &'a wgpu::TextureView,
+    fallback: &'a wgpu::BindGroup,
+}
+
+impl PropDraw {
+    fn empty() -> Self {
+        Self {
+            templates: Default::default(),
+            list: Default::default(),
+            chunks: Vec::new(),
+            gpu: None,
+            gpu_uploaded: false,
+            cpu: Vec::new(),
+            cpu_key: 0,
+            shadow_views: 0,
+            refl_view: None,
+        }
+    }
+
+    /// One template per (prop blueprint, LOD level) and one record per prop instance.
+    fn build(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        ctx: &PropMaterialCtx<'_>,
+        batches: &[crate::scene::PropMeshBatch],
+    ) -> Self {
+        use crate::gpu_cull::{LodChain, NEVER};
+        let mut out = Self::empty();
+        let mut tpl = |key: String, v: &[GpuVertex], i: &[u32], albedo: Option<&RgbaImage>, cutout: bool| {
+            if !out.templates.contains_key(&key) {
+                let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(&key),
+                    contents: bytemuck::cast_slice(v),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let index_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(&key),
+                    contents: bytemuck::cast_slice(i),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                let bind_group = match albedo {
+                    Some(img) => create_material_bind_group(
+                        device,
+                        queue,
+                        ctx.mat_bgl,
+                        ctx.uniform_buf,
+                        ctx.sampler,
+                        img,
+                        None,
+                        ctx.default_spec_glow_view,
+                        &key,
+                    ),
+                    None => ctx.fallback.clone(),
+                };
+                out.templates.insert(
+                    key.clone(),
+                    GpuMeshTemplate {
+                        vertex_buf,
+                        index_buf,
+                        index_count: i.len() as u32,
+                        bind_group,
+                        alpha_cutout: cutout,
+                    },
+                );
+            }
+            key
+        };
+        let mut keyed: Vec<(Vec<(String, f32)>, &crate::scene::PropMeshBatch)> = Vec::new();
+        for pb in batches {
+            if pb.instances.is_empty() || pb.indices.is_empty() {
+                continue;
+            }
+            let base = if pb.mesh_key.is_empty() { pb.label.clone() } else { pb.mesh_key.clone() };
+            let cut = |c: f32| if c > 0.0 { c } else { NEVER };
+            let mut levels = vec![(
+                tpl(format!("{base}#lod0"), &pb.vertices, &pb.indices, pb.albedo.as_ref(), pb.alpha_cutout),
+                cut(pb.lod0_cutoff),
+            )];
+            for (k, l) in pb.lods.iter().enumerate() {
+                if l.indices.is_empty() {
+                    break;
+                }
+                let key =
+                    tpl(format!("{base}#lod{}", k + 1), &l.vertices, &l.indices, l.albedo.as_ref(), l.alpha_cutout);
+                levels.push((key, cut(l.cutoff)));
+            }
+            keyed.push((levels, pb));
+        }
+        for (levels, pb) in keyed {
+            let lv: Vec<(u32, f32)> = levels.iter().map(|(k, c)| (out.list.batch(k), *c)).collect();
+            let chain = LodChain::new(&lv);
+            // Mesh-local bounds of LOD0 (coarser levels lie inside them).
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for v in &pb.vertices {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(v.position[k]);
+                    hi[k] = hi[k].max(v.position[k]);
+                }
+            }
+            let c: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) * 0.5);
+            let r_local = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt() * 0.5;
+            let start = out.list.records.len();
+            let (mut alo, mut ahi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for inst in &pb.instances {
+                let rows = [inst.row0, inst.row1, inst.row2];
+                let wc: [f32; 3] =
+                    std::array::from_fn(|k| rows[k][0] * c[0] + rows[k][1] * c[1] + rows[k][2] * c[2] + rows[k][3]);
+                let col = |j: usize| (rows[0][j].powi(2) + rows[1][j].powi(2) + rows[2][j].powi(2)).sqrt();
+                let r = r_local * col(0).max(col(1)).max(col(2)) + 0.05;
+                let pad = r * 1.01 + 0.01;
+                for k in 0..3 {
+                    alo[k] = alo[k].min(wc[k] - pad);
+                    ahi[k] = ahi[k].max(wc[k] + pad);
+                }
+                out.list.records.push(crate::gpu_cull::make_record(*inst, wc, r, chain));
+            }
+            out.chunks.push((start..out.list.records.len(), alo, ahi));
+        }
+        out
+    }
+
+    fn is_empty(&self) -> bool {
+        self.list.records.is_empty()
+    }
+
+    /// Culls the props for this frame's views (`views[0]` = main, LOD eye).
+    fn cull(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        views: &[crate::gpu_cull::CullView],
+        shadow_views: u32,
+        refl_view: Option<u32>,
+    ) {
+        self.shadow_views = shadow_views;
+        self.refl_view = refl_view;
+        if self.list.records.is_empty() || views.is_empty() {
+            return;
+        }
+        if let Some(g) = self.gpu.as_mut() {
+            if !self.gpu_uploaded {
+                let templates = &self.templates;
+                g.upload_records(device, queue, &self.list, |k| templates.get(k), None);
+                self.gpu_uploaded = true;
+            }
+            g.set_views(device, queue, &views[0], &views[1..]);
+            return;
+        }
+        let mut key = 0xcbf2_9ce4_8422_2325u64;
+        for v in views {
+            let words = v.planes.iter().flatten().chain(&v.eye).chain([&v.lod_scale, &v.mesh_fade]);
+            for w in words {
+                key = (key ^ u64::from(w.to_bits())).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            key = (key ^ u64::from(v.crossfade)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        if key == self.cpu_key && self.cpu.len() == views.len() {
+            return;
+        }
+        self.cpu_key = key;
+        self.cpu.resize_with(views.len(), Default::default);
+        for (v, view) in views.iter().enumerate() {
+            let mut per_batch: Vec<Vec<GpuUnitInstance>> = vec![Vec::new(); self.list.keys.len()];
+            for (range, lo, hi) in &self.chunks {
+                if aabb_in_frustum(&view.planes, *lo, *hi) {
+                    self.list.cpu_cull_into(view, range.clone(), &mut per_batch);
+                }
+            }
+            let mut batches = Vec::new();
+            let mut cutout = Vec::new();
+            for (b, insts) in per_batch.iter().enumerate() {
+                if let Some(t) =
+                    self.templates.get(&self.list.keys[b]).filter(|t| t.index_count > 0 && !insts.is_empty())
+                {
+                    batches.push((t, insts.as_slice()));
+                    cutout.push(t.alpha_cutout);
+                }
+            }
+            let (bufs, flags) = &mut self.cpu[v];
+            fill_unit_batches(device, queue, bufs, batches);
+            *flags = cutout;
+        }
+    }
+
+    /// Switches the GPU path on (`Some`) or off.
+    fn set_gpu(&mut self, device: Option<&wgpu::Device>) {
+        self.gpu = device.map(crate::gpu_cull::GpuCuller::new);
+        self.gpu_uploaded = false;
+        self.cpu_key = 0;
+        self.cpu.clear();
+    }
+
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(g) = &self.gpu {
+            g.encode(encoder);
+        }
+    }
+
+    /// Draws view `v` (`0` = main view) with the material bound at `mat_group`. `pipeline(cutout)`
+    /// is set before the first draw of each alpha-test kind when given (shadow casters).
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        v: u32,
+        mat_group: u32,
+        only_cutout: Option<bool>,
+        st: &mut DrawStats,
+    ) {
+        if let Some(g) = &self.gpu {
+            if v >= g.views() {
+                return;
+            }
+            for d in g.draws.iter().filter(|d| only_cutout.is_none_or(|c| c == d.alpha_cutout)) {
+                pass.set_bind_group(mat_group, &d.bind_group, &[]);
+                st.add(0, 0);
+                st.indirect_draws += 1;
+                g.draw_view(pass, d, v);
+            }
+            return;
+        }
+        let Some((bufs, flags)) = self.cpu.get(v as usize) else {
+            return;
+        };
+        for ((vb, ib, idx_n, bg, inst_b, inst_n), &cut) in bufs.iter().zip(flags) {
+            if only_cutout.is_some_and(|c| c != cut) {
+                continue;
+            }
+            pass.set_bind_group(mat_group, bg, &[]);
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.set_vertex_buffer(1, inst_b.slice(..));
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            st.add(*idx_n, *inst_n);
+            pass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
+        }
+    }
+
+    /// Any draw of the given alpha-test kind in view `v`.
+    fn has_kind(&self, v: u32, cutout: bool) -> bool {
+        match &self.gpu {
+            Some(g) => v < g.views() && g.draws.iter().any(|d| d.alpha_cutout == cutout),
+            None => self.cpu.get(v as usize).is_some_and(|(_, f)| f.contains(&cutout)),
+        }
+    }
+
+    /// Prop instances per LOD level visible in the main view (CPU path only; `None` on GPU).
+    #[allow(dead_code)] // bench statistics
+    pub(crate) fn templates_count(&self) -> usize {
+        self.templates.len()
+    }
+}
+
 /// Builds a shadow-map render target (`width × height`: the cascade atlas, or a 1-texel
 /// placeholder when `Off`) plus its sampling bind group with the CSM uniform.
 fn create_shadow_target(
@@ -2413,6 +2714,7 @@ pub(crate) fn gpu_instance_layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexAttribute { offset: 48, shader_location: 7, format: wgpu::VertexFormat::Float32x4 },
         wgpu::VertexAttribute { offset: 64, shader_location: 8, format: wgpu::VertexFormat::Float32x4 },
         wgpu::VertexAttribute { offset: 80, shader_location: 9, format: wgpu::VertexFormat::Float32x4 },
+        wgpu::VertexAttribute { offset: 96, shader_location: 10, format: wgpu::VertexFormat::Float32x4 },
     ];
     wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<GpuUnitInstance>() as wgpu::BufferAddress,
@@ -3035,7 +3337,7 @@ impl GpuSceneResources {
                 .map(|v| &v.position)
                 .chain(scene.prop_batches.iter().flat_map(|b| [&b.bounds_min, &b.bounds_max])),
         );
-        let (terrain_src, inst_src, decal_src) = shadow_variant_sources(shadows_enabled);
+        let (terrain_src, inst_src, decal_src) = scene_variant_sources(shadows_enabled);
 
         let white_img = RgbaImage { width: 1, height: 1, pixels: vec![255, 255, 255, 255] };
         let bind_group = create_material_bind_group(
@@ -3820,54 +4122,19 @@ impl GpuSceneResources {
             decal_batches.push((vb, ib, db.indices.len() as u32, bg));
         }
 
-        // Upload static environment prop batches (with 8x8 XZ chunk AABBs for frustum culling)
-        let mut prop_batches = Vec::with_capacity(scene.prop_batches.len());
-        let mut prop_cutout = Vec::with_capacity(scene.prop_batches.len());
-        for pb in &scene.prop_batches {
-            if pb.instances.is_empty() || pb.indices.is_empty() {
-                continue;
-            }
-            let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&pb.label),
-                contents: bytemuck::cast_slice(&pb.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&pb.label),
-                contents: bytemuck::cast_slice(&pb.indices),
-                usage: wgpu::BufferUsages::INDEX,
-            });
-            let bg = match pb.albedo {
-                Some(ref img) => create_material_bind_group(
-                    device,
-                    queue,
-                    &mat_bgl,
-                    &uniform_buf,
-                    &sampler_repeat,
-                    img,
-                    None,
-                    &default_spec_glow_view,
-                    &pb.label,
-                ),
-                None => overlay_mat_bind_group.clone(),
-            };
-            let inst_b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&pb.label),
-                contents: bytemuck::cast_slice(&pb.instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            prop_cutout.push(pb.alpha_cutout);
-            prop_batches.push((
-                vb,
-                ib,
-                pb.indices.len() as u32,
-                bg,
-                inst_b,
-                pb.instances.len() as u32,
-                pb.bounds_min,
-                pb.bounds_max,
-            ));
-        }
+        // Phase 77: static environment props as LOD-chained cull records.
+        let props = PropDraw::build(
+            device,
+            queue,
+            &PropMaterialCtx {
+                mat_bgl: &mat_bgl,
+                uniform_buf: &uniform_buf,
+                sampler: &sampler_repeat,
+                default_spec_glow_view: &default_spec_glow_view,
+                fallback: &overlay_mat_bind_group,
+            },
+            &scene.prop_batches,
+        );
 
         let (sh_verts, sh_indices) = build_shield_hemisphere_mesh();
         let sh_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -3977,8 +4244,10 @@ impl GpuSceneResources {
             dyn_decal_geo: Vec::new(),
             dyn_decal_rev: u64::MAX,
             static_overlay,
-            prop_batches,
-            prop_cutout,
+            props,
+            unit_mesh_fade: 1.0,
+            device: device.clone(),
+            last_eye: camera.eye_position(),
             unit_batches: Vec::new(),
             unit_cull: None,
             unit_cull_active: false,
@@ -4034,11 +4303,46 @@ impl GpuSceneResources {
     pub(crate) fn set_gpu_culling(&mut self, device: &wgpu::Device, on: bool) -> bool {
         if on && self.unit_cull.is_none() {
             self.unit_cull = Some(crate::gpu_cull::GpuCuller::new(device));
+            self.props.set_gpu(Some(device));
         } else if !on {
             self.unit_cull = None;
             self.unit_cull_active = false;
+            if self.props.gpu.is_some() {
+                self.props.set_gpu(None);
+            }
         }
+        let queue = self.queue.clone();
+        self.cull_props(&queue, self.last_eye);
         self.unit_cull.is_some()
+    }
+
+    /// Phase 77: culls the props for the current camera, cascades and water reflection (main
+    /// view = LOD eye; shadows coarser + hard switch; reflection only with `reflect_props`).
+    fn cull_props(&mut self, queue: &wgpu::Queue, eye: [f32; 3]) {
+        if self.props.is_empty() {
+            return;
+        }
+        let mut views =
+            vec![crate::gpu_cull::CullView::new(&self.last_view_proj, eye).with_lod(crate::mesh_lod::lod_bias(), true)];
+        if self.csm_cfg.is_some() {
+            views.extend(self.cascades.view_proj[..self.cascades.count].iter().map(|vp| {
+                crate::gpu_cull::CullView::new(vp, eye)
+                    .with_lod(crate::mesh_lod::SHADOW_LOD_SCALE * crate::mesh_lod::lod_bias(), false)
+            }));
+        }
+        let shadow_views = views.len() as u32 - 1;
+        let mut refl_view = None;
+        if self.water_visible
+            && let Some(w) = self.water2.as_ref().filter(|w| w.cfg.reflect_props)
+        {
+            refl_view = Some(views.len() as u32);
+            views.push(
+                crate::water::reflection_cull_view(&self.last_view_proj, eye, w.elevation)
+                    .with_lod(crate::mesh_lod::REFLECTION_LOD_SCALE * crate::mesh_lod::lod_bias(), true),
+            );
+        }
+        let device = self.device.clone();
+        self.props.cull(&device, queue, &views, shadow_views, refl_view);
     }
 
     /// Phase 74: this frame's unit / wreck / projectile instances. With GPU culling the records
@@ -4129,8 +4433,15 @@ impl GpuSceneResources {
     /// are off or nothing is visible). LOD selection stays on the camera eye.
     pub(crate) fn shadow_cull_views(&self, camera: &OrbitCamera) -> Vec<crate::gpu_cull::CullView> {
         let c = self.fit_cascades(camera);
-        let eye = camera.eye_position();
-        c.view_proj[..c.count].iter().map(|vp| crate::gpu_cull::CullView::new(vp, eye)).collect()
+        let eye = crate::mesh_lod::lod_eye(camera);
+        // Phase 77: casters use coarser LODs, switched hard (depth-only pass, no dither).
+        c.view_proj[..c.count]
+            .iter()
+            .map(|vp| {
+                crate::gpu_cull::CullView::new(vp, eye)
+                    .with_lod(crate::mesh_lod::SHADOW_LOD_SCALE * crate::mesh_lod::lod_bias(), false)
+            })
+            .collect()
     }
 
     /// Fits this frame's cascades to `camera` and uploads them (nothing when shadows are off).
@@ -4275,7 +4586,7 @@ impl GpuSceneResources {
             ),
             None => self.overlay_mat_bind_group.clone(),
         };
-        GpuMeshTemplate { vertex_buf, index_buf, index_count: indices.len() as u32, bind_group }
+        GpuMeshTemplate { vertex_buf, index_buf, index_count: indices.len() as u32, bind_group, alpha_cutout: false }
     }
 
     pub(crate) fn set_unit_batches(
@@ -4493,54 +4804,23 @@ impl GpuSceneResources {
         queue: &wgpu::Queue,
         prop_batches: &[crate::scene::PropMeshBatch],
     ) {
-        let mut uploaded = Vec::with_capacity(prop_batches.len());
-        self.prop_cutout.clear();
-        for pb in prop_batches {
-            if pb.instances.is_empty() || pb.indices.is_empty() {
-                continue;
-            }
-            let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&pb.label),
-                contents: bytemuck::cast_slice(&pb.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&pb.label),
-                contents: bytemuck::cast_slice(&pb.indices),
-                usage: wgpu::BufferUsages::INDEX,
-            });
-            let bg = match pb.albedo {
-                Some(ref img) => create_material_bind_group(
-                    device,
-                    queue,
-                    &self.mat_bgl,
-                    &self.uniform_buf,
-                    &self.sampler_repeat,
-                    img,
-                    None,
-                    &self.default_spec_glow_view,
-                    &pb.label,
-                ),
-                None => self.overlay_mat_bind_group.clone(),
-            };
-            let inst_b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&pb.label),
-                contents: bytemuck::cast_slice(&pb.instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            self.prop_cutout.push(pb.alpha_cutout);
-            uploaded.push((
-                vb,
-                ib,
-                pb.indices.len() as u32,
-                bg,
-                inst_b,
-                pb.instances.len() as u32,
-                pb.bounds_min,
-                pb.bounds_max,
-            ));
+        let gpu = self.props.gpu.is_some();
+        self.props = PropDraw::build(
+            device,
+            queue,
+            &PropMaterialCtx {
+                mat_bgl: &self.mat_bgl,
+                uniform_buf: &self.uniform_buf,
+                sampler: &self.sampler_repeat,
+                default_spec_glow_view: &self.default_spec_glow_view,
+                fallback: &self.overlay_mat_bind_group,
+            },
+            prop_batches,
+        );
+        if gpu {
+            self.props.set_gpu(Some(device));
         }
-        self.prop_batches = uploaded;
+        self.cull_props(queue, self.last_eye);
     }
 
     /// Replace the per-frame dynamic geometry (reusing grow-only GPU buffers).
@@ -4763,7 +5043,7 @@ impl GpuSceneResources {
         self.shadow_params = shadow_uniform_params(quality);
         self.cascades = crate::shadows::ShadowCascades::EMPTY;
         if quality.enabled() != was_enabled {
-            let (terrain_src, inst_src, decal_src) = shadow_variant_sources(quality.enabled());
+            let (terrain_src, inst_src, decal_src) = scene_variant_sources(quality.enabled());
             let module = |label: &str, src| {
                 device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(label),
@@ -4788,7 +5068,7 @@ impl GpuSceneResources {
         self.water2 = None;
         self.water_visible = false;
         if let (Some(cfg), Some(src)) = (crate::water::WaterConfig::for_quality(quality), self.water_src.as_ref()) {
-            let (terrain_src, inst_src, _) = shadow_variant_sources(self.shadow_quality.enabled());
+            let (terrain_src, inst_src, _) = scene_variant_sources(self.shadow_quality.enabled());
             let ctx = self.water_ctx(device, &terrain_src, &inst_src);
             let shared = crate::water::WaterShared {
                 uniform_buf: &self.uniform_buf,
@@ -4847,8 +5127,16 @@ impl GpuSceneResources {
         let w = self.water2.as_ref().filter(|_| self.water_draw.is_some())?;
         let vp = camera.view_proj_matrix();
         let (lo, hi) = w.wet_bounds?;
-        aabb_in_frustum(&extract_frustum_planes(&vp), lo, hi)
-            .then(|| crate::water::reflection_cull_view(&vp, camera.eye_position(), w.elevation))
+        aabb_in_frustum(&extract_frustum_planes(&vp), lo, hi).then(|| {
+            crate::water::reflection_cull_view(&vp, crate::mesh_lod::lod_eye(camera), w.elevation)
+                .with_lod(crate::mesh_lod::REFLECTION_LOD_SCALE * crate::mesh_lod::lod_bias(), true)
+        })
+    }
+
+    /// Phase 77: this frame's mesh → icon fade (`1` = meshes fully drawn); `< 1` switches unit
+    /// shadow casters to the dithering caster pipeline.
+    pub(crate) fn set_unit_mesh_fade(&mut self, g: f32) {
+        self.unit_mesh_fade = g;
     }
 
     /// Phase 76: per-frame water state from this frame's main uniforms: mirrored-camera
@@ -4901,7 +5189,7 @@ impl GpuSceneResources {
             &self.vfx_shader,
         );
         if let Some(w) = &self.water2 {
-            let (terrain_src, inst_src, _) = shadow_variant_sources(self.shadow_quality.enabled());
+            let (terrain_src, inst_src, _) = scene_variant_sources(self.shadow_quality.enabled());
             let ctx = self.water_ctx(device, &terrain_src, &inst_src);
             let pipes = crate::water::WaterGpu::build_pipelines_for(&ctx, w);
             if let Some(w) = self.water2.as_mut() {
@@ -4975,9 +5263,11 @@ impl GpuSceneResources {
         let t = self.fixed_time.or_else(fixed_shader_time).unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
         let uniforms = make_uniforms(camera, &self.lighting, self.map_size, self.water_levels, t, self.shadow_params);
         self.last_view_proj = uniforms.view_proj;
+        self.last_eye = crate::mesh_lod::lod_eye(camera);
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
         self.refresh_cascades(queue, camera);
         self.refresh_water(queue, &uniforms);
+        self.cull_props(queue, self.last_eye);
     }
 
     /// Phase 75: renders every cascade into its atlas tile in one depth pass. Casters: the
@@ -5036,30 +5326,26 @@ impl GpuSceneResources {
                     spass.draw_indexed(a..e, 0, 0..1);
                 }
             }
-            // Props: depth-only first, then the alpha-tested ones (tree cards, foliage).
-            for cutout in [false, true] {
-                let mut bound = false;
-                for (i, (vb, ib, idx_n, bg, inst_b, inst_n, bmin, bmax)) in self.prop_batches.iter().enumerate() {
-                    if self.prop_cutout.get(i).copied().unwrap_or(true) != cutout
-                        || !aabb_in_frustum(&planes, *bmin, *bmax)
-                    {
+            // Props (Phase 77: LOD-culled per cascade, view `k + 1`): depth-only first, then the
+            // alpha-tested ones (tree cards, foliage).
+            if (k as u32) < self.props.shadow_views {
+                let pv = k as u32 + 1;
+                for cutout in [false, true] {
+                    if !self.props.has_kind(pv, cutout) {
                         continue;
                     }
-                    if !bound {
-                        spass.set_pipeline(if cutout { &self.casters.inst_cutout } else { &self.casters.inst_opaque });
-                        spass.set_bind_group(0, &self.casters.bind_group, &off);
-                        spass.set_bind_group(1, &self.bone_bind_group, &[]);
-                        bound = true;
-                    }
-                    spass.set_bind_group(2, bg, &[]);
-                    spass.set_vertex_buffer(0, vb.slice(..));
-                    spass.set_vertex_buffer(1, inst_b.slice(..));
-                    spass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    st.add(*idx_n, *inst_n);
-                    spass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
+                    spass.set_pipeline(if cutout { &self.casters.inst_cutout } else { &self.casters.inst_opaque });
+                    spass.set_bind_group(0, &self.casters.bind_group, &off);
+                    spass.set_bind_group(1, &self.bone_bind_group, &[]);
+                    self.props.draw(&mut spass, pv, 2, Some(cutout), st);
                 }
             }
-            spass.set_pipeline(&self.casters.inst_opaque);
+            // Phase 77: while meshes fade into icons, unit casters dither out with them.
+            spass.set_pipeline(if self.unit_mesh_fade < 1.0 {
+                &self.casters.inst_cutout
+            } else {
+                &self.casters.inst_opaque
+            });
             spass.set_bind_group(0, &self.casters.bind_group, &off);
             spass.set_bind_group(1, &self.bone_bind_group, &[]);
             if let Some(c) = gpu_cull {
@@ -5160,18 +5446,9 @@ impl GpuSceneResources {
         pass.set_bind_group(1, &self.shadow_bind_group, &[]);
         pass.set_bind_group(2, &self.bone_bind_group, &[]);
         pass.set_bind_group(3, &w.refl_bg, &[]);
-        if w.cfg.reflect_props {
-            for (vb, ib, idx_n, bg, inst_b, inst_n, bmin, bmax) in &self.prop_batches {
-                if !aabb_in_frustum(&planes, *bmin, *bmax) {
-                    continue;
-                }
-                pass.set_bind_group(0, bg, &[]);
-                pass.set_vertex_buffer(0, vb.slice(..));
-                pass.set_vertex_buffer(1, inst_b.slice(..));
-                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                st.add(*idx_n, *inst_n);
-                pass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
-            }
+        // Phase 77: props through their LOD cull (the reflection view exists with `reflect_props`).
+        if let Some(v) = self.props.refl_view.filter(|_| w.cfg.reflect_props) {
+            self.props.draw(&mut pass, v, 0, None, st);
         }
         if let (Some(c), Some(v)) = (gpu_cull, self.refl_cull_view.filter(|&v| v < gpu_cull.map_or(0, |c| c.views()))) {
             for d in &c.draws {
@@ -5218,6 +5495,7 @@ impl GpuSceneResources {
         if let Some(c) = gpu_cull {
             c.encode(encoder);
         }
+        self.props.encode(encoder);
         let has_units = !self.unit_batches.is_empty() || gpu_cull.is_some_and(|c| !c.draws.is_empty());
 
         // Pass 1 (Phase 75): cascaded shadow atlas — terrain, props and units per cascade tile,
@@ -5353,8 +5631,7 @@ impl GpuSceneResources {
         }
 
         // Instanced Props (frustum-culled 8x8 XZ chunks) + Units & Wrecks (GPU skinned + SpecGlow)
-        if !self.prop_batches.is_empty() || has_units {
-            let planes = extract_frustum_planes(&self.last_view_proj);
+        if !self.props.is_empty() || has_units {
             match water {
                 // Phase 76: props / units carry alpha 0 into the refraction copy.
                 Some(w) => rpass.set_pipeline(&w.pipes.inst_masked),
@@ -5362,19 +5639,8 @@ impl GpuSceneResources {
             }
             rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
             rpass.set_bind_group(2, &self.bone_bind_group, &[]);
-            for (vb, ib, idx_n, bg, inst_b, inst_n, bmin, bmax) in &self.prop_batches {
-                if !aabb_in_frustum(&planes, *bmin, *bmax) {
-                    continue;
-                }
-                rpass.set_bind_group(0, bg, &[]);
-                rpass.set_vertex_buffer(0, vb.slice(..));
-                rpass.set_vertex_buffer(1, inst_b.slice(..));
-                rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                {
-                    st.add(*idx_n, *inst_n);
-                    rpass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
-                }
-            }
+            // Phase 77: props through their LOD cull (main view).
+            self.props.draw(&mut rpass, 0, 0, None, &mut st);
             for (vb, ib, idx_n, bg, inst_b, inst_n) in &self.unit_batches {
                 st.unit_batches += 1;
                 st.unit_instances += u64::from(*inst_n);
@@ -6425,8 +6691,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gpu_unit_instance_is_96_bytes_and_shield_mesh_valid() {
-        assert_eq!(std::mem::size_of::<GpuUnitInstance>(), 96);
+    fn gpu_unit_instance_is_112_bytes_and_shield_mesh_valid() {
+        assert_eq!(std::mem::size_of::<GpuUnitInstance>(), 112);
         let (verts, indices) = build_shield_hemisphere_mesh();
         assert!(!verts.is_empty() && !indices.is_empty());
         assert!(indices.iter().all(|&i| (i as usize) < verts.len()));
@@ -6508,6 +6774,7 @@ mod tests {
                 instances: vec![i],
                 bounds_min: lo,
                 bounds_max: hi,
+                ..Default::default()
             }
         };
         let mut camera = OrbitCamera::for_map(120.0, 120.0, 0.0, 1.6);
@@ -6605,6 +6872,113 @@ mod tests {
     /// run the reflection pass, change the water pixels and leave the dry ones alone up to the
     /// bloom halo of the water (props drawn alpha-masked for the refraction keep their colour).
     /// Skips without a GPU adapter.
+    /// Phase 77: props with a LOD chain (the box: LOD0, a smaller LOD1 whose band holds the
+    /// camera so both levels dither, a hide distance beyond) render byte-identically through the
+    /// GPU culler (main view, cascades, reflection) and the CPU fallback.
+    #[test]
+    fn prop_lod_gpu_cull_matches_cpu_fallback_image() {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })) else {
+            eprintln!("skipping prop LOD test: no GPU adapter");
+            return;
+        };
+        if !crate::gpu_cull::CullSupport::of(&adapter).gpu {
+            eprintln!("skipping prop LOD test: no compute/indirect");
+            return;
+        }
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+        else {
+            eprintln!("skipping prop LOD test: no device");
+            return;
+        };
+        let (mut scene, camera) = synthetic_water_scene();
+        let eye = camera.eye_position();
+        for pb in scene.prop_batches.iter_mut().filter(|b| b.label != "ground") {
+            let c = [pb.instances[0].row0[3], pb.instances[0].row1[3], pb.instances[0].row2[3]];
+            let d = ((c[0] - eye[0]).powi(2) + (c[1] - eye[1]).powi(2) + (c[2] - eye[2]).powi(2)).sqrt();
+            let shrink = |v: &GpuVertex| GpuVertex { position: v.position.map(|x| x * 0.7), ..*v };
+            pb.lod0_cutoff = d * 1.03;
+            pb.lods = std::sync::Arc::new(vec![crate::scene::PropLodLevel {
+                vertices: pb.vertices.iter().map(shrink).collect(),
+                indices: pb.indices.clone(),
+                albedo: None,
+                alpha_cutout: false,
+                cutoff: d * 4.0,
+            }]);
+        }
+        let (w, h) = (320u32, 200u32);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (tex, view) = create_attachment(
+            &device,
+            w,
+            h,
+            format,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            "prop_lod_test",
+        );
+        let render = |scene: &LoadedScene, gpu: bool| -> Vec<u8> {
+            let mut r = GpuSceneResources::new_with_shadows(
+                &device,
+                &queue,
+                scene,
+                format,
+                w,
+                h,
+                hdr_msaa4_supported(&adapter),
+                &camera,
+                ShadowQuality::High,
+            );
+            r.set_water_quality(&device, WaterQuality::High);
+            r.set_fixed_time(Some(3.0));
+            r.set_gpu_culling(&device, gpu);
+            r.update_camera(&queue, &camera);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            r.encode_draw(&mut enc, &view, scene.clear_color);
+            let padded = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(padded * h),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            queue.submit(Some(enc.finish()));
+            let slice = buf.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::Maintain::Wait);
+            let data = slice.get_mapped_range();
+            (0..h as usize)
+                .flat_map(|row| data[row * padded as usize..row * padded as usize + (w * 4) as usize].to_vec())
+                .collect()
+        };
+        let (cpu, gpu) = (render(&scene, false), render(&scene, true));
+        assert!(cpu == gpu, "prop LOD culling: GPU and CPU images differ");
+        // Both levels are on screen (the band dithers between them): not a plain LOD0 image.
+        scene.prop_batches.iter_mut().for_each(|b| b.lods = Default::default());
+        assert!(render(&scene, false) != cpu, "the LOD band did not change the image");
+    }
+
     #[test]
     fn water_off_is_untouched_and_low_high_change_only_the_water() {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
@@ -6694,8 +7068,9 @@ mod tests {
         assert_eq!(off_stats.reflection_draws, 0);
         let mut toggled = make(&scene, WaterQuality::High);
         let (high, high_stats) = render(&mut toggled);
-        // The box (the ground lies below the water plane and is culled).
-        assert_eq!(high_stats.reflection_draws, 1, "{high_stats:?}");
+        // The box and (Phase 77: props are culled per instance by their bounding sphere) the
+        // ground slab, whose sphere crosses the water plane; the shader clips what lies below.
+        assert_eq!(high_stats.reflection_draws, 2, "{high_stats:?}");
         assert!(toggled.set_water_quality(&device, WaterQuality::Off));
         let (off_again, _) = render(&mut toggled);
         assert!(off == off_again, "water-off image depends on the water path");

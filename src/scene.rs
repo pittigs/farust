@@ -162,7 +162,7 @@ fn resample_nearest(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
 
 /// Instanced environment prop batch (pine trees, boulders, logs) parsed from `.scmap`,
 /// partitioned into an `8x8` world XZ grid with conservative world AABBs for frustum culling.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub struct PropMeshBatch {
     pub label: String,
@@ -173,6 +173,22 @@ pub struct PropMeshBatch {
     pub instances: Vec<GpuUnitInstance>,
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
+    /// Phase 77: the blueprint's mesh id (shared by all chunks of one prop blueprint; empty =
+    /// the label), the LOD0 `LODCutoff` (`0` = never switched / hidden) and the coarser levels.
+    pub mesh_key: String,
+    pub lod0_cutoff: f32,
+    pub lods: std::sync::Arc<Vec<PropLodLevel>>,
+}
+
+/// Phase 77: one coarser LOD of a prop blueprint (`_lod1.scm`, `_lod2.scm` top-down impostor
+/// cards, ...); `cutoff` = this level's `LODCutoff` (`0` = never hidden).
+#[derive(Debug, Clone, Default)]
+pub struct PropLodLevel {
+    pub vertices: Vec<GpuVertex>,
+    pub indices: Vec<u32>,
+    pub albedo: Option<RgbaImage>,
+    pub alpha_cutout: bool,
+    pub cutoff: f32,
 }
 
 /// Terrain-draped decal geometry grouped by albedo texture path from `.scmap`.
@@ -332,6 +348,43 @@ pub struct DeathAnimInfo {
     pub rate: f32,
 }
 
+/// Phase 77: one entry of a blueprint's `Display.Mesh.LODs` chain (unit or prop). Paths are
+/// archive-relative (lower-case not enforced); `None` = FA's naming convention applies.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MeshLodSpec {
+    /// `MeshName` when it names an `.scm` file.
+    pub mesh: Option<String>,
+    /// `LODCutoff` (`0` when absent).
+    pub cutoff: f32,
+    pub albedo: Option<String>,
+    /// `NormalsName` (parsed for the coverage audit; the unit / prop shader has no normal maps).
+    pub normals: Option<String>,
+    pub specular: Option<String>,
+    pub shader: Option<String>,
+}
+
+/// Phase 77: parses `Display.Mesh.LODs` of a unit or prop blueprint. Relative texture / mesh
+/// names resolve against `bp_dir` (the blueprint's folder), absolute ones (`/units/...`) against
+/// the archive root.
+pub fn parse_mesh_lods(display: Option<&Value>, bp_dir: &str) -> Vec<MeshLodSpec> {
+    let Some(lods) = display.and_then(|d| d.get("Mesh")).and_then(|m| m.get("LODs")) else {
+        return Vec::new();
+    };
+    let path =
+        |l: &Value, key: &str| l.get_str(key).map(|n| resolve_bp_asset_path(bp_dir, n)).filter(|p| !p.is_empty());
+    lods.table_list()
+        .into_iter()
+        .map(|l| MeshLodSpec {
+            mesh: path(l, "MeshName").filter(|p| p.to_ascii_lowercase().ends_with(".scm")),
+            cutoff: l.get_f64("LODCutoff").filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0) as f32,
+            albedo: path(l, "AlbedoName"),
+            normals: path(l, "NormalsName"),
+            specular: path(l, "SpecularName"),
+            shader: l.get_str("ShaderName").map(str::to_owned),
+        })
+        .collect()
+}
+
 /// Blueprint `Display` fields the in-game renderer needs for skeletal animation and LOD switching.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnitDisplayInfo {
@@ -340,6 +393,10 @@ pub struct UnitDisplayInfo {
     pub walk_rate: f32,
     pub max_speed: f32,
     pub lod0_cutoff: f32,
+    /// Phase 77: the whole `Display.Mesh.LODs` chain (bare names are relative to the unit folder).
+    pub lods: Vec<MeshLodSpec>,
+    /// `Display.Mesh.IconFadeInZoom` (FA zoom units; `0` when absent).
+    pub icon_fade_in_zoom: f32,
     /// `Display.AnimationDeath[]` clips (played before the wreck appears).
     pub death_anims: Vec<DeathAnimInfo>,
     /// `Display.AnimationBuild` (factory build arms / engineer open).
@@ -514,7 +571,16 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         .and_then(|l| l.get_f64("LODCutoff"))
         .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(150.0) as f32;
+    // Relative names stay bare here (the unit folder is joined by the loader).
+    let lods = parse_mesh_lods(display, "");
+    let icon_fade_in_zoom = display
+        .and_then(|d| d.get("Mesh"))
+        .and_then(|m| m.get_f64("IconFadeInZoom"))
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(0.0) as f32;
     UnitDisplayInfo {
+        lods,
+        icon_fade_in_zoom,
         walk_anim: anim_str("AnimationWalk"),
         idle_anim: anim_str("AnimationIdle"),
         walk_rate,
@@ -1710,6 +1776,8 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
             .and_then(|d| d.get("Mesh"))
             .and_then(|m| m.get("LODs"))
             .and_then(|l| l.table_list().into_iter().next());
+        let lod0_tbl_cutoff =
+            lod0.and_then(|l| l.get_f64("LODCutoff")).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0) as f32;
 
         let bp_norm = actual_bp.replace('\\', "/");
         let bp_dir = bp_norm.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
@@ -1724,9 +1792,16 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
             }
         }
         mesh_cands.push(format!("{base_stem}_lod0.scm"));
+        let lod1_fallback = mesh_cands.len();
         mesh_cands.push(format!("{base_stem}_lod1.scm"));
 
-        let Some(scm_bytes) = find_asset_in_scds(&gamedata, &["env.scd"], &mesh_cands) else {
+        // Which candidate LOD0 came from: the `_lod1.scm` fallback leaves no coarser levels.
+        let mut lod0_is_lod1 = false;
+        let Some(scm_bytes) = mesh_cands.iter().enumerate().find_map(|(i, c)| {
+            let b = find_asset_in_scds(&gamedata, &["env.scd"], std::slice::from_ref(c))?;
+            lod0_is_lod1 = i == lod1_fallback;
+            Some(b)
+        }) else {
             return Vec::new();
         };
         let Ok(mesh) = ScmMesh::parse(&scm_bytes) else {
@@ -1765,6 +1840,52 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
         let use_tex = if albedo.is_some() { 1.0 } else { 0.0 };
         let cut = if alpha_cutout { 1.0 } else { 0.0 };
 
+        // Phase 77: the blueprint's coarser LODs (FA trees: a lighter LOD1 and a top-down
+        // impostor card at LOD2/3), each with its own albedo when it names one.
+        let specs = parse_mesh_lods(display, bp_dir);
+        let mut lods = Vec::new();
+        if !lod0_is_lod1 {
+            for (level, spec) in specs.iter().enumerate().skip(1).take(crate::gpu_cull::MAX_LODS - 1) {
+                let mut cands = Vec::new();
+                cands.extend(spec.mesh.clone());
+                cands.push(format!("{base_stem}_lod{level}.scm"));
+                let Some(m) = find_asset_in_scds(&gamedata, &["env.scd"], &cands)
+                    .and_then(|b| ScmMesh::parse(&b).ok())
+                    .filter(|m| !m.vertices.is_empty() && !m.indices.is_empty())
+                else {
+                    break;
+                };
+                let mut acands = Vec::new();
+                acands.extend(spec.albedo.clone());
+                acands.push(format!("{base_stem}_lod{level}_albedo.dds"));
+                let lod_albedo =
+                    decode_first_dds(&gamedata, &["env.scd", "textures.scd"], &acands).or_else(|| albedo.clone());
+                let lod_cut = spec.shader.as_deref().is_some_and(|n| n.to_ascii_lowercase().contains("alpha"))
+                    || bp_norm.to_ascii_lowercase().contains("tree");
+                lods.push(PropLodLevel {
+                    vertices: m
+                        .vertices
+                        .iter()
+                        .map(|v| GpuVertex {
+                            position: [
+                                v.position[0] * uniform_scale,
+                                v.position[1] * uniform_scale,
+                                v.position[2] * uniform_scale,
+                            ],
+                            normal: normalize_or_up(v.normal),
+                            uv: v.uv0,
+                            color: [1.0, 1.0, 1.0, 0.2],
+                        })
+                        .collect(),
+                    indices: m.indices.iter().map(|&i| u32::from(i)).collect(),
+                    albedo: lod_albedo,
+                    alpha_cutout: lod_cut,
+                    cutoff: spec.cutoff,
+                });
+            }
+        }
+        let lods = std::sync::Arc::new(lods);
+
         partition_prop_chunks(refs, mw, mh)
             .into_iter()
             .map(|chunk| {
@@ -1792,6 +1913,9 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
                     instances,
                     bounds_min: chunk.bounds_min,
                     bounds_max: chunk.bounds_max,
+                    mesh_key: bp_norm.clone(),
+                    lod0_cutoff: lod0_tbl_cutoff,
+                    lods: std::sync::Arc::clone(&lods),
                 }
             })
             .collect()
@@ -1955,7 +2079,7 @@ pub fn load_strategic_icon_atlas(game_dir: Option<&Path>, icon_names: &[String])
     }
 
     let threads = jobs::default_thread_count();
-    let tiles: Vec<RgbaImage> = jobs::par_map_ordered(&slots_meta, threads, |_, (name, selected, _, rel_path)| {
+    let mut tiles: Vec<RgbaImage> = jobs::par_map_ordered(&slots_meta, threads, |_, (name, selected, _, rel_path)| {
         if let Some(bytes) = dds_map.get(rel_path)
             && let Ok(img) = decode_dds_rgba8(bytes)
         {
@@ -1963,6 +2087,11 @@ pub fn load_strategic_icon_atlas(game_dir: Option<&Path>, icon_names: &[String])
         }
         render_fallback_strategic_icon(name, *selected)
     });
+    // Phase 77: digit glyphs for the count labels of de-cluttered icon stacks (`digit:0`..`digit:9`).
+    for d in 0..10u8 {
+        slots_meta.push((String::new(), false, format!("digit:{d}"), String::new()));
+        tiles.push(crate::mesh_lod::digit_tile(d, CELL));
+    }
 
     let total_slots = slots_meta.len().max(1) as u32;
     let rows = total_slots.div_ceil(COLS);

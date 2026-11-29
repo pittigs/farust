@@ -1,12 +1,28 @@
-//! Phase 74: GPU-driven frustum + LOD culling of unit / wreck / projectile mesh instances.
+//! Phase 74: GPU-driven frustum + LOD culling of unit / wreck / projectile mesh instances;
+//! Phase 77: LOD chains (up to [`MAX_LODS`] meshes), dithered LOD cross-fades, a fade-out
+//! band at the last cutoff and the mesh → strategic-icon fade, per view.
 //!
 //! The frame builder emits one flat [`UnitDrawList`]: every candidate instance with its cull
-//! sphere and LOD batch pair. Two consumers produce the same visible set from it:
-//! - [`GpuCuller`] (compute shader): tests each record against the six view-frustum planes,
-//!   picks LOD0 / LOD1 by eye distance, appends it to its batch region with an atomic counter
-//!   and the draws read the counts via `draw_indexed_indirect` (no CPU readback);
+//! sphere and LOD chain. Two consumers produce the same visible set from it:
+//! - [`GpuCuller`] (compute shader): tests each record against the six planes of every view,
+//!   picks the LOD level(s) by eye distance, appends each emitted instance (with its dither
+//!   interval in `GpuUnitInstance::fade`) to its batch region with an atomic counter, and the
+//!   draws read the counts via `draw_indexed_indirect` (no CPU readback);
 //! - [`UnitDrawList::cpu_cull`]: the fallback for adapters without compute shaders or
-//!   indirect execution, same predicate on the CPU, feeding classic instanced draws.
+//!   indirect execution, same predicate ([`CullView::emit`]) on the CPU, feeding classic
+//!   instanced draws.
+//!
+//! LOD selection (Phase 77). A record's chain holds `n` batches (finest first) and `n` cutoffs:
+//! `cut[i]` for `i < n - 1` is the eye distance where level `i` hands over to `i + 1`, `cut[n-1]`
+//! the distance beyond which the record is not drawn at all ([`NEVER`] = always drawn). Each cutoff
+//! owns a band `[c·(1 − LOD_BAND), c·(1 + LOD_BAND)]`; inside it, views with `crossfade` split
+//! the screen-space dither range between the two levels (complementary, so the union always
+//! covers the mesh: no holes, no double coverage) and fade the record out at the hide cutoff;
+//! views without it (shadow cascades: depth-only, no fragment stage) switch at the band middle.
+//! Switch cutoffs are compared with the distance × the view's `lod_scale` (coarser meshes in
+//! shadows / reflections), the hide cutoff with the plain distance (a visible object always
+//! casts and reflects). Records whose `fade[2]` is 1 (units, wrecks) additionally keep only
+//! `[0, mesh_fade)` of the dither range: the cross-fade to strategic icons.
 
 use std::collections::HashMap;
 
@@ -14,16 +30,24 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::viewer::{GpuMeshTemplate, GpuUnitInstance};
 
-/// One candidate instance: the instance data plus cull sphere and LOD batches (128 bytes,
-/// same layout as the WGSL `Record`).
+/// Most LOD levels per record (FA ships up to 4 for props, 3 for units).
+pub(crate) const MAX_LODS: usize = 4;
+
+/// Half width of a LOD band as a fraction of its cutoff (`±10 %`).
+pub(crate) const LOD_BAND: f32 = 0.1;
+
+/// One candidate instance: the instance data plus cull sphere and LOD chain (160 bytes, same
+/// layout as the WGSL `Record`).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct CullRecord {
     pub inst: GpuUnitInstance,
     /// `xyz` = sphere centre (also the LOD distance origin), `w` = radius; `w < 0` = never culled.
     pub sphere: [f32; 4],
-    /// `x` = LOD0 batch, `y` = LOD1 batch (`== x` without LOD1), `z` = LOD1 cutoff² (`f32` bits).
+    /// LOD batches, finest first; unused slots [`NO_BATCH`]; `lod[0] ==` [`DEAD_BATCH`] = dead slot.
     pub lod: [u32; 4],
+    /// Switch cutoffs `cut[0..n-1]`, hide cutoff `cut[n-1]` (see the module docs).
+    pub cut: [f32; 4],
 }
 
 /// Sphere radius meaning "always drawn" (death clips, construction ghosts, projectiles).
@@ -31,6 +55,16 @@ pub(crate) const ALWAYS_VISIBLE: f32 = -1.0;
 
 /// LOD0 batch of an empty slot (a unit drawn as icon / blip / not at all): never drawn.
 pub(crate) const DEAD_BATCH: u32 = u32::MAX;
+
+/// Unused LOD slot.
+pub(crate) const NO_BATCH: u32 = u32::MAX;
+
+/// Hide cutoff of records that are never hidden by distance (finite: WGSL may assume no
+/// infinities).
+pub(crate) const NEVER: f32 = 1.0e30;
+
+/// `GpuUnitInstance::fade[2]` of records that follow the mesh → icon fade ([`CullView::mesh_fade`]).
+pub(crate) const FADE_CLASS_ICON: f32 = 1.0;
 
 /// An empty record slot (see [`DEAD_BATCH`]).
 pub(crate) const DEAD_RECORD: CullRecord = CullRecord {
@@ -41,10 +75,53 @@ pub(crate) const DEAD_RECORD: CullRecord = CullRecord {
         team_color: [0.0; 4],
         flags: [0.0; 4],
         extra: [0.0; 4],
+        fade: [0.0; 4],
     },
     sphere: [0.0; 4],
-    lod: [DEAD_BATCH, DEAD_BATCH, 0, 0],
+    lod: [DEAD_BATCH, NO_BATCH, NO_BATCH, NO_BATCH],
+    cut: [0.0; 4],
 };
+
+/// A record's LOD batches and cutoffs (see the module docs).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct LodChain {
+    pub lod: [u32; MAX_LODS],
+    pub cut: [f32; MAX_LODS],
+}
+
+impl LodChain {
+    /// One mesh, never hidden by distance.
+    pub(crate) fn single(b: u32) -> Self {
+        Self { lod: [b, NO_BATCH, NO_BATCH, NO_BATCH], cut: [NEVER, 0.0, 0.0, 0.0] }
+    }
+
+    /// `levels` = `(batch, cutoff)` finest first: level `i` is used up to its cutoff, the last
+    /// cutoff hides the record (`INFINITY` / [`NEVER`] = never). At most [`MAX_LODS`] levels are kept; switch
+    /// cutoffs are made increasing with non-overlapping bands, and the hide cutoff is moved
+    /// beyond the last switch band.
+    pub(crate) fn new(levels: &[(u32, f32)]) -> Self {
+        let levels = &levels[..levels.len().min(MAX_LODS)];
+        let Some(&(b0, _)) = levels.first() else {
+            return Self::single(DEAD_BATCH);
+        };
+        let mut c = Self::single(b0);
+        let sep = (1.0 + LOD_BAND) / (1.0 - LOD_BAND) * 1.0001;
+        let mut prev = 0.0f32;
+        for (i, &(b, cut)) in levels.iter().enumerate() {
+            c.lod[i] = b;
+            let cut = if cut.is_finite() && cut < NEVER { cut.max(1.0) } else { NEVER };
+            c.cut[i] = cut.max(prev * sep).min(NEVER);
+            prev = c.cut[i];
+        }
+        c
+    }
+
+    /// Levels in use.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn levels(&self) -> usize {
+        self.lod.iter().take_while(|&&b| b != NO_BATCH).count()
+    }
+}
 
 /// The per-frame candidate instances and their batch keys (template ids).
 #[derive(Debug, Default, Clone)]
@@ -54,47 +131,144 @@ pub(crate) struct UnitDrawList {
     pub records: Vec<CullRecord>,
 }
 
-/// Normalized frustum planes + eye: the cull inputs shared by the CPU and GPU paths.
+/// Normalized frustum planes + eye + LOD policy: the cull inputs shared by the CPU and GPU paths.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CullView {
     pub planes: [[f32; 4]; 6],
     pub eye: [f32; 3],
+    /// Distance multiplier for the LOD switch cutoffs (`> 1` = coarser meshes sooner).
+    pub lod_scale: f32,
+    /// Dithered LOD / hide cross-fades (colour passes); `false` = hard switch at the band middle.
+    pub crossfade: bool,
+    /// Kept fraction of the dither range of [`FADE_CLASS_ICON`] records (`1` = fully drawn).
+    pub mesh_fade: f32,
 }
 
+/// Up to two instances emitted by one record in one view: `(batch, keep_lo, keep_hi)`.
+pub(crate) type Emitted = ([(u32, f32, f32); 2], usize);
+
 impl CullView {
+    /// Main-view policy: LOD from this eye, cross-fades on, meshes fully drawn.
     pub(crate) fn new(view_proj: &[[f32; 4]; 4], eye: [f32; 3]) -> Self {
-        Self { planes: crate::viewer::Frustum::from_view_proj(view_proj).planes(), eye }
+        Self {
+            planes: crate::viewer::Frustum::from_view_proj(view_proj).planes(),
+            eye,
+            lod_scale: 1.0,
+            crossfade: true,
+            mesh_fade: 1.0,
+        }
     }
 
-    /// `true` unless the sphere lies completely outside one plane (same test as [`Self::classify`]).
+    /// The same view with another LOD policy.
+    pub(crate) fn with_lod(mut self, lod_scale: f32, crossfade: bool) -> Self {
+        self.lod_scale = lod_scale;
+        self.crossfade = crossfade;
+        self
+    }
+
+    /// The same view with the mesh → icon fade `g` (`1` = meshes fully drawn).
+    pub(crate) fn with_mesh_fade(mut self, g: f32) -> Self {
+        self.mesh_fade = g.clamp(0.0, 1.0);
+        self
+    }
+
+    /// `true` unless the sphere lies completely outside one plane (same test as [`Self::emit`]).
     #[inline]
     pub(crate) fn sphere_visible(&self, c: [f32; 3], r: f32) -> bool {
         self.planes.iter().all(|p| p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] >= -r)
     }
 
-    /// The shared predicate: `Some(batch)` when `r` is drawn this frame.
+    /// The shared predicate: the instances `r` emits in this view (none when culled).
     #[inline]
-    pub(crate) fn classify(&self, r: &CullRecord) -> Option<u32> {
+    pub(crate) fn emit(&self, r: &CullRecord) -> Emitted {
+        let mut out = ([(0u32, 0.0f32, 0.0f32); 2], 0usize);
         if r.lod[0] == DEAD_BATCH {
-            return None;
+            return out;
         }
         let c = [r.sphere[0], r.sphere[1], r.sphere[2]];
         let rad = r.sphere[3];
         if rad >= 0.0 {
             for p in &self.planes {
                 if p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] < -rad {
-                    return None;
+                    return out;
                 }
             }
         }
-        if r.lod[1] != r.lod[0] {
-            let d = [c[0] - self.eye[0], c[1] - self.eye[1], c[2] - self.eye[2]];
-            if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > f32::from_bits(r.lod[2]) {
-                return Some(r.lod[1]);
+        let b_hi = if r.inst.fade[2] > 0.5 { self.mesh_fade } else { 1.0 };
+        if b_hi <= 0.0 {
+            return out;
+        }
+        let mut push = |b: u32, lo: f32, hi: f32| {
+            if hi > lo {
+                out.0[out.1] = (b, lo, hi);
+                out.1 += 1;
+            }
+        };
+        let n = if r.lod[1] == NO_BATCH {
+            1
+        } else if r.lod[2] == NO_BATCH {
+            2
+        } else if r.lod[3] == NO_BATCH {
+            3
+        } else {
+            4
+        };
+        let hide = r.cut[n - 1];
+        let (mut a, b) = (0.0f32, b_hi);
+        if n == 1 && hide >= NEVER {
+            push(r.lod[0], a, b);
+            return out;
+        }
+        let d = [c[0] - self.eye[0], c[1] - self.eye[1], c[2] - self.eye[2]];
+        let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if hide < NEVER {
+            let lo = hide * (1.0 - LOD_BAND);
+            let hi = hide * (1.0 + LOD_BAND);
+            if dist >= hi {
+                return out;
+            }
+            if dist > lo {
+                let t = (dist - lo) / (hi - lo);
+                if self.crossfade {
+                    a += t * (b - a);
+                } else if t >= 0.5 {
+                    return out;
+                }
             }
         }
-        Some(r.lod[0])
+        let ds = dist * self.lod_scale;
+        for i in 0..n - 1 {
+            let cut = r.cut[i];
+            let lo = cut * (1.0 - LOD_BAND);
+            if ds < lo {
+                push(r.lod[i], a, b);
+                return out;
+            }
+            let hi = cut * (1.0 + LOD_BAND);
+            if ds < hi {
+                let t = (ds - lo) / (hi - lo);
+                if self.crossfade {
+                    let m = a + t * (b - a);
+                    push(r.lod[i], m, b);
+                    push(r.lod[i + 1], a, m);
+                } else if t < 0.5 {
+                    push(r.lod[i], a, b);
+                } else {
+                    push(r.lod[i + 1], a, b);
+                }
+                return out;
+            }
+        }
+        push(r.lod[n - 1], a, b);
+        out
     }
+}
+
+/// `GpuUnitInstance::fade` of an emitted instance keeping `[lo, hi)` of the dither range
+/// (`[0, 0, ..]` = opaque, so zeroed instances draw fully).
+#[inline]
+pub(crate) fn fade_of(inst: &GpuUnitInstance, lo: f32, hi: f32) -> [f32; 4] {
+    [lo, 1.0 - hi, inst.fade[2], 0.0]
 }
 
 impl UnitDrawList {
@@ -120,17 +294,10 @@ impl UnitDrawList {
         i
     }
 
-    /// Appends a culled candidate with an optional LOD1 batch beyond `lod_cutoff_sq`.
+    /// Appends a culled candidate with LOD chain `chain`.
     #[cfg_attr(not(test), allow(dead_code))] // the frame builder writes records in parallel chunks
-    pub(crate) fn push(
-        &mut self,
-        inst: GpuUnitInstance,
-        center: [f32; 3],
-        radius: f32,
-        lod0: u32,
-        lod1: Option<(u32, f32)>,
-    ) {
-        self.records.push(make_record(inst, center, radius, lod0, lod1));
+    pub(crate) fn push(&mut self, inst: GpuUnitInstance, center: [f32; 3], radius: f32, chain: LodChain) {
+        self.records.push(make_record(inst, center, radius, chain));
     }
 
     /// Appends an instance that is never culled (keeps the pre-Phase-74 behaviour for death
@@ -143,7 +310,7 @@ impl UnitDrawList {
     /// [`Self::push_always`] into batch `b` (from [`Self::batch`]).
     pub(crate) fn push_always_in(&mut self, b: u32, inst: GpuUnitInstance) {
         let c = [inst.row0[3], inst.row1[3], inst.row2[3]];
-        self.records.push(make_record(inst, c, ALWAYS_VISIBLE, b, None));
+        self.records.push(make_record(inst, c, ALWAYS_VISIBLE, LodChain::single(b)));
     }
 
     /// Re-targets `records[range]`, built against `local_keys` (a worker's private batch
@@ -152,42 +319,53 @@ impl UnitDrawList {
         let map: Vec<u32> = local_keys.iter().map(|k| self.batch(k)).collect();
         for r in &mut self.records[range] {
             if r.lod[0] != DEAD_BATCH {
-                r.lod[0] = map[r.lod[0] as usize];
-                r.lod[1] = map[r.lod[1] as usize];
+                for b in r.lod.iter_mut().filter(|b| **b != NO_BATCH) {
+                    *b = map[*b as usize];
+                }
             }
         }
     }
 
-    /// CPU fallback: the visible instances per batch (record order kept within a batch).
+    /// CPU fallback: the visible instances per batch (record order kept within a batch), each
+    /// with its dither interval in `fade`.
     pub(crate) fn cpu_cull(&self, view: &CullView) -> Vec<Vec<GpuUnitInstance>> {
         let mut out: Vec<Vec<GpuUnitInstance>> = vec![Vec::new(); self.keys.len()];
-        for r in &self.records {
-            if let Some(b) = view.classify(r) {
-                out[b as usize].push(r.inst);
-            }
-        }
+        self.cpu_cull_into(view, 0..self.records.len(), &mut out);
         out
     }
 
-    /// `(record index, batch)` of every visible record, sorted (for path comparisons).
+    /// [`Self::cpu_cull`] of `records[range]`, appended to `out` (one list per batch).
+    pub(crate) fn cpu_cull_into(
+        &self,
+        view: &CullView,
+        range: std::ops::Range<usize>,
+        out: &mut [Vec<GpuUnitInstance>],
+    ) {
+        for r in &self.records[range] {
+            let (em, n) = view.emit(r);
+            for &(b, lo, hi) in &em[..n] {
+                let mut inst = r.inst;
+                inst.fade = fade_of(&r.inst, lo, hi);
+                out[b as usize].push(inst);
+            }
+        }
+    }
+
+    /// `(record index, batch)` of every emitted instance, sorted (for path comparisons).
     #[allow(dead_code)] // tests and `bench-render --verify-cull`
     pub(crate) fn cpu_visible_set(&self, view: &CullView) -> Vec<(u32, u32)> {
-        let mut v: Vec<(u32, u32)> =
-            self.records.iter().enumerate().filter_map(|(i, r)| view.classify(r).map(|b| (i as u32, b))).collect();
+        let mut v = Vec::new();
+        for (i, r) in self.records.iter().enumerate() {
+            let (em, n) = view.emit(r);
+            v.extend(em[..n].iter().map(|&(b, _, _)| (i as u32, b)));
+        }
         v.sort_unstable();
         v
     }
 }
 
-pub(crate) fn make_record(
-    inst: GpuUnitInstance,
-    center: [f32; 3],
-    radius: f32,
-    lod0: u32,
-    lod1: Option<(u32, f32)>,
-) -> CullRecord {
-    let (l1, cut) = lod1.unwrap_or((lod0, f32::INFINITY));
-    CullRecord { inst, sphere: [center[0], center[1], center[2], radius], lod: [lod0, l1, cut.to_bits(), 0] }
+pub(crate) fn make_record(inst: GpuUnitInstance, center: [f32; 3], radius: f32, chain: LodChain) -> CullRecord {
+    CullRecord { inst, sphere: [center[0], center[1], center[2], radius], lod: chain.lod, cut: chain.cut }
 }
 
 /// What the adapter offers for GPU-driven culling.
@@ -266,14 +444,26 @@ const CULL_WORKGROUP: u32 = 64;
 /// Phase 75: shadow cascades culled in the same dispatch as the main view; Phase 76: plus the
 /// water reflection view.
 pub(crate) const MAX_SHADOW_VIEWS: usize = crate::shadows::MAX_CASCADES + 1;
+/// Main view + extra views.
+const MAX_VIEWS: usize = 1 + MAX_SHADOW_VIEWS;
 const RECORD_BYTES: u64 = std::mem::size_of::<CullRecord>() as u64;
 const INST_BYTES: u64 = std::mem::size_of::<GpuUnitInstance>() as u64;
 const ARGS_BYTES: u64 = 20;
 
+/// The cull shader: one invocation per record, a loop over the views (Phase 75 / 76: main
+/// view, shadow cascades, water reflection), [`CullView::emit`] per view (Phase 77 LOD chain
+/// and dither intervals), every emitted instance appended to its view's batch region.
 const CULL_WGSL: &str = r#"
-struct Inst { r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, tc: vec4<f32>, fl: vec4<f32>, ex: vec4<f32> };
-struct Record { inst: Inst, sphere: vec4<f32>, lod: vec4<u32> };
-struct Params { planes: array<vec4<f32>, 6>, eye: vec4<f32>, count: vec4<u32> };
+struct Inst {
+    r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, tc: vec4<f32>, fl: vec4<f32>, ex: vec4<f32>, fd: vec4<f32>,
+};
+struct Record { inst: Inst, sphere: vec4<f32>, lod: vec4<u32>, cut: vec4<f32> };
+struct View { planes: array<vec4<f32>, 6>, lod: vec4<f32> };
+struct Params {
+    eye: vec4<f32>,
+    count: vec4<u32>,
+    views: array<View, 6>,
+};
 struct DrawArgs {
     index_count: u32,
     instance_count: atomic<u32>,
@@ -289,73 +479,99 @@ struct DrawArgs {
 @group(0) @binding(4) var<storage, read_write> out_inst: array<Inst>;
 @group(0) @binding(5) var<storage, read_write> out_src: array<u32>;
 
-@compute @workgroup_size(64)
-fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i >= P.count.x) {
+const NO_BATCH: u32 = 0xffffffffu;
+const NEVER: f32 = 1.0e30;
+
+fn emit_one(i: u32, v: u32, b: u32, lo: f32, hi: f32) {
+    if (hi <= lo) {
         return;
     }
-    if (records[i].lod.x == 0xffffffffu) {
-        return;
-    }
-    let c = records[i].sphere.xyz;
-    let r = records[i].sphere.w;
-    if (r >= 0.0) {
+    let nb = P.count.y;
+    let slots = P.count.w;
+    let slot = atomicAdd(&args[v * nb + b].instance_count, 1u);
+    let o = v * slots + bases[b] + slot;
+    var inst = records[i].inst;
+    inst.fd = vec4<f32>(lo, 1.0 - hi, inst.fd.z, 0.0);
+    out_inst[o] = inst;
+    out_src[o] = i;
+}
+
+fn cull_view(i: u32, v: u32, dist: f32) {
+    let r = records[i];
+    let c = r.sphere.xyz;
+    let rad = r.sphere.w;
+    if (rad >= 0.0) {
         for (var k = 0u; k < 6u; k = k + 1u) {
-            let p = P.planes[k];
-            if (p.x * c.x + p.y * c.y + p.z * c.z + p.w < -r) {
+            let p = P.views[v].planes[k];
+            if (p.x * c.x + p.y * c.y + p.z * c.z + p.w < -rad) {
                 return;
             }
         }
     }
-    let lod = records[i].lod;
-    var b = lod.x;
-    if (lod.y != lod.x) {
-        let d = c - P.eye.xyz;
-        if (d.x * d.x + d.y * d.y + d.z * d.z > bitcast<f32>(lod.z)) {
-            b = lod.y;
+    let pol = P.views[v].lod;
+    var b_hi = 1.0;
+    if (r.inst.fd.z > 0.5) {
+        b_hi = pol.z;
+    }
+    if (b_hi <= 0.0) {
+        return;
+    }
+    let band = P.eye.w;
+    let crossfade = pol.y > 0.5;
+    var n = 4u;
+    if (r.lod.y == NO_BATCH) {
+        n = 1u;
+    } else if (r.lod.z == NO_BATCH) {
+        n = 2u;
+    } else if (r.lod.w == NO_BATCH) {
+        n = 3u;
+    }
+    let hide = r.cut[n - 1u];
+    var a = 0.0;
+    let b = b_hi;
+    if (n == 1u && hide >= NEVER) {
+        emit_one(i, v, r.lod.x, a, b);
+        return;
+    }
+    if (hide < NEVER) {
+        let lo = hide * (1.0 - band);
+        let hi = hide * (1.0 + band);
+        if (dist >= hi) {
+            return;
+        }
+        if (dist > lo) {
+            let t = (dist - lo) / (hi - lo);
+            if (crossfade) {
+                a = a + t * (b - a);
+            } else if (t >= 0.5) {
+                return;
+            }
         }
     }
-    let slot = atomicAdd(&args[b].instance_count, 1u);
-    let o = bases[b] + slot;
-    out_inst[o] = records[i].inst;
-    out_src[o] = i;
-}
-"#;
-
-/// Phase 75: the main view plus up to [`MAX_SHADOW_VIEWS`] shadow cascades in one dispatch.
-/// Each record's LOD comes from the main eye (casters use the mesh the view shows); every view
-/// appends into its own copy of the batch regions and draw args. With only the main view the
-/// original single-view shader ([`CULL_WGSL`]) runs.
-const MULTI_CULL_WGSL: &str = r#"
-struct Inst { r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, tc: vec4<f32>, fl: vec4<f32>, ex: vec4<f32> };
-struct Record { inst: Inst, sphere: vec4<f32>, lod: vec4<u32> };
-struct Params {
-    planes: array<vec4<f32>, 6>,
-    eye: vec4<f32>,
-    count: vec4<u32>,
-    shadow_planes: array<vec4<f32>, 30>,
-};
-struct DrawArgs {
-    index_count: u32,
-    instance_count: atomic<u32>,
-    first_index: u32,
-    base_vertex: i32,
-    first_instance: u32,
-};
-
-@group(0) @binding(0) var<uniform> P: Params;
-@group(0) @binding(1) var<storage, read> records: array<Record>;
-@group(0) @binding(2) var<storage, read> bases: array<u32>;
-@group(0) @binding(3) var<storage, read_write> args: array<DrawArgs>;
-@group(0) @binding(4) var<storage, read_write> out_inst: array<Inst>;
-@group(0) @binding(5) var<storage, read_write> out_src: array<u32>;
-
-fn plane(v: u32, k: u32) -> vec4<f32> {
-    if (v == 0u) {
-        return P.planes[k];
+    let ds = dist * pol.x;
+    for (var k = 0u; k + 1u < n; k = k + 1u) {
+        let cut = r.cut[k];
+        let lo = cut * (1.0 - band);
+        if (ds < lo) {
+            emit_one(i, v, r.lod[k], a, b);
+            return;
+        }
+        let hi = cut * (1.0 + band);
+        if (ds < hi) {
+            let t = (ds - lo) / (hi - lo);
+            if (crossfade) {
+                let m = a + t * (b - a);
+                emit_one(i, v, r.lod[k], m, b);
+                emit_one(i, v, r.lod[k + 1u], a, m);
+            } else if (t < 0.5) {
+                emit_one(i, v, r.lod[k], a, b);
+            } else {
+                emit_one(i, v, r.lod[k + 1u], a, b);
+            }
+            return;
+        }
     }
-    return P.shadow_planes[(v - 1u) * 6u + k];
+    emit_one(i, v, r.lod[n - 1u], a, b);
 }
 
 @compute @workgroup_size(64)
@@ -364,52 +580,35 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= P.count.x) {
         return;
     }
-    if (records[i].lod.x == 0xffffffffu) {
+    if (records[i].lod.x == NO_BATCH) {
         return;
     }
-    let c = records[i].sphere.xyz;
-    let r = records[i].sphere.w;
-    let lod = records[i].lod;
-    var b = lod.x;
-    if (lod.y != lod.x) {
-        let d = c - P.eye.xyz;
-        if (d.x * d.x + d.y * d.y + d.z * d.z > bitcast<f32>(lod.z)) {
-            b = lod.y;
-        }
-    }
-    let nb = P.count.y;
-    let views = P.count.z;
-    let slots = P.count.w;
-    for (var v = 0u; v < views; v = v + 1u) {
-        var vis = true;
-        if (r >= 0.0) {
-            for (var k = 0u; k < 6u; k = k + 1u) {
-                let p = plane(v, k);
-                if (p.x * c.x + p.y * c.y + p.z * c.z + p.w < -r) {
-                    vis = false;
-                    break;
-                }
-            }
-        }
-        if (vis) {
-            let slot = atomicAdd(&args[v * nb + b].instance_count, 1u);
-            let o = v * slots + bases[b] + slot;
-            out_inst[o] = records[i].inst;
-            out_src[o] = i;
-        }
+    let d = records[i].sphere.xyz - P.eye.xyz;
+    let dist = sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    for (var v = 0u; v < P.count.z; v = v + 1u) {
+        cull_view(i, v, dist);
     }
 }
 "#;
 
-/// Uniform of both cull shaders: the single-view shader reads the prefix up to `count`.
+/// Per-view part of the cull uniform.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+struct ViewParams {
+    planes: [[f32; 4]; 6],
+    /// `x` = LOD scale, `y` = cross-fade (1/0), `z` = mesh fade.
+    lod: [f32; 4],
+}
+
+/// Uniform of the cull shader.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 struct CullParams {
-    planes: [[f32; 4]; 6],
+    /// `xyz` = LOD eye (main view), `w` = [`LOD_BAND`].
     eye: [f32; 4],
-    /// `x` = records, `y` = batches, `z` = views (main + shadow), `w` = slots per view.
+    /// `x` = records, `y` = batches, `z` = views, `w` = slots per view.
     count: [u32; 4],
-    shadow_planes: [[f32; 4]; 6 * MAX_SHADOW_VIEWS],
+    views: [ViewParams; MAX_VIEWS],
 }
 
 /// One indirect draw: template buffers, material, output region `[base, base + cap)`.
@@ -417,6 +616,8 @@ pub(crate) struct IndirectBatch {
     pub vertex_buf: wgpu::Buffer,
     pub index_buf: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
+    /// The template's alpha test (props: tree cards) — picks the shadow caster pipeline.
+    pub alpha_cutout: bool,
     pub batch: u32,
     pub base: u32,
     pub cap: u32,
@@ -428,15 +629,13 @@ pub(crate) type CullReadback = (Vec<(u32, u32)>, Vec<u32>);
 /// Compute pipeline + grow-only buffers for GPU culling.
 pub(crate) struct GpuCuller {
     pipeline: wgpu::ComputePipeline,
-    /// Phase 75: main view + shadow cascades (used when [`Self::views`] > 1).
-    multi_pipeline: wgpu::ComputePipeline,
     bgl: wgpu::BindGroupLayout,
     params_buf: wgpu::Buffer,
     records_buf: wgpu::Buffer,
     bases_buf: wgpu::Buffer,
     args_buf: wgpu::Buffer,
-    /// This frame's draw args with zero instance counts, copied over `args_buf` by every
-    /// [`GpuCuller::encode`] so re-encoding a frame (snapshots, redraws) never double-counts.
+    /// This upload's draw args with zero instance counts (per view), copied over `args_buf` by
+    /// every [`GpuCuller::encode`] so re-encoding a frame (snapshots, redraws) never double-counts.
     args_init_buf: wgpu::Buffer,
     out_buf: wgpu::Buffer,
     out_src_buf: wgpu::Buffer,
@@ -445,8 +644,12 @@ pub(crate) struct GpuCuller {
     batch_count: u32,
     /// Output slots per view.
     out_slots: u32,
-    /// Views culled by the last upload (1 = main view only).
+    /// Views culled by the last [`Self::set_views`] (1 = main view only).
     views: u32,
+    /// Draw args (zero counts) of one view, from the last [`Self::upload_records`].
+    args: Vec<[u32; 5]>,
+    /// Views the args-init buffer currently holds.
+    args_views: u32,
     /// Region base / capacity per batch of the last upload.
     bases: Vec<u32>,
     caps: Vec<u32>,
@@ -500,18 +703,6 @@ impl GpuCuller {
             compilation_options: Default::default(),
             cache: None,
         });
-        let multi_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("unit_cull_multi_cs"),
-            source: wgpu::ShaderSource::Wgsl(MULTI_CULL_WGSL.into()),
-        });
-        let multi_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("unit_cull_multi_pipeline"),
-            layout: Some(&layout),
-            module: &multi_shader,
-            entry_point: Some("cs_cull"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("unit_cull_params"),
             size: std::mem::size_of::<CullParams>() as u64,
@@ -536,7 +727,6 @@ impl GpuCuller {
         );
         Self {
             pipeline,
-            multi_pipeline,
             bgl,
             params_buf,
             records_buf,
@@ -550,6 +740,8 @@ impl GpuCuller {
             batch_count: 0,
             out_slots: 0,
             views: 1,
+            args: Vec::new(),
+            args_views: 0,
             bases: Vec::new(),
             caps: Vec::new(),
             draws: Vec::new(),
@@ -577,10 +769,11 @@ impl GpuCuller {
         })
     }
 
-    /// Uploads this frame's records, batch regions and zeroed draw args. `template_of(batch)`
-    /// returns the mesh template of a batch key (batches without one get a region but no draw).
-    /// `shadow` (Phase 75, at most [`MAX_SHADOW_VIEWS`]) are culled as extra views `1..`: only
-    /// their planes are used, the LOD always follows `view.eye`.
+    /// Uploads this frame's records + views ([`Self::upload_records`] then [`Self::set_views`]).
+    /// `template_of(batch)` returns the mesh template of a batch key (batches without one get a
+    /// region but no draw). `shadow` (Phase 75 cascades, Phase 76 reflection; at most
+    /// [`MAX_SHADOW_VIEWS`]) are culled as extra views `1..`, each with its own LOD policy; LOD
+    /// distances are always measured from `view.eye`.
     #[allow(clippy::too_many_arguments)] // device, queue, list, views, templates, pool
     pub(crate) fn upload<'t>(
         &mut self,
@@ -592,15 +785,31 @@ impl GpuCuller {
         template_of: impl Fn(&str) -> Option<&'t GpuMeshTemplate>,
         pool: Option<&crate::jobs::WorkerPool>,
     ) {
-        let shadow = &shadow[..shadow.len().min(MAX_SHADOW_VIEWS)];
-        let views = 1 + shadow.len() as u64;
+        self.upload_records(device, queue, list, template_of, pool);
+        self.set_views(device, queue, view, shadow);
+    }
+
+    /// Uploads `list`'s records and batch regions (Phase 77: static lists such as the map's
+    /// props upload them once and only call [`Self::set_views`] per frame).
+    pub(crate) fn upload_records<'t>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        list: &UnitDrawList,
+        template_of: impl Fn(&str) -> Option<&'t GpuMeshTemplate>,
+        pool: Option<&crate::jobs::WorkerPool>,
+    ) {
         let n_batches = list.keys.len();
-        // Region capacity per batch: every record that may land there (LOD0 or LOD1).
+        // Region capacity per batch: every record that may land there (any level of its chain).
         let mut caps = vec![0u32; n_batches];
         for r in list.records.iter().filter(|r| r.lod[0] != DEAD_BATCH) {
-            caps[r.lod[0] as usize] += 1;
-            if r.lod[1] != r.lod[0] {
-                caps[r.lod[1] as usize] += 1;
+            for (k, &b) in r.lod.iter().enumerate() {
+                if b == NO_BATCH {
+                    break;
+                }
+                if !r.lod[..k].contains(&b) {
+                    caps[b as usize] += 1;
+                }
             }
         }
         let mut bases = Vec::with_capacity(n_batches);
@@ -618,6 +827,7 @@ impl GpuCuller {
                     vertex_buf: t.vertex_buf.clone(),
                     index_buf: t.index_buf.clone(),
                     bind_group: t.bind_group.clone(),
+                    alpha_cutout: t.alpha_cutout,
                     batch: b as u32,
                     base: total,
                     cap: caps[b],
@@ -625,8 +835,6 @@ impl GpuCuller {
             }
             total += caps[b];
         }
-
-        let all_args: Vec<[u32; 5]> = (0..views).flat_map(|_| args.iter().copied()).collect();
         let mut regrow = false;
         let grow = |buf: &mut wgpu::Buffer, need: u64, label: &str, extra: wgpu::BufferUsages, regrow: &mut bool| {
             if buf.size() < need {
@@ -637,73 +845,101 @@ impl GpuCuller {
         let rec_bytes = list.records.len() as u64 * RECORD_BYTES;
         grow(&mut self.records_buf, rec_bytes, "unit_cull_records", wgpu::BufferUsages::empty(), &mut regrow);
         grow(&mut self.bases_buf, n_batches as u64 * 4, "unit_cull_bases", wgpu::BufferUsages::empty(), &mut regrow);
-        grow(
-            &mut self.args_buf,
-            views * n_batches as u64 * ARGS_BYTES,
-            "unit_cull_args",
-            wgpu::BufferUsages::INDIRECT,
-            &mut regrow,
-        );
-        // Not bound by the shader: no bind group rebuild needed.
-        let mut init_regrow = false;
-        grow(
-            &mut self.args_init_buf,
-            views * n_batches as u64 * ARGS_BYTES,
-            "unit_cull_args_init",
-            wgpu::BufferUsages::empty(),
-            &mut init_regrow,
-        );
-        grow(
-            &mut self.out_buf,
-            views * u64::from(total) * INST_BYTES,
-            "unit_cull_out",
-            wgpu::BufferUsages::VERTEX,
-            &mut regrow,
-        );
-        grow(
-            &mut self.out_src_buf,
-            views * u64::from(total) * 4,
-            "unit_cull_out_src",
-            wgpu::BufferUsages::empty(),
-            &mut regrow,
-        );
         if regrow {
-            self.bind_group = Self::make_bind_group(
-                device,
-                &self.bgl,
-                &self.params_buf,
-                &self.records_buf,
-                &self.bases_buf,
-                &self.args_buf,
-                &self.out_buf,
-                &self.out_src_buf,
-            );
+            self.rebind(device);
         }
         if !list.records.is_empty() {
             write_segments(queue, &self.records_buf, 0, &[bytemuck::cast_slice(&list.records)], pool);
         }
         if n_batches > 0 {
             queue.write_buffer(&self.bases_buf, 0, bytemuck::cast_slice(&bases));
-            queue.write_buffer(&self.args_init_buf, 0, bytemuck::cast_slice(&all_args));
         }
-        let mut shadow_planes = [[0.0_f32; 4]; 6 * MAX_SHADOW_VIEWS];
-        for (k, v) in shadow.iter().enumerate() {
-            shadow_planes[k * 6..k * 6 + 6].copy_from_slice(&v.planes);
-        }
-        let (z, w) = if views > 1 { (views as u32, total) } else { (0, 0) };
-        let params = CullParams {
-            planes: view.planes,
-            eye: [view.eye[0], view.eye[1], view.eye[2], 0.0],
-            count: [list.records.len() as u32, n_batches as u32, z, w],
-            shadow_planes,
-        };
-        queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
         self.record_count = list.records.len() as u32;
         self.batch_count = n_batches as u32;
         self.out_slots = total;
-        self.views = views as u32;
+        self.args = args;
+        self.args_views = 0;
         self.bases = bases;
         self.caps = caps;
+    }
+
+    fn rebind(&mut self, device: &wgpu::Device) {
+        self.bind_group = Self::make_bind_group(
+            device,
+            &self.bgl,
+            &self.params_buf,
+            &self.records_buf,
+            &self.bases_buf,
+            &self.args_buf,
+            &self.out_buf,
+            &self.out_src_buf,
+        );
+    }
+
+    /// Sets this frame's views: `view` (main, LOD eye) plus `extra` (at most
+    /// [`MAX_SHADOW_VIEWS`]) as views `1..`. Every view shares the main eye (the shader measures
+    /// all LOD distances from it, as [`CullView::emit`] does with each view's `eye`).
+    pub(crate) fn set_views(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &CullView,
+        extra: &[CullView],
+    ) {
+        debug_assert!(extra.iter().all(|v| v.eye == view.eye), "cull views must share the main eye");
+        let extra = &extra[..extra.len().min(MAX_SHADOW_VIEWS)];
+        let views = 1 + extra.len() as u64;
+        let n_batches = u64::from(self.batch_count);
+        let total = u64::from(self.out_slots);
+        let mut regrow = false;
+        let grow = |buf: &mut wgpu::Buffer, need: u64, label: &str, extra: wgpu::BufferUsages, regrow: &mut bool| {
+            if buf.size() < need {
+                *buf = storage_buf(device, label, need.next_power_of_two(), extra);
+                *regrow = true;
+            }
+        };
+        grow(
+            &mut self.args_buf,
+            views * n_batches * ARGS_BYTES,
+            "unit_cull_args",
+            wgpu::BufferUsages::INDIRECT,
+            &mut regrow,
+        );
+        grow(&mut self.out_buf, views * total * INST_BYTES, "unit_cull_out", wgpu::BufferUsages::VERTEX, &mut regrow);
+        grow(&mut self.out_src_buf, views * total * 4, "unit_cull_out_src", wgpu::BufferUsages::empty(), &mut regrow);
+        // Not bound by the shader: no bind group rebuild needed.
+        let mut init_regrow = false;
+        grow(
+            &mut self.args_init_buf,
+            views * n_batches * ARGS_BYTES,
+            "unit_cull_args_init",
+            wgpu::BufferUsages::empty(),
+            &mut init_regrow,
+        );
+        if regrow {
+            self.rebind(device);
+        }
+        if n_batches > 0 && (self.args_views != views as u32 || init_regrow) {
+            let all_args: Vec<[u32; 5]> = (0..views).flat_map(|_| self.args.iter().copied()).collect();
+            queue.write_buffer(&self.args_init_buf, 0, bytemuck::cast_slice(&all_args));
+            self.args_views = views as u32;
+        }
+        let pack = |v: &CullView| ViewParams {
+            planes: v.planes,
+            lod: [v.lod_scale, if v.crossfade { 1.0 } else { 0.0 }, v.mesh_fade, 0.0],
+        };
+        let mut vp = [ViewParams { planes: [[0.0; 4]; 6], lod: [1.0, 0.0, 1.0, 0.0] }; MAX_VIEWS];
+        vp[0] = pack(view);
+        for (k, v) in extra.iter().enumerate() {
+            vp[k + 1] = pack(v);
+        }
+        let params = CullParams {
+            eye: [view.eye[0], view.eye[1], view.eye[2], LOD_BAND],
+            count: [self.record_count, self.batch_count, views as u32, self.out_slots],
+            views: vp,
+        };
+        queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
+        self.views = views as u32;
     }
 
     /// Records the counter reset + cull dispatch (must precede the passes that draw
@@ -721,7 +957,7 @@ impl GpuCuller {
         );
         let mut cpass = encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("unit_cull"), timestamp_writes: None });
-        cpass.set_pipeline(if self.views > 1 { &self.multi_pipeline } else { &self.pipeline });
+        cpass.set_pipeline(&self.pipeline);
         cpass.set_bind_group(0, &self.bind_group, &[]);
         cpass.dispatch_workgroups(self.record_count.div_ceil(CULL_WORKGROUP), 1, 1);
     }
@@ -731,7 +967,7 @@ impl GpuCuller {
         self.draw_view(pass, d, 0);
     }
 
-    /// [`Self::draw`] for view `v` (`0` = main view, `1..` = shadow cascades of the last upload).
+    /// [`Self::draw`] for view `v` (`0` = main view, `1..` = the extra views of the last upload).
     pub(crate) fn draw_view(&self, pass: &mut wgpu::RenderPass<'_>, d: &IndirectBatch, v: u32) {
         pass.set_vertex_buffer(0, d.vertex_buf.slice(..));
         let start = (u64::from(v) * u64::from(self.out_slots) + u64::from(d.base)) * INST_BYTES;
@@ -745,7 +981,7 @@ impl GpuCuller {
         self.record_count
     }
 
-    /// Views culled by the last upload (main view + shadow cascades).
+    /// Views culled by the last upload (main view + extra views).
     pub(crate) fn views(&self) -> u32 {
         self.views
     }
@@ -756,8 +992,31 @@ impl GpuCuller {
         self.read_visible_view(device, queue, 0)
     }
 
-    /// [`Self::read_visible`] of view `v` (`0` = main view, `1..` = shadow cascades).
+    /// [`Self::read_visible`] of view `v` (`0` = main view, `1..` = extra views).
     pub(crate) fn read_visible_view(&self, device: &wgpu::Device, queue: &wgpu::Queue, v: u32) -> CullReadback {
+        let (vis, counts) = self.read_view(device, queue, v, false);
+        (vis.into_iter().map(|(r, b, _)| (r, b)).collect(), counts)
+    }
+
+    /// [`Self::read_visible_view`] with each emitted instance's dither interval `fade[0..2]`.
+    #[allow(dead_code)] // tests
+    pub(crate) fn read_visible_fades(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        v: u32,
+    ) -> Vec<(u32, u32, [f32; 2])> {
+        self.read_view(device, queue, v, true).0
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn read_view(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        v: u32,
+        with_inst: bool,
+    ) -> (Vec<(u32, u32, [f32; 2])>, Vec<u32>) {
         let nb = u64::from(self.batch_count);
         let slots = u64::from(self.out_slots);
         if nb == 0 || v >= self.views {
@@ -766,9 +1025,10 @@ impl GpuCuller {
         let args_off = u64::from(v) * nb * ARGS_BYTES;
         let src_off = u64::from(v) * slots * 4;
         let args_bytes = nb * ARGS_BYTES;
+        let inst_bytes = if with_inst { slots * INST_BYTES } else { 0 };
         let rb = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("unit_cull_readback"),
-            size: args_bytes + slots * 4,
+            size: (args_bytes + slots * 4 + inst_bytes).max(4),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -776,6 +1036,15 @@ impl GpuCuller {
         enc.copy_buffer_to_buffer(&self.args_buf, args_off, &rb, 0, args_bytes);
         if slots > 0 {
             enc.copy_buffer_to_buffer(&self.out_src_buf, src_off, &rb, args_bytes, slots * 4);
+            if with_inst {
+                enc.copy_buffer_to_buffer(
+                    &self.out_buf,
+                    u64::from(v) * slots * INST_BYTES,
+                    &rb,
+                    args_bytes + slots * 4,
+                    inst_bytes,
+                );
+            }
         }
         queue.submit(Some(enc.finish()));
         let slice = rb.slice(..);
@@ -791,15 +1060,24 @@ impl GpuCuller {
         let words: &[u32] = bytemuck::cast_slice(&data);
         let counts: Vec<u32> = (0..nb as usize).map(|b| words[b * 5 + 1]).collect();
         let src = &words[(args_bytes / 4) as usize..];
+        let insts: &[GpuUnitInstance] = if with_inst {
+            let off = (args_bytes + slots * 4) as usize;
+            bytemuck::cast_slice(&data[off..off + inst_bytes as usize])
+        } else {
+            &[]
+        };
         let mut vis = Vec::new();
         for (b, &n) in counts.iter().enumerate() {
             let base = self.bases[b] as usize;
             let n = (n as usize).min(self.caps[b] as usize);
-            vis.extend(src[base..base + n].iter().map(|&s| (s, b as u32)));
+            for (o, &rec) in src.iter().enumerate().skip(base).take(n) {
+                let f = insts.get(o).map_or([0.0; 2], |i| [i.fade[0], i.fade[1]]);
+                vis.push((rec, b as u32, f));
+            }
         }
         drop(data);
         rb.unmap();
-        vis.sort_unstable();
+        vis.sort_unstable_by_key(|a| (a.0, a.1));
         (vis, counts)
     }
 }
@@ -812,16 +1090,34 @@ mod tests {
         GpuUnitInstance::from_pos_yaw_scale(p, 0.3, 0.0, 1.0, [tag, 0.0, 0.0, 1.0], [0.0; 4])
     }
 
-    /// Deterministic scatter of records around a camera, with LOD pairs and always-visible ones.
-    fn sample_list(n: usize) -> (UnitDrawList, CullView) {
+    fn sample_camera() -> crate::camera::OrbitCamera {
         let mut cam = crate::camera::OrbitCamera::for_map(512.0, 512.0, 20.0, 16.0 / 9.0);
         cam.target = [256.0, 20.0, 256.0];
         cam.distance = 150.0;
         cam.yaw = 0.5;
         cam.pitch = 0.8;
+        cam
+    }
+
+    /// Deterministic scatter of records around a camera: 2- and 3-level unit chains (some
+    /// following the icon fade), 3-level prop chains with a hide cutoff, single meshes, dead
+    /// slots and always-visible ones.
+    pub(super) fn sample_list(n: usize) -> (UnitDrawList, CullView) {
+        let cam = sample_camera();
         let view = CullView::new(&cam.view_proj_matrix(), cam.eye_position());
         let mut list = UnitDrawList::default();
-        let keys = ["UEL0201", "UEL0201#lod1", "URL0107", "URL0107#lod1", "UAL0101", "wreck"];
+        let keys = [
+            "UEL0201",
+            "UEL0201#lod1",
+            "URL0107",
+            "URL0107#lod1",
+            "URL0107#lod2",
+            "UAL0101",
+            "wreck",
+            "pine",
+            "pine#lod1",
+            "pine#lod2",
+        ];
         let ids: Vec<u32> = keys.iter().map(|k| list.batch(k)).collect();
         let mut s = 0x9E37_79B9u32;
         let mut rnd = || {
@@ -832,19 +1128,23 @@ mod tests {
         };
         for i in 0..n {
             let p = [rnd() * 512.0, 20.0 + rnd() * 10.0, rnd() * 512.0];
-            let inst = inst_at(p, i as f32);
+            let mut inst = inst_at(p, i as f32);
             let r = 1.0 + rnd() * 6.0;
-            match i % 4 {
-                0 => list.push(inst, p, r, ids[0], Some((ids[1], 140.0 * 140.0))),
-                1 => list.push(inst, p, r, ids[2], Some((ids[3], 90.0 * 90.0))),
-                2 => list.push(inst, p, r, ids[4], None),
+            if i % 3 == 0 {
+                inst.fade[2] = FADE_CLASS_ICON;
+            }
+            match i % 5 {
+                0 => list.push(inst, p, r, LodChain::new(&[(ids[0], 140.0), (ids[1], NEVER)])),
+                1 => list.push(inst, p, r, LodChain::new(&[(ids[2], 90.0), (ids[3], 160.0), (ids[4], NEVER)])),
+                2 => list.push(inst, p, r, LodChain::single(ids[5])),
+                3 => list.push(inst, p, r, LodChain::new(&[(ids[7], 60.0), (ids[8], 150.0), (ids[9], 260.0)])),
                 _ => {
-                    if i % 32 == 7 {
+                    if i % 32 == 9 {
                         list.records.push(DEAD_RECORD);
-                    } else if i % 64 == 3 {
+                    } else if i % 64 == 4 {
                         list.push_always("proj#shell", inst);
                     } else {
-                        list.push(inst, p, r, ids[5], None);
+                        list.push(inst, p, r, LodChain::single(ids[6]));
                     }
                 }
             }
@@ -853,46 +1153,155 @@ mod tests {
     }
 
     #[test]
-    fn cpu_cull_matches_classify_and_lod_split() {
+    fn lod_chain_sanitizes_cutoffs() {
+        let c = LodChain::new(&[(3, 100.0), (4, 95.0), (5, f32::INFINITY)]);
+        assert_eq!(c.levels(), 3);
+        assert_eq!(c.cut[0], 100.0);
+        // The second band starts after the first one ends.
+        assert!(c.cut[1] * (1.0 - LOD_BAND) > c.cut[0] * (1.0 + LOD_BAND));
+        assert_eq!(c.cut[2], NEVER);
+        assert_eq!(LodChain::single(7).levels(), 1);
+        assert_eq!(LodChain::new(&[]).lod[0], DEAD_BATCH);
+    }
+
+    /// The emitted dither intervals of one record: complementary across a LOD band (their
+    /// union is the record's keep range), shrinking across the hide band, a hard switch at the
+    /// band middle without cross-fade, and the icon fade limits class-1 records.
+    #[test]
+    fn emit_crossfades_and_hides_in_bands() {
+        let inst = inst_at([0.0; 3], 0.0);
+        let at = |d: f32| [d, 0.0, 0.0];
+        let chain = LodChain::new(&[(0, 100.0), (1, 300.0)]);
+        let mut view = CullView {
+            planes: [[0.0, 0.0, 0.0, 1.0]; 6],
+            eye: [0.0; 3],
+            lod_scale: 1.0,
+            crossfade: true,
+            mesh_fade: 1.0,
+        };
+        let emit = |view: &CullView, d: f32, class: f32| {
+            let mut i = inst;
+            i.fade[2] = class;
+            let r = make_record(i, at(d), 1.0, chain);
+            let (e, n) = view.emit(&r);
+            e[..n].to_vec()
+        };
+        assert_eq!(emit(&view, 50.0, 0.0), vec![(0, 0.0, 1.0)]);
+        assert_eq!(emit(&view, 150.0, 0.0), vec![(1, 0.0, 1.0)]);
+        // Middle of the LOD band: half / half, complementary.
+        let mid = emit(&view, 100.0, 0.0);
+        assert_eq!(mid.len(), 2);
+        assert_eq!((mid[0].0, mid[1].0), (0, 1));
+        assert!((mid[0].1 - 0.5).abs() < 1e-5 && mid[0].2 == 1.0 && mid[1].1 == 0.0 && mid[1].2 == mid[0].1);
+        // Hide band: the last level keeps a shrinking upper part, then nothing.
+        let fading = emit(&view, 300.0, 0.0);
+        assert_eq!(fading.len(), 1);
+        assert!((fading[0].1 - 0.5).abs() < 1e-5 && fading[0].2 == 1.0);
+        assert!(emit(&view, 331.0, 0.0).is_empty());
+        // Icon fade: class-1 records keep [0, g) (and the LOD split happens inside it).
+        view.mesh_fade = 0.4;
+        assert_eq!(emit(&view, 50.0, 1.0), vec![(0, 0.0, 0.4)]);
+        assert_eq!(emit(&view, 50.0, 0.0), vec![(0, 0.0, 1.0)]);
+        let m = emit(&view, 100.0, 1.0);
+        assert!((m[0].1 - 0.2).abs() < 1e-5 && (m[0].2 - 0.4).abs() < 1e-6 && (m[1].2 - 0.2).abs() < 1e-5);
+        view.mesh_fade = 0.0;
+        assert!(emit(&view, 50.0, 1.0).is_empty());
+        // Without cross-fade (shadow cascades): one level, switched at the band middle; the LOD
+        // scale moves the switch but not the hide distance.
+        let hard = CullView { mesh_fade: 1.0, ..view }.with_lod(2.0, false);
+        assert_eq!(emit(&hard, 45.0, 0.0), vec![(0, 0.0, 1.0)]);
+        assert_eq!(emit(&hard, 55.0, 0.0), vec![(1, 0.0, 1.0)]);
+        assert_eq!(emit(&hard, 299.0, 0.0), vec![(1, 0.0, 1.0)]);
+        assert!(emit(&hard, 301.0, 0.0).is_empty());
+    }
+
+    #[test]
+    fn cpu_cull_matches_emit_and_lod_split() {
         let (list, view) = sample_list(4000);
         let per_batch = list.cpu_cull(&view);
         let set = list.cpu_visible_set(&view);
         assert_eq!(per_batch.iter().map(Vec::len).sum::<usize>(), set.len());
         // Some records are culled, some drawn at each LOD, and always-visible ones survive.
         assert!(set.len() > 200 && set.len() < 4000, "visible {}", set.len());
-        let lod0 = list.batch_index("UEL0201").unwrap();
-        let lod1 = list.batch_index("UEL0201#lod1").unwrap();
-        assert!(set.iter().any(|&(_, b)| b == lod0) && set.iter().any(|&(_, b)| b == lod1));
+        for k in ["UEL0201", "UEL0201#lod1", "URL0107#lod2", "pine#lod1", "pine#lod2"] {
+            let b = list.batch_index(k).unwrap();
+            assert!(set.iter().any(|&(_, x)| x == b), "{k} never drawn");
+        }
+        // Some records sit in a band and emit two instances.
+        let mut seen = std::collections::HashMap::new();
+        for &(r, _) in &set {
+            *seen.entry(r).or_insert(0) += 1;
+        }
+        assert!(seen.values().any(|&c| c == 2));
         let always = list.records.iter().filter(|r| r.sphere[3] < 0.0).count();
         let proj = list.batch_index("proj#shell").unwrap();
         assert_eq!(set.iter().filter(|&&(_, b)| b == proj).count(), always);
+        // The CPU instances carry the dither interval of `emit`.
+        let faded: usize = per_batch.iter().flatten().filter(|i| i.fade[0] > 0.0 || i.fade[1] > 0.0).count();
+        assert!(faded > 0);
     }
 
-    /// Phase 74 exit check: the compute shader and the CPU fallback produce the same visible
-    /// set (record + LOD batch). Skips without a GPU adapter or compute/indirect support.
-    #[test]
-    fn gpu_cull_matches_cpu_fallback_visible_set() {
+    fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
-        })) else {
-            eprintln!("skipping gpu_cull test: no GPU adapter");
-            return;
-        };
+        }))?;
         if !CullSupport::of(&adapter).gpu {
             eprintln!("skipping gpu_cull test: adapter lacks compute/indirect");
-            return;
+            return None;
         }
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
-        else {
-            eprintln!("skipping gpu_cull test: no device");
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)).ok()
+    }
+
+    /// Compares one view of a GPU cull with the CPU predicate: same `(record, batch)` set and the
+    /// same dither intervals, except records within float noise of a plane or a band edge.
+    fn assert_view_matches(
+        culler: &GpuCuller,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        list: &UnitDrawList,
+        v: u32,
+        cv: &CullView,
+    ) {
+        let gpu_set = culler.read_visible_fades(device, queue, v);
+        let mut cpu_set = Vec::new();
+        for (i, r) in list.records.iter().enumerate() {
+            let (e, n) = cv.emit(r);
+            for &(b, lo, hi) in &e[..n] {
+                cpu_set.push((i as u32, b, [lo, 1.0 - hi]));
+            }
+        }
+        cpu_set.sort_unstable_by_key(|a| (a.0, a.1));
+        let marginal = |i: u32| near_boundary(&list.records[i as usize], cv);
+        let strict =
+            |s: &[(u32, u32, [f32; 2])]| s.iter().copied().filter(|&(i, _, _)| !marginal(i)).collect::<Vec<_>>();
+        let (g, c) = (strict(&gpu_set), strict(&cpu_set));
+        assert_eq!(
+            g.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(),
+            c.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(),
+            "visible sets differ in view {v} ({} records)",
+            list.records.len()
+        );
+        for (a, b) in g.iter().zip(&c) {
+            assert!((a.2[0] - b.2[0]).abs() < 1e-3 && (a.2[1] - b.2[1]).abs() < 1e-3, "fade differs: {a:?} vs {b:?}");
+        }
+    }
+
+    /// Phase 74 exit check (Phase 77: with LOD chains and cross-fades): the compute shader and
+    /// the CPU fallback produce the same visible set (record + LOD batch) and dither intervals.
+    /// Skips without a GPU adapter or compute/indirect support.
+    #[test]
+    fn gpu_cull_matches_cpu_fallback_visible_set() {
+        let Some((device, queue)) = gpu() else {
+            eprintln!("skipping gpu_cull test: no GPU");
             return;
         };
         let mut culler = GpuCuller::new(&device);
         for n in [1usize, 63, 64, 65, 5000, 20_000] {
             let (list, view) = sample_list(n);
+            let view = view.with_mesh_fade(0.7);
             // No templates: every batch still owns a region, only the draws list is empty.
             culler.upload(&device, &queue, &list, &view, &[], |_| None, None);
             // Encode the same upload twice (snapshots / redraws re-encode a frame): the second
@@ -902,69 +1311,61 @@ mod tests {
                 culler.encode(&mut enc);
                 queue.submit(Some(enc.finish()));
             }
-            let (gpu_set, counts) = culler.read_visible(&device, &queue);
-            let cpu_set = list.cpu_visible_set(&view);
-            // Exclude records within float noise of a plane or the LOD cutoff from the strict
-            // comparison (FMA / evaluation order may differ between CPU and GPU).
-            let marginal = |i: u32| near_boundary(&list.records[i as usize], &view);
-            let strict = |s: &[(u32, u32)]| s.iter().copied().filter(|&(i, _)| !marginal(i)).collect::<Vec<_>>();
-            assert_eq!(strict(&gpu_set), strict(&cpu_set), "visible sets differ for n={n}");
+            assert_view_matches(&culler, &device, &queue, &list, 0, &view);
+            let (_, counts) = culler.read_visible(&device, &queue);
             let per_batch = list.cpu_cull(&view);
             let diff: usize = per_batch.iter().zip(&counts).map(|(c, &g)| c.len().abs_diff(g as usize)).sum();
-            assert!(diff <= list.records.iter().filter(|r| near_boundary(r, &view)).count());
+            assert!(diff <= 2 * list.records.iter().filter(|r| near_boundary(r, &view)).count());
         }
     }
 
-    /// Phase 75: shadow cascades culled in the main view's dispatch match the CPU fallback
-    /// per view (LOD from the main eye), and the main view is unaffected by the extra views.
+    /// Phase 75: shadow cascades (hard LOD switch, coarser LOD scale) and a reflection-like
+    /// view culled in the main view's dispatch match the CPU fallback per view, and the main
+    /// view is unaffected by the extra views. Phase 77: static records (uploaded once) with
+    /// new views each frame give the same sets as a full upload.
     #[test]
     fn gpu_multi_view_cull_matches_cpu_per_view() {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        })) else {
-            eprintln!("skipping multi-view cull test: no GPU adapter");
-            return;
-        };
-        if !CullSupport::of(&adapter).gpu {
-            eprintln!("skipping multi-view cull test: adapter lacks compute/indirect");
-            return;
-        }
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
-        else {
-            eprintln!("skipping multi-view cull test: no device");
+        let Some((device, queue)) = gpu() else {
+            eprintln!("skipping multi-view cull test: no GPU");
             return;
         };
         let mut culler = GpuCuller::new(&device);
         let (list, view) = sample_list(12_000);
-        let mut cam = crate::camera::OrbitCamera::for_map(512.0, 512.0, 20.0, 16.0 / 9.0);
-        cam.target = [256.0, 20.0, 256.0];
-        cam.distance = 150.0;
-        cam.yaw = 0.5;
-        cam.pitch = 0.8;
+        let cam = sample_camera();
         let bounds = crate::shadows::ShadowBounds { min: [0.0, 0.0, 0.0], max: [512.0, 90.0, 512.0] };
         let cfg = crate::shadows::CascadeConfig::for_quality(crate::settings::ShadowQuality::High).unwrap();
         let cascades = crate::shadows::compute_cascades(&cam, [0.4, 0.8, 0.45], &bounds, &cfg);
-        let shadow: Vec<CullView> =
-            cascades.view_proj[..cascades.count].iter().map(|vp| CullView::new(vp, view.eye)).collect();
-        assert_eq!(shadow.len(), 4);
-        culler.upload(&device, &queue, &list, &view, &shadow, |_| None, None);
-        assert_eq!(culler.views(), 5);
-        for _ in 0..2 {
-            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-            culler.encode(&mut enc);
-            queue.submit(Some(enc.finish()));
-        }
-        for (v, cv) in std::iter::once(&view).chain(&shadow).enumerate() {
-            let (gpu_set, _) = culler.read_visible_view(&device, &queue, v as u32);
-            let cpu_set = list.cpu_visible_set(cv);
-            let marginal = |i: u32| near_boundary(&list.records[i as usize], cv);
-            let strict = |s: &[(u32, u32)]| s.iter().copied().filter(|&(i, _)| !marginal(i)).collect::<Vec<_>>();
-            assert_eq!(strict(&gpu_set), strict(&cpu_set), "view {v}");
-            assert!(!cpu_set.is_empty(), "view {v} empty");
-        }
+        let mut extra: Vec<CullView> = cascades.view_proj[..cascades.count]
+            .iter()
+            .map(|vp| CullView::new(vp, view.eye).with_lod(2.0, false).with_mesh_fade(0.5))
+            .collect();
+        assert_eq!(extra.len(), 4);
+        extra.push(view.with_lod(1.5, true).with_mesh_fade(0.5));
+        let view = view.with_mesh_fade(0.5);
+        culler.upload(&device, &queue, &list, &view, &extra, |_| None, None);
+        assert_eq!(culler.views(), 6);
+        let check = |culler: &GpuCuller, view: &CullView, extra: &[CullView]| {
+            for _ in 0..2 {
+                let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                culler.encode(&mut enc);
+                queue.submit(Some(enc.finish()));
+            }
+            for (v, cv) in std::iter::once(view).chain(extra).enumerate() {
+                assert_view_matches(culler, &device, &queue, &list, v as u32, cv);
+                assert!(!list.cpu_visible_set(cv).is_empty(), "view {v} empty");
+            }
+        };
+        check(&culler, &view, &extra);
+        // Same records, other views (props: records once, views per frame).
+        let mut cam2 = cam.clone();
+        cam2.distance = 320.0;
+        cam2.yaw = 1.4;
+        let view2 = CullView::new(&cam2.view_proj_matrix(), cam2.eye_position());
+        // Every view measures LOD distances from the main eye (GPU: `P.eye`).
+        let extra2: Vec<CullView> = extra[..2].iter().map(|v| CullView { eye: view2.eye, ..*v }).collect();
+        culler.set_views(&device, &queue, &view2, &extra2);
+        assert_eq!(culler.views(), 3);
+        check(&culler, &view2, &extra2);
     }
 
     fn near_boundary(r: &CullRecord, view: &CullView) -> bool {
@@ -975,11 +1376,18 @@ mod tests {
         {
             return true;
         }
-        if r.lod[1] != r.lod[0] {
-            let d = [c[0] - view.eye[0], c[1] - view.eye[1], c[2] - view.eye[2]];
-            let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-            let cut = f32::from_bits(r.lod[2]);
-            return (d2 - cut).abs() < cut * 1e-5 + eps;
+        let d = [c[0] - view.eye[0], c[1] - view.eye[1], c[2] - view.eye[2]];
+        let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let n = LodChain { lod: r.lod, cut: r.cut }.levels().max(1);
+        let near = |x: f32, edge: f32| (x - edge).abs() < edge * 1e-4 + 1e-3;
+        for (i, &cut) in r.cut[..n].iter().enumerate() {
+            if cut >= NEVER {
+                continue;
+            }
+            let x = if i + 1 == n { dist } else { dist * view.lod_scale };
+            if near(x, cut * (1.0 - LOD_BAND)) || near(x, cut * (1.0 + LOD_BAND)) || near(x, cut) {
+                return true;
+            }
         }
         false
     }

@@ -26,6 +26,7 @@ mod lobby;
 mod loc;
 mod map_author;
 mod menu;
+mod mesh_lod;
 mod mission;
 mod mods;
 mod net;
@@ -115,6 +116,7 @@ fn print_usage() {
     eprintln!(
         "  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]"
     );
+    eprintln!("  farust lod --coverage [GAME_DIR] [--map MAP]   (Phase 77 unit / prop LOD chain audit)");
     eprintln!("  farust audio <list|info|export> [TARGET] [GAME_DIR] [--check] [--all] [--out DIR]");
     eprintln!(
         "  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b]"
@@ -127,7 +129,7 @@ fn print_usage() {
     eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
     eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
     eprintln!(
-        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json]"
+        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR]"
     );
     eprintln!(
         "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]"
@@ -366,6 +368,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "dds" => cmd_dds(args),
         "effects" => effects::cmd_effects(args),
         "anim" => cmd_anim(args),
+        "lod" => mesh_lod::cmd_lod(args),
         "audio" => cmd_audio(args),
         "view-unit" => cmd_view_unit(args),
         "view-map" => cmd_view_map(args),

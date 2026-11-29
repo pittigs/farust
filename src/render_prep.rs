@@ -200,8 +200,10 @@ pub fn prepare_render_frame_pool(
 // strategic icons. Everything here only *reads* the simulation.
 // ---------------------------------------------------------------------------
 
-/// Batch-key suffix for LOD1 unit mesh templates.
-pub const LOD1_SUFFIX: &str = "#lod1";
+/// Phase 77: template key of LOD level `level` of unit type `id` (`<ID>` for LOD0).
+pub fn lod_key(id: &str, level: usize) -> String {
+    if level == 0 { id.to_string() } else { format!("{id}#lod{level}") }
+}
 /// Batch-key prefix for projectile mesh templates (`proj#<name>`).
 pub const PROJ_PREFIX: &str = "proj#";
 /// Ticks a turret keeps facing its last target after firing.
@@ -237,13 +239,6 @@ pub fn normalization_for_bounds(min: [f32; 3], max: [f32; 3], target_span: f32) 
     let ez = (max[2] - min[2]).abs();
     let span = ex.max(ez).max(1e-3);
     ([cx, min[1], cz], target_span / span)
-}
-
-/// Maps each vertex' first bone index from a `source` skeleton onto `target` bone indices by name
-/// (unmatched bones fall back to `0`, the root).
-pub fn remap_vertex_bones(source: &[&str], target: &[&str], vertex_bones: &[u8]) -> Vec<f32> {
-    let map = crate::sca::remap_bones_by_name(source, target);
-    vertex_bones.iter().map(|&b| map.get(usize::from(b)).copied().flatten().unwrap_or(0) as f32).collect()
 }
 
 /// Deterministic per-unit animation phase in `[0, 1)` so neighbours don't walk in lock-step.
@@ -642,12 +637,42 @@ fn points_along(a: [f32; 3], b: [f32; 3], spacing: f32, max: usize) -> Vec<[f32;
     (1..=n).map(|i| add_scaled(a, d, i as f32 / n as f32)).collect()
 }
 
-/// LOD1 template geometry (normalized + bone-remapped onto the LOD0 rig).
-struct Lod1Mesh {
+/// LOD1+ template geometry (normalized + bone-remapped onto the LOD0 rig, Phase 77: re-bound
+/// where the LOD's bind pose differs).
+struct LodMesh {
+    key: String,
     vertices: Vec<crate::scene::GpuVertex>,
     indices: Vec<u32>,
     albedo: Option<crate::dds_decode::RgbaImage>,
     spec_glow: Option<crate::dds_decode::SpecGlowMap>,
+}
+
+/// Largest bounds mismatch of a coarser LOD with LOD0 (Σ|Δmin|+|Δmax| / span) still used.
+const MAX_LOD_BOUNDS_ERR: f32 = 1.0;
+
+/// Phase 77: LOD chain audit of one unit type (`farust lod --coverage`).
+#[derive(Debug, Clone, Default)]
+pub struct UnitLodAudit {
+    pub id: String,
+    /// `Display.Mesh.LODs` entries in the blueprint.
+    pub bp_levels: usize,
+    /// Levels loaded (LOD0 + coarser meshes with their textures).
+    pub loaded_levels: usize,
+    /// Triangles per loaded level.
+    pub triangles: Vec<usize>,
+    /// Cutoffs of the loaded chain (last = never hidden).
+    pub cutoffs: Vec<f32>,
+    /// Bone mapping of each coarser level onto the LOD0 rig.
+    pub bones: Vec<crate::mesh_lod::BoneCompat>,
+    pub rigged: bool,
+    /// Blueprint levels skipped: (level, reason).
+    pub skipped: Vec<(usize, &'static str)>,
+    /// Coarser-level bones without a LOD0 namesake: (level, bone name, LOD0 bone used).
+    pub unmatched: Vec<(usize, String, String)>,
+    /// Per coarser level: re-bound into the LOD0 bind pose (it matched LOD0's bounds better).
+    pub rebind_used: Vec<bool>,
+    /// Per coarser level: bounds mismatch with LOD0 after the choice (sum of |Δmin|+|Δmax| / span).
+    pub bounds_err: Vec<f32>,
 }
 
 /// Projectile mesh template (`<Name>_lod0.scm` scaled by `Display.UniformScale`, nose along +Z).
@@ -743,12 +768,14 @@ impl Default for UnitFxInfo {
 /// Per-unit-type render assets loaded once (in parallel) at startup.
 struct UnitRenderAssets {
     id: String,
-    lod1_key: Option<String>,
     rig: Option<crate::sca::UnitRig>,
     /// Bone index (as `f32`) per template vertex, matching `play::UnitMeshCache`'s mesh.
     vertex_bones: Vec<f32>,
-    lod1: Option<Lod1Mesh>,
-    lod_cutoff: f32,
+    /// Phase 77: LOD1.. meshes (LOD0 is `play::UnitMeshCache`'s template `<ID>`).
+    lods: Vec<LodMesh>,
+    /// Switch cutoff per level of the chain (`lods.len() + 1` entries, last = [`crate::gpu_cull::NEVER`]).
+    lod_cutoffs: Vec<f32>,
+    audit: UnitLodAudit,
     /// Template height (normalized units, before instance scale) for the build-up clip plane.
     height: f32,
     fx: UnitFxInfo,
@@ -2199,11 +2226,26 @@ impl std::fmt::Debug for LivingBattlefield {
         f.debug_struct("LivingBattlefield")
             .field("unit_types", &self.assets.len())
             .field("rigged", &self.rigged_count())
-            .field("lod1", &self.assets.iter().filter(|a| a.lod1.is_some()).count())
+            .field("lod_chains", &self.assets.iter().filter(|a| !a.lods.is_empty()).count())
             .field("projectile_meshes", &self.proj_meshes.len())
             .field("icon_atlas", &self.icon_atlas.is_some())
             .finish()
     }
+}
+
+/// Phase 77: archive paths `(mesh, albedo, spec-team)` of LOD `level` (>= 1) of unit `id`:
+/// the blueprint's names (bare names live in the unit folder) or FA's `<id>_lod<N>*` naming.
+fn unit_lod_paths(id: &str, level: usize, spec: Option<&crate::scene::MeshLodSpec>) -> (String, String, String) {
+    let l = id.to_ascii_lowercase();
+    let named = |p: Option<&String>| {
+        p.map(|p| if p.contains('/') { lc_norm(p) } else { format!("units/{l}/{}", p.to_ascii_lowercase()) })
+    };
+    (
+        named(spec.and_then(|s| s.mesh.as_ref())).unwrap_or_else(|| format!("units/{l}/{l}_lod{level}.scm")),
+        named(spec.and_then(|s| s.albedo.as_ref())).unwrap_or_else(|| format!("units/{l}/{l}_lod{level}_albedo.dds")),
+        named(spec.and_then(|s| s.specular.as_ref()))
+            .unwrap_or_else(|| format!("units/{l}/{l}_lod{level}_specteam.dds")),
+    )
 }
 
 fn lc_norm(p: &str) -> String {
@@ -2541,11 +2583,14 @@ impl LivingBattlefield {
             for id in &ids {
                 let l = id.to_ascii_lowercase();
                 unit_dirs.insert(format!("units/{l}/"));
-                for suffix in ["_unit.bp", "_lod0.scm", "_lod1.scm", "_lod1_albedo.dds", "_lod1_specteam.dds"] {
-                    wanted.insert(format!("units/{l}/{l}{suffix}"));
+                wanted.insert(format!("units/{l}/{l}_unit.bp"));
+                wanted.insert(format!("units/{l}/{l}_lod0.scm"));
+                for level in 1..crate::gpu_cull::MAX_LODS {
+                    let (m, a, sp) = unit_lod_paths(id, level, None);
+                    wanted.extend([m, a, sp]);
                 }
             }
-            let files: BTreeMap<String, Vec<u8>> =
+            let mut files: BTreeMap<String, Vec<u8>> =
                 crate::scd::read_scd_matching(&units_scd, |n| wanted.contains(&lc_norm(n)))
                     .map(|v| v.into_iter().map(|(k, b)| (lc_norm(&k), b)).collect())
                     .unwrap_or_default();
@@ -2560,6 +2605,28 @@ impl LivingBattlefield {
                 let bp = crate::blueprint::parse_blueprint(&String::from_utf8_lossy(bytes)).ok()?;
                 Some(crate::scene::parse_unit_display_info(&bp))
             });
+            // Phase 77, pass 1b: LOD meshes / textures the blueprints name explicitly.
+            let named: BTreeSet<String> = ids
+                .iter()
+                .zip(&infos)
+                .flat_map(|(id, inf)| {
+                    let specs = inf.as_ref().map_or(&[][..], |i| i.lods.as_slice());
+                    (1..specs.len().min(crate::gpu_cull::MAX_LODS)).flat_map(move |level| {
+                        let (m, a, sp) = unit_lod_paths(id, level, specs.get(level));
+                        [m, a, sp]
+                    })
+                })
+                .filter(|p| !files.contains_key(p))
+                .collect();
+            if !named.is_empty()
+                && let Ok(extra) = crate::scd::read_scd_matching(&units_scd, |n| named.contains(&lc_norm(n)))
+            {
+                files.extend(extra.into_iter().map(|(k, b)| (lc_norm(&k), b)));
+            }
+            let file = |id: &str, suffix: &str| {
+                let l = id.to_ascii_lowercase();
+                files.get(&format!("units/{l}/{l}{suffix}"))
+            };
 
             // Projectile meshes for every referenced `ProjectileId`.
             let proj_ids: BTreeSet<String> =
@@ -2648,7 +2715,6 @@ impl LivingBattlefield {
                 let span_raw = (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs());
                 let height = ((b.max[1] - b.min[1]).abs() * norm_scale).max(0.2);
                 let vertex_bones: Vec<f32> = scm.vertices.iter().map(|v| f32::from(v.bone_indices[0])).collect();
-                let names: Vec<&str> = scm.bones.iter().map(|b| b.name.as_str()).collect();
                 let dir_key = format!("units/{}", id.to_ascii_lowercase());
                 let fscas = folder_scas.get(&dir_key).map(Vec::as_slice).unwrap_or(&[]);
                 let (rig, fx, lod_cutoff) = build_unit_rig_and_fx(
@@ -2669,48 +2735,113 @@ impl LivingBattlefield {
                         || !rig.controls.transport_attach_bones.is_empty()))
                 .then_some(rig);
 
-                let lod1 = if used_lod0 {
-                    file(id, "_lod1.scm")
+                // Phase 77: the blueprint's LOD chain (`MeshName` / FA naming), each level
+                // normalized like LOD0 and skinned by the LOD0 rig (bones mapped by name, else
+                // ancestor; re-bound where the bind pose differs).
+                let mut audit = UnitLodAudit {
+                    id: id.clone(),
+                    bp_levels: infos[i].as_ref().map_or(0, |inf| inf.lods.len()),
+                    loaded_levels: 1,
+                    triangles: vec![scm.indices.len() / 3],
+                    rigged: rig.is_some(),
+                    ..UnitLodAudit::default()
+                };
+                let specs: &[crate::scene::MeshLodSpec] = infos[i].as_ref().map_or(&[], |inf| inf.lods.as_slice());
+                let mut lods = Vec::new();
+                let mut lod_cutoffs = vec![lod_cutoff];
+                let levels = if used_lod0 { specs.len().max(2) } else { 1 };
+                for level in 1..levels.min(crate::gpu_cull::MAX_LODS) {
+                    let spec = specs.get(level);
+                    let paths = unit_lod_paths(id, level, spec);
+                    let Some(m) = files
+                        .get(&paths.0)
                         .and_then(|bytes| ScmMesh::parse(bytes).ok())
                         .filter(|m| !m.vertices.is_empty() && !m.indices.is_empty())
-                        .map(|m| {
-                            let src: Vec<&str> = m.bones.iter().map(|b| b.name.as_str()).collect();
-                            let vb: Vec<u8> = m.vertices.iter().map(|v| v.bone_indices[0]).collect();
-                            let bones = remap_vertex_bones(&src, &names, &vb);
-                            let vertices = m
-                                .vertices
-                                .iter()
-                                .zip(bones)
-                                .map(|(v, bone)| crate::scene::GpuVertex {
-                                    position: [
-                                        (v.position[0] - norm_offset[0]) * norm_scale,
-                                        (v.position[1] - norm_offset[1]) * norm_scale,
-                                        (v.position[2] - norm_offset[2]) * norm_scale,
-                                    ],
-                                    normal: normalize3(v.normal),
-                                    uv: v.uv0,
-                                    color: [1.0, 1.0, 1.0, bone],
-                                })
-                                .collect();
-                            let spec = file(id, "_lod1_specteam.dds")
-                                .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok());
-                            let spec_glow = spec.as_ref().map(crate::dds_decode::SpecGlowMap::from_spec_team);
-                            let albedo = file(id, "_lod1_albedo.dds")
-                                .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok())
-                                .map(|a| crate::scene::pack_albedo_team_mask(a, spec.as_ref()));
-                            Lod1Mesh {
-                                vertices,
-                                indices: m.indices.iter().map(|&i| u32::from(i)).collect(),
-                                albedo,
-                                spec_glow,
+                    else {
+                        if spec.is_some() {
+                            audit.skipped.push((level, "mesh missing"));
+                        }
+                        break;
+                    };
+                    let spec_tex = files.get(&paths.2).and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok());
+                    let spec_glow = spec_tex.as_ref().map(crate::dds_decode::SpecGlowMap::from_spec_team);
+                    let Some(albedo) = files
+                        .get(&paths.1)
+                        .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok())
+                        .map(|a| crate::scene::pack_albedo_team_mask(a, spec_tex.as_ref()))
+                    else {
+                        audit.skipped.push((level, "albedo missing"));
+                        break;
+                    };
+                    let (map, compat) = crate::mesh_lod::map_lod_bones(&m.bones, &scm.bones);
+                    for (b, &t) in m.bones.iter().zip(&map) {
+                        if !scm.bones.iter().any(|x| crate::mesh_lod::same_bone(&x.name, &b.name)) {
+                            let used = scm.bones.get(t).map_or_else(String::new, |x| x.name.clone());
+                            audit.unmatched.push((level, b.name.trim().to_string(), used));
+                        }
+                    }
+                    // FA LOD skeletons are inconsistent: some LODs are modelled in LOD0's space,
+                    // others in their own bind pose. Re-bind only when that brings the level's
+                    // bounds closer to LOD0's (otherwise the raw model-space vertices are kept).
+                    let rebind = crate::mesh_lod::rebind_matrices(&m.bones, &scm.bones, &map);
+                    let pos_of = |v: &crate::scm::ScmVertex, on: bool| {
+                        let rb = if on { rebind.get(usize::from(v.bone_indices[0])).copied().flatten() } else { None };
+                        crate::mesh_lod::rebind_point(&rb, v.position, 1.0)
+                    };
+                    let err = |on: bool| {
+                        crate::mesh_lod::bounds_error(m.vertices.iter().map(|v| pos_of(v, on)), b.min, b.max, span_raw)
+                    };
+                    let (raw_err, reb_err) = (err(false), if compat.rebound > 0 { err(true) } else { f32::INFINITY });
+                    let use_rebind = reb_err + 0.02 < raw_err;
+                    // A level whose box is off by more than the mesh span either way is broken
+                    // in the data (e.g. UAA0203's LOD1 is ~10x too large): keep the finer level.
+                    if raw_err.min(reb_err) > MAX_LOD_BOUNDS_ERR {
+                        audit.skipped.push((level, "bounds off LOD0"));
+                        break;
+                    }
+                    audit.rebind_used.push(use_rebind);
+                    audit.bounds_err.push(if use_rebind { reb_err } else { raw_err });
+                    let vertices = m
+                        .vertices
+                        .iter()
+                        .map(|v| {
+                            let lb = usize::from(v.bone_indices[0]);
+                            let bone = map.get(lb).copied().unwrap_or(0);
+                            let rb = if use_rebind { rebind.get(lb).copied().flatten() } else { None };
+                            let pos = crate::mesh_lod::rebind_point(&rb, v.position, 1.0);
+                            let nrm = crate::mesh_lod::rebind_point(&rb, v.normal, 0.0);
+                            crate::scene::GpuVertex {
+                                position: [
+                                    (pos[0] - norm_offset[0]) * norm_scale,
+                                    (pos[1] - norm_offset[1]) * norm_scale,
+                                    (pos[2] - norm_offset[2]) * norm_scale,
+                                ],
+                                normal: normalize3(nrm),
+                                uv: v.uv0,
+                                color: [1.0, 1.0, 1.0, bone as f32],
                             }
                         })
-                        .filter(|l| l.albedo.is_some())
-                } else {
-                    None
-                };
-                let lod1_key = lod1.is_some().then(|| format!("{id}{LOD1_SUFFIX}"));
-                Some(UnitRenderAssets { id: id.clone(), lod1_key, rig, vertex_bones, lod1, lod_cutoff, height, fx })
+                        .collect();
+                    audit.bones.push(compat);
+                    audit.triangles.push(m.indices.len() / 3);
+                    audit.loaded_levels += 1;
+                    // Coarser levels switch at their own blueprint cutoff (FA order); LOD0's is
+                    // the clamped `lod_cutoff` above.
+                    lod_cutoffs.push(spec.map_or(0.0, |s| s.cutoff));
+                    lods.push(LodMesh {
+                        key: lod_key(id, level),
+                        vertices,
+                        indices: m.indices.iter().map(|&i| u32::from(i)).collect(),
+                        albedo: Some(albedo),
+                        spec_glow,
+                    });
+                }
+                // Units are never hidden by distance: the last level stays until the icon fade.
+                if let Some(last) = lod_cutoffs.last_mut() {
+                    *last = crate::gpu_cull::NEVER;
+                }
+                audit.cutoffs = lod_cutoffs.clone();
+                Some(UnitRenderAssets { id: id.clone(), rig, vertex_bones, lods, lod_cutoffs, audit, height, fx })
             });
             let mut assets = Vec::new();
             let mut asset_index = HashMap::new();
@@ -2765,8 +2896,8 @@ impl LivingBattlefield {
         self.asset(type_id).and_then(|a| a.vertex_bones.get(vi).copied()).unwrap_or(0.0)
     }
 
-    /// Uploads LOD1 templates (`<ID>#lod1`) next to the LOD0 templates, plus projectile mesh
-    /// templates (`proj#<name>`).
+    /// Uploads LOD1.. templates (`<ID>#lod1`, `#lod2`, ..) next to the LOD0 templates, plus
+    /// projectile mesh templates (`proj#<name>`).
     pub(crate) fn create_lod_templates(
         &self,
         device: &wgpu::Device,
@@ -2775,9 +2906,10 @@ impl LivingBattlefield {
         templates: &mut BTreeMap<String, GpuMeshTemplate>,
     ) {
         for a in self.assets.iter() {
-            if let (Some(l), Some(key)) = (&a.lod1, &a.lod1_key)
-                && templates.contains_key(&a.id)
-            {
+            if !templates.contains_key(&a.id) {
+                continue;
+            }
+            for l in &a.lods {
                 let tpl = resources.create_mesh_template(
                     device,
                     queue,
@@ -2785,9 +2917,9 @@ impl LivingBattlefield {
                     &l.indices,
                     l.albedo.as_ref(),
                     l.spec_glow.as_ref(),
-                    key,
+                    &l.key,
                 );
-                templates.insert(key.clone(), tpl);
+                templates.insert(l.key.clone(), tpl);
             }
         }
         for (key, m) in self.proj_meshes.iter() {
@@ -2797,18 +2929,33 @@ impl LivingBattlefield {
         }
     }
 
-    /// Instance batch key: `<ID>#lod1` beyond the blueprint `LODCutoff`, else `<ID>`.
+    /// Instance batch key at a fixed distance (no band): the finest level whose cutoff lies
+    /// beyond `|pos - eye|`.
     #[allow(dead_code)]
     pub fn batch_key(&self, type_id: &str, pos: [f32; 3], eye: [f32; 3]) -> String {
-        if let Some(a) = self.asset(type_id)
-            && let Some(key) = &a.lod1_key
-        {
+        if let Some(a) = self.asset(type_id) {
             let d = [pos[0] - eye[0], pos[1] - eye[1], pos[2] - eye[2]];
-            if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > a.lod_cutoff * a.lod_cutoff {
-                return key.clone();
-            }
+            let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let level = a.lod_cutoffs.iter().position(|&c| dist < c).unwrap_or(a.lods.len()).min(a.lods.len());
+            return lod_key(type_id, level);
         }
         type_id.to_string()
+    }
+
+    /// Phase 77: `(key, cutoff)` per LOD level of `type_id` (see [`UnitPassView::lod_levels`]).
+    pub(crate) fn lod_levels(&self, type_id: &str) -> Option<Vec<(String, f32)>> {
+        self.pass_lod_levels(type_id)
+    }
+
+    fn pass_lod_levels(&self, type_id: &str) -> Option<Vec<(String, f32)>> {
+        let a = self.asset(type_id)?;
+        let keys = std::iter::once(a.id.clone()).chain(a.lods.iter().map(|l| l.key.clone()));
+        Some(keys.zip(a.lod_cutoffs.iter().copied()).collect())
+    }
+
+    /// Phase 77: LOD chain audit of every loaded unit type (`farust lod --coverage`).
+    pub fn lod_audit(&self) -> Vec<UnitLodAudit> {
+        self.assets.iter().map(|a| a.audit.clone()).collect()
     }
 
     /// Current render frame time (call after [`Self::begin_frame`]).
@@ -2906,10 +3053,12 @@ impl UnitPassView<'_> {
         self.builder_origins.get(&id).map_or(&[], Vec::as_slice)
     }
 
-    /// `(lod_cutoff_sq, lod1_key)` of a type with render assets.
-    pub(crate) fn lod_info(&self, type_id: &str) -> Option<(f32, Option<&str>)> {
+    /// Phase 77: `(key, cutoff)` per LOD level of a type with render assets (LOD0 = `<ID>`;
+    /// the last cutoff is [`crate::gpu_cull::NEVER`]).
+    pub(crate) fn lod_levels(&self, type_id: &str) -> Option<Vec<(String, f32)>> {
         let a = &self.assets[*self.asset_index.get(type_id)?];
-        Some((a.lod_cutoff * a.lod_cutoff, a.lod1_key.as_deref()))
+        let keys = std::iter::once(a.id.clone()).chain(a.lods.iter().map(|l| l.key.clone()));
+        Some(keys.zip(a.lod_cutoffs.iter().copied()).collect())
     }
 
     /// Strategic icon for `u` (far zoom); `None` when no atlas is loaded.
@@ -3935,7 +4084,8 @@ impl LivingBattlefield {
                         [rgb[0], rgb[1], rgb[2], 0.45],
                         [tex, 0.0, 0.0, 0.85],
                     )
-                    .with_extra([0.0, height, 0.0, prog]),
+                    .with_extra([0.0, height, 0.0, prog])
+                    .icon_faded(),
                 );
             }
         }
@@ -4090,7 +4240,20 @@ impl LivingBattlefield {
                 resources.set_strategic_icons_texture(device, &queue, &atlas.image);
                 f.icons_uploaded = true;
             }
-            let (iv, ii) = build_icon_quads(&f.icons, &camera.view_proj_matrix(), width, height);
+            // Phase 77: overlapping icons of one kind and army stack with a count at far zoom.
+            let screen = project_icons(&f.icons, &camera.view_proj_matrix());
+            let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+            let stacked = crate::mesh_lod::declutter_icons(
+                &screen,
+                w,
+                h,
+                crate::mesh_lod::declutter_radius(crate::mesh_lod::lod_distance(camera)),
+            );
+            let digits: Option<[[f32; 4]; 10]> = (0..10)
+                .map(|d| atlas.uv_rects.get(&format!("digit:{d}")).copied())
+                .collect::<Option<Vec<_>>>()
+                .and_then(|v| v.try_into().ok());
+            let (iv, ii) = crate::mesh_lod::icon_quads(&stacked, w, h, digits.as_ref());
             resources.set_hud_strategic_icons(device, &iv, &ii);
         }
 
@@ -4373,16 +4536,9 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
     if l > 1e-6 { [v[0] / l, v[1] / l, v[2] / l] } else { [0.0, 1.0, 0.0] }
 }
 
-/// Projects world-space icon anchors to NDC quads (`px` pixels wide) for the HUD pass.
-fn build_icon_quads(
-    icons: &[IconAnchor],
-    vp: &[[f32; 4]; 4],
-    width: u32,
-    height: u32,
-) -> (Vec<crate::viewer::HudVertex>, Vec<u32>) {
-    let mut v = Vec::with_capacity(icons.len() * 4);
-    let mut idx = Vec::with_capacity(icons.len() * 6);
-    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+/// Projects world-space icon anchors to screen icons (NDC centres; off-screen ones dropped).
+fn project_icons(icons: &[IconAnchor], vp: &[[f32; 4]; 4]) -> Vec<crate::mesh_lod::ScreenIcon> {
+    let mut out = Vec::with_capacity(icons.len());
     for &(p, uv, color, px) in icons {
         let cx = vp[0][0] * p[0] + vp[1][0] * p[1] + vp[2][0] * p[2] + vp[3][0];
         let cy = vp[0][1] * p[0] + vp[1][1] * p[1] + vp[2][1] * p[2] + vp[3][1];
@@ -4394,17 +4550,20 @@ fn build_icon_quads(
         if nx.abs() > 1.1 || ny.abs() > 1.1 {
             continue;
         }
-        let hx = px / w;
-        let hy = px / h;
-        let base = v.len() as u32;
-        for (dx, dy, u, vv) in
-            [(-hx, hy, uv[0], uv[1]), (hx, hy, uv[2], uv[1]), (hx, -hy, uv[2], uv[3]), (-hx, -hy, uv[0], uv[3])]
-        {
-            v.push(crate::viewer::HudVertex { pos: [nx + dx, ny + dy], uv: [u, vv], color });
-        }
-        idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        out.push(crate::mesh_lod::ScreenIcon { ndc: [nx, ny], uv, color, px, count: 1 });
     }
-    (v, idx)
+    out
+}
+
+/// Projects world-space icon anchors to NDC quads (`px` pixels wide) for the HUD pass.
+#[cfg(test)]
+fn build_icon_quads(
+    icons: &[IconAnchor],
+    vp: &[[f32; 4]; 4],
+    width: u32,
+    height: u32,
+) -> (Vec<crate::viewer::HudVertex>, Vec<u32>) {
+    crate::mesh_lod::icon_quads(&project_icons(icons, vp), width as f32, height as f32, None)
 }
 
 // ---------------------------------------------------------------------------
@@ -5160,14 +5319,6 @@ mod tests {
         // Degenerate bounds never divide by zero.
         let (_, s2) = normalization_for_bounds([0.0; 3], [0.0; 3], 2.0);
         assert!(s2.is_finite() && s2 > 0.0);
-    }
-
-    #[test]
-    fn living_lod1_vertex_bones_remap_by_name() {
-        let lod1 = ["Root", "Leg_R", "Leg_L"];
-        let lod0 = ["root", "Torso", "leg_l", "LEG_R"];
-        let out = remap_vertex_bones(&lod1, &lod0, &[0, 1, 2, 7]);
-        assert_eq!(out, vec![0.0, 3.0, 2.0, 0.0]);
     }
 
     #[test]
