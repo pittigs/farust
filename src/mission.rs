@@ -52,6 +52,12 @@
 //! - `farust mission --suite campaign [--seeds S,S] [--human-ai D] [--difficulty D]` plays every
 //!   built-in operation and prints per-operation results; `--trace` takes fractional minutes and
 //!   prints each commander's position.
+//!
+//! Phase 71 additions (scripts without them simulate exactly as before):
+//! - Campaign AI base managers: `wave ID TYPE xN ...` templates, `base ID army A area AREA
+//!   [engineers TYPE xN] [income M[,E]] [rebuild m:ss] [build P%] [guard WAVE]` and `base ID waves
+//!   W[,W] every m:ss [from m:ss] [until m:ss] attack P|player [factory TYPE] [difficulty [OP] D]`
+//!   (see [`crate::base_manager`]); `--trace` prints each active base's state.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -137,7 +143,7 @@ pub enum Cmp {
 }
 
 impl Cmp {
-    fn test(self, a: i64, b: i64) -> bool {
+    pub(crate) fn test(self, a: i64, b: i64) -> bool {
         match self {
             Cmp::Lt => a < b,
             Cmp::Le => a <= b,
@@ -225,7 +231,7 @@ pub enum PlayArea {
 }
 
 impl PlayArea {
-    fn parse(s: &str) -> Result<Self, String> {
+    pub(crate) fn parse(s: &str) -> Result<Self, String> {
         if s.eq_ignore_ascii_case("full") {
             return Ok(PlayArea::Full);
         }
@@ -479,6 +485,10 @@ pub struct Mission {
     /// needs every member empty, `dead commander` fires when any member's commander is dead
     /// (an operation is lost with any player's ACU) and `defeat` defeats all of them.
     pub coop_group: Vec<ArmyId>,
+    /// Phase 71: wave templates (`wave ID TYPE xN ...`).
+    pub waves: Vec<crate::base_manager::WaveTemplate>,
+    /// Phase 71: AI base managers (`base ID army A area AREA ...`, `base ID waves ...`).
+    pub bases: Vec<crate::base_manager::BaseDecl>,
     /// The exact source text (stored in replays).
     pub source: String,
 }
@@ -503,7 +513,7 @@ pub fn source_with_coop(source: &str, players: usize, partner_factions: &[&str])
     out
 }
 
-fn parse_time(s: &str) -> Result<u64, String> {
+pub(crate) fn parse_time(s: &str) -> Result<u64, String> {
     let (m, sec) = s.split_once(':').ok_or_else(|| format!("time '{s}' must be m:ss"))?;
     let m: u64 = m.parse().map_err(|_| format!("bad minutes in '{s}'"))?;
     let sec: u64 = sec.parse().map_err(|_| format!("bad seconds in '{s}'"))?;
@@ -521,7 +531,7 @@ fn parse_pos(s: &str) -> Result<(i64, i64), String> {
     Ok((f(x)?, f(z)?))
 }
 
-fn parse_place(s: &str) -> Result<Place, String> {
+pub(crate) fn parse_place(s: &str) -> Result<Place, String> {
     if s.contains(',') {
         return parse_pos(s).map(Place::Pos);
     }
@@ -532,11 +542,11 @@ fn parse_place(s: &str) -> Result<Place, String> {
     Ok(Place::Marker(trimmed.to_string()))
 }
 
-fn parse_army(s: &str) -> Result<ArmyId, String> {
+pub(crate) fn parse_army(s: &str) -> Result<ArmyId, String> {
     s.parse::<u8>().ok().filter(|a| *a < 8).ok_or_else(|| format!("bad army '{s}' (0..7)"))
 }
 
-fn parse_cmp(s: &str) -> Result<Cmp, String> {
+pub(crate) fn parse_cmp(s: &str) -> Result<Cmp, String> {
     match s {
         "<" => Ok(Cmp::Lt),
         "<=" => Ok(Cmp::Le),
@@ -900,6 +910,8 @@ impl Mission {
             players: 1,
             coop_starts: Vec::new(),
             coop_group: Vec::new(),
+            waves: Vec::new(),
+            bases: Vec::new(),
             source: source.to_string(),
         };
         let mut coop_factions: Vec<String> = Vec::new();
@@ -983,6 +995,34 @@ impl Mission {
                     m.armies.push(d);
                 }
                 "start" => m.starts.push(parse_start(&t).map_err(err)?),
+                // Phase 71: wave templates and base managers.
+                "wave" => {
+                    let wv = crate::base_manager::parse_wave(&t).map_err(err)?;
+                    if m.waves.iter().any(|x| x.id == wv.id) {
+                        return Err(err(format!("duplicate wave '{}'", wv.id)));
+                    }
+                    m.waves.push(wv);
+                }
+                "base" => {
+                    let id = t.get(1).cloned().ok_or_else(|| err("base needs an id".into()))?;
+                    if t.get(2).map(String::as_str) == Some("waves") {
+                        let sc = crate::base_manager::parse_schedule(&t).map_err(err)?;
+                        if let Some(bad) = sc.templates.iter().find(|n| !m.waves.iter().any(|x| &&x.id == n)) {
+                            return Err(err(format!("base waves: unknown wave '{bad}' (declare it first)")));
+                        }
+                        let b = m
+                            .bases
+                            .iter_mut()
+                            .find(|b| b.id == id)
+                            .ok_or_else(|| err(format!("base waves: unknown base '{id}' (declare it first)")))?;
+                        b.schedules.push(sc);
+                    } else {
+                        if m.bases.iter().any(|b| b.id == id) {
+                            return Err(err(format!("duplicate base '{id}'")));
+                        }
+                        m.bases.push(crate::base_manager::parse_base(&t, during.clone()).map_err(err)?);
+                    }
+                }
                 "objective" => {
                     let id = t.get(1).cloned().ok_or_else(|| err("objective id".into()))?;
                     let primary = match t.get(2).map(String::as_str) {
@@ -1107,6 +1147,21 @@ impl Mission {
                 return Err(format!("start references undeclared army {}", st.army));
             }
         }
+        for b in &m.bases {
+            if usize::from(b.army) >= num_armies {
+                return Err(format!("base '{}' references undeclared army {}", b.id, b.army));
+            }
+            if let Some(p) = &b.phase
+                && !m.phases.iter().any(|ph| &ph.id == p)
+            {
+                return Err(format!("base '{}' is scoped to unknown phase '{p}'", b.id));
+            }
+            if let Some(g) = &b.guard
+                && !m.waves.iter().any(|x| &x.id == g)
+            {
+                return Err(format!("base '{}': unknown guard wave '{g}'", b.id));
+            }
+        }
         let has_phase = |id: &String| m.phases.iter().any(|p| &p.id == id);
         for o in &m.objectives {
             if let Some(p) = &o.phase
@@ -1183,6 +1238,9 @@ impl Mission {
         for st in &mut self.starts {
             st.army = f(st.army);
         }
+        for b in &mut self.bases {
+            b.army = f(b.army);
+        }
         fn remap_cond(c: &mut Cond, f: &dyn Fn(ArmyId) -> ArmyId) {
             match c {
                 Cond::CommanderDead(a) | Cond::NoUnits(a) | Cond::Count { army: a, .. } => *a = f(*a),
@@ -1244,6 +1302,12 @@ impl Mission {
         let mut set = BTreeSet::new();
         for s in &self.starts {
             set.insert(s.unit_type.clone());
+        }
+        for wv in &self.waves {
+            set.extend(wv.units.iter().map(|(t, _)| t.clone()));
+        }
+        for b in &self.bases {
+            set.extend(b.engineers.iter().map(|(t, _)| t.clone()));
         }
         fn collect_cond(c: &Cond, set: &mut BTreeSet<String>) {
             match c {
@@ -1339,6 +1403,14 @@ impl Mission {
         for p in &mut out.phases {
             if let Some(a) = &p.area {
                 p.area = Some(a.resolve(map)?);
+            }
+        }
+        for b in &mut out.bases {
+            b.area = b.area.resolve(map)?;
+            for sc in &mut b.schedules {
+                if let crate::base_manager::WaveTarget::Place(p) = &sc.target {
+                    sc.target = crate::base_manager::WaveTarget::Place(p.resolved_place(map)?);
+                }
             }
         }
         for o in &mut out.objectives {
@@ -1532,6 +1604,29 @@ pub fn run_headless(
                 ));
             }
             out(line);
+            // Phase 71: base managers (sites standing/total, engineers, gathering, waves, rebuilt).
+            if let Some(rt) = w.mission()
+                && !rt.bases.is_empty()
+            {
+                let mut line = "          bases:".to_string();
+                for (d, b) in rt.mission.bases.iter().zip(&rt.bases) {
+                    if b.active_since.is_none() {
+                        continue;
+                    }
+                    let standing = b.sites.iter().filter(|s| s.dead_since.is_none()).count();
+                    line.push_str(&format!(
+                        " | {} s{standing}/{} eng{} pool{} waves{} sent{} rebuilt{}",
+                        d.id,
+                        b.sites.len(),
+                        b.engineers.len(),
+                        b.pool.len(),
+                        b.waves_launched,
+                        b.units_sent,
+                        b.rebuilt
+                    ));
+                }
+                out(line);
+            }
             let cmds: Vec<String> = issued.iter().map(|(a, n)| format!("A{a}:{n}")).collect();
             out(format!("          AI commands issued since the last trace: {}", cmds.join(" ")));
             issued.clear();
@@ -1848,6 +1943,8 @@ pub struct MissionRuntime {
     pub nis: Option<(u64, u64)>,
     /// Trigger index → phase index (`during` scope).
     trigger_phase: Vec<Option<usize>>,
+    /// Phase 71: base-manager state, one per `mission.bases` entry.
+    pub bases: Vec<crate::base_manager::BaseRuntime>,
 }
 
 impl MissionRuntime {
@@ -1876,6 +1973,7 @@ impl MissionRuntime {
             camera_track: Vec::new(),
             nis: None,
             trigger_phase,
+            bases: vec![crate::base_manager::BaseRuntime::default(); mission.bases.len()],
             mission: Arc::new(mission),
         }
     }
@@ -1910,6 +2008,10 @@ impl MissionRuntime {
             for b in r.due.to_le_bytes().into_iter().chain(r.count.to_le_bytes()) {
                 mix(b);
             }
+        }
+        // Phase 71: base managers (only missions that declare bases).
+        for b in &self.bases {
+            b.digest_into(&mut |bytes| bytes.iter().for_each(|x| mix(*x)));
         }
         h
     }
@@ -2025,6 +2127,13 @@ impl MissionRuntime {
             for r in due {
                 spawn_batch(w, r.army, &r.unit_type, r.count, r.at, None, r.goal.as_ref());
             }
+        }
+        // Phase 71: base managers run before the triggers (so `count` sees their rebuilds).
+        if !self.mission.bases.is_empty() {
+            let phase = self.current_phase().map(|p| p.id.clone());
+            let m = Arc::clone(&self.mission);
+            crate::base_manager::step(&m.bases, &mut self.bases, &m.waves, w, tick, phase.as_deref(), m.difficulty);
+            w.set_mission_eco(crate::base_manager::economy(&m.bases, &self.bases, w, m.difficulty));
         }
         let phase_tick = tick.saturating_sub(self.phase_start.unwrap_or(0));
         for i in 0..self.mission.triggers.len() {
@@ -2213,6 +2322,7 @@ when all primary complete do win 0
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::skirmish::UnitOrder;
 
     const HOLD: &str = r#"
 # test mission
@@ -2727,6 +2837,161 @@ when all primary complete do say "Victory!" voice X01_Hall_M03_04258; win 0
         assert_eq!(rt.objectives["bonus"], ObjectiveState::Active);
         assert_eq!(rt.voices.len(), 2);
         let _ = &mut map;
+    }
+
+    /// Phase 71: a synthetic base-managed outpost (no game data).
+    const BASE_TEST_MISSION: &str = r#"
+mission "Outpost"
+map TEST_MAP
+victory sandbox
+army 0 faction red team 0 human at 40,40
+army 1 faction blue team 1 ai none at 200,200 no_acu
+start 1 BF2 x1 at 200,200
+start 1 BPD x1 at 215,196
+start 1 BENG x1 at 206,212
+start 1 BT x2 at 190,214
+wave tanks BT x2
+wave pair BT x1 BA x1
+wave home BT x3
+base outpost army 1 area 180,180,235,235 engineers BENG x2 income 20 rebuild 0:03 build 150% guard home
+base outpost waves tanks,pair every 0:20 from 0:01 attack 60,60
+when at 10:00 do win 0
+"#;
+
+    fn base_test_world(src: &str) -> Skirmish {
+        let map = test_map_context("TEST_MAP");
+        let m = Mission::parse(src).unwrap();
+        build_world(&m, crate::skirmish::tests::test_catalog(), &map, 5).unwrap()
+    }
+
+    #[test]
+    fn base_manager_parses_and_rejects_bad_declarations() {
+        let m = Mission::parse(BASE_TEST_MISSION).unwrap();
+        assert_eq!(m.waves.len(), 3);
+        assert_eq!(m.bases[0].guard.as_deref(), Some("home"));
+        assert_eq!(m.waves[1].units, vec![("BT".to_string(), 1), ("BA".to_string(), 1)]);
+        let b = &m.bases[0];
+        assert_eq!((b.id.as_str(), b.army, b.income, b.rebuild, b.build), ("outpost", 1, (20, 200), 30, 150));
+        assert_eq!(b.engineers, Some(("BENG".to_string(), 2)));
+        assert_eq!(b.schedules[0].templates, vec!["tanks".to_string(), "pair".to_string()]);
+        assert_eq!((b.schedules[0].period, b.schedules[0].from), (200, 10));
+        assert!(m.referenced_types().contains(&"BA".to_string()));
+        let bad = |extra: &str| {
+            let src = format!("{BASE_TEST_MISSION}\n{extra}");
+            Mission::parse(&src).unwrap_err()
+        };
+        assert!(bad("base outpost waves nope every 0:10").contains("unknown wave"));
+        assert!(bad("base ghost waves tanks every 0:10").contains("unknown base"));
+        assert!(bad("base outpost army 1 area 0,0,10,10").contains("duplicate base"));
+        assert!(bad("base far army 7 area 0,0,10,10").contains("undeclared army"));
+        assert!(bad("base outpost waves tanks from 0:10").contains("every"));
+        assert!(bad("wave tanks BT x1").contains("duplicate wave"));
+        assert!(bad("base wide army 1 area full").contains("full"));
+        assert!(bad("base g army 1 area 0,0,9,9 guard nope").contains("unknown guard wave"));
+        // Co-op renumbering moves the base army with the rest of the script.
+        let coop = Mission::parse(&source_with_coop(BASE_TEST_MISSION, 2, &[])).unwrap();
+        assert_eq!(coop.bases[0].army, 2);
+        // Difficulty scales waves, income and the rebuild delay.
+        assert_eq!(crate::base_manager::scaled_count(4, 75), 3);
+        assert_eq!(crate::base_manager::scaled_count(1, 75), 1);
+        assert_eq!(crate::base_manager::scaled_count(4, 125), 5);
+    }
+
+    #[test]
+    fn base_manager_rebuilds_a_destroyed_structure_and_launches_waves_from_its_factory() {
+        let run = || {
+            let mut w = base_test_world(BASE_TEST_MISSION);
+            w.run(20);
+            let rt = w.mission().unwrap();
+            assert!(rt.bases[0].active_since.is_some());
+            assert_eq!(rt.bases[0].sites.len(), 2, "factory + point defense are maintained");
+            assert_eq!(rt.bases[0].garrison.len(), 2);
+            assert!(w.mission_eco()[1][2] > 0, "an active base adds storage");
+            assert!(w.mission_eco()[0] == [0; 5]);
+            assert_eq!(w.mission_eco()[1][4], 150, "build-rate bonus");
+            // Destroy the point defense and the T2 factory.
+            let pd = w.units().find(|u| u.army == 1 && u.type_id == "BPD").unwrap().id;
+            let fac = w.units().find(|u| u.army == 1 && u.type_id == "BF2").unwrap().id;
+            w.kill_unit_for_test(pd);
+            w.kill_unit_for_test(fac);
+            w.run(5);
+            assert!(w.units().all(|u| !(u.alive && u.army == 1 && u.role.is_structure())));
+            let mut rebuilt_at = None;
+            for _ in 0..300 {
+                w.run(10);
+                let pd_back = w.units().any(|u| {
+                    u.alive && u.army == 1 && u.type_id == "BPD" && (u.pos.x, u.pos.y) == (215 * SCALE, 196 * SCALE)
+                });
+                let fac_back = w.units().any(|u| u.alive && u.army == 1 && u.type_id == "BF2");
+                if pd_back && fac_back {
+                    rebuilt_at = Some(w.tick());
+                    break;
+                }
+            }
+            let rebuilt_at = rebuilt_at.expect("the base rebuilt its point defense and its T2 factory (BF → BF2)");
+            w.run(2 * crate::base_manager::THINK_TICKS);
+            assert!(w.mission().unwrap().bases[0].rebuilt >= 2);
+            // The rebuilt factory produces the next waves; they attack-move to the target.
+            let mut launched = None;
+            for _ in 0..200 {
+                w.run(10);
+                let b = &w.mission().unwrap().bases[0];
+                if b.waves_launched >= 1 {
+                    launched = Some((b.waves_launched, b.units_sent));
+                    break;
+                }
+            }
+            let (waves, sent) = launched.expect("a wave launched from the rebuilt factory");
+            assert!(waves >= 1 && sent >= 2, "{waves} wave(s), {sent} unit(s)");
+            let attacking = w
+                .units()
+                .filter(|u| {
+                    u.alive
+                        && u.army == 1
+                        && matches!(u.orders.front(), Some(UnitOrder::AttackMove { x, y })
+                            if (x - 60 * SCALE).abs() < 12 * SCALE && (y - 60 * SCALE).abs() < 12 * SCALE)
+                })
+                .count();
+            assert!(attacking >= 1, "wave units attack-move to 60,60");
+            assert!(
+                w.units().filter(|u| u.alive && u.army == 1 && u.type_id == "BENG").count() >= 2,
+                "engineers replaced"
+            );
+            (rebuilt_at, waves, sent, w.tick(), w.state_hash())
+        };
+        let a = run();
+        assert_eq!(run(), a, "base managers are deterministic");
+        // Clones (saves / seeking) continue on the same hash.
+        let mut w = base_test_world(BASE_TEST_MISSION);
+        w.run(400);
+        let mut c = w.clone();
+        w.run(300);
+        c.run(300);
+        assert_eq!(w.state_hash(), c.state_hash());
+    }
+
+    #[test]
+    fn base_manager_garrison_defends_against_intruders() {
+        let mut w = base_test_world(BASE_TEST_MISSION);
+        w.run(20);
+        let garrison = w.mission().unwrap().bases[0].garrison.clone();
+        let raider = w.spawn_unit(0, "RT", (225 * SCALE, 225 * SCALE)).unwrap();
+        w.run(12);
+        let raider_pos = w.unit(raider).map(|u| (u.pos.x, u.pos.y));
+        assert!(raider_pos.is_some());
+        let defending = garrison
+            .iter()
+            .filter(|id| matches!(w.unit(**id).and_then(|u| u.orders.front()), Some(UnitOrder::AttackMove { .. })))
+            .count();
+        assert!(defending >= 1, "the garrison reacts to the intruder");
+    }
+
+    #[test]
+    fn missions_without_bases_keep_the_economy_untouched() {
+        let mut w = base_test_world(COOP_TEST_MISSION);
+        w.run(30);
+        assert!(w.mission_eco().is_empty());
+        assert!(w.mission().unwrap().bases.is_empty());
     }
 
     #[test]

@@ -495,8 +495,9 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// 10 = Phase 53 pings as sim commands (allied AIs react);
 /// 11 = Phase 59 air speeds, blueprint acceleration/turn rates & aircraft flight model;
 /// 12 = Phase 60 rectangular structure boxes & grid snapping;
-/// 13 = Phase 70 lend units to allies (`Command::GiveUnits`) and up to 16 armies (co-op).
-pub const RULES_VERSION: u32 = 13;
+/// 13 = Phase 70 lend units to allies (`Command::GiveUnits`) and up to 16 armies (co-op);
+/// 14 = Phase 71 campaign AI base managers (rebuild, factory waves, base defence, base economy).
+pub const RULES_VERSION: u32 = 14;
 
 /// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
 /// operations that already declare 8 armies).
@@ -3147,6 +3148,9 @@ pub struct Skirmish {
     playable: Option<(i64, i64, i64, i64)>,
     /// Phase 67: true while the mission script applies its actions (not restricted by `playable`).
     scripting: bool,
+    /// Phase 71: per-army economy of mission base managers `[mass/tick, energy/tick, mass cap,
+    /// energy cap, build rate %]` (empty unless a mission declares bases; hashed when set).
+    mission_eco: Vec<[i64; 5]>,
     /// Phase 53: recent map pings `(tick, army, kind, position)`, oldest first (≤ 32).
     pings: VecDeque<(u64, ArmyId, u8, (i64, i64))>,
     flow_cache: FlowFieldCache,
@@ -3242,6 +3246,7 @@ impl Skirmish {
             mission: None,
             playable: None,
             scripting: false,
+            mission_eco: Vec::new(),
             pings: VecDeque::new(),
             flow_cache: FlowFieldCache::new(),
             spatial,
@@ -3375,6 +3380,17 @@ impl Skirmish {
             let (z0, z1) = (z0.min(z1).clamp(0, self.size.1), z0.max(z1).clamp(0, self.size.1));
             (x0, z0, x1, z1)
         });
+    }
+
+    /// Phase 71: sets the per-army base-manager economy (see [`crate::base_manager::economy`]).
+    pub fn set_mission_eco(&mut self, eco: Vec<[i64; 5]>) {
+        self.mission_eco = eco;
+    }
+
+    /// Phase 71: the per-army base-manager economy (empty outside base-manager missions).
+    #[allow(dead_code)]
+    pub fn mission_eco(&self) -> &[[i64; 5]] {
+        &self.mission_eco
     }
 
     /// Phase 67: the current playable area (`None` = whole map).
@@ -5369,6 +5385,10 @@ impl Skirmish {
             caps[u.army as usize].0 += u.eco[2];
             caps[u.army as usize].1 += u.eco[3];
         }
+        for (a, eco) in self.mission_eco.iter().enumerate().take(self.armies.len()) {
+            caps[a].0 += eco[2];
+            caps[a].1 += eco[3];
+        }
         for (a, (m, e)) in self.armies.iter_mut().zip(caps) {
             a.mass_cap = m;
             a.energy_cap = e;
@@ -5528,6 +5548,13 @@ impl Skirmish {
             // Phase 18: Resource Allocation enhancements.
             income[a].0 += u.enh.mass_per_tick;
             income[a].1 += u.enh.energy_per_tick;
+        }
+        // Phase 71: storage and income of the mission's base managers.
+        for (a, eco) in self.mission_eco.iter().enumerate().take(self.armies.len()) {
+            caps[a].0 += eco[2];
+            caps[a].1 += eco[3];
+            income[a].0 += eco[0];
+            income[a].1 += eco[1];
         }
         for (a, (m, e)) in self.armies.iter_mut().zip(caps) {
             a.mass_cap = m;
@@ -6058,7 +6085,13 @@ impl Skirmish {
             let Some((build_rate, build_range)) = rate else {
                 continue;
             };
-            let assisted_rate = build_rate * (100 + adj) / 100 + assist_bonus.get(&id).copied().unwrap_or(0);
+            let mut assisted_rate = build_rate * (100 + adj) / 100 + assist_bonus.get(&id).copied().unwrap_or(0);
+            // Phase 71: build-rate bonus of a mission base manager's army.
+            if let Some(eco) = self.mission_eco.get(army as usize)
+                && eco[4] > 0
+            {
+                assisted_rate = assisted_rate * eco[4] / 100;
+            }
 
             let (mobile_factory, mobile_builder) =
                 self.catalog.get(&type_id).map_or((false, false), |t| (t.ext.mobile_factory, t.ext.mobile_builder));
@@ -8816,6 +8849,11 @@ impl Skirmish {
         m(&mut h, &(self.props.len() as u64).to_le_bytes());
         if let Some(ms) = &self.mission {
             m(&mut h, &ms.digest().to_le_bytes());
+        }
+        for eco in &self.mission_eco {
+            for v in eco {
+                m(&mut h, &v.to_le_bytes());
+            }
         }
         if let Some((x0, z0, x1, z1)) = self.playable {
             for v in [x0, z0, x1, z1] {

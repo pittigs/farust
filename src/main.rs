@@ -2,6 +2,7 @@ mod ai_build;
 mod ai_legacy;
 mod ai_threat;
 mod audio_play;
+mod base_manager;
 mod blueprint;
 mod camera;
 mod campaign;

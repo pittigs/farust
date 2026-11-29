@@ -162,6 +162,7 @@ start 3 UAB1104 x1 at 300.5,954.5
 start 3 UAL0205 x2 at 254.5,962.5 patrol 340.5,984.5
 start 3 UAL0104 x2 at 232.5,892.5 patrol 318.5,928.5
 start 3 UAL0111 x1 at 284.5,896.5
+start 3 UAL0208 x2 at 284.5,940.5
 # Resource outpost (M1_NE_Base_Area)
 start 3 UAB2101 x1 at 329.5,836.5
 start 3 UAB2101 x1 at 329.5,816.5
@@ -354,10 +355,15 @@ when at 0:08 do say "[Thalia]: About time someone answered our call. Celene's tr
 when at 0:30 do say "[HQ]: The Order assault group is marked. Use the Loyalist pillboxes in the canyon as an anvil. HQ out."
 when at 1:30 do say "[Celene]: Thalia, your little rebellion ends today. And whoever you dragged in to help you shares your fate."
 
-# Order raids from the forward base (stop once it is destroyed)
-when every 2:00 from 3:00 do spawn 3 UAL0202 x2 at 270.5,930.5 attack 91.5,976.5
-when difficulty hard and every 2:15 from 3:30 do spawn 3 UAA0103 x2 at 300.5,950.5 attack 59.5,981.5
-when difficulty hard and every 2:00 from 2:45 do spawn 3 UAL0202 x3 at 270.5,930.5 attack 91.5,976.5
+# Order raids from the forward base come from its base manager (Phase 71): the base rebuilds
+# what the player destroys and builds its raids in its own factories (they stop once it falls)
+wave m1_raid UAL0202 x2
+wave m1_hard_raid UAL0202 x3
+wave m1_bombers UAA0103 x2
+base m1_order army 3 area M1_Order_Factories_Area engineers UAL0208 x2 rebuild 0:20
+base m1_order waves m1_raid every 2:00 from 3:00 attack 91.5,976.5
+base m1_order waves m1_bombers every 2:15 from 3:30 attack 59.5,981.5 difficulty hard
+base m1_order waves m1_hard_raid every 2:00 from 2:45 attack 91.5,976.5 difficulty hard
 when difficulty easy and at 1:00 do say "[Thalia]: Take these -- we salvaged them from the wreckage."; reinforce 0 UEL0202 x3 at 30.5,995.5 move 70.5,950.5 in 0:30
 
 when no units 2 do objective m1_assault complete; defeat 2; say "[Thalia]: They're breaking! Now hit them where they live -- Celene's forward base is due east."
