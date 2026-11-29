@@ -53,7 +53,9 @@ use crate::skirmish::{ArmyId, ArmySetup, Command, Skirmish};
 use crate::skirmish_ai::ScriptedAi;
 use crate::udp_transport::{NetemConfig, NetemStats, ROLE_HOST, UdpChannel, UdpMux};
 
+mod broadcast;
 mod rejoin;
+pub use broadcast::{Broadcaster, Broadcasting, DEFAULT_BROADCAST_DELAY, RelayObserver, run_watch_headless};
 pub(crate) use rejoin::ConnRoute;
 pub use rejoin::{LinkStatus, Reconnect, RejoinSources, RejoiningClient};
 /// Phase 65 host migration (child module so it can reuse the private framing and codecs).

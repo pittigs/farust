@@ -64,6 +64,20 @@ const MSG_REPLAY_UPLOAD: u8 = 19;
 const MSG_REPLAY_UPLOADED: u8 = 20;
 const MSG_REPLAY_DOWNLOAD: u8 = 21;
 const MSG_REPLAY_DATA: u8 = 22;
+// Phase 73 backward-compatible extensions (delayed broadcast relay, `rendezvous_broadcast.rs`):
+const MSG_BCAST_OPEN: u8 = 23;
+const MSG_BCAST_OPENED: u8 = 24;
+const MSG_BCAST_BUNDLE: u8 = 25;
+const MSG_BCAST_END: u8 = 26;
+const MSG_BCAST_WATCH: u8 = 27;
+const MSG_BCAST_INFO: u8 = 28;
+
+/// Phase 73 delayed broadcast relay (child module: reuses the private framing and messages).
+#[path = "rendezvous_broadcast.rs"]
+mod broadcast;
+#[cfg(test)]
+pub(crate) use broadcast::dead_broadcast_server;
+pub use broadcast::{BroadcastFeed, BroadcastUplink, FeedItem};
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -233,6 +247,40 @@ enum RvMsg {
     ReplayData {
         code: String,
         data: Vec<u8>,
+    },
+    /// Phase 73: the match's turn-stream holder opens a delayed broadcast (`handshake` is the
+    /// encoded lockstep handshake relay observers start from; opaque to the server).
+    BcastOpen {
+        delay_ms: u32,
+        label: String,
+        handshake: Vec<u8>,
+    },
+    BcastOpened {
+        code: String,
+        delay_ms: u32,
+    },
+    /// One confirmed turn bundle (encoded lockstep `TurnBundle`, opaque to the server):
+    /// uploaded once by the broadcaster, fanned out verbatim to every watcher.
+    BcastBundle {
+        turn: u64,
+        data: Vec<u8>,
+    },
+    /// The broadcast ended after `turns` bundles.
+    BcastEnd {
+        turns: u64,
+    },
+    BcastWatch {
+        code: String,
+    },
+    /// Reply to `BcastWatch`: `released` bundles are past the delay (sent at once as the
+    /// catch-up), `uploaded` exist on the server.
+    BcastInfo {
+        code: String,
+        delay_ms: u32,
+        released: u64,
+        uploaded: u64,
+        label: String,
+        handshake: Vec<u8>,
     },
 }
 
@@ -409,8 +457,54 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
             out.extend_from_slice(&(data.len() as u32).to_le_bytes());
             out.extend_from_slice(data);
         }
+        RvMsg::BcastOpen { delay_ms, label, handshake } => {
+            out.push(MSG_BCAST_OPEN);
+            out.extend_from_slice(&delay_ms.to_le_bytes());
+            write_str(&mut out, label);
+            write_blob(&mut out, handshake);
+        }
+        RvMsg::BcastOpened { code, delay_ms } => {
+            out.push(MSG_BCAST_OPENED);
+            write_str(&mut out, code);
+            out.extend_from_slice(&delay_ms.to_le_bytes());
+        }
+        RvMsg::BcastBundle { turn, data } => {
+            out.push(MSG_BCAST_BUNDLE);
+            out.extend_from_slice(&turn.to_le_bytes());
+            write_blob(&mut out, data);
+        }
+        RvMsg::BcastEnd { turns } => {
+            out.push(MSG_BCAST_END);
+            out.extend_from_slice(&turns.to_le_bytes());
+        }
+        RvMsg::BcastWatch { code } => {
+            out.push(MSG_BCAST_WATCH);
+            write_str(&mut out, code);
+        }
+        RvMsg::BcastInfo { code, delay_ms, released, uploaded, label, handshake } => {
+            out.push(MSG_BCAST_INFO);
+            write_str(&mut out, code);
+            out.extend_from_slice(&delay_ms.to_le_bytes());
+            out.extend_from_slice(&released.to_le_bytes());
+            out.extend_from_slice(&uploaded.to_le_bytes());
+            write_str(&mut out, label);
+            write_blob(&mut out, handshake);
+        }
     }
     out
+}
+
+fn write_blob(out: &mut Vec<u8>, data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(data);
+}
+
+fn read_blob(data: &[u8], pos: &mut usize, what: &str) -> Result<Vec<u8>, String> {
+    let len = read_u32(data, pos)? as usize;
+    let end = pos.checked_add(len).filter(|&e| e <= data.len()).ok_or_else(|| format!("truncated {what}"))?;
+    let bytes = data[*pos..end].to_vec();
+    *pos = end;
+    Ok(bytes)
 }
 
 fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
@@ -497,6 +591,25 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             pos = end;
             RvMsg::ReplayData { code, data: bytes }
         }
+        MSG_BCAST_OPEN => RvMsg::BcastOpen {
+            delay_ms: read_u32(data, &mut pos)?,
+            label: read_str(data, &mut pos)?,
+            handshake: read_blob(data, &mut pos, "broadcast handshake")?,
+        },
+        MSG_BCAST_OPENED => RvMsg::BcastOpened { code: read_str(data, &mut pos)?, delay_ms: read_u32(data, &mut pos)? },
+        MSG_BCAST_BUNDLE => {
+            RvMsg::BcastBundle { turn: read_u64(data, &mut pos)?, data: read_blob(data, &mut pos, "broadcast bundle")? }
+        }
+        MSG_BCAST_END => RvMsg::BcastEnd { turns: read_u64(data, &mut pos)? },
+        MSG_BCAST_WATCH => RvMsg::BcastWatch { code: read_str(data, &mut pos)? },
+        MSG_BCAST_INFO => RvMsg::BcastInfo {
+            code: read_str(data, &mut pos)?,
+            delay_ms: read_u32(data, &mut pos)?,
+            released: read_u64(data, &mut pos)?,
+            uploaded: read_u64(data, &mut pos)?,
+            label: read_str(data, &mut pos)?,
+            handshake: read_blob(data, &mut pos, "broadcast handshake")?,
+        },
         other => return Err(format!("unknown rendezvous message {other}")),
     };
     if pos != data.len() {
@@ -794,6 +907,8 @@ struct ServerState {
     client_udp: Mutex<HashMap<(String, u64), (SocketAddr, Instant)>>,
     replays: Mutex<ReplayStore>,
     next_tunnel: AtomicU64,
+    /// Phase 73: delayed broadcast relays by broadcast code.
+    broadcasts: broadcast::Broadcasts,
 }
 
 impl ServerState {
@@ -804,6 +919,7 @@ impl ServerState {
             client_udp: Mutex::new(HashMap::new()),
             replays: Mutex::new(ReplayStore::new(replay_cfg)),
             next_tunnel: AtomicU64::new(1),
+            broadcasts: broadcast::Broadcasts::default(),
         }
     }
 
@@ -1250,6 +1366,10 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             };
             let _ = send_msg(&mut stream, &reply);
         }
+        RvMsg::BcastOpen { delay_ms, label, handshake } => {
+            broadcast::serve_upload(stream, &state.broadcasts, delay_ms, label, handshake);
+        }
+        RvMsg::BcastWatch { code } => broadcast::serve_watch(stream, &state.broadcasts, &code),
         _ => {
             let _ = send_msg(&mut stream, &RvMsg::Error("unexpected initial rendezvous message".into()));
         }
