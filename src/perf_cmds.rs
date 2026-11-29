@@ -191,6 +191,13 @@ struct RenderBenchRow {
     /// Phase 74: GPU-driven culling on, and the visible instance count read back from it.
     gpu_cull: bool,
     gpu_visible: Option<usize>,
+    /// Phase 78: compute particle pool on, live particles per frame, pool counters over the
+    /// timed frames (end − start) and the end state.
+    gpu_particles: bool,
+    particles_live: Vec<f64>,
+    particles_gpu_ms: Vec<f64>,
+    particles_delta: crate::vfx::PoolStats,
+    particles_end: crate::vfx::PoolStats,
 }
 
 fn pct(v: &[f64]) -> (f64, f64, f64) {
@@ -200,7 +207,8 @@ fn pct(v: &[f64]) -> (f64, f64, f64) {
 /// `farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T]
 /// [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu]
 /// [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json]
-/// [--showcase ID,ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR]`
+/// [--showcase ID,ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D]
+/// [--particles gpu|cpu] [--sim-every N]`
 pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let map_arg = args.get(2).filter(|a| !a.starts_with("--"));
     let map_name = map_arg.map(String::as_str).unwrap_or("SCMP_001").to_string();
@@ -221,6 +229,9 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let (width, height) = (width.clamp(64, 8192), height.clamp(64, 8192));
     let cam_dist = crate::flag_str(args, "--camera-dist").and_then(|s| s.parse::<f32>().ok()).unwrap_or(150.0);
     let sim_each_frame = !args.iter().any(|a| a == "--no-sim");
+    // Phase 78: `--sim-every N` steps the sim before every Nth frame only (N = 6 is the game's
+    // 10 Hz sim at 60 fps; the default 1 is six times the game's event rate).
+    let sim_every = crate::flag_usize(args, "--sim-every").unwrap_or(1).clamp(1, 1000);
     let json = args.iter().any(|a| a == "--json");
     let snapshot = crate::flag_str(args, "--snapshot").map(PathBuf::from);
     // Phase 74: `--cull gpu` (default when the adapter supports it) or `--cull cpu`.
@@ -228,6 +239,17 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     if cull_arg != "gpu" && cull_arg != "cpu" {
         return Err(format!("--cull must be gpu or cpu, got {cull_arg}"));
     }
+    // Phase 78: `--particles gpu` (default when supported) or `cpu`; `--effect-density D`
+    // multiplies every particle request (default `FARUST_FX_DENSITY`, else 1).
+    let particles_arg = crate::flag_str(args, "--particles").unwrap_or("gpu").to_ascii_lowercase();
+    if particles_arg != "gpu" && particles_arg != "cpu" {
+        return Err(format!("--particles must be gpu or cpu, got {particles_arg}"));
+    }
+    if let Some(d) = crate::flag_str(args, "--effect-density") {
+        let d = d.parse::<f32>().map_err(|_| format!("--effect-density needs a number, got {d}"))?;
+        crate::vfx::set_effect_density(d);
+    }
+    let density = crate::vfx::effect_density();
     // Phase 75: shadow quality (default: settings / `FARUST_SHADOWS`, else high).
     let shadows = match crate::flag_str(args, "--shadows") {
         Some(v) => crate::settings::ShadowQuality::parse(v)
@@ -270,7 +292,7 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let pool = Arc::new(jobs::WorkerPool::new(jobs::default_thread_count()));
     if !json {
         println!(
-            "bench-render: {map_name} {width}x{height} frames={frames} warmup={warmup_ticks} ticks, sim/frame={sim_each_frame} shadows={} water={} (load {:.0} ms)",
+            "bench-render: {map_name} {width}x{height} frames={frames} warmup={warmup_ticks} ticks, sim/frame={sim_each_frame} (every {sim_every}) shadows={} water={} effect density={density} (load {:.0} ms)",
             shadows.key(),
             water.key(),
             t_load.elapsed().as_secs_f64() * 1000.0
@@ -348,6 +370,8 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
         resources.enable_gpu_culling(&adapter, &device);
         let gpu_cull =
             resources.set_gpu_culling(&device, cull_arg == "gpu" && crate::gpu_cull::CullSupport::of(&adapter).gpu);
+        let gpu_particles =
+            resources.set_gpu_particles(&device, particles_arg == "gpu" && crate::gpu_particles::supported(&adapter));
         if let Some(ref mm) = minimap {
             resources.set_minimap_texture(&device, &queue, mm);
         }
@@ -378,11 +402,13 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
             run_zoom_sweep(&mut frame, &camera, steps, sweep_range, (width, height), &out)?;
             continue;
         }
-        let mut row = RenderBenchRow { units: n, gpu_timed, gpu_cull, water, ..RenderBenchRow::default() };
+        let mut row =
+            RenderBenchRow { units: n, gpu_timed, gpu_cull, gpu_particles, water, ..RenderBenchRow::default() };
+        let mut fx_start = crate::vfx::PoolStats::default();
         profiler::reset();
         let warm = 3usize;
         for f in 0..frames + warm {
-            if sim_each_frame {
+            if sim_each_frame && f % sim_every == 0 {
                 let _p = profiler::scope("bench.sim_step");
                 session.world.step();
             }
@@ -416,9 +442,14 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
             let t3 = Instant::now();
             let gpu = resources.poll_gpu_timer();
             profiler::end_frame(Some((t3 - t0).as_secs_f64() * 1000.0));
+            let fx = resources.particle_stats();
+            if f + 1 == warm {
+                fx_start = fx;
+            }
             if f < warm {
                 continue;
             }
+            row.particles_live.push(f64::from(fx.live_total()));
             row.prep_ms.push((t1 - t0).as_secs_f64() * 1000.0);
             row.submit_ms.push((t2 - t1).as_secs_f64() * 1000.0);
             row.total_ms.push((t3 - t0).as_secs_f64() * 1000.0);
@@ -426,10 +457,24 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
                 row.gpu_ms.push(s + m);
                 row.shadow_gpu_ms.push(s);
                 row.refl_gpu_ms.push(resources.last_reflection_gpu_ms());
+                row.particles_gpu_ms.push(resources.last_particles_gpu_ms());
             }
         }
         row.frames = frames;
         row.alive = session.world.units().count();
+        let fx_end = resources.particle_stats();
+        row.particles_end = fx_end;
+        row.particles_delta = crate::vfx::PoolStats {
+            spawned: fx_end.spawned - fx_start.spawned,
+            copies: fx_end.copies - fx_start.copies,
+            dropped_full: fx_end.dropped_full - fx_start.dropped_full,
+            dropped_far: fx_end.dropped_far - fx_start.dropped_far,
+            dropped_copy: fx_end.dropped_copy - fx_start.dropped_copy,
+            evicted: fx_end.evicted - fx_start.evicted,
+            gpu_records: fx_end.gpu_records - fx_start.gpu_records,
+            gpu_entries: fx_end.gpu_entries - fx_start.gpu_entries,
+            ..fx_end
+        };
         row.stats = resources.draw_stats();
         if let Some((vis, _)) = resources.read_gpu_cull(&device) {
             row.gpu_visible = Some(vis.len());
@@ -464,7 +509,7 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
             let (c50, c95, c99) = pct(&r.prep_ms);
             let (g50, g95, g99) = pct(&r.gpu_ms);
             out.push_str(&format!(
-                "{}{{\"units\":{},\"alive\":{},\"cpu_prep_ms\":[{c50:.3},{c95:.3},{c99:.3}],\"gpu_ms\":[{g50:.3},{g95:.3},{g99:.3}],\"shadow_gpu_ms_p50\":{:.3},\"shadow_cascades\":{},\"frame_ms\":[{p50:.3},{p95:.3},{p99:.3}],\"submit_ms_p50\":{:.3},\"draw_calls\":{},\"instances\":{},\"triangles\":{},\"unit_instances\":{},\"gpu_timed\":{},\"cull\":\"{}\",\"gpu_visible\":{}}}",
+                "{}{{\"units\":{},\"alive\":{},\"cpu_prep_ms\":[{c50:.3},{c95:.3},{c99:.3}],\"gpu_ms\":[{g50:.3},{g95:.3},{g99:.3}],\"shadow_gpu_ms_p50\":{:.3},\"shadow_cascades\":{},\"frame_ms\":[{p50:.3},{p95:.3},{p99:.3}],\"submit_ms_p50\":{:.3},\"draw_calls\":{},\"instances\":{},\"triangles\":{},\"unit_instances\":{},\"gpu_timed\":{},\"cull\":\"{}\",\"gpu_visible\":{},\"particles\":\"{}\",\"effect_density\":{density},\"particles_live\":[{:.0},{:.0}],\"particles_spawned_per_frame\":{:.1},\"particles_dropped\":{}}}",
                 if i > 0 { "," } else { "" },
                 r.units,
                 r.alive,
@@ -477,7 +522,12 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
                 r.stats.unit_instances,
                 r.gpu_timed,
                 if r.gpu_cull { "gpu" } else { "cpu" },
-                r.gpu_visible.map_or("null".to_string(), |v| v.to_string())
+                r.gpu_visible.map_or("null".to_string(), |v| v.to_string()),
+                if r.gpu_particles { "gpu" } else { "cpu" },
+                profiler::percentile(&r.particles_live, 50.0),
+                r.particles_live.iter().copied().fold(0.0, f64::max),
+                r.particles_delta.spawned as f64 / r.frames.max(1) as f64,
+                r.particles_delta.dropped_full + r.particles_delta.dropped_far + r.particles_delta.dropped_copy
             ));
         }
         out.push_str("]}");
@@ -621,6 +671,37 @@ fn print_row(r: &RenderBenchRow) {
     } else {
         println!("  water: no reflection pass (water off or not in view)");
     }
+    let (d, e) = (&r.particles_delta, &r.particles_end);
+    let per = |v: u64| v as f64 / r.frames.max(1) as f64;
+    println!(
+        "  particles={}: live p50 {:.0} max {:.0} (budget {} = {}), per frame: {:.1} placed ({:.1} copies), dropped {:.1} full / {:.1} far / {:.1} copies, {:.1} evicted{}",
+        if r.gpu_particles { "gpu" } else { "cpu" },
+        profiler::percentile(&r.particles_live, 50.0),
+        r.particles_live.iter().copied().fold(0.0, f64::max),
+        e.budget.iter().sum::<u32>(),
+        crate::vfx::FX_CLASS_NAMES
+            .iter()
+            .zip(e.budget.iter().zip(e.live))
+            .map(|(n, (b, l))| format!("{n} {l}/{b}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        per(d.spawned),
+        per(d.copies),
+        per(d.dropped_full),
+        per(d.dropped_far),
+        per(d.dropped_copy),
+        per(d.evicted),
+        if r.gpu_particles {
+            let (c50, c95, _) = pct(&r.particles_gpu_ms);
+            format!(
+                ", uploaded {:.1} records + {:.1} entries, compute pass gpu {c50:.3}/{c95:.3} ms (p50/p95)",
+                per(d.gpu_records),
+                per(d.gpu_entries)
+            )
+        } else {
+            String::new()
+        }
+    );
     if r.gpu_cull {
         println!(
             "  cull=gpu: {} indirect draws, {} candidates -> {} visible (instances/triangles above exclude them)",
@@ -639,7 +720,10 @@ fn indent(s: &str, pre: &str) -> String {
 
 /// First positional (non-flag, non-flag-value) argument from `start` (the game dir).
 fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
-    const VALUED: [&str; 19] = [
+    const VALUED: [&str; 22] = [
+        "--sim-every",
+        "--effect-density",
+        "--particles",
         "--sweep",
         "--sweep-range",
         "--sweep-out",

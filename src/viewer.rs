@@ -1056,6 +1056,34 @@ fn vs_main(in: VsIn) -> VsOut {
     return out;
 }
 
+// Phase 78: one compute-pool particle quad per instance (`gpu_particles::GpuBillboard`), six
+// vertices each, corners as in `VfxSystem::build_billboards_into`.
+struct ParticleIn {
+    @builtin(vertex_index) vi: u32,
+    @location(0) center: vec3<f32>,
+    @location(1) mode: f32,
+    @location(2) axis_r: vec3<f32>,
+    @location(3) tex_layer: u32,
+    @location(4) axis_u: vec3<f32>,
+    @location(5) color: vec4<f32>,
+    @location(6) uv: vec4<f32>,
+};
+
+@vertex
+fn vs_particle(in: ParticleIn) -> VsOut {
+    var corners = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    let c = corners[in.vi % 6u];
+    let sx = select(-1.0, 1.0, c == 1u || c == 2u);
+    let sy = select(-1.0, 1.0, c >= 2u);
+    var out: VsOut;
+    out.clip_pos = u.view_proj * vec4<f32>(in.center + in.axis_r * sx + in.axis_u * sy, 1.0);
+    out.uv = vec2<f32>(select(in.uv.x, in.uv.z, sx > 0.0), select(in.uv.y, in.uv.w, sy > 0.0));
+    out.color = in.color;
+    out.mode = in.mode;
+    out.tex_layer = in.tex_layer;
+    return out;
+}
+
 // Uses premultiplied alpha blending (ONE, ONE_MINUS_SRC_ALPHA):
 // - Alpha-blended particles return vec4(rgb * a, a)
 // - Additive particles return vec4(rgb * a, 0.0)
@@ -1448,6 +1476,8 @@ struct ScenePipelines {
     instanced_pipeline: wgpu::RenderPipeline,
     shield_pipeline: wgpu::RenderPipeline,
     vfx_pipeline: wgpu::RenderPipeline,
+    /// Phase 78: compute-pool particle quads (`vs_particle`, instanced, indirect).
+    vfx_particle_pipeline: wgpu::RenderPipeline,
 }
 
 /// Phase 62: grow-only reusable GPU vertex/index buffer pair (avoids per-frame buffer alloc/free).
@@ -1746,6 +1776,10 @@ pub(crate) struct GpuSceneResources {
     /// fallback through `unit_batches`), and whether this frame's units went through it.
     unit_cull: Option<crate::gpu_cull::GpuCuller>,
     unit_cull_active: bool,
+    /// Phase 78: compute particle pool (`None` = CPU fallback through `vfx_draw`) and the
+    /// counters of the pool that fed it last.
+    particles: Option<crate::gpu_particles::GpuParticlePool>,
+    particle_stats: crate::vfx::PoolStats,
     /// Adapter supports non-zero `base_vertex` (segmented dynamic overlay uploads).
     base_vertex_ok: bool,
     shield_mesh: (wgpu::Buffer, wgpu::Buffer, u32),
@@ -1826,6 +1860,9 @@ pub(crate) struct GpuTimer {
     shadow_written: std::cell::Cell<bool>,
     /// Phase 76: the water reflection pass wrote queries 6 / 7 this frame.
     refl_written: std::cell::Cell<bool>,
+    /// Phase 78: the particle compute pass wrote queries 8 / 9 this frame.
+    particles_written: std::cell::Cell<bool>,
+    last_particles_ms: std::cell::Cell<f64>,
     last_ms: std::cell::Cell<Option<(f64, f64)>>,
     /// Phase 76: reflection pass GPU time of the last timed frame (part of `last_ms.1`).
     last_refl_ms: std::cell::Cell<f64>,
@@ -1839,17 +1876,17 @@ impl GpuTimer {
         let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("gpu_timer_qs"),
             ty: wgpu::QueryType::Timestamp,
-            count: 8,
+            count: 10,
         });
         let resolve_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu_timer_resolve"),
-            size: 64,
+            size: 80,
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu_timer_readback"),
-            size: 64,
+            size: 80,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1861,6 +1898,8 @@ impl GpuTimer {
             state: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             shadow_written: std::cell::Cell::new(false),
             refl_written: std::cell::Cell::new(false),
+            particles_written: std::cell::Cell::new(false),
+            last_particles_ms: std::cell::Cell::new(0.0),
             last_ms: std::cell::Cell::new(None),
             last_refl_ms: std::cell::Cell::new(0.0),
         })
@@ -3063,6 +3102,43 @@ fn build_scene_pipelines(
         cache: None,
     });
 
+    let vfx_particle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("vfx_particle_pipeline"),
+        layout: Some(vfx_pl),
+        vertex: wgpu::VertexState {
+            module: vfx_shader,
+            entry_point: Some("vs_particle"),
+            buffers: &[crate::gpu_particles::billboard_instance_layout()],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: vfx_shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: HDR_FORMAT,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: false,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: msaa,
+        multiview: None,
+        cache: None,
+    });
+
     ScenePipelines {
         pipeline,
         decal_pipeline,
@@ -3072,6 +3148,7 @@ fn build_scene_pipelines(
         instanced_pipeline,
         shield_pipeline,
         vfx_pipeline,
+        vfx_particle_pipeline,
     }
 }
 
@@ -4251,6 +4328,8 @@ impl GpuSceneResources {
             unit_batches: Vec::new(),
             unit_cull: None,
             unit_cull_active: false,
+            particles: None,
+            particle_stats: crate::vfx::PoolStats::default(),
             base_vertex_ok: false,
             shield_mesh,
             shield_instances: None,
@@ -4291,12 +4370,63 @@ impl GpuSceneResources {
     /// indirect execution (and `FARUST_CULL` does not force the CPU path). Returns whether the
     /// GPU path is on.
     /// Also records whether the adapter supports non-zero `base_vertex` draws.
+    /// Phase 78: also turns on the compute particle pool when supported (`FARUST_PARTICLES`).
     pub(crate) fn enable_gpu_culling(&mut self, adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
         self.base_vertex_ok = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::BASE_VERTEX);
+        self.set_gpu_particles(
+            device,
+            crate::gpu_particles::gpu_particles_requested() && crate::gpu_particles::supported(adapter),
+        );
         self.set_gpu_culling(
             device,
             crate::gpu_cull::gpu_cull_requested() && crate::gpu_cull::CullSupport::of(adapter).gpu,
         )
+    }
+
+    /// Phase 78: switches between the compute particle pool (`on`, caller checked support) and
+    /// the CPU fallback. Returns whether the pool is on.
+    pub(crate) fn set_gpu_particles(&mut self, device: &wgpu::Device, on: bool) -> bool {
+        if on && self.particles.is_none() {
+            self.particles = Some(crate::gpu_particles::GpuParticlePool::new(device, &self.queue));
+        } else if !on {
+            self.particles = None;
+        }
+        self.particles.is_some()
+    }
+
+    pub(crate) fn gpu_particles_active(&self) -> bool {
+        self.particles.is_some()
+    }
+
+    /// Phase 78: this frame's spawns and camera for the compute pool (no-op on the CPU path).
+    pub(crate) fn upload_particles(
+        &mut self,
+        device: &wgpu::Device,
+        frame: crate::gpu_particles::GpuParticleFrame,
+        cam_right: [f32; 3],
+        cam_up: [f32; 3],
+        planes: &[[f32; 4]; 6],
+    ) {
+        if let Some(p) = self.particles.as_mut() {
+            p.upload(device, frame, cam_right, cam_up, planes);
+        }
+    }
+
+    pub(crate) fn set_particle_stats(&mut self, stats: crate::vfx::PoolStats) {
+        self.particle_stats = stats;
+    }
+
+    pub(crate) fn particle_stats(&self) -> crate::vfx::PoolStats {
+        self.particle_stats
+    }
+
+    /// Test / bench readback of the compute pool's drawn quads (`None` on the CPU path).
+    #[allow(dead_code)]
+    pub(crate) fn read_gpu_particle_quads(
+        &self,
+        device: &wgpu::Device,
+    ) -> Option<Vec<crate::gpu_particles::GpuBillboard>> {
+        self.particles.as_ref().map(|p| p.read_quads(device))
     }
 
     /// Switches between the GPU culling path (`on`, caller checked support) and the CPU fallback.
@@ -4509,10 +4639,10 @@ impl GpuSceneResources {
         let t = self.gpu_timer.as_ref()?;
         use std::sync::atomic::Ordering;
         if t.state.load(Ordering::Acquire) == 3 {
-            let ts: [u64; 8] = {
+            let ts: [u64; 10] = {
                 let data = t.readback.slice(..).get_mapped_range();
-                let mut ts = [0u64; 8];
-                for (i, &c) in data.as_chunks::<8>().0.iter().take(8).enumerate() {
+                let mut ts = [0u64; 10];
+                for (i, &c) in data.as_chunks::<8>().0.iter().take(10).enumerate() {
                     ts[i] = u64::from_le_bytes(c);
                 }
                 ts
@@ -4525,6 +4655,9 @@ impl GpuSceneResources {
             let post = ms(ts[4], ts[5]);
             t.last_ms.set(Some((shadow, refl + scene + post)));
             t.last_refl_ms.set(refl);
+            let particles = if t.particles_written.get() { ms(ts[8], ts[9]) } else { 0.0 };
+            t.last_particles_ms.set(particles);
+            crate::profiler::record_ms("gpu.particles_compute", particles);
             crate::profiler::record_ms("gpu.reflection_pass", refl);
             crate::profiler::record_ms("gpu.shadow_pass", shadow);
             crate::profiler::record_ms("gpu.main_pass", scene);
@@ -4538,6 +4671,13 @@ impl GpuSceneResources {
     #[allow(dead_code)] // tests
     pub(crate) fn set_fixed_time(&mut self, t: Option<f32>) {
         self.fixed_time = t;
+    }
+
+    /// Phase 78: particle compute pass GPU time of the last timed frame (0 without the pool;
+    /// not part of `poll_gpu_timer`'s main time).
+    #[allow(dead_code)] // bench output
+    pub(crate) fn last_particles_gpu_ms(&self) -> f64 {
+        self.gpu_timer.as_ref().map_or(0.0, |t| t.last_particles_ms.get())
     }
 
     /// Phase 76: water reflection pass GPU time of the last timed frame (0 without one).
@@ -5490,12 +5630,26 @@ impl GpuSceneResources {
         if let Some(t) = timer {
             t.shadow_written.set(false);
             t.refl_written.set(false);
+            t.particles_written.set(false);
         }
         let gpu_cull = self.unit_cull.as_ref().filter(|_| self.unit_cull_active);
         if let Some(c) = gpu_cull {
             c.encode(encoder);
         }
         self.props.encode(encoder);
+        if let Some(p) = &self.particles {
+            p.encode(
+                encoder,
+                timer.map(|t| wgpu::ComputePassTimestampWrites {
+                    query_set: &t.query_set,
+                    beginning_of_pass_write_index: Some(8),
+                    end_of_pass_write_index: Some(9),
+                }),
+            );
+            if let Some(t) = timer {
+                t.particles_written.set(true);
+            }
+        }
         let has_units = !self.unit_batches.is_empty() || gpu_cull.is_some_and(|c| !c.draws.is_empty());
 
         // Pass 1 (Phase 75): cascaded shadow atlas — terrain, props and units per cascade tile,
@@ -5775,6 +5929,14 @@ impl GpuSceneResources {
             }
         }
 
+        // Phase 78: compute-pool particles (one indirect draw), then the CPU-built VFX segments
+        // (CPU-fallback particles, streaks, glows, beams, trails).
+        if let Some(p) = &self.particles {
+            rpass.set_pipeline(&self.scene_pipes.vfx_particle_pipeline);
+            rpass.set_bind_group(0, &self.vfx_bind_group, &[]);
+            st.add(0, 0);
+            p.draw(&mut rpass);
+        }
         // GPU Billboard Particle VFX
         if let Some(d) = self.vfx_draw.as_ref()
             && let Some((vb, ib, _)) = d.active()
@@ -6050,6 +6212,10 @@ impl GpuSceneResources {
                 // Resolve offsets must be 256-aligned: reuse offset 0 after the copy above.
                 encoder.resolve_query_set(&t.query_set, 6..8, &t.resolve_buf, 0);
                 encoder.copy_buffer_to_buffer(&t.resolve_buf, 0, &t.readback, 48, 16);
+            }
+            if t.particles_written.get() {
+                encoder.resolve_query_set(&t.query_set, 8..10, &t.resolve_buf, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve_buf, 0, &t.readback, 64, 16);
             }
             t.state.store(1, std::sync::atomic::Ordering::Release);
         }

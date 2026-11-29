@@ -1413,7 +1413,7 @@ enum VfxOp<'a> {
 impl VfxOp<'_> {
     fn apply(self, vfx: &mut crate::vfx::VfxSystem) {
         match self {
-            VfxOp::Emitters(fx, p, d, s) => vfx.spawn_emitters(fx, p, d, s, None, false),
+            VfxOp::Emitters(fx, p, d, s) => vfx.spawn_emitters(fx, p, d, s, None, crate::vfx::FxClass::Weapon),
             VfxOp::MuzzleFlash(p, d, s) => vfx.spawn_muzzle_flash(p, d, s),
             VfxOp::Explosion(p, s) => vfx.spawn_explosion(p, s),
             VfxOp::Contrail(p, s) => vfx.spawn_contrail(p, s),
@@ -3238,6 +3238,7 @@ impl LivingBattlefield {
         f.streaks.clear();
         f.beams.clear();
         f.trails.clear();
+        f.vfx.set_density(crate::vfx::effect_density());
         f.builder_origins.clear();
 
         let scale = crate::sim::SCALE as f32;
@@ -3526,7 +3527,7 @@ impl LivingBattlefield {
                         let fac = crate::effects::Faction::from_unit_id(&u.type_id);
                         let sh_fx = self.effects.shield_hit_fx(fac);
                         if !sh_fx.is_empty() {
-                            f.vfx.spawn_emitters(sh_fx, hit_pos, dir, zb, Some(s.4), false);
+                            f.vfx.spawn_emitters(sh_fx, hit_pos, dir, zb, Some(s.4), crate::vfx::FxClass::Ambient);
                         } else {
                             f.vfx.spawn_shield_hit(hit_pos, s.4);
                         }
@@ -3614,14 +3615,28 @@ impl LivingBattlefield {
             for (_, d) in vanished_fx {
                 if d.acu {
                     if !self.effects.nuke.is_empty() {
-                        f.vfx.spawn_emitters(&self.effects.nuke, d.pos, [0.0, 1.0, 0.0], 2.5, None, true);
+                        f.vfx.spawn_emitters(
+                            &self.effects.nuke,
+                            d.pos,
+                            [0.0, 1.0, 0.0],
+                            2.5,
+                            None,
+                            crate::vfx::FxClass::Burst,
+                        );
                     }
                     f.vfx.spawn_acu_nuke(d.pos);
                 } else {
                     let rad = d.radius * zb * 1.4;
                     let exp_fx = self.effects.explosion_fx(rad);
                     if !exp_fx.is_empty() {
-                        f.vfx.spawn_emitters(exp_fx, d.pos, [0.0, 1.0, 0.0], (rad * 0.45).clamp(0.6, 4.0), None, true);
+                        f.vfx.spawn_emitters(
+                            exp_fx,
+                            d.pos,
+                            [0.0, 1.0, 0.0],
+                            (rad * 0.45).clamp(0.6, 4.0),
+                            None,
+                            crate::vfx::FxClass::Burst,
+                        );
                     } else {
                         f.vfx.spawn_explosion(d.pos, rad);
                     }
@@ -3779,7 +3794,7 @@ impl LivingBattlefield {
                                     [-dir[0], -dir[1], -dir[2]],
                                     0.7 * zb.sqrt(),
                                     None,
-                                    false,
+                                    crate::vfx::FxClass::Trail,
                                 );
                             } else {
                                 f.vfx.spawn_missile_trail(q);
@@ -3796,7 +3811,7 @@ impl LivingBattlefield {
                                     [-dir[0], -dir[1], -dir[2]],
                                     0.7 * zb.sqrt(),
                                     None,
-                                    false,
+                                    crate::vfx::FxClass::Trail,
                                 );
                             } else {
                                 f.vfx.spawn_missile_trail(q);
@@ -3822,7 +3837,7 @@ impl LivingBattlefield {
                         [-dir[0], -dir[1], -dir[2]],
                         0.5 * zb.sqrt(),
                         None,
-                        false,
+                        crate::vfx::FxClass::Trail,
                     );
                 }
             }
@@ -3845,7 +3860,14 @@ impl LivingBattlefield {
                 if f.primed {
                     if r >= 18.0 {
                         if !self.effects.nuke.is_empty() {
-                            f.vfx.spawn_emitters(&self.effects.nuke, pos, [0.0, 1.0, 0.0], 2.5, None, true);
+                            f.vfx.spawn_emitters(
+                                &self.effects.nuke,
+                                pos,
+                                [0.0, 1.0, 0.0],
+                                2.5,
+                                None,
+                                crate::vfx::FxClass::Burst,
+                            );
                         }
                         f.vfx.spawn_acu_nuke(pos);
                     } else if shields.iter().any(|s| {
@@ -3860,11 +3882,25 @@ impl LivingBattlefield {
                         .filter(|w| !w.impact.is_empty())
                         .map(|w| w.impact.as_slice())
                     {
-                        f.vfx.spawn_emitters(imp, pos, [0.0, 1.0, 0.0], (r * 0.65).clamp(0.6, 3.5), None, true);
+                        f.vfx.spawn_emitters(
+                            imp,
+                            pos,
+                            [0.0, 1.0, 0.0],
+                            (r * 0.65).clamp(0.6, 3.5),
+                            None,
+                            crate::vfx::FxClass::Burst,
+                        );
                     } else {
                         let exp_fx = self.effects.explosion_fx(r);
                         if !exp_fx.is_empty() {
-                            f.vfx.spawn_emitters(exp_fx, pos, [0.0, 1.0, 0.0], (r * 0.55).clamp(0.6, 3.5), None, true);
+                            f.vfx.spawn_emitters(
+                                exp_fx,
+                                pos,
+                                [0.0, 1.0, 0.0],
+                                (r * 0.55).clamp(0.6, 3.5),
+                                None,
+                                crate::vfx::FxClass::Burst,
+                            );
                         } else {
                             f.vfx.spawn_explosion(pos, r);
                         }
@@ -3901,7 +3937,14 @@ impl LivingBattlefield {
             let bfx = self.effects.build_sparks_fx(b.faction);
             if !bfx.is_empty() {
                 if spark_n > 0 {
-                    f.vfx.spawn_emitters(bfx, b.dst, [0.0, 1.0, 0.0], 0.55 * zb.sqrt(), Some(b.rgb), false);
+                    f.vfx.spawn_emitters(
+                        bfx,
+                        b.dst,
+                        [0.0, 1.0, 0.0],
+                        0.55 * zb.sqrt(),
+                        Some(b.rgb),
+                        crate::vfx::FxClass::Ambient,
+                    );
                 }
             } else {
                 for _ in 0..spark_n.min(8) {
@@ -4163,6 +4206,18 @@ impl LivingBattlefield {
         drop(_pal);
         let _vfx = crate::profiler::scope("render.living.vfx");
         let eye = camera.eye_position();
+        // Phase 78: the compute pool integrates and draws the particles when it is on; the CPU
+        // fallback builds them here with the other VFX geometry (frustum-culled).
+        let vp = camera.view_proj_matrix();
+        let planes = crate::viewer::Frustum::from_view_proj(&vp).planes();
+        f.vfx.set_eye(eye);
+        f.vfx.set_backend(resources.gpu_particles_active());
+        if f.vfx.is_gpu() {
+            let _p = crate::profiler::scope("render.particles.upload");
+            let frame = f.vfx.take_gpu_frame();
+            resources.upload_particles(device, frame, right, up, &planes);
+        }
+        resources.set_particle_stats(f.vfx.stats());
         // Phase 74: particles, streaks, glows, beams and trails are built in parallel pieces
         // (local indices) and drawn in this order, one base-vertex range per piece.
         #[derive(Clone, Copy)]
@@ -4180,7 +4235,9 @@ impl LivingBattlefield {
                 pieces.push(make(a, (a + VFX_PIECE).min(n)));
             }
         };
-        split(f.vfx.active_count(), VfxPiece::Particles);
+        if !f.vfx.is_gpu() && f.vfx.active_count() > 0 {
+            split(f.vfx.slot_count(), VfxPiece::Particles);
+        }
         split(f.streaks.len(), VfxPiece::Streaks);
         split(f.glows.len(), VfxPiece::Glows);
         split(f.beams.len(), VfxPiece::Beams);
@@ -4194,7 +4251,7 @@ impl LivingBattlefield {
                 let mut g = outs[k].lock().unwrap_or_else(|e| e.into_inner());
                 let (vv, vi) = &mut *g;
                 match pieces[k] {
-                    VfxPiece::Particles(a, b) => vfx.build_billboards_into(a..b, right, up, vv, vi),
+                    VfxPiece::Particles(a, b) => vfx.build_billboards_into(a..b, right, up, Some(&planes), vv, vi),
                     VfxPiece::Streaks(a, b) => {
                         for &(sa, sb, w, c) in &streaks[a..b] {
                             crate::vfx::append_streak(vv, vi, sa, sb, w, c, eye);

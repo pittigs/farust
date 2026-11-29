@@ -1821,9 +1821,97 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   textures differ in colour / glow from LOD0 (URB2304, XSB2401), visible as a soft change inside the
   band. Done.
 
-### Phase 78 — GPU particles (planned)
-- Move FA effect emitters to a compute-simulated particle pool with budgets.
-- Exit: large battle with 3× effect density at the same frame time.
+### Phase 78 — GPU particles (done)
+- Pool (`src/vfx.rs`): particles live in slots split into four class budgets (`FxClass`): `Burst`
+  (explosions, nukes, deaths, impacts; high priority), `Weapon` (muzzle flashes, weapon
+  emitters), `Trail` (projectile / missile trails, contrails), `Ambient` (wakes, bubbles, build
+  sparks, shield shimmer). The CPU owns allocation without any readback, because particles only
+  die of age and its slot-age sweep does the same f32 `age += dt` as the shader: a free list per
+  class (ascending slots), a FIFO for eviction, a generation per slot. Degradation, in order:
+  density copies are skipped above 80 % class occupancy; above 60 % low-priority requests are
+  thinned with eye distance (0 at 120, full pressure at 480; pressure = smoothstep of the
+  occupancy); a full class drops low-priority requests, and `Burst` evicts its oldest particle.
+  Budgets: compute pool 128 Ki slots (52 / 40 / 24 / 12 Ki; 160 B state + 80 B quad each,
+  30 MiB), CPU fallback the old 4,096 (1,536 / 1,024 / 768 / 768; `FARUST_CPU_PARTICLES=N` sizes
+  it like the GPU split, for benchmarks).
+- Effect density (`FARUST_FX_DENSITY`, `bench-render --effect-density D`, 0.1–8): every request
+  places D particles (fractions accumulate); the extra ones are jittered copies (position,
+  velocity, size, spin; same lifetime and age) from a PCG hash shared by Rust and WGSL. On the GPU
+  path copies share their request's record, so FA curves are still sampled once per request and
+  a copy costs a 16-byte entry. Density 1 makes no extra RNG or hash calls (pre-phase behaviour).
+- Compute (`src/gpu_particles.rs`): the CPU uploads one 160-byte record per request, one entry
+  `(slot, record, copy, seed)` per placed particle and the steps between them (several
+  `begin_frame`s before one upload, e.g. snapshot warm-up, keep their own `dt`; dynamic-offset
+  uniform slots, merged after 64). One compute pass: per step `cs_emit` (scatter into slots,
+  jitter copies) + `cs_integrate` (age, velocity += accel·dt, drag, position, spin — the same
+  `Particle::step` as the CPU); then `cs_count` (live and inside the frustum, per 256-wide
+  workgroup), `cs_scan` (one workgroup, exclusive prefix, writes the indirect instance count) and
+  `cs_write` (local prefix, writes the quad of `Particle::billboard`: size lerp, 4-stop colour /
+  alpha ramp, sub-UV, rotation, flat or camera-facing). The scan keeps the draw in slot order
+  (deterministic, the same order as the CPU fallback; no atomic append). Steps run once per
+  upload, count / scan / write on every encode, so re-encoding a frame is safe; a pool reset
+  (epoch) clears the state buffer first.
+- Draw: one `draw_indirect` (6 vertices × visible count) through the VFX shader's new
+  `vs_particle` (per-instance quad, same fragment shader and blending), before the CPU-built VFX
+  segments (streaks, glows, beams, trails). Needs `COMPUTE_SHADERS | INDIRECT_EXECUTION`, 5
+  storage buffers and 256-wide workgroups (`gpu_particles::supported`); no vertex-stage storage.
+  Otherwise, or with `FARUST_PARTICLES=cpu` / `bench-render --particles cpu`, the CPU fallback
+  integrates and builds the quads (now frustum-culled with the same sphere test). Switching
+  backends carries live CPU particles over as records with their age.
+- `bench-render`: `--effect-density D`, `--particles gpu|cpu`, `--sim-every N` (sim step before
+  every Nth frame; 6 = the game's 10 Hz sim at 60 fps, the default 1 is six times the game's
+  event rate); prints the pool line (live p50 / max, per-class live / budget, placed / copies /
+  dropped (full, far, copy) / evicted per frame, uploaded records / entries) and the compute pass
+  GPU time (new timestamp queries 8 / 9, `gpu.particles_compute`).
+- Tests: GPU = CPU fallback over 90 frames with density 3, small budgets (eviction, distance
+  thinning, full drops, skipped copies all happen), 1–2 steps per upload: same live slots, state
+  within 2e-4 relative (exact ramp / uv / mode / layer / lifetime), same visible quads in the same
+  order; re-encoding draws without stepping, a reset clears every slot; class budgets / eviction,
+  density copies and the copy threshold, far thinning, superseded spawns and backend migration,
+  pinned hash values, record round trip and WGSL layouts. 500 tests pass with
+  `FA_PATH=/nonexistent`.
+- Render-only: sim untouched, Phase 4 golden `35db8f2bd7a6faf2` (`sim-run --ticks 10000`),
+  `RULES_VERSION` 14, `PROTOCOL_VERSION` 20 unchanged.
+- Measured (`bench-render SCMP_001 --frames 240`, RTX 5080, 1920x1080, shadows / water high,
+  medians of 5 interleaved runs against a `4fcb9af` build patched only with `--sim-every`;
+  another agent's `farust-tune` held ~11 cores, load average 12–20, so CPU prep is bimodal):
+
+  | scenario | build / path | frame p50 / p95 ms | CPU prep p50 | GPU (main / compute) | live particles | placed / frame |
+  |---|---|---|---|---|---|---|
+  | 10k units, `--sim-every 6` | pre-phase, 1× | 6.87 / 11.28 | 2.46 | 2.99 (1.40 / –) | ≤ 4,096 (cap) | – |
+  | | GPU pool, 1× | 6.93 / 11.16 | 2.51 | 3.06 (1.47 / 0.033) | 65,455 | 1,434 |
+  | | GPU pool, 3× | 6.84 / 11.42 | 2.40 | 3.08 (1.47 / 0.035) | 77,082 | 1,712 |
+  | | CPU fallback, 3× | 6.72 / 10.23 | 2.32 | 3.00 | 2,451 | 658 |
+  | | CPU fallback, 3×, 128 Ki budget | 8.40 / 18.88 | 3.33 | 3.05 | 77,786 | 1,559 |
+  | 2k units, `--sim-every 6` | pre-phase, 1× | 3.78 / 5.22 | 0.82 | 2.10 (1.04 / –) | ≤ 4,096 (cap) | – |
+  | | GPU pool, 1× | 3.72 / 5.28 | 0.76 | 2.12 (1.06 / 0.029) | 17,793 | 435 |
+  | | GPU pool, 3× | 3.67 / 5.38 | 0.73 | 2.16 (1.09 / 0.031) | 53,037 | 1,205 |
+  | | CPU fallback, 3×, 128 Ki budget | 5.07 / 7.58 | 1.48 | 2.16 | 54,885 | 1,196 |
+
+  Particle spans (avg ms / frame, 10k, `--sim-every 6`): GPU 3× `render.begin.vfx` (slot-age
+  sweep) 0.038, `render.particles.upload` 0.023, `render.living.vfx` (all VFX geometry, upload
+  included) 0.122; the CPU fallback holding the same 3× density spends 0.24 + 1.24 ms there.
+- Exit met: in the 10k battle at game pacing, 3× effect density on the GPU pool runs at the
+  frame time of the pre-phase build at 1× (6.84 vs 6.87 ms p50, prep 2.40 vs 2.46), drawing
+  77k live particles where the old path capped at 4,096 (and dropped most requests: the
+  CPU fallback with the old budget keeps 2.5k live, places ~660 per frame and drops ~1,150 of
+  ~1,800 requests plus all copies). In the unsaturated 2k battle the 3× run holds 2.98× the 1×
+  particles (53k vs 17.8k; < 1 far-thinned request per frame, no full or copy drops) at 3.67 vs
+  3.78 ms. The CPU path asked to hold the same density costs +1.3–1.5 ms.
+- Stress case (sim step every frame = 6× the game's event rate, 10k): only the two quiet run
+  pairs are usable (the medians are dominated by the contention): pre-phase 9.82 / 9.89 ms frame
+  (prep 5.24 / 5.28) vs GPU 3× 11.26 / 11.03 (prep 6.39 / 6.11), CPU fallback 128 Ki 13.89. The
+  pool places ~9.9k particles per frame there (83k live, budgets full; the old path dropped more
+  than half of the requests at its cap); spans: slot-age sweep and evictions 0.25–0.38 ms, upload
+  of ~1.5 MB of records 0.14–0.20 ms, compute 0.09 ms, the rest is CPU curve sampling of twice as
+  many requests in the unit / projectile passes.
+- Left: FA emitter curves are still sampled on the CPU once per request (the stress-case cost);
+  moving curve evaluation (`EmitRateCurve` over emitter lifetime, per-particle curve sampling) to
+  the GPU would make requests constant-size. No per-particle depth sorting or soft-particle depth
+  fade (slot order, as before). The compute pass covers all 128 Ki slots every frame (≤ 0.1 ms).
+  `drag` is integrated but FA blueprints have no drag curve, so only the field exists. `Trail` and
+  `Ambient` stay nearly empty in the SCMP_001 land benchmark; the split is a guess, not tuned
+  from games. The live particle count is not shown in the in-game profiler overlay. Done.
 
 ### Arc M — AI IV (79–82)
 
