@@ -105,6 +105,7 @@ start 2 UAB1302 x1 at 383.5,708.5
 start 2 UAB2101 x2 at 352.5,722.5
 start 2 UAB2204 x1 at 355.5,735.5
 start 2 UAL0202 x3 at 345.5,748.5
+start 2 UAL0208 x2 at 350.5,728.5
 # Coastal artillery line (M1_Artillery_Area_1..4) & channel submarine patrol
 start 2 UAB2303 x1 at 162.5,633.5
 start 2 UAB2303 x1 at 218.5,698.5
@@ -122,6 +123,7 @@ start 3 UAB2101 x2 at 227.5,654.5
 start 3 UAB2204 x1 at 242.5,625.5
 start 3 UAL0301 x1 at 266.5,657.5
 start 3 UAL0202 x3 at 240.5,648.5
+start 3 UAL0208 x2 at 240.5,636.5
 
 # --- Act 2: Order Seabring Assault Base (M2_OrderBase_Area) & Commander Gari ---
 start 4 UAB0301 x1 at 327.5,406.5
@@ -131,6 +133,7 @@ start 4 UAB4202 x1 at 315.5,405.5
 start 4 UAB2301 x2 at 305.5,395.5
 start 4 UAB2204 x2 at 325.5,395.5
 start 4 UAL0202 x4 at 310.5,400.5
+start 4 UAL0208 x2 at 330.5,412.5
 
 # Order Commander Gari's Main Base (M3_Order_Base_Area)
 start 5 UAB0301 x1 at 605.5,422.5
@@ -151,6 +154,29 @@ start 6 XSB2304 x2 at 925.5,95.5
 start 6 XSL0303 x3 at 915.5,95.5
 
 # ==============================================================================
+# Base managers (Phase 71): the Order bases keep their layouts, rebuild what the player
+# destroys and send their raids from their own factories (wave size scales with difficulty)
+# ==============================================================================
+wave m1_south_raid UAA0203 x3 XAL0203 x3
+wave m1_north_raid UAA0203 x3 UAL0201 x4
+wave m1_hard_raid UAL0201 x4
+wave m2_assault UAL0202 x3
+wave m2_hard_assault UAL0201 x3
+wave m1_guard UAL0202 x6 UAA0203 x3
+wave m2_guard UAL0202 x4
+
+base m1_south army 2 area M1_South_Base_Area engineers UAL0208 x2 income 25 rebuild 0:15 build 250% guard m1_guard
+base m1_south waves m1_south_raid every 1:10 from 0:50 attack CDRWarp
+base m1_south waves m1_hard_raid every 2:00 from 2:30 attack CDRWarp difficulty hard
+base m1_north army 3 area M1_North_Base_Area engineers UAL0208 x2 income 25 rebuild 0:15 build 250% guard m1_guard
+base m1_north waves m1_north_raid every 1:25 from 1:15 attack CDRWarp
+during m2
+base m2_assault army 4 area M2_OrderBase_Area engineers UAL0208 x2 income 25 rebuild 0:15 build 250% guard m2_guard
+base m2_assault waves m2_assault every 1:30 from 0:45 attack 194.5,375.5
+base m2_assault waves m2_hard_assault every 2:00 from 1:30 attack 194.5,375.5 difficulty hard
+during all
+
+# ==============================================================================
 # Mission Triggers
 # ==============================================================================
 
@@ -164,11 +190,9 @@ when at 0:20 do say "[HQ]: We're uploading the Percival schematic to your ACU; i
 when at 0:32 do say "[HQ]: There's a line of enemy artillery protecting the bases, plus subs in the channel. Clear them out if you can." voice X01_HQ_M01_04847
 when at 0:45 do say "[Gari]: On this day, the Coalition will fall. No one will escape our wrath." voice X01_Gari_M01_04005
 
-# Order air & hover-tank raids against the LZ (spawns stop once the respective base is defeated)
-when every 1:10 from 0:50 do spawn 2 UAA0203 x3 at 355.5,735.5 attack CDRWarp; spawn 2 XAL0203 x3 at 355.5,735.5 attack CDRWarp
-when every 1:25 from 1:15 do spawn 3 UAA0203 x3 at Order_M1_West_Base_Marker attack CDRWarp; spawn 3 UAL0201 x4 at Order_M1_West_Base_Marker attack CDRWarp
-# Difficulty: hard adds a third raid group, easy sends Fletcher's Titans to the LZ early
-when difficulty hard and every 2:00 from 2:30 do spawn 2 UAL0201 x4 at 355.5,735.5 attack CDRWarp
+# Order air & hover-tank raids against the LZ come from the m1 base managers above (they stop
+# once the respective base is defeated); hard adds a third raid group, easy sends Fletcher's
+# Titans to the LZ early
 when difficulty easy and at 1:00 do say "[Fletcher]: Sending you a few Titans, Colonel. ETA forty seconds."; reinforce 0 UEL0303 x4 at 20.5,990.5 move 95.5,930.5 in 0:40
 
 when count 2 structures in area M1_South_Base_Area == 0 do say "[HQ]: Scratch one of the Order forward bases. HQ out." voice X01_HQ_M01_03624; defeat 2
@@ -186,8 +210,7 @@ when count 2 UAS0203 == 0 do objective m1_subs complete; say "[HQ]: Good job. Wi
 during m2
 when at 0:00 do nis 0:07; camera Cam_2_1 zoom 95 over 0:03; camera Cam_2_2 zoom 110 over 0:04; say "[Graham]: Commander, Order units are overwhelming Seabring's defenses! We need your help!" voice X01_Graham_M02_04003; say "[Hall]: Change in plans, Commander. Defend the civilians at Seabring and eradicate Gari's forces." voice X01_Hall_M02_04004
 when at 0:02 do say "[HQ]: Percival reinforcements are gating in at the north base in thirty seconds. HQ out."; reinforce 0 XEL0305 x5 at 250.5,635.5 attack 315.5,410.5 in 0:30
-when every 1:30 from 0:45 do spawn 4 UAL0202 x3 at 315.5,410.5 attack 194.5,375.5
-when difficulty hard and every 2:00 from 1:30 do spawn 4 UAL0201 x3 at 315.5,410.5 attack 194.5,375.5
+# (the assault base's waves on Seabring come from the m2_assault base manager)
 when count 4 structures in area M2_OrderBase_Area == 0 do objective m2_seabring complete; defeat 4; say "[Graham]: The civilians are safe. I am forever in your debt, Commander." voice X01_Graham_M02_04236; phase m3
 
 # ------------------------------------------------------------------------------

@@ -1385,10 +1385,59 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   no hand-placed `coop_start` spots; no lend UI beyond the hotkey (no per-unit target
   picker); menu co-op is 2 seats (CLI up to 4); NIS cameras play for both players.
 
-### Phase 71 — Campaign AI base managers (planned)
-- Scripted enemy armies rebuild bases, send waves from build templates and react to
-  the player instead of `spawn`-only waves; difficulty scales economy and wave size.
-- Exit: Op 1 with base managers stays beatable on hard and takes measurably longer.
+### Phase 71 — Campaign AI base managers (done)
+- `src/base_manager.rs`, run by the mission runtime before the triggers every tick (inside the
+  deterministic sim, cloned and hashed with it). Mission DSL: `wave ID TYPE xN ...` (wave
+  template), `base ID army A area AREA [engineers TYPE xN] [income M[,E]] [rebuild m:ss]
+  [build P%] [guard WAVE]` (a `during` scope activates the base with its phase) and `base ID
+  waves W[,W] every m:ss [from m:ss] [until m:ss] attack P|player [factory TYPE] [difficulty
+  [OP] D]`. Co-op renumbering, marker/area resolution and blueprint loading cover them.
+- A base maintains the army's structures inside its area at activation (the operation's
+  `start` layout): a destroyed one is rebuilt by an idle base engineer after the rebuild
+  delay; T2/T3 factories and upgraded extractors are rebuilt as the base of their
+  `upgrades_to` chain and upgraded in place. It keeps N engineers alive (factory-produced
+  first), idle engineers repair, else assist a busy factory. `guard` keeps a home platoon at
+  strength; wave schedules queue their template (round-robin) on the base's factories, the
+  produced units gather and attack-move to the target (`player` = nearest enemy structure)
+  when complete or after one period. Enemies in the area (+25 m) pull garrison and gathering
+  units onto the nearest intruder; they return when it is clear.
+- Economy: an active base adds 4000 mass / 40000 energy storage (script armies without an ACU
+  could not bank their extractor income), its `income` and a build-rate bonus for the army's
+  factories and engineers (`Skirmish::mission_eco`, FA's AI cheat). Mission difficulty scales
+  wave size (easy 75 %, hard 125 %), income and build bonus (50 % / 150 %) and the rebuild
+  delay (150 % / 50 %). `farust mission --trace` prints each base (sites standing, engineers,
+  gathering, waves, units sent, rebuilt).
+- X1CA_001: the two Order forward bases (m1) and the Seabring assault base (m2) are base
+  managers (2 T2 engineers each, income 25, build 250 %, guard platoon, rebuild 0:15); their
+  raids (same templates and cadence as the old `spawn` waves, hard-only raids kept) come from
+  their factories. X1CA_002: the Order forward base (m1) builds its raids (rebuild 0:20, no
+  bonus). Other operations unchanged.
+- Exit met. Op 1, `--human-ai hard`, mission difficulty normal, time to win before → after
+  (all primaries every run): seed 64087 31:04 → 33:44, 1 31:34 → 33:48, 7 26:24 → 27:06, 99
+  26:52 → 27:55, 1234 27:10 → 37:11, 42 25:27 → 29:30, 2 24:23 → 32:35, 3 25:45 → 27:57, 4
+  27:35 → 48:38, 5 25:33 → 29:04, 6 24:25 → 35:14, 8 27:23 → 34:55, 9 22:56 → 29:07, 10 29:42 →
+  32:33: longer on all 14 seeds, mean 26:52 → 32:48 (+22 %); seeds 11–30 also 20/20 wins
+  (26:11–46:57). Op 2 hard before → after: 20:44 → 21:29, 24:04 → 21:51, 20:18 → 23:49, 20:48
+  → 21:12, 23:58 → 23:10.
+- `mission --suite campaign --seeds 64087,1,7,99,1234`: `--human-ai hard` 30/30 wins (all
+  primaries), `--human-ai easy` 0/30; `--coop 2 --human-ai hard --seeds 64087,1,7` 18/18 (Op 1
+  27:22–30:13, Op 2 17:55–18:20); `--coop 2 --human-ai easy` 1/18 (Op 2 seed 1; two easy AIs
+  won Op 2 3/3 before). Ops 3–6 hashes identical to before (no base declared → nothing changes).
+  Recorded hard replays verify: X1CA_001 `c5bf240cb97e4ca2` (20248 ticks), X1CA_002
+  `464c1faf9410d299` (12899).
+- Rules v14 (protocol unchanged at v20); pre-v14 campaign replays are refused. Base managers are
+  gated to missions that declare bases (`mission_eco` and base state are only hashed when set):
+  `sim-run --ticks 10000` `35db8f2bd7a6faf2`, AI match `0x7f12_b2d3_2c96_8cc9`, `hold_the_line`
+  `9d6d7d5e0d135125` unchanged, no re-baseline. 476/476 tests (synthetic outpost without game
+  data: a destroyed point defense and a T2 factory are rebuilt — the factory as T1 + upgrade —
+  and the rebuilt factory launches a wave that attack-moves to its target; engineers replaced;
+  deterministic across runs and clones; the garrison reacts to an intruder; parser errors;
+  missions without bases keep the economy untouched).
+- Not done: `--difficulty hard` Op 1 4/5 (seed 64087: the m4 Ythotha kills Fletcher while the
+  player AI assaults Shun-Ullevash — the same m4 weakness that cost seed 1 at build 300 %
+  during tuning); no base managers for Gari, the Seraphim or ops 3–6; rebuilding rarely
+  matters in Op 1 (the hard AI razes a base in one push: 0–3 rebuilds per base); bases do not
+  use transports, naval factories or experimentals.
 
 ### Arc K — Observer & caster II (72–73)
 
