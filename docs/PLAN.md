@@ -1421,9 +1421,60 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   revision) 1.4 ms — the next lever for tick frames, untouched here. At 60 fps and 10 Hz that
   is one frame in six.
 
-### Phase 75 — Shadows (planned)
-- Cascaded shadow maps for terrain + units + props, PCF, map-driven sun direction.
-- Exit: shadow snapshot set; frame p50 at 10k units still ≤ 16.6 ms.
+### Phase 75 — Shadows (done)
+- `src/shadows.rs`: cascaded shadow maps replace Phase 22's single camera-centred map. Sun
+  direction from the `.scmap` lighting block (as before). Each frame `compute_cascades` clips
+  the camera frustum against the scene box (terrain bounds + 60 m headroom; 17 × 17 sampled
+  rays + box corners), splits the depth range of what is visible (practical split, λ 0.6 / 0.75),
+  and fits every slice with a square light-space box, sized in quarter-octave steps and snapped
+  to whole texels (no shimmer while panning). The light depth always spans the whole scene box,
+  so casters between the sun and a cascade are never clipped.
+- One depth atlas, one pass, one viewport per tile. Quality levels (`shadow_quality=off|low|high`,
+  `FARUST_SHADOWS`, the Options cycler; `medium` from old settings files reads as `high`; default
+  `high`): `low` = 2 × 1024² cascades with 4 bilinear-compare taps, `high` = 4 × 2048² with
+  9 taps. Receivers (terrain, props / units, terrain decals) pick the finest cascade that holds the
+  point, use a normal offset of 1.5 texels and a depth bias of 0.6 texels (plus a slope-scaled
+  caster bias), and cross-fade into the next cascade over the last 4 % / 7 % of a tile, so no
+  seams show.
+- Casters: terrain in 16 × 16 index-range chunks culled per cascade; prop chunks by AABB, alpha-tested
+  only for `alpha_cutout` props (tree cards; rocks / logs are depth-only); units, wrecks and
+  projectiles through the Phase 74 path. The GPU culler culls the main view and every cascade
+  in one dispatch (`MULTI_CULL_WGSL`: own draw args and output region per view, LOD always from
+  the camera eye). With only the main view it still runs the original single-view shader. The CPU
+  fallback runs the same predicate per cascade. Sharing the main view's visible set would be
+  wrong (units just off screen cast into view). Skinned units cast their sampled pose (same bone
+  palette as the main pass); the pose gate now also passes units inside a cascade, so off-screen
+  casters animate too.
+- `off` renders exactly the pre-phase image: it skips the pass and builds its pipelines from the
+  pre-Phase-75 terrain / instanced / decal shader sources, byte for byte (the cascaded variants
+  are generated from them by replacing only the shadow function). Tests: the off sources'
+  FNV-1a hashes are pinned to `7b4082d`; a synthetic GPU scene renders byte-identical when it is
+  built `off` and when it is switched live from `high` to `off`, and `low` / `high` only darken
+  it, inside a bounded patch next to the caster; multi-view GPU cull matches the CPU per view;
+  cascade fitting covers the visible ground, keeps scene depth in `[0, 1]`, is texel-snapped;
+  terrain chunking keeps every triangle once. Checked by hand against a `7b4082d` build (shadows
+  forced off, `--cull cpu`, `FARUST_FIXED_TIME` pinning the water clock): SCMP_001 / 009 / 015
+  at camera distance 40 and 150, all six PNGs byte-identical.
+- Fixed on the way: with no shadow pass the GPU timer still resolved the unwritten timestamp
+  queries 0/1, and Vulkan waits on them forever (pre-existing `bench-render` hang with shadows
+  off); only written queries are resolved now. Also new: `bench-render --shadows
+  off|low|high --camera-pitch --camera-yaw` (prints shadow-pass GPU time) and
+  `FARUST_FIXED_TIME` (pins the shader clock for byte-comparable snapshots).
+- Render-only: sim, golden hashes (Phase 4 `35db8f2bd7a6faf2` via `sim-run --ticks 10000`,
+  AI match `0x7f12_b2d3_2c96_8cc9` test), `RULES_VERSION` 12, `PROTOCOL_VERSION` 19
+  unchanged. 447 tests pass with `FA_PATH=/nonexistent`.
+- Exit: snapshot set (SCMP_001 / 009 / 015 × camera distance 40 / 150 / 700 (strategic) ×
+  off / low / high, plus `anim --snapshots` construction / firing / banking close-ups), checked
+  by eye with shadow-mask images (lit ÷ unlit luminance). No acne on flat or rough ground, unit /
+  structure / tree shadows attached at the base, no cascade seams; no pixel gets brighter.
+  `bench-render SCMP_001 --no-sim --frames 120 --units 10000`, RTX 5080, 1920x1080, medians of 3
+  interleaved runs (GPU otherwise ~10 % busy, another agent's `farust` on 1–6 cores, load average
+  10–13): pre-phase build (stock 2048² map): frame p50 4.96 ms, prep 1.84, GPU 1.99; `off` 4.77 /
+  2.04 / 1.46; `low` 5.99 / 2.22 / 2.34 (shadow pass 0.59 ms); `high` 6.92 / 1.95 / 3.44 (shadow
+  pass 1.37 ms). 20k `high`: frame p50 9.91 ms (shadow pass 2.02). Earlier, with a game holding
+  50–99 % GPU and ~5 cores: frame p50 `off` ~7.0, `low` ~9.1, `high` ~10.2 ms (shadow pass
+  ~2.5 ms). `high` shadow-pass cost is mostly alpha-tested tree cards (~1 ms of it under
+  contention), then units (~0.5 ms); terrain is negligible. Done.
 
 ### Phase 76 — Water II (planned)
 - Planar reflections, refraction with depth tint, shoreline foam, wakes from naval

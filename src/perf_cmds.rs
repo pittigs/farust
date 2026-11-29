@@ -100,6 +100,8 @@ struct RenderBenchRow {
     prep_ms: Vec<f64>,
     submit_ms: Vec<f64>,
     gpu_ms: Vec<f64>,
+    /// Phase 75: GPU time of the shadow pass alone (part of `gpu_ms`).
+    shadow_gpu_ms: Vec<f64>,
     total_ms: Vec<f64>,
     stats: viewer::DrawStats,
     gpu_timed: bool,
@@ -113,7 +115,8 @@ fn pct(v: &[f64]) -> (f64, f64, f64) {
 }
 
 /// `farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T]
-/// [--size WxH] [--camera-dist D] [--no-sim] [--cull gpu|cpu] [--snapshot OUT.png] [--json]`
+/// [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu]
+/// [--shadows off|low|high] [--snapshot OUT.png] [--json]`
 pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let map_arg = args.get(2).filter(|a| !a.starts_with("--"));
     let map_name = map_arg.map(String::as_str).unwrap_or("SCMP_001").to_string();
@@ -141,6 +144,14 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     if cull_arg != "gpu" && cull_arg != "cpu" {
         return Err(format!("--cull must be gpu or cpu, got {cull_arg}"));
     }
+    // Phase 75: shadow quality (default: settings / `FARUST_SHADOWS`, else high).
+    let shadows = match crate::flag_str(args, "--shadows") {
+        Some(v) => crate::settings::ShadowQuality::parse(v)
+            .ok_or_else(|| format!("--shadows must be off, low or high, got {v}"))?,
+        None => crate::settings::shadow_quality(),
+    };
+    let cam_pitch = crate::flag_str(args, "--camera-pitch").and_then(|s| s.parse::<f32>().ok());
+    let cam_yaw = crate::flag_str(args, "--camera-yaw").and_then(|s| s.parse::<f32>().ok());
 
     let t_load = Instant::now();
     let catalog = Catalog::load(&game_dir)?;
@@ -149,7 +160,8 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let pool = Arc::new(jobs::WorkerPool::new(jobs::default_thread_count()));
     if !json {
         println!(
-            "bench-render: {map_name} {width}x{height} frames={frames} warmup={warmup_ticks} ticks, sim/frame={sim_each_frame} (load {:.0} ms)",
+            "bench-render: {map_name} {width}x{height} frames={frames} warmup={warmup_ticks} ticks, sim/frame={sim_each_frame} shadows={} (load {:.0} ms)",
+            shadows.key(),
             t_load.elapsed().as_secs_f64() * 1000.0
         );
     }
@@ -194,9 +206,17 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
         let aspect = width as f32 / height as f32;
         let mut camera = battle_camera(&session.world, &map, cam_dist, aspect);
         camera.set_aspect(width, height);
+        if let Some(p) = cam_pitch {
+            camera.pitch = p.clamp(0.1, 1.52);
+        }
+        if let Some(y) = cam_yaw {
+            camera.yaw = y;
+        }
 
         let (scene, minimap) = play::build_terrain_loaded_scene(Some(&game_dir), &map, camera.clone());
-        let mut resources = GpuSceneResources::new(&device, &queue, &scene, format, width, height, msaa4_ok, &camera);
+        let mut resources = GpuSceneResources::new_with_shadows(
+            &device, &queue, &scene, format, width, height, msaa4_ok, &camera, shadows,
+        );
         let gpu_timed = resources.enable_gpu_timer(&device, &queue);
         resources.enable_gpu_culling(&adapter, &device);
         let gpu_cull =
@@ -253,6 +273,7 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
             row.total_ms.push((t3 - t0).as_secs_f64() * 1000.0);
             if let Some((s, m)) = gpu {
                 row.gpu_ms.push(s + m);
+                row.shadow_gpu_ms.push(s);
             }
         }
         row.frames = frames;
@@ -291,10 +312,12 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
             let (c50, c95, c99) = pct(&r.prep_ms);
             let (g50, g95, g99) = pct(&r.gpu_ms);
             out.push_str(&format!(
-                "{}{{\"units\":{},\"alive\":{},\"cpu_prep_ms\":[{c50:.3},{c95:.3},{c99:.3}],\"gpu_ms\":[{g50:.3},{g95:.3},{g99:.3}],\"frame_ms\":[{p50:.3},{p95:.3},{p99:.3}],\"submit_ms_p50\":{:.3},\"draw_calls\":{},\"instances\":{},\"triangles\":{},\"unit_instances\":{},\"gpu_timed\":{},\"cull\":\"{}\",\"gpu_visible\":{}}}",
+                "{}{{\"units\":{},\"alive\":{},\"cpu_prep_ms\":[{c50:.3},{c95:.3},{c99:.3}],\"gpu_ms\":[{g50:.3},{g95:.3},{g99:.3}],\"shadow_gpu_ms_p50\":{:.3},\"shadow_cascades\":{},\"frame_ms\":[{p50:.3},{p95:.3},{p99:.3}],\"submit_ms_p50\":{:.3},\"draw_calls\":{},\"instances\":{},\"triangles\":{},\"unit_instances\":{},\"gpu_timed\":{},\"cull\":\"{}\",\"gpu_visible\":{}}}",
                 if i > 0 { "," } else { "" },
                 r.units,
                 r.alive,
+                profiler::percentile(&r.shadow_gpu_ms, 50.0),
+                r.stats.shadow_cascades,
                 profiler::percentile(&r.submit_ms, 50.0),
                 r.stats.draw_calls,
                 r.stats.instances,
@@ -354,6 +377,15 @@ fn print_row(r: &RenderBenchRow) {
         "  draws={} instances={} triangles={} unit_batches={} unit_instances={}",
         r.stats.draw_calls, r.stats.instances, r.stats.triangles, r.stats.unit_batches, r.stats.unit_instances
     );
+    if r.stats.shadow_cascades > 0 {
+        let (s50, s95, _) = pct(&r.shadow_gpu_ms);
+        println!(
+            "  shadows: {} cascades, {} caster draws, shadow pass gpu {s50:.2}/{s95:.2} ms (p50/p95)",
+            r.stats.shadow_cascades, r.stats.shadow_draws
+        );
+    } else {
+        println!("  shadows: off");
+    }
     if r.gpu_cull {
         println!(
             "  cull=gpu: {} indirect draws, {} candidates -> {} visible (instances/triangles above exclude them)",
@@ -372,7 +404,10 @@ fn indent(s: &str, pre: &str) -> String {
 
 /// First positional (non-flag, non-flag-value) argument from `start` (the game dir).
 fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
-    const VALUED: [&str; 9] = [
+    const VALUED: [&str; 12] = [
+        "--shadows",
+        "--camera-pitch",
+        "--camera-yaw",
         "--units",
         "--frames",
         "--warmup-ticks",
