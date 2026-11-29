@@ -913,13 +913,24 @@ impl PendingOrderTracker {
     ///
     /// Any ghost renderer (ring or Phase 60 rectangular footprint) can read this list directly.
     pub fn persistent_build_ghosts(&self, world: &Skirmish, human_army: ArmyId) -> Vec<PendingBuildGhost> {
+        // One pass over the army (Phase 74: was two full unit scans per frame): started sites
+        // plus the committed queued build orders, filtered once every started site is known.
         let mut started_sites: HashSet<(&str, i64, i64)> = HashSet::new();
+        let mut queued: Vec<(u32, &str, i64, i64)> = Vec::new();
         for u in world.units() {
-            if u.alive
-                && u.army == human_army
-                && let Some(ref job) = u.build
-            {
+            if !u.alive || u.army != human_army {
+                continue;
+            }
+            if let Some(ref job) = u.build {
                 started_sites.insert((job.unit_type.as_str(), job.x, job.y));
+            }
+            if u.orders.is_empty() || self.cleared_builders.contains_key(&u.id) {
+                continue;
+            }
+            for ord in &u.orders {
+                if let UnitOrder::Build { unit_type, x, y } = ord {
+                    queued.push((u.id, unit_type.as_str(), *x, *y));
+                }
             }
         }
 
@@ -927,28 +938,12 @@ impl PendingOrderTracker {
         let mut out = Vec::new();
 
         // 1. Committed queued build orders on live own builders (unless locally cleared in-flight).
-        for u in world.units() {
-            if !u.alive || u.army != human_army || u.orders.is_empty() {
+        for (builder, unit_type, x, y) in queued {
+            if started_sites.contains(&(unit_type, x, y)) {
                 continue;
             }
-            if self.cleared_builders.contains_key(&u.id) {
-                continue;
-            }
-            for ord in &u.orders {
-                if let UnitOrder::Build { unit_type, x, y } = ord {
-                    if started_sites.contains(&(unit_type.as_str(), *x, *y)) {
-                        continue;
-                    }
-                    if seen.insert((*x, *y, unit_type.clone())) {
-                        out.push(PendingBuildGhost {
-                            builder: u.id,
-                            unit_type: unit_type.clone(),
-                            x: *x,
-                            y: *y,
-                            in_flight: false,
-                        });
-                    }
-                }
+            if seen.insert((x, y, unit_type.to_string())) {
+                out.push(PendingBuildGhost { builder, unit_type: unit_type.to_string(), x, y, in_flight: false });
             }
         }
 

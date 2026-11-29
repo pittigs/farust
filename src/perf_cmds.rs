@@ -103,6 +103,9 @@ struct RenderBenchRow {
     total_ms: Vec<f64>,
     stats: viewer::DrawStats,
     gpu_timed: bool,
+    /// Phase 74: GPU-driven culling on, and the visible instance count read back from it.
+    gpu_cull: bool,
+    gpu_visible: Option<usize>,
 }
 
 fn pct(v: &[f64]) -> (f64, f64, f64) {
@@ -110,7 +113,7 @@ fn pct(v: &[f64]) -> (f64, f64, f64) {
 }
 
 /// `farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T]
-/// [--size WxH] [--camera-dist D] [--no-sim] [--snapshot OUT.png] [--json]`
+/// [--size WxH] [--camera-dist D] [--no-sim] [--cull gpu|cpu] [--snapshot OUT.png] [--json]`
 pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let map_arg = args.get(2).filter(|a| !a.starts_with("--"));
     let map_name = map_arg.map(String::as_str).unwrap_or("SCMP_001").to_string();
@@ -120,7 +123,7 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
         .unwrap_or("2048,4096,8192")
         .split(',')
         .filter_map(|s| s.trim().parse::<usize>().ok())
-        .map(|n| n.clamp(64, 16_384))
+        .map(|n| n.clamp(64, 32_768))
         .collect();
     if counts.is_empty() {
         return Err("--units needs at least one count".into());
@@ -133,6 +136,11 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let sim_each_frame = !args.iter().any(|a| a == "--no-sim");
     let json = args.iter().any(|a| a == "--json");
     let snapshot = crate::flag_str(args, "--snapshot").map(PathBuf::from);
+    // Phase 74: `--cull gpu` (default when the adapter supports it) or `--cull cpu`.
+    let cull_arg = crate::flag_str(args, "--cull").unwrap_or("gpu").to_ascii_lowercase();
+    if cull_arg != "gpu" && cull_arg != "cpu" {
+        return Err(format!("--cull must be gpu or cpu, got {cull_arg}"));
+    }
 
     let t_load = Instant::now();
     let catalog = Catalog::load(&game_dir)?;
@@ -190,13 +198,16 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
         let (scene, minimap) = play::build_terrain_loaded_scene(Some(&game_dir), &map, camera.clone());
         let mut resources = GpuSceneResources::new(&device, &queue, &scene, format, width, height, msaa4_ok, &camera);
         let gpu_timed = resources.enable_gpu_timer(&device, &queue);
+        resources.enable_gpu_culling(&adapter, &device);
+        let gpu_cull =
+            resources.set_gpu_culling(&device, cull_arg == "gpu" && crate::gpu_cull::CullSupport::of(&adapter).gpu);
         if let Some(ref mm) = minimap {
             resources.set_minimap_texture(&device, &queue, mm);
         }
         play::upload_hud_icons(Some(&game_dir), &device, &queue, &mut resources, &session);
         let templates = play::upload_unit_templates(&device, &queue, &resources, &meshes);
 
-        let mut row = RenderBenchRow { units: n, gpu_timed, ..RenderBenchRow::default() };
+        let mut row = RenderBenchRow { units: n, gpu_timed, gpu_cull, ..RenderBenchRow::default() };
         profiler::reset();
         let warm = 3usize;
         for f in 0..frames + warm {
@@ -247,6 +258,9 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
         row.frames = frames;
         row.alive = session.world.units().count();
         row.stats = resources.draw_stats();
+        if let Some((vis, _)) = resources.read_gpu_cull(&device) {
+            row.gpu_visible = Some(vis.len());
+        }
         if !json {
             print_row(&row);
             println!("  spans (avg ms/frame):\n{}", indent(&profiler::report_table(None), "    "));
@@ -277,7 +291,7 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
             let (c50, c95, c99) = pct(&r.prep_ms);
             let (g50, g95, g99) = pct(&r.gpu_ms);
             out.push_str(&format!(
-                "{}{{\"units\":{},\"alive\":{},\"cpu_prep_ms\":[{c50:.3},{c95:.3},{c99:.3}],\"gpu_ms\":[{g50:.3},{g95:.3},{g99:.3}],\"frame_ms\":[{p50:.3},{p95:.3},{p99:.3}],\"submit_ms_p50\":{:.3},\"draw_calls\":{},\"instances\":{},\"triangles\":{},\"unit_instances\":{},\"gpu_timed\":{}}}",
+                "{}{{\"units\":{},\"alive\":{},\"cpu_prep_ms\":[{c50:.3},{c95:.3},{c99:.3}],\"gpu_ms\":[{g50:.3},{g95:.3},{g99:.3}],\"frame_ms\":[{p50:.3},{p95:.3},{p99:.3}],\"submit_ms_p50\":{:.3},\"draw_calls\":{},\"instances\":{},\"triangles\":{},\"unit_instances\":{},\"gpu_timed\":{},\"cull\":\"{}\",\"gpu_visible\":{}}}",
                 if i > 0 { "," } else { "" },
                 r.units,
                 r.alive,
@@ -286,13 +300,20 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
                 r.stats.instances,
                 r.stats.triangles,
                 r.stats.unit_instances,
-                r.gpu_timed
+                r.gpu_timed,
+                if r.gpu_cull { "gpu" } else { "cpu" },
+                r.gpu_visible.map_or("null".to_string(), |v| v.to_string())
             ));
         }
         out.push_str("]}");
         println!("{out}");
     } else {
         println!("adapter: {} ({:?})", info.name, info.backend);
+        let cs = crate::gpu_cull::CullSupport::of(&adapter);
+        println!(
+            "cull support: compute+indirect={} multi_draw_indirect={} indirect_first_instance={} (requested --cull {cull_arg})",
+            cs.gpu, cs.multi_draw, cs.first_instance
+        );
         println!(
             "{:>6} {:>6} | {:>22} | {:>22} | {:>22} | {:>6} {:>8} {:>11}",
             "units", "alive", "cpu prep p50/95/99", "gpu p50/95/99", "frame p50/95/99", "draws", "inst", "tris"
@@ -333,6 +354,16 @@ fn print_row(r: &RenderBenchRow) {
         "  draws={} instances={} triangles={} unit_batches={} unit_instances={}",
         r.stats.draw_calls, r.stats.instances, r.stats.triangles, r.stats.unit_batches, r.stats.unit_instances
     );
+    if r.gpu_cull {
+        println!(
+            "  cull=gpu: {} indirect draws, {} candidates -> {} visible (instances/triangles above exclude them)",
+            r.stats.indirect_draws,
+            r.stats.cull_candidates,
+            r.gpu_visible.unwrap_or(0)
+        );
+    } else {
+        println!("  cull=cpu");
+    }
 }
 
 fn indent(s: &str, pre: &str) -> String {
@@ -341,8 +372,17 @@ fn indent(s: &str, pre: &str) -> String {
 
 /// First positional (non-flag, non-flag-value) argument from `start` (the game dir).
 fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
-    const VALUED: [&str; 8] =
-        ["--units", "--frames", "--warmup-ticks", "--size", "--camera-dist", "--snapshot", "--iters", "--seed"];
+    const VALUED: [&str; 9] = [
+        "--units",
+        "--frames",
+        "--warmup-ticks",
+        "--size",
+        "--camera-dist",
+        "--snapshot",
+        "--iters",
+        "--seed",
+        "--cull",
+    ];
     let mut i = start;
     while i < args.len() {
         let a = &args[i];
@@ -762,6 +802,7 @@ pub fn run_latency_probe_on(
             let mut resources =
                 GpuSceneResources::new(&device, &queue, &scene, format, width, height, msaa4_ok, &camera);
             resources.enable_gpu_timer(&device, &queue);
+            resources.enable_gpu_culling(&adapter, &device);
             if let Some(ref mm) = minimap {
                 resources.set_minimap_texture(&device, &queue, mm);
             }
@@ -812,7 +853,7 @@ pub fn run_latency_probe_on(
             (prep_ms, gpu_ms)
         } else {
             let t0 = Instant::now();
-            let (_batches, _dv, _di) = play::build_skirmish_render_frame(sess, &map.scmap, &meshes, cam);
+            let (_batches, _dyn) = play::build_skirmish_render_frame(sess, &map.scmap, &meshes, cam);
             let _hud = crate::hud::build_hud_geometry_ex(sess, map, cam, width, height, crate::settings::ui_theme());
             let prep_ms = t0.elapsed().as_secs_f64() * 1000.0;
             (prep_ms, 0.0)
