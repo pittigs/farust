@@ -108,6 +108,13 @@ pub struct ArmyDecl {
     pub no_acu: bool,
     /// Phase 53: AI play style (`personality rush`).
     pub personality: crate::skirmish_ai::Personality,
+    /// Phase 70: map start spot used when `at` is absent (the declared index; co-op
+    /// renumbering keeps it).
+    pub spot: usize,
+    /// Phase 70: offset added to the resolved start (co-op partners gate in beside the player).
+    pub offset: (i64, i64),
+    /// Phase 70: army name override (`Coop1`, ...).
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -461,8 +468,39 @@ pub struct Mission {
     /// Phase 67: debrief texts for victory / defeat.
     pub debrief_win: Option<String>,
     pub debrief_lose: Option<String>,
+    /// Phase 70: human players (`coop N`; 1 = single player). Partners are inserted right
+    /// after the human army, so `coop_group` is `[human, human + 1, ...]`.
+    pub players: usize,
+    /// Phase 70: `coop_start PLACE` gate-in spots for partners 1, 2, ... (default: beside the
+    /// human army's start).
+    pub coop_starts: Vec<Place>,
+    /// Phase 70: the shared player team in a co-op operation (empty in single player).
+    /// Conditions on the human army count for the whole group: `count` sums it, `no units`
+    /// needs every member empty, `dead commander` fires when any member's commander is dead
+    /// (an operation is lost with any player's ACU) and `defeat` defeats all of them.
+    pub coop_group: Vec<ArmyId>,
     /// The exact source text (stored in replays).
     pub source: String,
+}
+
+/// Phase 70: most human players in a co-op operation.
+pub const MAX_COOP_PLAYERS: usize = 4;
+
+/// Phase 70: default distance (milli) between the player's start and each partner's
+/// gate-in spot (east of it) when the mission declares no `coop_start`.
+pub const COOP_OFFSET: i64 = 6 * SCALE;
+
+/// Phase 70: the mission source with a trailing `coop N [FACTION ...]` line (the last one
+/// wins), so co-op travels with the handshake, replays and saves like `difficulty`.
+pub fn source_with_coop(source: &str, players: usize, partner_factions: &[&str]) -> String {
+    let mut out = source.trim_end().to_string();
+    out.push_str(&format!("\n# co-op players\ncoop {players}"));
+    for f in partner_factions {
+        out.push(' ');
+        out.push_str(f);
+    }
+    out.push('\n');
+    out
 }
 
 fn parse_time(s: &str) -> Result<u64, String> {
@@ -859,8 +897,12 @@ impl Mission {
             briefing: Vec::new(),
             debrief_win: None,
             debrief_lose: None,
+            players: 1,
+            coop_starts: Vec::new(),
+            coop_group: Vec::new(),
             source: source.to_string(),
         };
+        let mut coop_factions: Vec<String> = Vec::new();
         let mut during: Option<String> = None;
         for (ln, raw) in source.lines().enumerate() {
             let line = raw.trim();
@@ -892,6 +934,9 @@ impl Mission {
                         at: None,
                         no_acu: false,
                         personality: crate::skirmish_ai::Personality::Balanced,
+                        spot: index,
+                        offset: (0, 0),
+                        label: None,
                     };
                     let mut i = 2;
                     while i < t.len() {
@@ -960,6 +1005,18 @@ impl Mission {
                         return Err(err(format!("duplicate objective '{id}'")));
                     }
                     m.objectives.push(ObjectiveDecl { id, primary, text, phase: during.clone(), marker });
+                }
+                "coop" => {
+                    m.players = t
+                        .get(1)
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .filter(|n| (1..=MAX_COOP_PLAYERS).contains(n))
+                        .ok_or_else(|| err(format!("coop needs 1..={MAX_COOP_PLAYERS} players")))?;
+                    coop_factions = t[2..].iter().map(|f| f.to_ascii_lowercase()).collect();
+                }
+                "coop_start" => {
+                    let p = t.get(1).ok_or_else(|| err("coop_start needs a marker or X,Z".into()))?;
+                    m.coop_starts.push(parse_place(p).map_err(err)?);
                 }
                 "difficulty" => {
                     m.difficulty = t
@@ -1097,7 +1154,84 @@ impl Mission {
                 }
             }
         }
+        if m.players > 1 {
+            m.add_coop_partners(&coop_factions)?;
+        }
         Ok(m)
+    }
+
+    /// Phase 70: inserts `players - 1` human partner armies right after the human army and
+    /// renumbers every later army (and every script reference to it), so lockstep peers are
+    /// armies `human..human + players` and the source text stays the single-player script.
+    fn add_coop_partners(&mut self, factions: &[String]) -> Result<(), String> {
+        let h = self.human_army().ok_or("coop needs a 'human' army")?;
+        let extra = self.players - 1;
+        if self.armies.len() + extra > crate::skirmish::MAX_ARMIES {
+            return Err(format!(
+                "coop {}: {} armies exceed the limit of {}",
+                self.players,
+                self.armies.len() + extra,
+                crate::skirmish::MAX_ARMIES
+            ));
+        }
+        let f = |a: ArmyId| if usize::from(a) > h { a + extra as ArmyId } else { a };
+        for d in &mut self.armies {
+            // Default teams follow the declared index; pin them before renumbering.
+            d.team.get_or_insert(d.index as u8);
+            d.index = usize::from(f(d.index as ArmyId));
+        }
+        for st in &mut self.starts {
+            st.army = f(st.army);
+        }
+        fn remap_cond(c: &mut Cond, f: &dyn Fn(ArmyId) -> ArmyId) {
+            match c {
+                Cond::CommanderDead(a) | Cond::NoUnits(a) | Cond::Count { army: a, .. } => *a = f(*a),
+                Cond::All(parts) => parts.iter_mut().for_each(|p| remap_cond(p, f)),
+                _ => {}
+            }
+        }
+        for t in &mut self.triggers {
+            remap_cond(&mut t.cond, &f);
+            for a in &mut t.actions {
+                match a {
+                    Action::Spawn { army, .. }
+                    | Action::Reinforce { army, .. }
+                    | Action::Order { army, .. }
+                    | Action::Defeat(army)
+                    | Action::Win(army)
+                    | Action::Lose(army) => *army = f(*army),
+                    _ => {}
+                }
+            }
+        }
+        let human = self.armies.iter().find(|d| d.index == h).cloned().ok_or("coop: human army missing")?;
+        for k in 1..=extra {
+            let faction = factions.get(k - 1).cloned().unwrap_or_else(|| human.faction.clone());
+            let (at, offset) = match self.coop_starts.get(k - 1) {
+                Some(p) => (Some(p.clone()), (0, 0)),
+                None => (human.at.clone(), (COOP_OFFSET * k as i64, 0)),
+            };
+            self.armies.push(ArmyDecl {
+                index: h + k,
+                faction,
+                team: human.team,
+                control: Control::Human,
+                at,
+                no_acu: false,
+                personality: crate::skirmish_ai::Personality::Balanced,
+                spot: human.spot,
+                offset,
+                label: Some(format!("Coop{k}")),
+            });
+        }
+        self.armies.sort_by_key(|a| a.index);
+        self.coop_group = (h..=h + extra).map(|a| a as ArmyId).collect();
+        Ok(())
+    }
+
+    /// Phase 70: the co-op group when `a` is the human army of a co-op operation.
+    pub fn coop_members(&self, a: ArmyId) -> Option<&[ArmyId]> {
+        (self.coop_group.len() > 1 && self.coop_group[0] == a).then_some(self.coop_group.as_slice())
     }
 
     /// Index of the human army (first `human`), if any.
@@ -1249,11 +1383,15 @@ pub fn load_file(path: &Path) -> Result<Mission, String> {
     Mission::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The world a mission starts in: army `i` takes its declared `at` marker/position or map
-/// start spot `i`, with its declared faction, team, victory condition, starting units and script.
-pub fn build_world(m: &Mission, catalog: Catalog, map: &MapContext, seed: u64) -> Result<Skirmish, String> {
-    let setups = m
-        .armies
+/// Phase 70: the army setups a mission starts with: army `i` takes its declared `at`
+/// marker/position or map start spot `spot` (plus its co-op `offset`), with its declared
+/// faction and team.
+pub fn mission_setups(
+    m: &Mission,
+    catalog: &Catalog,
+    map: &MapContext,
+) -> Result<Vec<crate::skirmish::ArmySetup>, String> {
+    m.armies
         .iter()
         .map(|d| {
             let faction = catalog
@@ -1266,21 +1404,41 @@ pub fn build_world(m: &Mission, catalog: Catalog, map: &MapContext, seed: u64) -
                     let pos = place.resolve(map)?;
                     let label = match place {
                         Place::Marker(mk) => mk.clone(),
-                        Place::Pos(_) => format!("ARMY_{}", d.index + 1),
+                        Place::Pos(_) => format!("ARMY_{}", d.spot + 1),
                     };
                     (label, pos)
                 }
                 None => {
-                    map.starts.get(d.index).cloned().ok_or_else(|| format!("map has no start spot {}", d.index + 1))?
+                    map.starts.get(d.spot).cloned().ok_or_else(|| format!("map has no start spot {}", d.spot + 1))?
                 }
             };
+            let start = if d.offset == (0, 0) {
+                start
+            } else {
+                (
+                    (start.0 + d.offset.0).clamp(SCALE, (map.size.0 - SCALE).max(SCALE)),
+                    (start.1 + d.offset.1).clamp(SCALE, (map.size.1 - SCALE).max(SCALE)),
+                )
+            };
+            let name = d.label.clone().unwrap_or(name);
             Ok(crate::skirmish::ArmySetup { name, faction, start, team: d.team.unwrap_or(d.index as u8) })
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect()
+}
+
+/// Phase 70: installs mission `m` (victory condition, starting units, script) into a fresh
+/// tick-0 world built from [`mission_setups`] — shared by [`build_world`] and lockstep peers.
+pub fn install_world(m: &Mission, w: &mut Skirmish, map: &MapContext) -> Result<(), String> {
+    w.set_options(GameOptions { victory: m.victory, ..GameOptions::default() });
+    m.install(w, map)
+}
+
+/// The world a mission starts in ([`mission_setups`] + [`install_world`]).
+pub fn build_world(m: &Mission, catalog: Catalog, map: &MapContext, seed: u64) -> Result<Skirmish, String> {
+    let setups = mission_setups(m, &catalog, map)?;
     let mut w = Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &setups, seed)?;
     w.attach_map(map);
-    w.set_options(GameOptions { victory: m.victory, ..GameOptions::default() });
-    m.install(&mut w, map)?;
+    install_world(m, &mut w, map)?;
     Ok(w)
 }
 
@@ -1426,7 +1584,7 @@ pub fn cmd_mission(args: &[String]) -> Result<(), String> {
         return cmd_mission_suite(args);
     }
     let file = args.get(2).filter(|a| !a.starts_with("--")).ok_or(
-        "usage: farust mission FILE [GAME_DIR] [--seed S] [--max-ticks N] [--human-ai DIFF] [--difficulty D] [--record OUT]\n\
+        "usage: farust mission FILE [GAME_DIR] [--seed S] [--max-ticks N] [--human-ai DIFF] [--difficulty D] [--coop N] [--record OUT]\n\
          \x20      farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]",
     )?;
     let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
@@ -1447,6 +1605,11 @@ pub fn cmd_mission(args: &[String]) -> Result<(), String> {
     if let Some(d) = flag("--difficulty") {
         let d = MissionDifficulty::parse(&d).ok_or("bad --difficulty (easy, normal, hard)")?;
         source = source_with_difficulty(&source, d);
+    }
+    // Phase 70: `--coop N` adds N - 1 co-op partner armies (all played by `--human-ai`).
+    if let Some(n) = flag("--coop") {
+        let n: usize = n.parse().map_err(|_| "bad --coop (number of players)")?;
+        source = source_with_coop(&source, n, &[]);
     }
     // `--trace MIN`: per-army status every MIN minutes (mission tuning).
     // Phase 69: fractional minutes too (`--trace 0.25` = every 15 s).
@@ -1503,6 +1666,7 @@ pub fn run_campaign_suite(
     max_ticks: u64,
     human_ai: Option<&str>,
     difficulty: Option<MissionDifficulty>,
+    coop: usize,
 ) -> Result<Vec<SuiteRun>, String> {
     let ops = crate::campaign::builtin_operations();
     let jobs: Vec<(usize, u64)> = (0..ops.len()).flat_map(|i| seeds.iter().map(move |s| (i, *s))).collect();
@@ -1516,10 +1680,14 @@ pub fn run_campaign_suite(
                     let j = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(&(i, seed)) = jobs.get(j) else { break };
                     let op = &ops[i];
-                    let source = match difficulty {
+                    let mut source = match difficulty {
                         Some(d) => source_with_difficulty(&op.source, d),
                         None => op.source.clone(),
                     };
+                    // Phase 70: `--coop N` plays every operation with N - 1 partner armies.
+                    if coop > 1 {
+                        source = source_with_coop(&source, coop, &[]);
+                    }
                     let opts = HeadlessOpts { seed, max_ticks, human_ai, record: false, trace: None };
                     let run = run_headless(&source, game_dir, &opts, &mut |_| {}).map(|r| {
                         let w = &r.world;
@@ -1555,7 +1723,7 @@ pub fn run_campaign_suite(
 /// results (Phase 69).
 fn cmd_mission_suite(args: &[String]) -> Result<(), String> {
     let usage = "usage: farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] \
-                 [--difficulty D] [--max-ticks N]";
+                 [--difficulty D] [--coop N] [--max-ticks N]";
     if args.get(3).map(String::as_str) != Some("campaign") {
         return Err(usage.into());
     }
@@ -1579,10 +1747,11 @@ fn cmd_mission_suite(args: &[String]) -> Result<(), String> {
         .map(|d| MissionDifficulty::parse(&d).ok_or("bad --difficulty (easy, normal, hard)"))
         .transpose()?;
     let human_ai = flag("--human-ai");
-    let runs = run_campaign_suite(&game_dir, &seeds, max_ticks, human_ai.as_deref(), difficulty)?;
+    let coop = flag("--coop").map(|n| n.parse::<usize>().map_err(|_| "bad --coop")).transpose()?.unwrap_or(1);
+    let runs = run_campaign_suite(&game_dir, &seeds, max_ticks, human_ai.as_deref(), difficulty, coop)?;
     let clock = |t: u64| format!("{}:{:02}", t / TICK_HZ / 60, t / TICK_HZ % 60);
     println!(
-        "campaign suite: {} operation(s) x {} seed(s), human army {}, mission difficulty {}",
+        "campaign suite: {} operation(s) x {} seed(s), {coop} player(s), human army {}, mission difficulty {}",
         runs.len() / seeds.len().max(1),
         seeds.len(),
         human_ai.as_deref().map_or("idle".to_string(), |d| format!("played by the {d} AI")),
@@ -1782,13 +1951,24 @@ impl MissionRuntime {
             Cond::Every { period, from, until } => {
                 tick >= *from && until.is_none_or(|u| tick <= u) && (tick - from).is_multiple_of(*period)
             }
-            Cond::CommanderDead(a) => w.armies().get(*a as usize).is_some() && w.commander_of(*a).is_none(),
-            Cond::NoUnits(a) => !w.units().any(|u| u.alive && u.army == *a),
+            Cond::CommanderDead(a) => {
+                let dead = |a: ArmyId| w.armies().get(a as usize).is_some() && w.commander_of(a).is_none();
+                match self.mission.coop_members(*a) {
+                    // Phase 70: any player's commander lost loses a co-op operation.
+                    Some(group) => group.iter().any(|g| dead(*g)),
+                    None => dead(*a),
+                }
+            }
+            Cond::NoUnits(a) => {
+                let group = self.mission.coop_members(*a).unwrap_or(std::slice::from_ref(a));
+                !w.units().any(|u| u.alive && group.contains(&u.army))
+            }
             Cond::Count { army, filter, region, cmp, n } => {
+                let group = self.mission.coop_members(*army).unwrap_or(std::slice::from_ref(army));
                 let c = w
                     .units()
                     .filter(|u| {
-                        if !u.alive || u.army != *army {
+                        if !u.alive || !group.contains(&u.army) {
                             return false;
                         }
                         let ok_filter = match filter {
@@ -1916,7 +2096,10 @@ impl MissionRuntime {
                     *s = if failed { ObjectiveState::Failed } else { ObjectiveState::Complete };
                 }
             }
-            Action::Defeat(army) => w.defeat_army(army),
+            Action::Defeat(army) => match self.mission.coop_members(army) {
+                Some(group) => group.iter().copied().for_each(|g| w.defeat_army(g)),
+                None => w.defeat_army(army),
+            },
             Action::Win(army) => {
                 if self.all_primary_complete() {
                     self.outcome = Some(GameResult::Victory(army));
@@ -1950,6 +2133,82 @@ impl MissionRuntime {
         }
     }
 }
+
+/// Phase 70: a flat 256 × 256 synthetic map for mission / co-op tests (no game data).
+#[cfg(test)]
+pub(crate) fn test_map_context(map_id: &str) -> MapContext {
+    MapContext {
+        map_id: map_id.into(),
+        map_name: "Test".into(),
+        scmap: crate::scmap::ScMap {
+            version_major: 2,
+            version_minor: 60,
+            map_width: 256.0,
+            map_height: 256.0,
+            preview_dds: vec![],
+            heightmap_width: 8,
+            heightmap_height: 8,
+            height_scale: 0.01,
+            heightmap: vec![2000; 81],
+            terrain_shader: String::new(),
+            background_path: String::new(),
+            sky_cubemap_path: String::new(),
+            cubemaps: vec![],
+            lighting: crate::scmap::ScMapLighting::default(),
+            water: crate::scmap::WaterInfo {
+                has_water: false,
+                elevation: 0.0,
+                elevation_deep: 0.0,
+                elevation_abyss: 0.0,
+            },
+            unknown1: 0,
+            unknown2: 0,
+            unknown3: 0,
+            unknown4: 0,
+            post_heightmap_byte: 0,
+            shader_raw: Vec::new(),
+            background_raw: Vec::new(),
+            sky_raw: Vec::new(),
+            cubemaps_raw: Vec::new(),
+            tail_bytes: Vec::new(),
+            terrain_textures: None,
+        },
+        grid: crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+        naval_grid: crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+        amphib_grid: crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+        size: (256 * SCALE, 256 * SCALE),
+        starts: vec![("ARMY_1".into(), (40 * SCALE, 40 * SCALE)), ("ARMY_2".into(), (210 * SCALE, 210 * SCALE))],
+        mass_points: vec![],
+        hydro_points: vec![],
+        has_water: false,
+        props: vec![],
+        markers: BTreeMap::from([("Rendezvous".into(), (120 * SCALE, 120 * SCALE))]),
+        areas: BTreeMap::from([("Rendezvous_Area".into(), (100 * SCALE, 100 * SCALE, 140 * SCALE, 140 * SCALE))]),
+    }
+}
+
+/// Phase 70: synthetic co-op operation for loopback tests (no game data): both commanders
+/// must reach the rendezvous area (the `count 0 RC` sums the co-op group), losing any
+/// commander loses. Append `coop N` with [`source_with_coop`].
+#[cfg(test)]
+pub(crate) const COOP_TEST_MISSION: &str = r#"
+mission "Co-op Rendezvous"
+map TEST_MAP
+victory sandbox
+briefing "[HQ]: Link up at the rendezvous."
+debrief victory "[HQ]: Linked up."
+army 0 faction red team 0 human at 40,40
+army 1 faction blue team 1 ai none at 210,210 no_acu
+start 0 RT x2 at 50,60
+start 1 BT x1 at 220,220
+phase p1 "Link up" area full
+objective link primary "Both commanders reach the rendezvous" area Rendezvous_Area
+objective scout secondary "Ping the rendezvous" at Rendezvous
+when at 0:01 do say "[HQ]: Move out."
+when count 0 RC in area Rendezvous_Area >= 2 do objective link complete; say "[HQ]: Contact."
+when dead commander 0 do objective link fail; lose 0
+when all primary complete do win 0
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -2282,7 +2541,7 @@ when all primary complete do win 0
 
     #[test]
     fn campaign_suite_reports_missing_game_data_as_an_error() {
-        let r = run_campaign_suite(Path::new("/nonexistent/farust-suite"), &[1], 10, None, None);
+        let r = run_campaign_suite(Path::new("/nonexistent/farust-suite"), &[1], 10, None, None, 1);
         assert!(r.is_err());
     }
 
@@ -2468,5 +2727,101 @@ when all primary complete do say "Victory!" voice X01_Hall_M03_04258; win 0
         assert_eq!(rt.objectives["bonus"], ObjectiveState::Active);
         assert_eq!(rt.voices.len(), 2);
         let _ = &mut map;
+    }
+
+    #[test]
+    fn coop_inserts_partners_after_the_human_army_and_renumbers_the_script() {
+        let src = r#"
+mission "C"
+map X
+army 0 faction uef team 0 human at P0
+army 1 faction uef team 0 ai none at P1 no_acu
+army 2 faction aeon ai none
+start 0 UEB1 x1 at 1,1
+start 2 UEB2 x1 at 2,2
+when count 2 structures == 0 do defeat 2; spawn 1 UEL x1 at 3,3; win 0
+when dead commander 0 and no units 2 do lose 0
+"#;
+        let single = Mission::parse(src).unwrap();
+        assert!(single.coop_group.is_empty() && single.players == 1);
+        assert_eq!(Mission::parse(&source_with_coop(src, 1, &[])).unwrap().armies, single.armies);
+        let m = Mission::parse(&source_with_coop(src, 3, &["cybran"])).unwrap();
+        assert_eq!(m.players, 3);
+        assert_eq!(m.coop_group, vec![0, 1, 2]);
+        let idx: Vec<usize> = m.armies.iter().map(|a| a.index).collect();
+        assert_eq!(idx, vec![0, 1, 2, 3, 4]);
+        // Partners: human control, the player's team and start, an offset and a label.
+        assert_eq!(m.armies[1].control, Control::Human);
+        assert_eq!(m.armies[1].faction, "cybran");
+        assert_eq!(m.armies[2].faction, "uef", "default: the player's faction");
+        assert_eq!((m.armies[1].team, m.armies[2].team), (Some(0), Some(0)));
+        assert_eq!(m.armies[1].at, Some(Place::Marker("P0".into())));
+        assert_eq!((m.armies[1].offset, m.armies[2].offset), ((COOP_OFFSET, 0), (2 * COOP_OFFSET, 0)));
+        assert_eq!(m.armies[2].label.as_deref(), Some("Coop2"));
+        // Mission armies keep their spot and default team.
+        assert_eq!((m.armies[3].at.clone(), m.armies[3].team), (Some(Place::Marker("P1".into())), Some(0)));
+        assert_eq!((m.armies[4].spot, m.armies[4].team), (2, Some(2)));
+        assert_eq!(m.starts.iter().map(|s| s.army).collect::<Vec<_>>(), vec![0, 4]);
+        assert_eq!(
+            m.triggers[0].cond,
+            Cond::Count { army: 4, filter: UnitFilter::Structures, region: Region::Map, cmp: Cmp::Eq, n: 0 }
+        );
+        assert!(matches!(m.triggers[0].actions[0], Action::Defeat(4)));
+        assert!(matches!(m.triggers[0].actions[1], Action::Spawn { army: 3, .. }));
+        assert!(matches!(m.triggers[0].actions[2], Action::Win(0)));
+        assert_eq!(m.triggers[1].cond, Cond::All(vec![Cond::CommanderDead(0), Cond::NoUnits(4)]));
+        // `coop_start` places partners; bad counts are refused.
+        let placed = Mission::parse(&format!("{src}\ncoop_start 9,9\ncoop 2")).unwrap();
+        assert_eq!((placed.armies[1].at.clone(), placed.armies[1].offset), (Some(Place::Pos((9000, 9000))), (0, 0)));
+        for bad in ["coop 0", "coop 5", "coop x"] {
+            assert!(Mission::parse(&format!("{src}\n{bad}")).is_err(), "{bad}");
+        }
+        assert!(Mission::parse("map X\narmy 0 ai none\narmy 1 ai none\ncoop 2").is_err(), "needs a human army");
+    }
+
+    #[test]
+    fn every_campaign_operation_supports_two_player_coop() {
+        for op in crate::campaign::builtin_operations() {
+            let m = Mission::parse(&source_with_coop(&op.source, 2, &[])).unwrap();
+            assert_eq!(m.coop_group, vec![0, 1], "{}", op.id);
+            assert_eq!(m.armies.len(), op.mission.armies.len() + 1, "{}", op.id);
+            assert!(m.armies.len() <= crate::skirmish::MAX_ARMIES);
+            assert_eq!(m.armies[1].control, Control::Human);
+            // Every scripted army reference moved with its army.
+            assert_eq!(m.triggers.len(), op.mission.triggers.len());
+            assert_eq!(m.objectives, op.mission.objectives);
+        }
+    }
+
+    #[test]
+    fn coop_conditions_count_the_whole_player_team() {
+        let map = test_map_context("TEST_MAP");
+        let src = source_with_coop(COOP_TEST_MISSION, 2, &[]);
+        let m = Mission::parse(&src).unwrap();
+        let mut w = build_world(&m, crate::skirmish::tests::test_catalog(), &map, 5).unwrap();
+        assert_eq!(w.armies().len(), 3);
+        assert_eq!(w.army(1).unwrap().name, "Coop1");
+        assert_eq!(w.army(1).unwrap().team, 0);
+        let partner = w.commander_of(1).unwrap().pos;
+        assert_eq!((partner.x, partner.y), (40 * SCALE + COOP_OFFSET, 40 * SCALE));
+        assert_eq!(w.units().filter(|u| u.army == 2 && u.type_id == "BT").count(), 1, "enemy is army 2 now");
+        // One commander at the rendezvous is not enough; both (group sum) completes it.
+        let (a0, a1) = (w.commander_of(0).unwrap().id, w.commander_of(1).unwrap().id);
+        w.issue(0, Command::Move { units: vec![a0], x: 120 * SCALE, y: 118 * SCALE, queue: false });
+        w.run(1200);
+        assert!(w.result().is_none());
+        assert_eq!(w.mission().unwrap().objectives["link"], ObjectiveState::Active);
+        w.issue(1, Command::Move { units: vec![a1], x: 122 * SCALE, y: 122 * SCALE, queue: false });
+        w.run(1200);
+        assert_eq!(w.result(), Some(GameResult::Victory(0)));
+        let report = crate::campaign::MatchReport::from_world(&w, 1, &[]);
+        assert_eq!(report.outcome, crate::campaign::Outcome::Victory, "the partner wins too");
+        // Losing the partner's commander loses the operation for both.
+        let mut w = build_world(&m, crate::skirmish::tests::test_catalog(), &map, 5).unwrap();
+        let a1 = w.commander_of(1).unwrap().id;
+        w.kill_unit_for_test(a1);
+        w.run(3);
+        assert_eq!(w.result(), Some(GameResult::Victory(2)));
+        assert_eq!(w.mission().unwrap().objectives["link"], ObjectiveState::Failed);
     }
 }

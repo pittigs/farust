@@ -92,6 +92,17 @@ pub struct NetLobbyState {
     pub peers: Vec<NetPeer>,
     /// Phase 51: host-enabled mods advertised in the lobby (auto-synced at match start).
     pub mods: Vec<crate::mods::ModIdentity>,
+    /// Phase 70: the campaign operation of a co-op lobby (`None` = skirmish).
+    pub coop: Option<CoopLobby>,
+}
+
+/// Phase 70: what a co-op lobby plays — the host picks the operation and difficulty, the
+/// partner's slot faction becomes the partner army's faction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoopLobby {
+    pub op_id: String,
+    pub title: String,
+    pub difficulty: crate::mission::MissionDifficulty,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +130,7 @@ impl NetLobbyState {
             slots: Vec::new(),
             peers: vec![NetPeer { id: HOST_ID, name: host_name.to_string(), ready: true }],
             mods: crate::mods::active_identities(),
+            coop: None,
         };
         s.resize_slots(spots);
         s.slots[0] = NetSlot { kind: NetSlotKind::Peer(HOST_ID), faction: host_faction % 4, team: 0 };
@@ -252,6 +264,18 @@ impl NetLobbyState {
         self.slots.iter().filter(|s| matches!(s.kind, NetSlotKind::Peer(_) | NetSlotKind::Ai)).count()
     }
 
+    /// Phase 70: a co-op lobby for `op` on its map: `players` seats (host + partners), no AI
+    /// slots — the operation's own armies are the opponents.
+    pub fn new_coop(op: CoopLobby, map_name: &str, players: u8, seed: u64, host_name: &str, host_faction: u8) -> Self {
+        let players = players.clamp(2, crate::mission::MAX_COOP_PLAYERS as u8);
+        let mut s = Self::new(&op.op_id, map_name, players as usize, seed, players, host_name, host_faction);
+        for slot in &mut s.slots {
+            slot.team = 0;
+        }
+        s.coop = Some(op);
+        s
+    }
+
     /// Why START is not possible yet (`Ok` = all good).
     pub fn start_check(&self) -> Result<(), String> {
         if self.peers.len() < 2 {
@@ -262,6 +286,10 @@ impl NetLobbyState {
         }
         if let Some(p) = self.peers.iter().find(|p| self.slot_of(p.id).is_none()) {
             return Err(format!("{} has no slot", p.name));
+        }
+        if self.coop.is_some() {
+            // Phase 70: every seat is a player on the shared team.
+            return Ok(());
         }
         let teams: Vec<u8> = self
             .slots
@@ -276,6 +304,30 @@ impl NetLobbyState {
             return Err("all armies are on one team".into());
         }
         Ok(())
+    }
+
+    /// Phase 70: `(peer id, army)` of every human — the host is army 0, the others follow in
+    /// slot order (what [`Self::build_handshake`] assigns).
+    pub fn peer_armies(&self) -> Vec<(u8, ArmyId)> {
+        let mut out = Vec::new();
+        if self.slot_of(HOST_ID).is_some() {
+            out.push(HOST_ID);
+        }
+        out.extend(self.slots.iter().filter_map(|s| match s.kind {
+            NetSlotKind::Peer(id) if id != HOST_ID => Some(id),
+            _ => None,
+        }));
+        out.into_iter().enumerate().map(|(a, id)| (id, a as ArmyId)).collect()
+    }
+
+    /// Phase 70: partner faction keys of a co-op lobby (armies 1.. in seat order).
+    pub fn coop_partner_factions(&self) -> Vec<&'static str> {
+        self.peer_armies()
+            .into_iter()
+            .skip(1)
+            .filter_map(|(id, _)| self.slot_of(id))
+            .map(|i| FACTION_KEYS[self.slots[i].faction as usize % FACTION_KEYS.len()])
+            .collect()
     }
 
     /// Builds the lockstep handshake (host view, `assigned_army` 0) from the map's start
@@ -322,6 +374,7 @@ impl NetLobbyState {
                 tick_limit: 0,
                 assigned_army: 0,
                 mods: self.mods.clone(),
+                mission: None,
             },
             peers,
         ))
@@ -374,6 +427,16 @@ fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
         out.push(p.ready as u8);
     }
     crate::mods::encode_identities(out, &s.mods);
+    // Protocol v20 (Phase 70): co-op operation.
+    match &s.coop {
+        Some(c) => {
+            out.push(1);
+            write_str(out, &c.op_id);
+            write_str(out, &c.title);
+            out.push(c.difficulty as u8);
+        }
+        None => out.push(0),
+    }
 }
 
 fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
@@ -407,7 +470,20 @@ fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
         peers.push(NetPeer { id, name, ready });
     }
     let mods = crate::mods::decode_identities(d, pos)?;
-    Ok(NetLobbyState { map_id, map_name, seed, max_players, slots, peers, mods })
+    let coop = match read_u8(d, pos)? {
+        0 => None,
+        _ => {
+            let op_id = read_str(d, pos)?;
+            let title = read_str(d, pos)?;
+            let difficulty = match read_u8(d, pos)? {
+                0 => crate::mission::MissionDifficulty::Easy,
+                1 => crate::mission::MissionDifficulty::Normal,
+                _ => crate::mission::MissionDifficulty::Hard,
+            };
+            Some(CoopLobby { op_id, title, difficulty })
+        }
+    };
+    Ok(NetLobbyState { map_id, map_name, seed, max_players, slots, peers, mods, coop })
 }
 
 pub fn encode_lobby_msg(m: &LobbyMsg) -> Vec<u8> {
@@ -545,6 +621,25 @@ impl NetHostLaunch {
     /// Sends every peer its handshake and returns the host handshake + lockstep transport.
     pub fn into_transport(self, starts: &[(String, (i64, i64))]) -> Result<(Handshake, LockstepHost), String> {
         let (hs, armies) = self.state.build_handshake(starts)?;
+        self.into_transport_with(hs, armies)
+    }
+
+    /// Phase 70: a co-op lobby's match: `hs` is the operation's handshake
+    /// ([`crate::net::coop_handshake`]), the peers keep their seat order.
+    pub fn into_coop_transport(self, hs: Handshake) -> Result<(Handshake, LockstepHost), String> {
+        self.state.start_check()?;
+        let armies = self.state.peer_armies();
+        if armies.len() != hs.player_count {
+            return Err(format!("{} players seated, the operation needs {}", armies.len(), hs.player_count));
+        }
+        self.into_transport_with(hs, armies)
+    }
+
+    fn into_transport_with(
+        self,
+        hs: Handshake,
+        armies: Vec<(u8, ArmyId)>,
+    ) -> Result<(Handshake, LockstepHost), String> {
         let mut streams = Vec::new();
         let mut peers = self.peers;
         for (id, army) in armies {
@@ -1467,6 +1562,96 @@ mod tests {
         for w in workers {
             assert_eq!(w.join().unwrap(), hb);
         }
+    }
+
+    /// Phase 70: a co-op lobby (host picks the operation and difficulty, the partner joins
+    /// and picks a faction) starts a lockstep match of the operation that ends in Victory on
+    /// one hash.
+    #[test]
+    fn coop_lobby_starts_the_operation_and_both_peers_win_on_one_hash() {
+        use crate::mission::{COOP_TEST_MISSION, MissionDifficulty, source_with_coop, source_with_difficulty};
+        use crate::net::tests::{coop_plan, coop_world};
+        let op = CoopLobby {
+            op_id: "TEST_MAP".into(),
+            title: "Co-op Rendezvous".into(),
+            difficulty: MissionDifficulty::Hard,
+        };
+        let st = NetLobbyState::new_coop(op.clone(), "Test", 2, 4242, "Host", 0);
+        assert_eq!((st.slots.len(), st.max_players), (2, 2));
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        let mut partner = NetLobbyClient::connect(&host.local_addr.to_string(), "Partner");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut asked = false;
+        while !(host.state.start_check().is_ok()
+            && host.state.coop_partner_factions() == ["cybran"]
+            && partner.state.as_ref() == Some(&host.state))
+        {
+            assert!(Instant::now() < deadline, "co-op lobby never got ready");
+            assert!(matches!(host.poll(), HostPoll::Idle | HostPoll::Changed));
+            assert!(partner.poll().is_live());
+            if !asked && partner.peer_id.is_some() {
+                partner.set_ready(true);
+                partner.set_faction(2);
+                asked = true;
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(partner.state.as_ref().and_then(|s| s.coop.clone()), Some(op), "the partner sees the operation");
+        host.begin_start().unwrap();
+        let launch = loop {
+            assert!(Instant::now() < deadline);
+            match host.poll() {
+                HostPoll::Launch(l) => break l,
+                HostPoll::Failed(e) => panic!("{e}"),
+                _ => std::thread::yield_now(),
+            }
+        };
+        assert_eq!(launch.state.peer_armies(), vec![(HOST_ID, 0), (partner.peer_id.unwrap(), 1)]);
+        // The test catalog has no cybran; the partner plays the player's faction here.
+        let source = source_with_coop(&source_with_difficulty(COOP_TEST_MISSION, MissionDifficulty::Hard), 2, &[]);
+        let map = crate::mission::test_map_context("TEST_MAP");
+        let hs =
+            crate::net::coop_handshake(&source, &crate::skirmish::tests::test_catalog(), &map, 4242, 6000).unwrap();
+        let (hs_host, mut t_host) = launch.into_coop_transport(hs).unwrap();
+        let (hs_p, mut t_p) = loop {
+            assert!(Instant::now() < deadline);
+            match partner.poll() {
+                ClientPoll::Launch(hs, t) => break (hs, *t),
+                ClientPoll::Closed(e) => panic!("{e}"),
+                _ => std::thread::yield_now(),
+            }
+        };
+        assert_eq!(hs_p.assigned_army, 1);
+        assert_eq!(hs_p.mission, hs_host.mission, "the operation travels in the handshake");
+        let peer = std::thread::spawn(move || {
+            let mut w = coop_world(&hs_p);
+            let mut core = crate::net::LockstepCore::from_handshake(&w, &hs_p);
+            let h = crate::net::run_headless_scripted(&mut t_p, &mut core, &mut w, 6000, &mut coop_plan(1, 0)).unwrap();
+            (h, w.result())
+        });
+        let mut w = coop_world(&hs_host);
+        assert_eq!(w.mission().unwrap().mission.difficulty, MissionDifficulty::Hard);
+        let mut core = crate::net::LockstepCore::from_handshake(&w, &hs_host);
+        let h = crate::net::run_headless_scripted(&mut t_host, &mut core, &mut w, 6000, &mut coop_plan(0, 0)).unwrap();
+        let (hp, rp) = peer.join().unwrap();
+        assert_eq!(h, hp, "{h:016x} vs {hp:016x}");
+        assert_eq!(
+            (w.result(), rp),
+            (Some(crate::skirmish::GameResult::Victory(0)), Some(crate::skirmish::GameResult::Victory(0)))
+        );
+        // A co-op lobby skips the team rules but still needs every seat taken and ready.
+        let lone = NetLobbyState::new_coop(
+            CoopLobby { op_id: "X".into(), title: "X".into(), difficulty: MissionDifficulty::Easy },
+            "X",
+            2,
+            1,
+            "H",
+            0,
+        );
+        assert!(lone.start_check().is_err());
+        let mut out = Vec::new();
+        encode_state(&mut out, &lone);
+        assert_eq!(decode_state(&out, &mut 0).unwrap(), lone);
     }
 
     #[test]

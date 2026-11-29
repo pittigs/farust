@@ -382,6 +382,22 @@ cargo run --release -- campaign --op X1CA_001 --difficulty hard --human-ai hard 
 cargo run --release -- mission missions/x1ca_001.farust-mission --human-ai hard --difficulty hard
 ```
 
+## Step 70 — co-op campaign
+
+- Two (up to four) players share the player team of an operation over lockstep: each has
+  their own army (the partner gates in beside the player's commander); objectives count the
+  whole team, and losing any player's commander loses the operation.
+- Menu: CAMPAIGN → briefing → HOST CO-OP opens a 2-seat lobby for that operation and
+  difficulty; the partner joins it from MULTIPLAYER with the invite code or address and
+  picks a faction. Ctrl+Shift+G lends the selected units to the partner; Alt+click pings.
+- A co-op win completes the operation in each player's own progress file.
+
+```sh
+cargo run --release -- host 0.0.0.0:15000 --mission X1CA_001 --difficulty hard --play
+cargo run --release -- join HOST:15000 --play
+cargo run --release -- mission missions/x1ca_001.farust-mission --coop 2 --human-ai hard
+```
+
 ## License
 
 FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).

@@ -307,6 +307,7 @@ fn order_cue(cmd: &Command) -> &'static str {
         }
         Command::Enhance { .. } => UI_ORDER_BUILD,
         Command::SetRepeat { .. } | Command::CancelProduce { .. } => UI_ORDER_PRODUCE,
+        Command::GiveUnits { .. } => UI_ORDER_STOP,
     }
 }
 

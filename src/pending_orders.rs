@@ -822,6 +822,10 @@ impl PendingOrderTracker {
             Command::Ping { x, y, .. } => {
                 self.push_ack(army, OrderFeedbackKind::Ping, None, Some((*x, *y)), false);
             }
+            Command::GiveUnits { units, .. } => {
+                let lead = pick_lead_unit(world, army, units);
+                self.push_ack(army, OrderFeedbackKind::Toggle, lead, None, false);
+            }
         }
     }
 

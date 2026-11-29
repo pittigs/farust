@@ -90,7 +90,9 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// v17: both of the above (Phase 45 rejoin + Phase 51 mod sync).
 /// v18 (Phase 59): sim rules v11 (air speeds, acceleration, turn rates & flight model).
 /// v19 (Phase 65): host migration (`NetControl::MigrateAddr`, migration hello / resume frames).
-pub const PROTOCOL_VERSION: u32 = 19;
+/// v20 (Phase 70): co-op campaign — handshake carries the mission script; sim rules v13
+/// (`Command::GiveUnits`, up to 16 armies).
+pub const PROTOCOL_VERSION: u32 = 20;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -140,6 +142,9 @@ pub struct Handshake {
     pub join_turn: u64,
     /// Phase 24/51: host-authoritative enabled mod identities (synced automatically in v16).
     pub mods: Vec<crate::mods::ModIdentity>,
+    /// Phase 70: mission script of a co-op operation (with its `difficulty` / `coop` lines);
+    /// every peer installs it into the tick-0 world. `None` = skirmish.
+    pub mission: Option<String>,
 }
 
 /// Phase 38: first army id given to live observers (they send empty turns, so their
@@ -328,6 +333,14 @@ fn encode_handshake(h: &Handshake) -> Vec<u8> {
     crate::mods::encode_identities(&mut out, &h.mods);
     // Protocol v17 (Phase 45): first turn the receiver submits packets for.
     out.extend_from_slice(&h.join_turn.to_le_bytes());
+    // Protocol v20 (Phase 70): co-op mission script.
+    match &h.mission {
+        Some(src) => {
+            out.push(1);
+            write_str(&mut out, src);
+        }
+        None => out.push(0),
+    }
     out
 }
 
@@ -348,8 +361,8 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     let player_count = read_u8(data, &mut pos)? as usize;
     let assigned_army = read_u8(data, &mut pos)?;
     let n = read_u32(data, &mut pos)? as usize;
-    if n > 16 {
-        return Err(format!("handshake lists {n} armies (max 16)"));
+    if n > crate::skirmish::MAX_ARMIES {
+        return Err(format!("handshake lists {n} armies (max {})", crate::skirmish::MAX_ARMIES));
     }
     let mut setups = Vec::with_capacity(n);
     for _ in 0..n {
@@ -362,6 +375,10 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     }
     let mods = crate::mods::decode_identities(data, &mut pos)?;
     let join_turn = read_u64(data, &mut pos)?;
+    let mission = match read_u8(data, &mut pos)? {
+        0 => None,
+        _ => Some(read_str(data, &mut pos)?),
+    };
     if player_count < 2 || player_count > setups.len() {
         return Err(format!("handshake player_count {player_count} invalid for {} armies", setups.len()));
     }
@@ -377,6 +394,7 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
         tick_limit,
         assigned_army,
         mods,
+        mission,
     })
 }
 
@@ -1990,8 +2008,27 @@ pub struct LockstepCore {
 
 impl LockstepCore {
     pub fn new(world: &Skirmish, local_army: ArmyId, player_count: usize, turn_ticks: u64, input_delay: u64) -> Self {
-        let shared_ais =
-            world.armies().iter().filter(|a| a.id as usize >= player_count).map(|a| ScriptedAi::new(a.id)).collect();
+        // Phase 70: in a co-op operation only the mission's `ai D` armies get a shared AI (the
+        // others are driven by the script alone), with their declared difficulty / style.
+        let shared_ais = match world.mission() {
+            Some(rt) => rt
+                .mission
+                .armies
+                .iter()
+                .filter(|d| d.index >= player_count)
+                .filter_map(|d| match &d.control {
+                    crate::mission::Control::Ai(diff) => Some(ScriptedAi::with_personality(
+                        d.index as ArmyId,
+                        diff.parse().unwrap_or_default(),
+                        d.personality,
+                    )),
+                    _ => None,
+                })
+                .collect(),
+            None => {
+                world.armies().iter().filter(|a| a.id as usize >= player_count).map(|a| ScriptedAi::new(a.id)).collect()
+            }
+        };
         Self {
             local_army,
             player_count,
@@ -2492,6 +2529,30 @@ pub fn run_headless(
     run_headless_with(transport, core, world, ticks, &mut |_, _| true)
 }
 
+/// Phase 70: [`run_headless`] with the local army played by `ai` (e.g. `--human-ai hard`).
+pub fn run_headless_ai(
+    transport: &mut dyn TurnTransport,
+    core: &mut LockstepCore,
+    world: &mut Skirmish,
+    ticks: u64,
+    ai: ScriptedAi,
+) -> Result<u64, String> {
+    run_headless_inner(transport, core, world, ticks, Some(ai), &mut |_, _| true)
+}
+
+/// Phase 70: [`run_headless_with`] without a local AI — `hook` issues every local command
+/// (scripted co-op tests).
+#[cfg(test)]
+pub fn run_headless_scripted(
+    transport: &mut dyn TurnTransport,
+    core: &mut LockstepCore,
+    world: &mut Skirmish,
+    ticks: u64,
+    hook: &mut dyn FnMut(&mut LockstepCore, &Skirmish) -> bool,
+) -> Result<u64, String> {
+    run_headless_inner(transport, core, world, ticks, None, hook)
+}
+
 /// [`run_headless`] with a per-iteration `hook` (queue controls, inspect state); returning
 /// `false` leaves the match immediately (the transport is dropped by the caller =
 /// disconnect). On a desync the peer runs the summary exchange, writes the dump and errors.
@@ -2502,6 +2563,18 @@ pub fn run_headless_with(
     ticks: u64,
     hook: &mut dyn FnMut(&mut LockstepCore, &Skirmish) -> bool,
 ) -> Result<u64, String> {
+    let ai = ScriptedAi::new(core.local_army);
+    run_headless_inner(transport, core, world, ticks, Some(ai), hook)
+}
+
+fn run_headless_inner(
+    transport: &mut dyn TurnTransport,
+    core: &mut LockstepCore,
+    world: &mut Skirmish,
+    ticks: u64,
+    mut ai: Option<ScriptedAi>,
+    hook: &mut dyn FnMut(&mut LockstepCore, &Skirmish) -> bool,
+) -> Result<u64, String> {
     // Round the limit up to a turn boundary so every peer stops after the same exchange.
     let limit = ticks.div_ceil(core.turn_ticks) * core.turn_ticks;
     let mut primed: VecDeque<TurnPacket> = core.prime(world).into();
@@ -2509,14 +2582,15 @@ pub fn run_headless_with(
         let b = transport.exchange(pkt)?;
         receive_or_dump(transport, core, world, b, &mut primed)?;
     }
-    let mut ai = ScriptedAi::new(core.local_army);
     let mut ai_tick = None;
     while world.tick() < limit && world.result().is_none() {
         if !hook(core, world) {
             return Ok(world.state_hash());
         }
         // Decide once per sim tick (paused null turns do not advance it).
-        if ai_tick != Some(world.tick()) {
+        if ai_tick != Some(world.tick())
+            && let Some(ai) = ai.as_mut()
+        {
             ai_tick = Some(world.tick());
             let cmds = ai.decide(world);
             core.queue_local(cmds);
@@ -2869,6 +2943,11 @@ impl NetHandle {
         self.0.lock().ok().and_then(|n| n.failure.clone())
     }
 
+    /// Phase 70: human peers of the match (armies `0..player_count`).
+    pub fn player_count(&self) -> usize {
+        self.0.lock().map(|n| n.core.player_count).unwrap_or(0)
+    }
+
     #[allow(dead_code)]
     pub fn local_army(&self) -> ArmyId {
         self.0.lock().map(|n| n.core.local_army).unwrap_or(0)
@@ -3050,11 +3129,67 @@ pub fn world_from_handshake(
     }
     let mut world = Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &hs.setups, hs.seed)?;
     world.attach_map(map);
+    // Phase 70: a co-op operation installs its script (victory condition, starting units,
+    // triggers) exactly like a single-player mission world.
+    if let Some(m) = handshake_mission(hs)? {
+        crate::mission::install_world(&m, &mut world, map)?;
+    }
     Ok(world)
 }
 
+/// Phase 70: the parsed co-op mission of `hs` (`None` for a skirmish). The mission's
+/// campaign blueprints must be in the catalog first ([`ensure_handshake_types`]).
+pub fn handshake_mission(hs: &Handshake) -> Result<Option<crate::mission::Mission>, String> {
+    hs.mission.as_deref().map(crate::mission::Mission::parse).transpose().map_err(|e| format!("co-op mission: {e}"))
+}
+
+/// Phase 70: loads the campaign / civilian blueprints a co-op mission references.
+pub fn ensure_handshake_types(
+    catalog: &mut crate::skirmish::Catalog,
+    game_dir: &std::path::Path,
+    hs: &Handshake,
+) -> Result<(), String> {
+    match handshake_mission(hs)? {
+        Some(m) => m.ensure_catalog_types(catalog, game_dir),
+        None => Ok(()),
+    }
+}
+
+/// Phase 70: the host handshake of a co-op operation: `source` (with its `coop N` line) on
+/// `map`, the peers being the mission's co-op group (armies `0..players`), every other
+/// mission army simulated on all peers by the script (and its own AI when declared `ai D`).
+pub fn coop_handshake(
+    source: &str,
+    catalog: &crate::skirmish::Catalog,
+    map: &crate::skirmish::MapContext,
+    seed: u64,
+    tick_limit: u64,
+) -> Result<Handshake, String> {
+    let m = crate::mission::Mission::parse(source)?;
+    if !map.map_id.eq_ignore_ascii_case(&m.map) {
+        return Err(format!("mission is for map {} but {} is loaded", m.map, map.map_id));
+    }
+    if m.players < 2 || m.coop_group.first() != Some(&0) {
+        return Err("a co-op operation needs `coop 2..4` and the human army as army 0".into());
+    }
+    Ok(Handshake {
+        map_id: map.map_id.clone(),
+        seed,
+        setups: crate::mission::mission_setups(&m, catalog, map)?,
+        player_count: m.players,
+        turn_ticks: TURN_TICKS,
+        input_delay: DEFAULT_INPUT_DELAY,
+        tick_limit,
+        assigned_army: 0,
+        observers: 0,
+        join_turn: 0,
+        mods: catalog.mods.clone(),
+        mission: Some(source.to_string()),
+    })
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::pathfinding::PathGrid;
     use crate::sim::SCALE;
@@ -3091,6 +3226,7 @@ mod tests {
             tick_limit: ticks,
             assigned_army: 0,
             mods: Vec::new(),
+            mission: None,
         }
     }
 
@@ -3101,6 +3237,169 @@ mod tests {
             Command::Stop { units: vec![] },
             Command::Build { builder: 1, unit_type: "UEB1103".into(), x: 5, y: 6, queue: false },
         ]
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Phase 70: co-op campaign over lockstep (synthetic operation, no game data)
+    // -----------------------------------------------------------------------------------
+
+    pub(crate) fn coop_handshake_for_test(players: usize, ticks: u64) -> Handshake {
+        let map = crate::mission::test_map_context("TEST_MAP");
+        let src = crate::mission::source_with_coop(crate::mission::COOP_TEST_MISSION, players, &[]);
+        coop_handshake(&src, &test_catalog(), &map, 7070, ticks).unwrap()
+    }
+
+    pub(crate) fn coop_world(hs: &Handshake) -> Skirmish {
+        world_from_handshake(test_catalog(), &crate::mission::test_map_context("TEST_MAP"), hs).unwrap()
+    }
+
+    /// The co-op plan of `army` (commands only from `from_tick` on, so a rejoined peer does
+    /// not repeat what its history already holds): both commanders head for the rendezvous,
+    /// army 0 lends its first tank to army 1, army 1 pings and then moves the lent tank.
+    pub(crate) fn coop_plan(army: ArmyId, from_tick: u64) -> impl FnMut(&mut LockstepCore, &Skirmish) -> bool {
+        let mut last = None;
+        move |core, w| {
+            let t = w.tick();
+            if last == Some(t) || t < from_tick {
+                return true;
+            }
+            last = Some(t);
+            let tank = || w.units().filter(|u| u.alive && u.type_id == "RT").map(|u| (u.army, u.id)).min();
+            let cmd = match (army, t) {
+                (_, 10) => w.commander_of(army).map(|c| Command::Move {
+                    units: vec![c.id],
+                    x: (116 + 6 * army as i64) * SCALE,
+                    y: 120 * SCALE,
+                    queue: false,
+                }),
+                (0, 20) => tank().map(|(_, id)| Command::GiveUnits { units: vec![id], to: 1 }),
+                (1, 40) => Some(Command::Ping { kind: 1, x: 120 * SCALE, y: 120 * SCALE }),
+                (1, 90) => w.units().find(|u| u.army == 1 && u.type_id == "RT").map(|u| Command::Move {
+                    units: vec![u.id],
+                    x: 110 * SCALE,
+                    y: 110 * SCALE,
+                    queue: false,
+                }),
+                _ => None,
+            };
+            core.queue_local(cmd);
+            true
+        }
+    }
+
+    /// Host + `players - 1` co-op clients over loopback TCP (rejoin enabled); with
+    /// `leave = Some((army, tick))` that client drops its link at `tick` and rejoins.
+    /// Returns every peer's `(army, final hash, world)`.
+    fn run_coop(players: usize, ticks: u64, leave: Option<(ArmyId, u64)>) -> Vec<(ArmyId, u64, Skirmish)> {
+        let hs = coop_handshake_for_test(players, ticks);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let spare = listener.try_clone().unwrap();
+        let hs_host = hs.clone();
+        let host = std::thread::spawn(move || {
+            let mut t = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
+            t.enable_rejoin(Some(spare), &hs_host, Duration::from_secs(30)).unwrap();
+            let mut w = coop_world(&hs_host);
+            let mut core = LockstepCore::from_handshake(&w, &hs_host);
+            assert!(core.shared_ai_armies().is_empty(), "script-only armies get no shared AI");
+            let h = run_headless_scripted(&mut t, &mut core, &mut w, hs_host.tick_limit, &mut coop_plan(0, 0)).unwrap();
+            (0, h, w)
+        });
+        let clients: Vec<_> = (1..players)
+            .map(|_| {
+                let addr = addr.clone();
+                std::thread::spawn(move || {
+                    let (mut c, hs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+                    assert!(hs.mission.is_some(), "the handshake carries the operation");
+                    let army = hs.assigned_army;
+                    let mut w = coop_world(&hs);
+                    let mut core = LockstepCore::from_handshake(&w, &hs);
+                    let mut plan = coop_plan(army, 0);
+                    let Some((_, at)) = leave.filter(|(a, _)| *a == army) else {
+                        let h = run_headless_scripted(&mut c, &mut core, &mut w, hs.tick_limit, &mut plan).unwrap();
+                        return (army, h, w);
+                    };
+                    run_headless_scripted(&mut c, &mut core, &mut w, hs.tick_limit, &mut |core, w| {
+                        plan(core, w) && w.tick() < at
+                    })
+                    .unwrap();
+                    drop(c); // "process killed"
+                    let (mut c, hs) =
+                        LockstepClient::connect_rejoin_retry(&addr, army, Duration::from_secs(30)).unwrap();
+                    assert!(hs.join_turn > 0 && hs.mission.is_some());
+                    let mut w = coop_world(&hs);
+                    let mut core = LockstepCore::from_handshake(&w, &hs);
+                    let mut plan = coop_plan(army, hs.join_turn * hs.turn_ticks);
+                    let h = run_headless_scripted(&mut c, &mut core, &mut w, hs.tick_limit, &mut plan).unwrap();
+                    (army, h, w)
+                })
+            })
+            .collect();
+        let mut out = vec![host.join().unwrap()];
+        out.extend(clients.into_iter().map(|c| c.join().unwrap()));
+        out
+    }
+
+    /// Phase 70 exit check (no game data): a 2-peer co-op operation ends on one hash with
+    /// Victory on both peers; the lent tank and the partner's ping reach both worlds.
+    #[test]
+    fn coop_operation_ends_in_victory_on_one_hash_with_lend_and_ping() {
+        let peers = run_coop(2, 6000, None);
+        assert_eq!(peers.len(), 2);
+        let (h0, w0) = (peers[0].1, &peers[0].2);
+        assert_eq!(w0.result(), Some(crate::skirmish::GameResult::Victory(0)), "the operation is won");
+        assert!(w0.tick() < 6000, "won before the tick limit ({})", w0.tick());
+        for (army, h, w) in &peers {
+            assert_eq!(*h, h0, "army {army}: {h:016x} vs host {h0:016x}");
+            assert_eq!(w.tick(), w0.tick());
+            let report = crate::campaign::MatchReport::from_world(w, *army, &[]);
+            assert_eq!(report.outcome, crate::campaign::Outcome::Victory, "army {army}");
+            assert_eq!(report.text.as_deref(), Some("[HQ]: Linked up."));
+            // Army 0's first tank now belongs to army 1 and followed army 1's order.
+            let lent = w.units().find(|u| u.type_id == "RT" && u.army == 1).expect("a lent tank");
+            assert!(lent.pos.x > 80 * SCALE, "army 1 moved it ({})", lent.pos.x);
+            assert_eq!(w.units().filter(|u| u.type_id == "RT" && u.army == 0).count(), 1);
+            assert!(w.pings().any(|p| p.1 == 1 && p.2 == 1), "army 1's ping reached army {army}");
+        }
+    }
+
+    /// Phase 64 + 70: a co-op partner whose link breaks rejoins (the host holds its seat) and
+    /// the operation still ends on the uninterrupted hash.
+    #[test]
+    fn coop_partner_rejoins_and_the_operation_ends_on_the_uninterrupted_hash() {
+        let reference = run_coop(2, 6000, None);
+        let peers = run_coop(2, 6000, Some((1, 50)));
+        for (army, h, w) in &peers {
+            assert_eq!(*h, reference[0].1, "army {army}: {h:016x} vs uninterrupted {:016x}", reference[0].1);
+            assert_eq!(w.result(), Some(crate::skirmish::GameResult::Victory(0)));
+        }
+    }
+
+    #[test]
+    fn coop_handshake_carries_the_mission_and_only_ai_armies_get_shared_ais() {
+        let hs = coop_handshake_for_test(2, 0);
+        assert_eq!((hs.player_count, hs.setups.len()), (2, 3));
+        assert_eq!(hs.setups[1].name, "Coop1");
+        assert_eq!(hs.setups[1].team, hs.setups[0].team);
+        let back = decode_handshake(&encode_handshake(&hs)).unwrap();
+        assert_eq!(back, hs);
+        assert!(back.mission.as_deref().unwrap().contains("\ncoop 2"));
+        let w = coop_world(&back);
+        assert_eq!(w.mission().unwrap().mission.coop_group, vec![0, 1]);
+        assert!(LockstepCore::from_handshake(&w, &back).shared_ai_armies().is_empty());
+        // A mission army declared `ai D` is played by a shared AI on every peer.
+        let src = crate::mission::source_with_coop(
+            &crate::mission::COOP_TEST_MISSION.replace("team 1 ai none", "team 1 ai hard"),
+            2,
+            &[],
+        );
+        let hs = coop_handshake(&src, &test_catalog(), &crate::mission::test_map_context("TEST_MAP"), 1, 0).unwrap();
+        assert_eq!(LockstepCore::from_handshake(&coop_world(&hs), &hs).shared_ai_armies(), vec![2]);
+        // Single-player sources and the wrong map are refused.
+        let map = crate::mission::test_map_context("TEST_MAP");
+        assert!(coop_handshake(crate::mission::COOP_TEST_MISSION, &test_catalog(), &map, 1, 0).is_err());
+        let other = crate::mission::test_map_context("OTHER");
+        assert!(coop_handshake(&src, &test_catalog(), &other, 1, 0).is_err());
     }
 
     #[test]

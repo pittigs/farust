@@ -2135,6 +2135,10 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
                 | "--size"
                 | "--rendezvous"
                 | "--netem"
+                | "--mission"
+                | "--difficulty"
+                | "--human-ai"
+                | "--partner-faction"
         ) {
             i += 2;
             continue;
@@ -2151,21 +2155,50 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         Some(first) if first.contains(':') => (first, 1usize),
         _ if use_code => ("0.0.0.0:0", 0usize),
         _ => {
-            return Err("usage: farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2,3] [--factions uef,cybran] [--seed S] [--play] [--headless-ticks N]".to_string());
+            return Err("usage: farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2,3] [--factions uef,cybran] [--seed S] [--play] [--headless-ticks N]\n\
+                        farust host [<ADDR:PORT>] [GAME_DIR] --mission OP_ID|FILE [--difficulty D] [--players 2..4] [--partner-faction F] [--human-ai DIFF] [--code] [--udp] [--play]".to_string());
         }
     };
-    let map_name = pos.get(map_idx).copied().unwrap_or("SCMP_001");
-    let game_dir = pos.get(map_idx + 1).map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
+    // Phase 70: `--mission` hosts a co-op operation (the map comes from the script).
+    let mission_arg = flag_str(args, "--mission");
+    let (map_name, dir_idx) = match mission_arg {
+        Some(_) => ("", map_idx),
+        None => (pos.get(map_idx).copied().unwrap_or("SCMP_001"), map_idx + 1),
+    };
+    let game_dir = pos.get(dir_idx).map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
     let seed = flag_str(args, "--seed")
         .map(|s| s.parse::<u64>().map_err(|_| format!("invalid --seed '{s}'")))
         .transpose()?
         .unwrap_or(sim::DEFAULT_SEED);
-    let ticks = flag_usize(args, "--headless-ticks").unwrap_or(1800) as u64;
+    let ticks = flag_usize(args, "--headless-ticks").map(|t| t as u64).unwrap_or(if mission_arg.is_some() {
+        mission::DEFAULT_MISSION_TICKS
+    } else {
+        1800
+    });
     let players = flag_usize(args, "--players").unwrap_or(2);
     if !(2..=8).contains(&players) {
         return Err(format!("--players {players} out of range 2..=8"));
     }
     let interactive = has_flag(args, "--play");
+    let human_ai = parse_human_ai(args)?;
+
+    if let Some(spec) = mission_arg {
+        let source = coop_source(spec, args, players)?;
+        let mut catalog = skirmish::Catalog::load(&game_dir)?;
+        let m = mission::Mission::parse(&source)?;
+        m.ensure_catalog_types(&mut catalog, &game_dir)?;
+        let map = skirmish::MapContext::load(&game_dir, &m.map)?;
+        let hs = net::coop_handshake(&source, &catalog, &map, seed, if interactive { 0 } else { ticks })?;
+        println!(
+            "Co-op operation \"{}\" ({}, difficulty {}): players are armies 0..{}",
+            m.name,
+            m.map,
+            m.difficulty.label(),
+            m.players
+        );
+        let opts = HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai };
+        return host_handshake(args, opts, &game_dir, catalog, map, hs);
+    }
 
     let catalog = skirmish::Catalog::load(&game_dir)?;
     let map = skirmish::MapContext::load(&game_dir, map_name)?;
@@ -2207,7 +2240,58 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         observers: flag_usize(args, "--observers").unwrap_or(0).min(8),
         join_turn: 0,
         mods: catalog.mods.clone(),
+        mission: None,
     };
+    let opts = HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai };
+    host_handshake(args, opts, &game_dir, catalog, map, hs)
+}
+
+/// Phase 70: how `farust host` serves the match once the handshake is built.
+struct HostRun<'a> {
+    use_code: bool,
+    use_udp: bool,
+    netem: udp_transport::NetemConfig,
+    netem_spec: Option<&'a str>,
+    rv_addr: String,
+    addr: &'a str,
+    interactive: bool,
+    ticks: u64,
+    human_ai: Option<skirmish_ai::ScriptedAi>,
+}
+
+/// Phase 70: `--human-ai DIFF` (headless peers play their army with that AI difficulty).
+fn parse_human_ai(args: &[String]) -> Result<Option<skirmish_ai::ScriptedAi>, String> {
+    flag_str(args, "--human-ai")
+        .map(|d| d.parse::<skirmish_ai::Difficulty>().map(|d| skirmish_ai::ScriptedAi::with_difficulty(0, d)))
+        .transpose()
+}
+
+/// Phase 70: the co-op mission source for `--mission OP_ID|FILE` with `--difficulty` and
+/// `--partner-faction` applied (`coop PLAYERS` appended).
+fn coop_source(spec: &str, args: &[String], players: usize) -> Result<String, String> {
+    let base = match campaign::builtin_operations().into_iter().find(|o| o.id.eq_ignore_ascii_case(spec)) {
+        Some(op) => op.source,
+        None => mission::load_file(Path::new(spec))?.source,
+    };
+    let mut source = base;
+    if let Some(d) = flag_str(args, "--difficulty") {
+        let d = mission::MissionDifficulty::parse(d).ok_or("bad --difficulty (easy, normal, hard)")?;
+        source = mission::source_with_difficulty(&source, d);
+    }
+    let factions: Vec<&str> = flag_str(args, "--partner-faction").map(|f| f.split(',').collect()).unwrap_or_default();
+    Ok(mission::source_with_coop(&source, players, &factions))
+}
+
+fn host_handshake(
+    args: &[String],
+    o: HostRun,
+    game_dir: &Path,
+    catalog: skirmish::Catalog,
+    map: skirmish::MapContext,
+    hs: net::Handshake,
+) -> Result<(), String> {
+    let HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai } = o;
+    let players = hs.player_count;
 
     let proto_label = match (use_udp, netem_spec) {
         (true, Some(spec)) => format!("UDP (netem {spec})"),
@@ -2215,10 +2299,11 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         (false, _) => "TCP".to_string(),
     };
     println!(
-        "Hosting {players}-player {proto_label} lockstep match on {addr} ({}, {} armies, {} AI, seed {seed}); waiting for {} client(s)...",
+        "Hosting {players}-player {proto_label} lockstep match on {addr} ({}, {} armies, {} AI, seed {}); waiting for {} client(s)...",
         map.map_id,
         hs.setups.len(),
         hs.setups.len() - players,
+        hs.seed,
         players - 1
     );
     let (mut host, bound) = if use_code && use_udp {
@@ -2249,7 +2334,7 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
     host.enable_rejoin(None, &hs, std::time::Duration::from_secs(grace))?;
     let via = host.rejoin_code().map(|c| format!("code {c}")).unwrap_or_else(|| bound.to_string());
     println!("Rejoin enabled via {via} (a dropped player is waited for {grace}s before the AI takes over)");
-    let meshes = interactive.then(|| play::UnitMeshCache::load(Some(&game_dir), &catalog));
+    let meshes = interactive.then(|| play::UnitMeshCache::load(Some(game_dir), &catalog));
     let world = net::world_from_handshake(catalog, &map, &hs)?;
     if let Some(meshes) = meshes {
         let (width, height) = parse_size_flag(args).unwrap_or((1280, 800));
@@ -2259,9 +2344,9 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
             session.latency_probe.set_enabled(true);
         }
         net::NetHandle::start(&session.world, &hs, Box::new(host))?.attach(&mut session);
-        return play::run_play_window(Some(&game_dir), session, map, meshes, width, height);
+        return play::run_play_window(Some(game_dir), session, map, meshes, width, height);
     }
-    let res = run_headless_peer("host", &mut host, world, &hs, ticks);
+    let res = run_headless_peer("host", &mut host, world, &hs, ticks, human_ai);
     if let Some(st) = host.netem_stats()
         && (st.dropped > 0 || st.duplicated > 0 || st.reordered > 0)
     {
@@ -2291,7 +2376,14 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         let a = args[i].as_str();
         if matches!(
             a,
-            "--code" | "--rendezvous" | "--headless-ticks" | "--size" | "--netem" | "--rejoin" | "--migrate-port"
+            "--code"
+                | "--rendezvous"
+                | "--headless-ticks"
+                | "--size"
+                | "--netem"
+                | "--rejoin"
+                | "--migrate-port"
+                | "--human-ai"
         ) {
             i += 2;
             continue;
@@ -2403,7 +2495,12 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     } else {
         flag_usize(args, "--headless-ticks").unwrap_or(1800) as u64
     };
-    let catalog = skirmish::Catalog::load(&game_dir)?;
+    let mut catalog = skirmish::Catalog::load(&game_dir)?;
+    // Phase 70: a co-op operation brings its script; load its campaign blueprints first.
+    net::ensure_handshake_types(&mut catalog, &game_dir, &hs)?;
+    if let Some(m) = net::handshake_mission(&hs)? {
+        println!("Co-op operation \"{}\" ({}, difficulty {})", m.name, m.map, m.difficulty.label());
+    }
     let map = skirmish::MapContext::load(&game_dir, &hs.map_id)?;
     let meshes = interactive.then(|| play::UnitMeshCache::load(Some(&game_dir), &catalog));
     let world = net::world_from_handshake(catalog, &map, &hs)?;
@@ -2429,7 +2526,7 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         return play::run_play_window(Some(&game_dir), session, map, meshes, width, height);
     }
     let mut client = client;
-    let res = run_headless_peer("client", &mut client, world, &hs, ticks);
+    let res = run_headless_peer("client", &mut client, world, &hs, ticks, parse_human_ai(args)?);
     for m in client.migrations() {
         println!(
             "host migration: turn {} army {} -> army {}{}",
@@ -2456,6 +2553,7 @@ fn run_headless_peer(
     mut world: skirmish::Skirmish,
     hs: &net::Handshake,
     ticks: u64,
+    human_ai: Option<skirmish_ai::ScriptedAi>,
 ) -> Result<(), String> {
     let mut core = net::LockstepCore::from_handshake(&world, hs);
     println!(
@@ -2465,7 +2563,13 @@ fn run_headless_peer(
         core.shared_ai_armies()
     );
     let t0 = Instant::now();
-    let final_hash = net::run_headless(transport, &mut core, &mut world, ticks)?;
+    let final_hash = match human_ai {
+        Some(ai) => {
+            let ai = skirmish_ai::ScriptedAi::with_difficulty(hs.assigned_army, ai.difficulty);
+            net::run_headless_ai(transport, &mut core, &mut world, ticks, ai)?
+        }
+        None => net::run_headless(transport, &mut core, &mut world, ticks)?,
+    };
     println!(
         "lockstep {role} complete: army={} players={} ticks={} turns={} hash={final_hash:016x} ({:.0}ms)",
         hs.assigned_army,
@@ -2474,6 +2578,19 @@ fn run_headless_peer(
         core.exec_turn(),
         t0.elapsed().as_secs_f64() * 1000.0
     );
+    // Phase 70: co-op operations report the script's outcome and objectives.
+    if let Some(rt) = world.mission() {
+        let report = campaign::MatchReport::from_world(&world, hs.assigned_army, &[]);
+        println!(
+            "co-op {role}: {} -> {:?} after {} ({:?}), objectives {}/{} complete",
+            rt.mission.name,
+            world.result(),
+            report.time_label(),
+            report.outcome,
+            report.objectives.iter().filter(|o| o.state == mission::ObjectiveState::Complete).count(),
+            report.objectives.len()
+        );
+    }
     Ok(())
 }
 

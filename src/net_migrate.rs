@@ -983,6 +983,14 @@ mod tests {
         Skirmish::new(test_catalog(), grid, (256 * SCALE, 256 * SCALE), mass, setups, seed).unwrap()
     }
 
+    /// The tick-0 world of `hs` (Phase 70: a co-op operation when it carries a mission).
+    fn hs_world(hs: &Handshake) -> Skirmish {
+        match hs.mission {
+            Some(_) => crate::net::tests::coop_world(hs),
+            None => world(&hs.setups, hs.seed),
+        }
+    }
+
     fn handshake(players: usize, armies: usize, seed: u64, ticks: u64) -> Handshake {
         Handshake {
             observers: 0,
@@ -996,6 +1004,7 @@ mod tests {
             tick_limit: ticks,
             assigned_army: 0,
             mods: Vec::new(),
+            mission: None,
         }
     }
 
@@ -1109,7 +1118,7 @@ mod tests {
                     h
                 }
             };
-            let mut w = world(&hs_host.setups, hs_host.seed);
+            let mut w = hs_world(&hs_host);
             let mut core = LockstepCore::from_handshake(&w, &hs_host);
             let result =
                 run_headless_with(&mut t, &mut core, &mut w, hs_host.tick_limit, &mut |_, w| w.tick() < kill_host_at);
@@ -1164,7 +1173,7 @@ mod tests {
                         t.kill_relay_at = Some((turn, to));
                     }
                     t.hooks = hooks.lock().unwrap().remove(&hs.assigned_army).unwrap_or_default();
-                    let mut w = world(&hs.setups, hs.seed);
+                    let mut w = hs_world(&hs);
                     let mut core = LockstepCore::from_handshake(&w, &hs);
                     let result = run_headless(&mut t, &mut core, &mut w, hs.tick_limit);
                     let migrations = t.migrations().to_vec();
@@ -1217,7 +1226,7 @@ mod tests {
             phs.assigned_army = army;
             peers.push(std::thread::spawn(move || {
                 let mut link = MemLink { tx: ptx, rx: brx };
-                let mut w = world(&phs.setups, phs.seed);
+                let mut w = hs_world(&phs);
                 let mut core = LockstepCore::from_handshake(&w, &phs);
                 (army, run_headless(&mut link, &mut core, &mut w, phs.tick_limit))
             }));
@@ -1289,6 +1298,11 @@ mod tests {
     ) {
         let mut hs = handshake(players, armies, 6565, ticks);
         hs.observers = observers;
+        migration_exit_check(start, hs, kill_at, sensitive);
+    }
+
+    fn migration_exit_check(start: Start, hs: Handshake, kill_at: u64, sensitive: bool) {
+        let (players, observers, ticks) = (hs.player_count, hs.observers, hs.tick_limit);
         let limit = ticks.div_ceil(TURN_TICKS) * TURN_TICKS;
         let peers = run_migration(start, hs.clone(), kill_at, None, Knobs::default());
         assert!(peers[0].tick < limit, "the host died mid-match");
@@ -1329,6 +1343,14 @@ mod tests {
     #[test]
     fn killed_host_migrates_to_lowest_army_and_matches_uninterrupted_relay() {
         single_migration_exit_check(Start::Tcp, 4, 1, 5, 3000, 300, true);
+    }
+
+    /// Phase 70: a 3-player co-op operation survives losing its host — the partners migrate
+    /// to army 1, the script keeps running and they end on the never-failing relay's hash.
+    #[test]
+    fn coop_operation_survives_host_loss() {
+        let hs = crate::net::tests::coop_handshake_for_test(3, 2400);
+        migration_exit_check(Start::Tcp, hs, 300, false);
     }
 
     /// Same over a UDP match: the survivors migrate to a TCP relay on army 1.

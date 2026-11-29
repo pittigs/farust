@@ -187,6 +187,8 @@ enum Action {
     CampaignBriefing,
     CampaignStart,
     CampaignBack,
+    /// Phase 70: host the briefed operation as a 2-player co-op lobby.
+    CampaignHostCoop,
     /// Phase 39 accessibility toggles.
     ToggleColorblind,
     ToggleMouseSwap,
@@ -462,6 +464,29 @@ impl MenuState {
             &self.settings.player_name,
             self.settings.default_faction as u8,
         );
+        self.open_host_lobby(addr, st)
+    }
+
+    /// Phase 70: CAMPAIGN → BRIEFING → HOST CO-OP: a 2-seat lobby for the briefed operation
+    /// at its difficulty (partner joins with the invite code or address like any lobby).
+    pub(crate) fn start_coop_lobby(&mut self) -> Result<(), String> {
+        let op = self.campaign.op().ok_or("no operation selected")?;
+        if self.campaign.stage != crate::campaign::Stage::Briefing {
+            return Err("open the operation's briefing first".into());
+        }
+        let coop = crate::net_lobby::CoopLobby {
+            op_id: op.id.clone(),
+            title: op.title().to_string(),
+            difficulty: self.campaign.difficulty(),
+        };
+        let map_id = op.mission.map.clone();
+        let seed = self.lobby.as_ref().map(|l| l.seed).unwrap_or(crate::sim::DEFAULT_SEED);
+        let st = NetLobbyState::new_coop(coop, &map_id, 2, seed, &self.settings.player_name, 0);
+        let addr = self.mp_host_addr.clone();
+        self.open_host_lobby(&addr, st)
+    }
+
+    fn open_host_lobby(&mut self, addr: &str, st: NetLobbyState) -> Result<(), String> {
         let mut host = NetLobbyHost::bind(addr, st)?;
         self.mp_host_addr = host.local_addr.to_string();
         let mut status_msg = format!("Hosting lobby on {}", self.mp_host_addr);
@@ -1146,7 +1171,10 @@ impl MenuState {
                 if host.invite_code.is_some() {
                     out.push((Rect::new(c.x + left_w - 134.0, c.y + 8.0, 122.0, 24.0), Action::MpCopyInviteCode));
                 }
-                out.push((Rect::new(c.x + 12.0, c.y + 44.0, mw - 120.0, 28.0), Action::MpHostNextMap));
+                // Phase 70: a co-op lobby plays the host's briefed operation (no map choice).
+                if st.coop.is_none() {
+                    out.push((Rect::new(c.x + 12.0, c.y + 44.0, mw - 120.0, 28.0), Action::MpHostNextMap));
+                }
                 out.push((Rect::new(c.x + 12.0 + mw - 112.0, c.y + 44.0, 112.0, 28.0), Action::MpHostSeedRandom));
                 let _ = Action::MpHostPrevMap;
                 for i in 0..st.slots.len() {
@@ -1217,11 +1245,13 @@ impl MenuState {
 
         if let Some(st) = lobby_state {
             let max_map_w = if is_host { left_w - 156.0 } else { left_w - 28.0 };
-            let hdr_txt = c.fonts.fit(
-                bold(16.0),
-                &format!("MAP: {} ({})   SEED: {}", st.map_name, st.map_id, st.seed),
-                max_map_w,
-            );
+            let hdr = match &st.coop {
+                Some(op) => {
+                    format!("CO-OP: {} ({}) · {}   SEED: {}", op.title, op.op_id, op.difficulty.label(), st.seed)
+                }
+                None => format!("MAP: {} ({})   SEED: {}", st.map_name, st.map_id, st.seed),
+            };
+            let hdr_txt = c.fonts.fit(bold(16.0), &hdr, max_map_w);
             c.text(cnt.x + 14.0, cnt.y + 12.0, bold(16.0), &hdr_txt, theme::GOLD);
             let mods_line = if st.mods.is_empty() {
                 "MODS: Stock FA".to_string()
@@ -2236,6 +2266,7 @@ impl MenuState {
             | Action::CampaignDifficulty
             | Action::CampaignBriefing
             | Action::CampaignStart
+            | Action::CampaignHostCoop
             | Action::CampaignBack => return self.campaign_click(act),
             Action::StartTutorial => return MenuEvent::StartTutorial,
             Action::ToggleColorblind => self.draft.colorblind = !self.draft.colorblind,
@@ -3019,6 +3050,16 @@ impl ShellApp {
         }
     }
 
+    /// Phase 70: a co-op match is running — its end records progress and opens the debrief
+    /// (for an operation this build knows; others play without campaign tracking).
+    fn begin_coop_match(&mut self, op_id: &str) {
+        if matches!(self.active, ActiveMode::Match(_)) && self.state.campaign.begin_coop(op_id).is_ok() {
+            self.campaign_match = true;
+        } else if self.state.campaign.stage == crate::campaign::Stage::Briefing {
+            self.state.campaign.launch_failed();
+        }
+    }
+
     fn poll_mp(&mut self, event_loop: &ActiveEventLoop) -> bool {
         let mut dirty = false;
         let mut host_launch = None;
@@ -3065,8 +3106,29 @@ impl ShellApp {
         }
         if let Some(launch) = host_launch {
             self.state.mp_session = MpSession::None;
-            match start_net_host_match(&self.state.game_dir, launch, &self.state.settings) {
-                Ok((sess, map, meshes)) => self.enter_match(event_loop, sess, map, meshes),
+            // Phase 70: a co-op lobby starts the briefed operation with the seated partners.
+            let coop = match launch.state.coop.as_ref() {
+                Some(_) => match self
+                    .state
+                    .campaign
+                    .coop_launch(launch.state.peer_armies().len(), &launch.state.coop_partner_factions())
+                {
+                    Ok(l) => Some(l),
+                    Err(e) => {
+                        self.state.screen = ScreenId::Multiplayer;
+                        self.state.set_status(format!("Co-op launch error: {e}"), true);
+                        return true;
+                    }
+                },
+                None => None,
+            };
+            match start_net_host_match(&self.state.game_dir, launch, coop.as_ref(), &self.state.settings) {
+                Ok((sess, map, meshes)) => {
+                    self.enter_match(event_loop, sess, map, meshes);
+                    if let Some(l) = coop {
+                        self.begin_coop_match(&l.op_id);
+                    }
+                }
                 Err(e) => {
                     self.state.screen = ScreenId::Multiplayer;
                     self.state.set_status(format!("Net launch error: {e}"), true);
@@ -3076,8 +3138,14 @@ impl ShellApp {
         }
         if let Some((hs, transport)) = client_launch {
             self.state.mp_session = MpSession::None;
+            let coop_op = crate::net::handshake_mission(&hs).ok().flatten().map(|m| m.map);
             match start_net_client_match(&self.state.game_dir, hs, transport, &self.state.settings) {
-                Ok((sess, map, meshes)) => self.enter_match(event_loop, sess, map, meshes),
+                Ok((sess, map, meshes)) => {
+                    self.enter_match(event_loop, sess, map, meshes);
+                    if let Some(op_id) = coop_op {
+                        self.begin_coop_match(&op_id);
+                    }
+                }
                 Err(e) => {
                     self.state.screen = ScreenId::Multiplayer;
                     self.state.set_status(format!("Net join error: {e}"), true);
@@ -3545,11 +3613,20 @@ fn build_replay_from_menu(
 fn start_net_host_match(
     game_dir: &Path,
     launch: crate::net_lobby::NetHostLaunch,
+    coop: Option<&crate::campaign::Launch>,
     settings: &Settings,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let catalog = Catalog::load(game_dir)?;
+    let mut catalog = Catalog::load(game_dir)?;
     let map = MapContext::load(game_dir, &launch.state.map_id)?;
-    let (hs, mut host) = launch.into_transport(&map.starts)?;
+    let (hs, mut host) = match coop {
+        // Phase 70: the operation's own armies and script; the seats are armies 0..players.
+        Some(l) => {
+            crate::mission::ensure_mission_types_src(&l.source, &mut catalog, game_dir)?;
+            let seed = launch.state.seed;
+            launch.into_coop_transport(crate::net::coop_handshake(&l.source, &catalog, &map, seed, 0)?)?
+        }
+        None => launch.into_transport(&map.starts)?,
+    };
     // Phase 64: the lobby listener / invite code keep accepting rejoins during the match.
     host.enable_rejoin(None, &hs, std::time::Duration::from_secs(20))?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
@@ -3566,7 +3643,9 @@ fn start_net_client_match(
     client: crate::net::RejoiningClient,
     settings: &Settings,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let catalog = Catalog::load(game_dir)?;
+    let mut catalog = Catalog::load(game_dir)?;
+    // Phase 70: a co-op operation brings its script; load its campaign blueprints first.
+    crate::net::ensure_handshake_types(&mut catalog, game_dir, &hs)?;
     let map = MapContext::load(game_dir, &hs.map_id)?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let world = world_from_handshake(catalog, &map, &hs)?;
@@ -3925,6 +4004,68 @@ mod tests {
         click(&mut st, Action::CampaignBack);
         assert_eq!((st.screen, st.campaign.stage), (ScreenId::Campaign, crate::campaign::Stage::Select));
         assert_eq!(st.campaign.op_progress(0).victories, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 70: BRIEFING → HOST CO-OP opens a 2-seat co-op lobby for the briefed operation;
+    /// a co-op win records progress like a solo one plus `coop_victories`.
+    #[test]
+    fn briefing_host_coop_opens_a_coop_lobby_and_records_coop_progress() {
+        let size = (1280.0, 800.0);
+        let dir = std::env::temp_dir().join(format!("farust-menu-coop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let progress = dir.join("progress.ini");
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.campaign.set_path(Some(progress.clone()));
+        st.mp_host_addr = "127.0.0.1:0".into();
+        st.mp_use_code = false;
+        let click = |st: &mut MenuState, act: Action| {
+            let (x, y) = st.widgets(size.0, size.1).into_iter().find(|(_, a)| *a == act).expect("widget").0.center();
+            st.click(size.0, size.1, x, y)
+        };
+        click(&mut st, Action::Go(ScreenId::Campaign));
+        click(&mut st, Action::CampaignSelect(0));
+        click(&mut st, Action::CampaignDifficulty);
+        let difficulty = st.campaign.difficulty();
+        click(&mut st, Action::CampaignBriefing);
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        click(&mut st, Action::CampaignHostCoop);
+        assert_eq!(st.screen, ScreenId::MpLobby, "{}", st.status);
+        let MpSession::Host(ref host) = st.mp_session else { panic!("hosting") };
+        let coop = host.state.coop.clone().expect("a co-op lobby");
+        assert_eq!((coop.op_id.as_str(), coop.difficulty), ("X1CA_001", difficulty));
+        assert_eq!((host.state.map_id.as_str(), host.state.max_players), ("X1CA_001", 2));
+        assert!(!st.widgets(size.0, size.1).iter().any(|(_, a)| *a == Action::MpHostNextMap), "no map choice");
+        assert_eq!(st.campaign.stage, crate::campaign::Stage::Briefing, "briefing kept while the lobby fills");
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        // The match (lobby start) and its end, as the shell drives them.
+        let launch = st.campaign.coop_launch(2, &["aeon"]).unwrap();
+        let m = crate::mission::Mission::parse(&launch.source).unwrap();
+        assert_eq!((m.players, m.difficulty, m.armies[1].faction.as_str()), (2, difficulty, "aeon"));
+        st.close_mp_session();
+        st.campaign.begin_coop(&launch.op_id).unwrap();
+        let map = crate::mission::test_map_context("TEST_MAP");
+        let src = crate::mission::source_with_coop(crate::mission::COOP_TEST_MISSION, 2, &[]);
+        let mut w = crate::mission::build_world(
+            &crate::mission::Mission::parse(&src).unwrap(),
+            crate::skirmish::tests::test_catalog(),
+            &map,
+            1,
+        )
+        .unwrap();
+        for a in [0, 1] {
+            let acu = w.commander_of(a).unwrap().id;
+            w.issue(a, crate::skirmish::Command::Move { units: vec![acu], x: 120_000, y: 120_000, queue: false });
+        }
+        w.run(2400);
+        let report = crate::campaign::MatchReport::from_world(&w, 1, &[]);
+        assert_eq!((report.outcome, report.players), (crate::campaign::Outcome::Victory, 2));
+        st.finish_campaign(report);
+        assert_eq!(st.screen, ScreenId::Debrief);
+        let text = std::fs::read_to_string(&progress).expect("progress written");
+        assert!(text.contains("[X1CA_001]") && text.contains("coop_victories = 1"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
