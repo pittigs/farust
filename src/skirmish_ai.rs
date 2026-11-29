@@ -37,6 +37,12 @@ use crate::skirmish::{
 const U: i64 = SCALE;
 const DEFEND_RADIUS: i64 = 70 * U;
 const GATHER_DIST: i64 = 28 * U;
+/// Phase 68: land-only units an island-map AI still builds as base guards (no amphibious type yet).
+const ISLAND_LAND_GUARDS: usize = 12;
+/// Phase 68: how close to an enemy start land units must get for the map not to count as water-locked.
+const ISLAND_REACH: i64 = 48 * U;
+/// Phase 68: ticks without progress toward an attack target before it counts as unreachable.
+const STALL_TICKS: u64 = 1_200;
 const ACU_LEASH: i64 = 60 * U;
 const ACU_MEX_RANGE: i64 = 60 * U;
 /// Number of [`Role`] codes (`Role::code` is 0..ROLES).
@@ -646,8 +652,11 @@ fn focus_enemy(w: &Skirmish, me: ArmyId) -> Option<(ArmyId, (i64, i64))> {
     let team = w.army(me)?.team;
     let mates: Vec<(i64, i64)> = w.armies().iter().filter(|a| a.team == team && !a.defeated).map(|a| a.start).collect();
     let mut best: Option<(i64, ArmyId, (i64, i64))> = None;
+    // Phase 68: in a mission with a playable area, enemies whose base lies inside it come first
+    // (orders toward one outside are clamped to the border, where the army would idle).
+    let inside = w.armies().iter().any(|a| !a.defeated && a.team != team && w.in_playable(a.start.0, a.start.1));
     for a in w.armies() {
-        if a.defeated || a.team == team {
+        if a.defeated || a.team == team || (inside && !w.in_playable(a.start.0, a.start.1)) {
             continue;
         }
         let s: i64 = mates.iter().map(|&m| dist(m, a.start)).sum();
@@ -656,6 +665,13 @@ fn focus_enemy(w: &Skirmish, me: ArmyId) -> Option<(ArmyId, (i64, i64))> {
         }
     }
     best.map(|(_, id, p)| (id, p))
+}
+
+/// Phase 68: the campaign-only AI behaviour (amphibious island armies, skipping cleared or
+/// unreachable targets, playable-area targeting) runs in DSL v2 missions with a playable area
+/// only, so skirmishes and v1 missions play exactly as before.
+fn campaign(w: &Skirmish) -> bool {
+    w.playable_area().is_some()
 }
 
 /// Nearest unblocked cell centre of `grid` within `max_r` of `p` (optionally inside `reach`).
@@ -851,6 +867,10 @@ struct Smart {
     phase_tick: u64,
     target: Option<(i64, i64)>,
     attack_power: i64,
+    /// Phase 68: `(target, closest front distance, tick it was reached)` of the current push.
+    progress: Option<((i64, i64), i64, u64)>,
+    /// Phase 68: targets a push could not get closer to, ignored until the tick given.
+    unreachable: Vec<((i64, i64), u64)>,
     waves: u32,
     raid_target: Option<(i64, i64)>,
     raid_cursor: usize,
@@ -893,6 +913,8 @@ impl Smart {
             phase_tick: 0,
             target: None,
             attack_power: 0,
+            progress: None,
+            unreachable: Vec::new(),
             waves: 0,
             raid_target: None,
             raid_cursor: 0,
@@ -1039,6 +1061,7 @@ impl Smart {
         self.tasks.retain(|id, _| alive(id));
         self.last_cmd.retain(|id, _| alive(id));
         self.jobs.retain(|id, j| alive(id) && tick < j.tick + 600);
+        self.unreachable.retain(|(_, until)| tick < *until);
     }
 
     // ----- perception ---------------------------------------------------------
@@ -1298,6 +1321,23 @@ impl Smart {
         bt
     }
 
+    /// Phase 52 map awareness: no enemy base is reachable by land (island maps; hard only).
+    fn island(&self, v: &View) -> bool {
+        v.p.tech_push
+            && !v.enemy_starts.is_empty()
+            && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near(*s, 2)))
+    }
+
+    /// Phase 68: hard AI on a true island map — no enemy start is reachable by land even
+    /// within [`ISLAND_REACH`] of it (start markers often sit on blocked base cells or bluffs),
+    /// but one is reachable by amphibious units.
+    fn water_locked(&self, v: &View) -> bool {
+        campaign(v.w)
+            && self.island(v)
+            && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near_world(*s, ISLAND_REACH)))
+            && self.amph.as_ref().is_some_and(|r| v.enemy_starts.iter().any(|(_, s)| r.near_world(*s, ISLAND_REACH)))
+    }
+
     fn free_mex_count(&self, v: &View) -> usize {
         let w = v.w;
         let r2 = sq(v.p.mex_range.saturating_mul(U));
@@ -1354,10 +1394,7 @@ impl Smart {
         }
         // Phase 52 map awareness: when no enemy base is reachable by land (island maps),
         // scale air / naval production with income.
-        let island = p.tech_push
-            && !v.enemy_starts.is_empty()
-            && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near(*s, 2)));
-        if island {
+        if self.island(v) {
             if p.air && has(w, &f.air_factory) && lands >= 1 {
                 want.air = (2 + (inc / 30) as u32).min(5);
             }
@@ -1961,6 +1998,33 @@ impl Smart {
                 }
             }
         }
+        // Phase 68: on island maps only amphibious / hover units can reach the enemy, so land
+        // factories build those (or nothing beyond a few base guards) instead of filling the
+        // unit cap with an army stranded on the shore.
+        if self.water_locked(v) {
+            // The faction tables list one line unit per tier; hover / amphibious types come from
+            // the factory blueprint's own build list.
+            if let Some(fi) = cat.factions.iter().position(|x| x.key == f.key) {
+                for t in cat.faction_roster(fi) {
+                    if t.domain == NavDomain::Amphibious
+                        && t.role == Role::Mobile
+                        && t.tier <= fac.tier
+                        && t.weapons.iter().any(|w| w.anti_surface)
+                        && cat.builder_can_produce(&fac.type_id, &t.id)
+                        && !cands.iter().any(|(id, _)| **id == t.id)
+                    {
+                        cands.push((&t.id, t));
+                    }
+                }
+            }
+            if cands.iter().any(|(_, t)| t.domain == NavDomain::Amphibious) {
+                cands.retain(|(_, t)| t.domain == NavDomain::Amphibious);
+            } else if self.tasks.values().filter(|t| matches!(t, Task::Army | Task::Guard)).count()
+                >= ISLAND_LAND_GUARDS
+            {
+                return None;
+            }
+        }
         if cands.is_empty() {
             return None;
         }
@@ -2306,7 +2370,16 @@ impl Smart {
     }
 
     /// Best attack target `(position, estimated defence)` seen from `from`.
-    fn choose_target(&self, v: &View, from: (i64, i64), power: i64) -> Option<((i64, i64), i64)> {
+    /// `cleared`: a target the army just reached and found empty (Phase 68: an enemy start
+    /// point there is skipped, so a razed start does not win again and again while that army's
+    /// last buildings stand elsewhere; known structures still count).
+    fn choose_target(
+        &self,
+        v: &View,
+        from: (i64, i64),
+        power: i64,
+        cleared: Option<(i64, i64)>,
+    ) -> Option<((i64, i64), i64)> {
         let (focus_id, focus_start) = v.focus?;
         if !v.p.threat_targets {
             let t = self.enemy_acu.get(&focus_id).map(|x| x.0).unwrap_or(focus_start);
@@ -2327,7 +2400,19 @@ impl Smart {
             }
         }
         for &(a, s) in &v.enemy_starts {
+            if campaign(v.w) && cleared.is_some_and(|cl| d2(s, cl) <= sq(35 * U)) {
+                continue;
+            }
             cands.push((s, if a == focus_id { 400 } else { 150 }));
+        }
+        // Phase 68: targets outside a mission's playable area would be clamped to its border.
+        if cands.iter().any(|(pt, _)| v.w.in_playable(pt.0, pt.1)) {
+            cands.retain(|(pt, _)| v.w.in_playable(pt.0, pt.1));
+        }
+        let blocked =
+            |pt: &(i64, i64)| self.unreachable.iter().any(|(b, until)| v.tick < *until && d2(*pt, *b) <= sq(40 * U));
+        if cands.iter().any(|(pt, _)| !blocked(pt)) {
+            cands.retain(|(pt, _)| !blocked(pt));
         }
         let mut best_ok: Option<(i64, (i64, i64), i64)> = None;
         let mut safest: Option<(i64, (i64, i64))> = None;
@@ -2516,7 +2601,7 @@ impl Smart {
                 if army.is_empty() {
                     return;
                 }
-                let target = self.choose_target(v, v.gather, power);
+                let target = self.choose_target(v, v.gather, power, None);
                 let ready = if p.wave_units > 0 {
                     army.len() >= (p.wave_units + 4 * self.waves as usize).min(30)
                 } else {
@@ -2586,8 +2671,25 @@ impl Smart {
                 }
                 let arrived = front.iter().any(|u| d2(pos(u), t) <= sq(20 * U));
                 let enemies_left = v.contacts.iter().any(|k| !k.air && d2(k.pos, t) <= sq(35 * U));
-                if arrived && !enemies_left {
-                    match self.choose_target(v, c, power) {
+                // Phase 68: a push that gets no closer to its target for STALL_TICKS cannot reach
+                // it (cliffs, a base on a plateau); skip that spot for a while.
+                let closest = front.iter().map(|u| dist(pos(u), t)).min().filter(|_| campaign(v.w));
+                let mut stalled = false;
+                if let Some(d) = closest {
+                    match self.progress {
+                        Some((pt, bd, _)) if pt == t && d + 10 * U >= bd => {}
+                        _ => self.progress = Some((t, d, tick)),
+                    }
+                    if let Some((_, _, since)) = self.progress
+                        && tick > since + STALL_TICKS
+                    {
+                        stalled = true;
+                        self.unreachable.push((t, tick + 2 * STALL_TICKS));
+                        self.progress = None;
+                    }
+                }
+                if stalled || (arrived && !enemies_left) {
+                    match self.choose_target(v, c, power, Some(t)) {
                         Some((nt, risk)) if p.wave_units > 0 || risk * p.attack_ratio <= power * 100 => {
                             t = nt;
                             self.target = Some(t);
