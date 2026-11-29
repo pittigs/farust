@@ -2586,7 +2586,7 @@ pub fn render_skirmish_snapshot(
     };
     let (scene, minimap_img) = build_terrain_loaded_scene(game_dir, map, camera.clone());
 
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let instance = crate::gpu_ctx::instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
@@ -2851,7 +2851,7 @@ impl PlayApp {
         let attrs = crate::settings::apply_window_attrs(attrs);
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
 
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = crate::gpu_ctx::instance();
         let surface =
             instance.create_surface(window.clone()).map_err(|e| format!("failed to create wgpu surface: {e}"))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -3106,6 +3106,13 @@ impl PlayApp {
 }
 
 impl ApplicationHandler for PlayApp {
+    /// Drops the window and every GPU object while the event loop (and so the Wayland
+    /// connection) is still alive; dropping them after `run_app` returned let driver teardown
+    /// write through a closed connection (see `gpu_ctx`).
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.state = None;
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
             match self.init_window(event_loop) {

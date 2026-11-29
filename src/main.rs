@@ -19,6 +19,7 @@ mod economy;
 mod effects;
 mod flowfield;
 mod fuzz;
+mod gpu_ctx;
 mod gpu_cull;
 mod hud;
 mod jobs;

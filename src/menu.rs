@@ -3168,6 +3168,13 @@ impl ShellApp {
 }
 
 impl ApplicationHandler for ShellApp {
+    /// Drops the window and every GPU object while the event loop (and so the Wayland
+    /// connection) is still alive; dropping them after `run_app` returned let driver teardown
+    /// write through a closed connection (see `gpu_ctx`).
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.active = ActiveMode::Menu(None);
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if matches!(self.active, ActiveMode::Menu(None))
             && let Err(e) = self.open_menu_window(event_loop)

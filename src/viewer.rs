@@ -6375,7 +6375,7 @@ pub fn render_scene_to_png(scene: &LoadedScene, width: u32, height: u32, out_pat
         return Err("render dimensions must be non-zero".to_string());
     }
 
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let instance = crate::gpu_ctx::instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
@@ -6509,7 +6509,7 @@ impl ViewerApp {
             .with_inner_size(PhysicalSize::new(self.init_size.0, self.init_size.1));
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
 
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = crate::gpu_ctx::instance();
         let surface =
             instance.create_surface(window.clone()).map_err(|e| format!("failed to create wgpu surface: {e}"))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -6562,6 +6562,13 @@ impl ViewerApp {
 }
 
 impl ApplicationHandler for ViewerApp {
+    /// Drops the window and every GPU object while the event loop (and so the Wayland
+    /// connection) is still alive; dropping them after `run_app` returned let driver teardown
+    /// write through a closed connection (see `gpu_ctx`).
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.state = None;
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_some() {
             return;
@@ -6877,7 +6884,7 @@ mod tests {
     /// GPU culler (main view, cascades, reflection) and the CPU fallback.
     #[test]
     fn prop_lod_gpu_cull_matches_cpu_fallback_image() {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = crate::gpu_ctx::instance();
         let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
@@ -6981,7 +6988,7 @@ mod tests {
 
     #[test]
     fn water_off_is_untouched_and_low_high_change_only_the_water() {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = crate::gpu_ctx::instance();
         let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
@@ -7108,7 +7115,7 @@ mod tests {
     /// darken the whole lit ground). Skips without a GPU adapter.
     #[test]
     fn shadows_off_matches_and_cascades_cast_on_a_synthetic_scene() {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = crate::gpu_ctx::instance();
         let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,

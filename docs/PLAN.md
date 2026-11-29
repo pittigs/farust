@@ -1915,6 +1915,22 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   Still open: an unaccepted `UdpChannel` in a mux's accept queue keeps that mux alive
   (reference cycle), and Phase 64 UDP rejoin attempts still use 2 s connects (the host
   replaces stale rejoin links, so no hang).
+- Fixed: GPU init (`src/gpu_ctx.rs`). Two SIGSEGVs, both in driver code (NVIDIA 620.x,
+  Vulkan loader 1.4.x, Wayland/KWin): (1) tests that created and dropped `wgpu::Instance`s
+  on several threads crashed inside `vkEnumerateInstanceExtensionProperties` (the loader
+  re-scans and re-negotiates ICDs without its instance lock while `vkDestroyInstance`
+  unloads them; null call in the ICD negotiation; ~2 % of 16-thread stress runs, also with
+  Vulkan only). (2) Closing the GUI crashed on every exit (two copies at once: 8/8): the
+  default `Backends::all()` brought up wgpu's GL/EGL backend, whose EGL display is bound to
+  winit's `wl_display`; the windows/surfaces were dropped after `run_app` returned and had
+  closed the Wayland connection, so `eglTerminate` (libnvidia-egl-wayland2) wrote through
+  the dead connection. Fix: one process-wide instance (`gpu_ctx::instance()`, created once,
+  never dropped) with `Backends::PRIMARY` (GL only as a fallback when no primary adapter
+  exists, or via `WGPU_BACKEND`), and every `ApplicationHandler` drops its window + GPU
+  state in `exiting()` while the event loop is still alive. Verified: 0/480 stress runs
+  crash with a shared instance, 300/300 runs of the GPU tests (12 processes × 32 test
+  threads) pass, and 10/10 rounds of two simultaneously launched GUIs closed via KWin
+  exit 0.
 
 ## Risks / non-goals
 
