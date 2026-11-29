@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use crate::net::{self, Handshake, LockstepClient, LockstepCore, LockstepHost, TurnTransport};
-use crate::rendezvous::{MatchAssignment, MatchOutcome, MatchReport, QueueSession};
+use crate::rendezvous::{MatchAssignment, MatchOutcome, MatchReport, QueueMode, QueueSession};
 use crate::skirmish::{ArmySetup, GameResult, Role, Skirmish};
 use crate::skirmish_ai::ScriptedAi;
 
@@ -223,12 +223,168 @@ pub fn client_key() -> Result<u64, String> {
     Ok(key)
 }
 
+/// `farust queue 1v1|2v2 --name NAME [GAME_DIR] ...`: queue, play the match headless with
+/// the local army on the AI, report, and print the verdict.
+pub fn cmd_queue(args: &[String]) -> Result<(), String> {
+    let usage = "usage: farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction uef|aeon|cybran|seraphim|random] [--human-ai DIFF] [--queue-timeout SECS] [--bind ADDR:PORT]";
+    let mode = args.get(2).and_then(|m| QueueMode::parse(m)).ok_or(usage)?;
+    let name = crate::flag_str(args, "--name").ok_or(usage)?;
+    if crate::has_flag(args, "--play") {
+        return Err(
+            "ranked --play is not supported yet: ranked matches run headless (pick the AI with --human-ai DIFF)".into(),
+        );
+    }
+    let value_flags = ["--name", "--rendezvous", "--faction", "--human-ai", "--queue-timeout", "--bind"];
+    let mut pos = Vec::new();
+    let mut i = 3;
+    while i < args.len() {
+        match args[i].as_str() {
+            f if value_flags.contains(&f) => i += 2,
+            f if f.starts_with("--") => i += 1,
+            p => {
+                pos.push(p);
+                i += 1;
+            }
+        }
+    }
+    let game_dir = pos.first().map(std::path::PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
+    let rv = crate::flag_str(args, "--rendezvous")
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::settings::effective_rendezvous(None));
+    let ai = crate::parse_human_ai(args)?;
+    let catalog = crate::skirmish::Catalog::load(&game_dir)?;
+    let faction = match crate::flag_str(args, "--faction") {
+        None | Some("random") => None,
+        Some(f) => Some(
+            catalog
+                .faction_index(f)
+                .ok_or_else(|| format!("unknown faction '{f}' (uef, aeon, cybran, seraphim, random)"))?
+                as u8,
+        ),
+    };
+    let timeout = crate::flag_usize(args, "--queue-timeout").unwrap_or(600) as u64;
+    let (mut q, st) = QueueSession::join(&rv, mode, name, client_key()?, faction)?;
+    println!("Queued for {} as {name} on {rv} ({} waiting, window +/-{})", mode.label(), st.queued, st.window);
+    let mut last = std::time::Instant::now();
+    let a = q.wait_matched(Duration::from_secs(timeout), &mut |s| {
+        if last.elapsed() >= Duration::from_secs(10) {
+            last = std::time::Instant::now();
+            println!("  waiting {}s: {} in queue, window +/-{}", s.waited_ms / 1000, s.queued, s.window);
+        }
+    })?;
+    let team = |t: u8| a.seats.iter().filter(|s| s.team == t).map(|s| s.rating).collect::<Vec<_>>();
+    let me = a.me().ok_or("the assignment has no seat for this player")?;
+    println!(
+        "Matched: {} {:016x} on {} seed {} ({} ticks); you are army {} on team {}, team 0 win chance {:.1}%",
+        a.mode.label(),
+        a.match_id,
+        a.map_id,
+        a.seed,
+        a.ticks,
+        me.army,
+        me.team,
+        crate::rating::win_chance_permille(&team(0), &team(1)) as f64 / 10.0
+    );
+    for s in &a.seats {
+        println!(
+            "  army {} team {} {:<24} rating {} (mu {} sigma {}){}",
+            s.army,
+            s.team,
+            s.name,
+            s.rating.display(),
+            s.rating.mu_points(),
+            s.rating.sigma / 1000,
+            if s.army == a.army { "  <- you" } else { "" }
+        );
+    }
+    let map = crate::skirmish::MapContext::load(&game_dir, &a.map_id)?;
+    let host_hs = match a.is_host() {
+        true => Some(match_handshake(&a, &map.starts, catalog.factions.len(), catalog.mods.clone())?),
+        false => None,
+    };
+    let build = |hs: &Handshake| net::world_from_handshake(catalog.clone(), &map, hs);
+    let bind = crate::flag_str(args, "--bind").unwrap_or("0.0.0.0:0");
+    let o = PlayOptions { rendezvous: &rv, bind_addr: bind, setup_timeout: Duration::from_secs(90), ai };
+    let t0 = std::time::Instant::now();
+    let (report, _) = play_match(q, &a, host_hs, &build, &o)?;
+    println!(
+        "ranked match complete: army={} {} at tick {} hash={:016x} ({:.0}ms); reporting...",
+        report.army,
+        report.outcome.label(),
+        report.final_tick,
+        report.final_hash,
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+    let res = crate::rendezvous::report_result(&rv, &a, report, Duration::from_secs(300))?;
+    if !res.rated {
+        println!("match void (ratings unchanged): {}", res.reason);
+        return Ok(());
+    }
+    println!("match rated ({}):", res.reason);
+    for u in &res.updates {
+        println!(
+            "  {:<24} team {} {} -> {} (mu {} -> {}, sigma {} -> {})",
+            u.name,
+            u.team,
+            u.before.display(),
+            u.after.display(),
+            u.before.mu_points(),
+            u.after.mu_points(),
+            u.before.sigma / 1000,
+            u.after.sigma / 1000
+        );
+    }
+    Ok(())
+}
+
+/// `farust ratings [1v1|2v2] [--name NAME] [--top N] [--rendezvous ADDR]`: the ladder.
+pub fn cmd_ratings(args: &[String]) -> Result<(), String> {
+    let mode = match args.get(2).filter(|a| !a.starts_with("--")) {
+        Some(m) => Some(
+            QueueMode::parse(m).ok_or("usage: farust ratings [1v1|2v2] [--name NAME] [--top N] [--rendezvous ADDR]")?,
+        ),
+        None => None,
+    };
+    let rv = crate::flag_str(args, "--rendezvous")
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::settings::effective_rendezvous(None));
+    let name = crate::flag_str(args, "--name").unwrap_or("");
+    let top = crate::flag_usize(args, "--top").unwrap_or(20).clamp(1, 500) as u16;
+    let entries = crate::rendezvous::query_ratings(&rv, mode, name, top)?;
+    if entries.is_empty() {
+        println!("no ratings on {rv}{}", if name.is_empty() { String::new() } else { format!(" for {name}") });
+        return Ok(());
+    }
+    let mut rank = 0;
+    let mut cur = None;
+    for e in &entries {
+        if cur != Some(e.mode) {
+            cur = Some(e.mode);
+            rank = 0;
+            println!("{} ladder ({rv}): rank name rating (mu/sigma) games W-L-D", e.mode.label());
+        }
+        rank += 1;
+        println!(
+            "  {rank:>3}. {:<24} {:>5} ({}/{}) {:>4} {}-{}-{}",
+            e.name,
+            e.rating.display(),
+            e.rating.mu_points(),
+            e.rating.sigma / 1000,
+            e.games,
+            e.wins,
+            e.losses,
+            e.draws
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pathfinding::PathGrid;
     use crate::rating::Rating;
-    use crate::rendezvous::{MatchResolution, QueueMode, RatingEntry, query_ratings, report_result, test_server};
+    use crate::rendezvous::{MatchResolution, RatingEntry, query_ratings, report_result, test_server};
     use crate::sim::SCALE;
     use crate::skirmish::tests::test_catalog;
     use std::collections::BTreeMap;

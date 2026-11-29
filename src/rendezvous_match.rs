@@ -462,8 +462,9 @@ impl Default for MatchmakingConfig {
             base_window: 150,
             widen_per_sec: 15,
             max_window: 800,
-            // Stock 2-player duel maps and 4-player maps.
-            maps_1v1: pool(&["SCMP_013", "SCMP_016", "SCMP_019", "SCMP_023"]),
+            // Stock 512x512 maps (the 256x256 duels end in a Seraphim ACU snipe at 00:13) and
+            // 4-player maps.
+            maps_1v1: pool(&["SCMP_019", "SCMP_023", "SCMP_007", "SCMP_015"]),
             maps_2v2: pool(&["SCMP_015", "SCMP_017", "SCMP_022", "SCMP_026"]),
             match_ticks: 36_000,
             setup_timeout: Duration::from_secs(90),

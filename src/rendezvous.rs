@@ -82,12 +82,12 @@ pub use broadcast::{BroadcastFeed, BroadcastUplink, FeedItem};
 /// Phase 83 ranked matchmaking queue and ratings (child module: same framing and messages).
 #[path = "rendezvous_match.rs"]
 mod matchmaking;
-#[cfg(test)]
-pub(crate) use matchmaking::test_server;
 pub use matchmaking::{
-    MatchAssignment, MatchOutcome, MatchReport, MatchResolution, MatchmakingConfig, QueueMode, QueueSession,
-    RatingEntry, query_ratings, report_result,
+    MatchAssignment, MatchOutcome, MatchReport, MatchmakingConfig, QueueMode, QueueSession, query_ratings,
+    report_result,
 };
+#[cfg(test)]
+pub(crate) use matchmaking::{MatchResolution, RatingEntry, test_server};
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
