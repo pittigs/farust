@@ -317,6 +317,9 @@ pub struct Profile {
     pub defend_urgent: i64,
     /// Mass income per second for the first point defense (0 = derived: 10 micro, 8 tech, 5).
     pub pd_income: i64,
+    /// While mass-stalled, plan energy for the construction drain scaled by the share of the
+    /// mass drain income covers (stalled builds draw less energy) instead of the full drain.
+    pub energy_by_mass: bool,
 }
 
 impl Profile {
@@ -367,6 +370,7 @@ impl Profile {
             hurt_pct: 25,
             defend_urgent: 80,
             pd_income: 0,
+            energy_by_mass: false,
         };
         match d {
             Difficulty::Easy => Self {
@@ -579,6 +583,7 @@ profile_knobs!(
     hurt_pct,
     defend_urgent,
     pd_income,
+    energy_by_mass,
 );
 
 impl Profile {
@@ -1625,14 +1630,19 @@ impl Smart {
         let hydro_out = cat.get(&f.hydro).map(|t| t.energy_per_tick).unwrap_or(0);
         let planned_out = v.planned[Role::Generator.code() as usize] as i64 * pgen_out
             + v.planned[Role::Hydro.code() as usize] as i64 * hydro_out;
-        let target = (v.dem_e * p.energy_margin / 100).max(v.inc_m * p.energy_ratio);
+        let dem_e = if p.energy_by_mass && v.mass_stall() && v.dem_m > 0 {
+            v.dem_e * v.inc_m.clamp(0, v.dem_m) / v.dem_m
+        } else {
+            v.dem_e
+        };
+        let target = (dem_e * p.energy_margin / 100).max(v.inc_m * p.energy_ratio);
         let deficit = target - v.inc_e - planned_out;
         let full = v.energy_cap > 0 && v.energy * 10 >= v.energy_cap * 9;
         let mut pg = if deficit > 0 { (deficit + pgen_out - 1) / pgen_out } else { 0 };
-        if full && v.inc_e >= v.dem_e {
+        if full && v.inc_e >= dem_e {
             pg = 0;
         }
-        if pg == 0 && v.energy * 10 < v.energy_cap && v.inc_e < v.dem_e && planned_out == 0 {
+        if pg == 0 && v.energy * 10 < v.energy_cap && v.inc_e < dem_e && planned_out == 0 {
             pg = 1;
         }
         want.pgens = pg.min(p.max_pgen_batch);
@@ -3541,7 +3551,7 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 45);
+        assert_eq!(Profile::KNOBS.len(), 46);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 

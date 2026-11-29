@@ -227,6 +227,7 @@ pub const SEARCH: &[Range] = &[
     r("fac_upgrade", 0, 1, 1),
     r("air", 0, 1, 1),
     r("naval", 0, 1, 1),
+    r("energy_by_mass", 0, 1, 1),
 ];
 
 fn splitmix(x: &mut u64) -> u64 {
