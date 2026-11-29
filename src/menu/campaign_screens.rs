@@ -131,8 +131,18 @@ impl MenuState {
     // ---- Operation select ------------------------------------------------------
 
     fn campaign_rows(&self, c: Rect) -> Vec<Rect> {
+        // Phase 69: six operations — rows shrink (down to 56 px) before any is cut off.
+        let n = self.campaign.ops.len().max(1) as f32;
+        let pitch = ((c.h - 50.0) / n).clamp(56.0, 70.0);
         (0..self.campaign.ops.len())
-            .map(|i| Rect::new(c.x + 12.0, c.y + 42.0 + i as f32 * 70.0, (c.w * 0.42).clamp(320.0, 520.0) - 24.0, 64.0))
+            .map(|i| {
+                Rect::new(
+                    c.x + 12.0,
+                    c.y + 42.0 + i as f32 * pitch,
+                    (c.w * 0.42).clamp(320.0, 520.0) - 24.0,
+                    pitch - 6.0,
+                )
+            })
             .take_while(|r| r.bottom() <= c.bottom() - 8.0)
             .collect()
     }

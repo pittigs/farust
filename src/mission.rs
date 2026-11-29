@@ -45,6 +45,13 @@
 //! - `count … in area X0,Z0,X1,Z1 OP N` (a world rectangle) next to `in area AREA`.
 //! - `objective ID active` (neither complete nor failed yet), e.g. for deadlines:
 //!   `when at 12:00 and objective aa active do objective aa fail; lose 0`.
+//!
+//! Phase 69 additions (existing scripts unchanged):
+//! - Action `order A TYPE|any|experimental attack|move|patrol P` re-tasks an army's existing mobile
+//!   units (commanders excluded), e.g. an escort that waits until its path is cleared.
+//! - `farust mission --suite campaign [--seeds S,S] [--human-ai D] [--difficulty D]` plays every
+//!   built-in operation and prints per-operation results; `--trace` takes fractional minutes and
+//!   prints each commander's position.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -329,6 +336,15 @@ pub const CAMPAIGN_OP2: &str = include_str!("../missions/x1ca_002.farust-mission
 /// Phase 68: Operation 3 (`X1CA_003` — Operation: Red Flag).
 pub const CAMPAIGN_OP3: &str = include_str!("../missions/x1ca_003.farust-mission");
 
+/// Phase 69: Operation 4 (`X1CA_004` — Operation: Meltdown).
+pub const CAMPAIGN_OP4: &str = include_str!("../missions/x1ca_004.farust-mission");
+
+/// Phase 69: Operation 5 (`X1CA_005` — Operation: Mind Games).
+pub const CAMPAIGN_OP5: &str = include_str!("../missions/x1ca_005.farust-mission");
+
+/// Phase 69: Operation 6 (`X1CA_006` — Operation: Overlord).
+pub const CAMPAIGN_OP6: &str = include_str!("../missions/x1ca_006.farust-mission");
+
 /// Phase 68: default headless tick limit of `farust mission` / `farust campaign` (2 h of game
 /// time; the island operation X1CA_003 runs past one hour).
 pub const DEFAULT_MISSION_TICKS: u64 = 72_000;
@@ -391,6 +407,13 @@ pub enum Action {
     },
     /// Phase 67: letterboxed cinematic for `ticks` (render-side only).
     Nis(u64),
+    /// Phase 69: `order A TYPE|any|experimental attack|move|patrol P` — re-tasks the army's
+    /// existing mobile units of that type (commanders excluded), e.g. a scripted escort.
+    Order {
+        army: ArmyId,
+        filter: UnitFilter,
+        goal: UnitGoal,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -665,6 +688,20 @@ fn parse_action(t: &[String]) -> Result<Action, String> {
             let (army, unit_type, count, at, goal) = parse_spawn_body(t, "spawn")?;
             Ok(Action::Spawn { army, unit_type, count, at, goal })
         }
+        "order" => {
+            // order A TYPE|any|experimental attack|move|patrol P
+            if t.len() != 5 {
+                return Err("order: expected 'order A TYPE|any|experimental attack|move|patrol P'".into());
+            }
+            let army = parse_army(w(1)?)?;
+            let filter = match w(2)? {
+                "any" => UnitFilter::Any,
+                "experimental" => UnitFilter::Experimental,
+                "structures" => return Err("order: structures cannot be ordered".into()),
+                ty => UnitFilter::Type(ty.to_ascii_uppercase()),
+            };
+            Ok(Action::Order { army, filter, goal: parse_goal(w(3)?, w(4)?)? })
+        }
         "reinforce" => {
             // reinforce A TYPE xN at P [GOAL P] in m:ss
             let n = t.len();
@@ -781,23 +818,29 @@ fn spawn_batch(
     }
     let ids: Vec<UnitId> =
         ids.into_iter().filter(|id| w.unit(*id).is_some_and(|u| u.role != Role::Commander)).collect();
+    if let Some(g) = goal {
+        apply_goal(w, army, ids, g);
+    }
+}
+
+/// Issues a spawn / `order` goal to `ids` (script commands, not limited by the playable area).
+fn apply_goal(w: &mut Skirmish, army: ArmyId, ids: Vec<UnitId>, goal: &UnitGoal) {
     if ids.is_empty() {
         return;
     }
     match goal {
-        Some(UnitGoal::Attack(p)) => {
+        UnitGoal::Attack(p) => {
             let (x, y) = p.as_pos();
             w.apply_command_direct(army, Command::AttackMove { units: ids, x, y, queue: false });
         }
-        Some(UnitGoal::Move(p)) => {
+        UnitGoal::Move(p) => {
             let (x, y) = p.as_pos();
             w.apply_command_direct(army, Command::Move { units: ids, x, y, queue: false });
         }
-        Some(UnitGoal::Patrol(p)) => {
+        UnitGoal::Patrol(p) => {
             let (x, y) = p.as_pos();
             w.apply_command_direct(army, Command::Patrol { units: ids, x, y, queue: false });
         }
-        None => {}
     }
 }
 
@@ -1083,6 +1126,9 @@ impl Mission {
                 if let Action::Spawn { unit_type, .. } | Action::Reinforce { unit_type, .. } = a {
                     set.insert(unit_type.clone());
                 }
+                if let Action::Order { filter: UnitFilter::Type(ty), .. } = a {
+                    set.insert(ty.clone());
+                }
             }
         }
         set.into_iter().collect()
@@ -1150,6 +1196,7 @@ impl Mission {
                     Action::Camera { at, .. } => {
                         *at = at.resolved_place(map)?;
                     }
+                    Action::Order { goal, .. } => *goal = goal.resolve(map)?,
                     Action::Area(a) => *a = a.resolve(map)?,
                     _ => {}
                 }
@@ -1310,10 +1357,13 @@ pub fn run_headless(
         if let Some(every) = o.trace
             && w.tick() % every == 0
         {
-            let mut line = format!("[{:02}:00] trace", w.tick() / TICK_HZ / 60);
+            let mut line = format!("[{:02}:{:02}] trace", w.tick() / TICK_HZ / 60, w.tick() / TICK_HZ % 60);
             for a in w.armies() {
                 let (mobile, structs, value) = w.army_summary(a.id);
-                let acu = if w.commander_of(a.id).is_some() { "+acu" } else { "" };
+                // Phase 69: the commander's position (where an ACU walks to its death).
+                let acu = w.commander_of(a.id).map_or(String::new(), |c| {
+                    format!("+acu@{},{}", c.pos.x / crate::sim::SCALE, c.pos.y / crate::sim::SCALE)
+                });
                 line.push_str(&format!(
                     " | A{} m{:.0} e{:.0}/{:.0} u{mobile} s{structs} v{value}{acu}{}",
                     a.id,
@@ -1372,8 +1422,12 @@ pub fn run_headless(
 /// [--record OUT] [--trace MIN]`: runs a mission headless (the human army is idle unless
 /// `--human-ai` is given) and prints its messages, objectives, result and final hash.
 pub fn cmd_mission(args: &[String]) -> Result<(), String> {
+    if args.get(2).map(String::as_str) == Some("--suite") {
+        return cmd_mission_suite(args);
+    }
     let file = args.get(2).filter(|a| !a.starts_with("--")).ok_or(
-        "usage: farust mission FILE [GAME_DIR] [--seed S] [--max-ticks N] [--human-ai DIFF] [--difficulty D] [--record OUT]",
+        "usage: farust mission FILE [GAME_DIR] [--seed S] [--max-ticks N] [--human-ai DIFF] [--difficulty D] [--record OUT]\n\
+         \x20      farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]",
     )?;
     let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let game_dir = args
@@ -1395,7 +1449,11 @@ pub fn cmd_mission(args: &[String]) -> Result<(), String> {
         source = source_with_difficulty(&source, d);
     }
     // `--trace MIN`: per-army status every MIN minutes (mission tuning).
-    let trace = flag("--trace").and_then(|s| s.parse::<u64>().ok()).filter(|m| *m > 0).map(|m| m * 60 * TICK_HZ);
+    // Phase 69: fractional minutes too (`--trace 0.25` = every 15 s).
+    let trace = flag("--trace")
+        .and_then(|s| s.parse::<f64>().ok())
+        .map(|m| (m * 60.0 * TICK_HZ as f64).round() as u64)
+        .filter(|t| *t > 0);
     let human_ai = flag("--human-ai");
     let opts =
         HeadlessOpts { seed, max_ticks, human_ai: human_ai.as_deref(), record: flag("--record").is_some(), trace };
@@ -1418,6 +1476,146 @@ pub fn cmd_mission(args: &[String]) -> Result<(), String> {
         rep.save(Path::new(&out))?;
         println!("replay:   {out}");
     }
+    Ok(())
+}
+
+/// Phase 69: one operation run of `farust mission --suite campaign`.
+#[derive(Debug, Clone)]
+pub struct SuiteRun {
+    pub op: String,
+    pub title: String,
+    pub seed: u64,
+    pub won: bool,
+    pub result: Option<GameResult>,
+    pub ticks: u64,
+    /// Primary objectives complete / declared.
+    pub primaries: (usize, usize),
+    /// Title of the last phase reached.
+    pub phase: String,
+    pub hash: u64,
+}
+
+/// Phase 69: runs every built-in campaign operation headless on each seed (in parallel) and
+/// returns the runs in campaign order, then seed order.
+pub fn run_campaign_suite(
+    game_dir: &Path,
+    seeds: &[u64],
+    max_ticks: u64,
+    human_ai: Option<&str>,
+    difficulty: Option<MissionDifficulty>,
+) -> Result<Vec<SuiteRun>, String> {
+    let ops = crate::campaign::builtin_operations();
+    let jobs: Vec<(usize, u64)> = (0..ops.len()).flat_map(|i| seeds.iter().map(move |s| (i, *s))).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(vec![None; jobs.len()]);
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(jobs.len()).max(1);
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            sc.spawn(|| {
+                loop {
+                    let j = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&(i, seed)) = jobs.get(j) else { break };
+                    let op = &ops[i];
+                    let source = match difficulty {
+                        Some(d) => source_with_difficulty(&op.source, d),
+                        None => op.source.clone(),
+                    };
+                    let opts = HeadlessOpts { seed, max_ticks, human_ai, record: false, trace: None };
+                    let run = run_headless(&source, game_dir, &opts, &mut |_| {}).map(|r| {
+                        let w = &r.world;
+                        let rt = w.mission();
+                        let primaries = r.mission.objectives.iter().filter(|o| o.primary);
+                        let done = primaries
+                            .clone()
+                            .filter(|o| rt.is_some_and(|rt| rt.objectives[&o.id] == ObjectiveState::Complete))
+                            .count();
+                        let phase = rt.and_then(|rt| rt.current_phase()).map_or(String::new(), |p| p.title.clone());
+                        SuiteRun {
+                            op: op.id.clone(),
+                            title: op.title().to_string(),
+                            seed,
+                            won: w.result() == Some(GameResult::Victory(r.human)),
+                            result: w.result(),
+                            ticks: w.tick(),
+                            primaries: (done, primaries.count()),
+                            phase,
+                            hash: w.state_hash(),
+                        }
+                    });
+                    results.lock().unwrap()[j] = Some(run.map_err(|e| format!("{}: {e}", op.id)));
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap().into_iter().map(|r| r.expect("every suite job ran")).collect()
+}
+
+/// `farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]
+/// [--max-ticks N]`: plays all built-in operations in campaign order and prints per-operation
+/// results (Phase 69).
+fn cmd_mission_suite(args: &[String]) -> Result<(), String> {
+    let usage = "usage: farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] \
+                 [--difficulty D] [--max-ticks N]";
+    if args.get(3).map(String::as_str) != Some("campaign") {
+        return Err(usage.into());
+    }
+    let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let game_dir = args
+        .get(4)
+        .filter(|a| !a.starts_with("--"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::scd::default_game_dir);
+    let seeds: Vec<u64> = match flag("--seeds").or_else(|| flag("--seed")) {
+        Some(s) => {
+            s.split(',').map(|x| x.trim().parse::<u64>().map_err(|_| "bad --seeds")).collect::<Result<_, _>>()?
+        }
+        None => vec![crate::sim::DEFAULT_SEED],
+    };
+    let max_ticks = flag("--max-ticks")
+        .map(|s| s.parse::<u64>().map_err(|_| "bad --max-ticks"))
+        .transpose()?
+        .unwrap_or(DEFAULT_MISSION_TICKS);
+    let difficulty = flag("--difficulty")
+        .map(|d| MissionDifficulty::parse(&d).ok_or("bad --difficulty (easy, normal, hard)"))
+        .transpose()?;
+    let human_ai = flag("--human-ai");
+    let runs = run_campaign_suite(&game_dir, &seeds, max_ticks, human_ai.as_deref(), difficulty)?;
+    let clock = |t: u64| format!("{}:{:02}", t / TICK_HZ / 60, t / TICK_HZ % 60);
+    println!(
+        "campaign suite: {} operation(s) x {} seed(s), human army {}, mission difficulty {}",
+        runs.len() / seeds.len().max(1),
+        seeds.len(),
+        human_ai.as_deref().map_or("idle".to_string(), |d| format!("played by the {d} AI")),
+        difficulty.map_or("as scripted", MissionDifficulty::key)
+    );
+    for r in &runs {
+        println!(
+            "{:<9} seed {:<6} {:<7} {:>7}  primaries {}/{}  phase \"{}\"  {:?}  hash {:016x}",
+            r.op,
+            r.seed,
+            if r.won {
+                "WIN"
+            } else if r.result.is_some() {
+                "LOSS"
+            } else {
+                "TIMEOUT"
+            },
+            clock(r.ticks),
+            r.primaries.0,
+            r.primaries.1,
+            r.phase,
+            r.result,
+            r.hash
+        );
+    }
+    println!("per operation:");
+    let mut wins_total = 0;
+    for chunk in runs.chunks(seeds.len().max(1)) {
+        let wins = chunk.iter().filter(|r| r.won).count();
+        wins_total += wins;
+        println!("  {:<9} {:<26} won {}/{}", chunk[0].op, chunk[0].title, wins, chunk.len());
+    }
+    println!("total: won {wins_total}/{}", runs.len());
     Ok(())
 }
 
@@ -1731,6 +1929,24 @@ impl MissionRuntime {
             Action::Spawn { army, unit_type, count, at, goal } => {
                 spawn_batch(w, army, &unit_type, count, at.as_pos(), None, goal.as_ref());
             }
+            Action::Order { army, filter, goal } => {
+                let ids: Vec<UnitId> = w
+                    .units()
+                    .filter(|u| {
+                        u.alive
+                            && u.army == army
+                            && !u.role.is_structure()
+                            && u.role != Role::Commander
+                            && match &filter {
+                                UnitFilter::Type(t) => u.type_id.eq_ignore_ascii_case(t),
+                                UnitFilter::Experimental => u.role == Role::Experimental || u.tier >= 4,
+                                _ => true,
+                            }
+                    })
+                    .map(|u| u.id)
+                    .collect();
+                apply_goal(w, army, ids, &goal);
+            }
         }
     }
 }
@@ -1957,9 +2173,122 @@ when all primary complete do win 0
         assert_eq!(result, None);
     }
 
+    /// Phase 69: static walk of an operation's script — every phase is entered by a trigger that
+    /// can run (its own scope is reachable), and every primary objective has a completion trigger
+    /// in a reachable scope (its own phase, a later reachable phase or `during all`).
+    fn phase_graph_reachable(m: &Mission) -> (Vec<bool>, Vec<String>) {
+        let idx = |id: &str| m.phases.iter().position(|p| p.id == id);
+        let mut reach = vec![false; m.phases.len()];
+        if let Some(r) = reach.first_mut() {
+            *r = true;
+        }
+        loop {
+            let mut changed = false;
+            for t in &m.triggers {
+                let live = t.phase.as_deref().and_then(idx).is_none_or(|p| reach[p]);
+                if !live {
+                    continue;
+                }
+                for a in &t.actions {
+                    if let Action::Phase(id) = a
+                        && let Some(p) = idx(id)
+                        && !reach[p]
+                    {
+                        reach[p] = true;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut unreachable_primaries = Vec::new();
+        for o in m.objectives.iter().filter(|o| o.primary) {
+            let shown = o.phase.as_deref().and_then(idx).is_none_or(|p| reach[p]);
+            let completes = m.triggers.iter().any(|t| {
+                t.phase.as_deref().and_then(idx).is_none_or(|p| reach[p])
+                    && t.actions.iter().any(|a| matches!(a, Action::Objective { id, failed: false } if *id == o.id))
+            });
+            if !(shown && completes) {
+                unreachable_primaries.push(o.id.clone());
+            }
+        }
+        (reach, unreachable_primaries)
+    }
+
+    #[test]
+    fn campaign_operations_one_to_six_reach_every_phase_and_can_complete_every_primary() {
+        for (src, map) in [
+            (CAMPAIGN, "X1CA_001"),
+            (CAMPAIGN_OP2, "X1CA_002"),
+            (CAMPAIGN_OP3, "X1CA_003"),
+            (CAMPAIGN_OP4, "X1CA_004"),
+            (CAMPAIGN_OP5, "X1CA_005"),
+            (CAMPAIGN_OP6, "X1CA_006"),
+        ] {
+            let m = Mission::parse(src).unwrap();
+            assert_eq!(m.map, map);
+            let (reach, stuck) = phase_graph_reachable(&m);
+            assert!(reach.iter().all(|r| *r), "{map}: unreachable phase in {reach:?}");
+            assert!(stuck.is_empty(), "{map}: primaries that can never complete: {stuck:?}");
+            // Deadlines / commander death make every operation losable.
+            let acts = || m.triggers.iter().flat_map(|t| t.actions.iter());
+            assert!(acts().any(|a| *a == Action::Lose(0)), "{map}");
+            assert!(m.triggers.iter().any(|t| matches!(t.cond, Cond::CommanderDead(0))), "{map}");
+        }
+        // The walk itself catches a dead end.
+        let broken = Mission::parse(
+            "map M\narmy 0 human\narmy 1 ai none\nphase a \"A\"\nphase b \"B\"\nphase c \"C\"\n\
+             objective o primary \"O\"\nduring c\nobjective p primary \"P\"\nwhen at 0:01 do objective p complete\n\
+             during a\nwhen at 0:01 do objective o complete; phase b\nduring c\nwhen at 0:01 do phase b\n",
+        )
+        .unwrap();
+        let (reach, stuck) = phase_graph_reachable(&broken);
+        assert_eq!(reach, [true, true, false]);
+        assert_eq!(stuck, ["p"]);
+    }
+
+    #[test]
+    fn order_action_retasks_existing_mobile_units_of_a_type() {
+        let src = "mission \"Order\"\nmap TESTMAP\nvictory sandbox\narmy 0 faction red human\n\
+                   army 1 faction blue ai none\n\
+                   when at 0:01 do spawn 1 BT x3 at 200,200\n\
+                   when at 0:03 do order 1 BT move 150,150\n\
+                   when at 0:05 do order 1 any patrol 120,120\n";
+        let m = Mission::parse(src).unwrap();
+        assert!(matches!(&m.triggers[1].actions[0],
+            Action::Order { army: 1, filter: UnitFilter::Type(t), goal: UnitGoal::Move(Place::Pos((150_000, 150_000))) }
+            if t == "BT"));
+        assert!(Mission::parse("map X\narmy 0\narmy 1\nwhen at 0:01 do order 1 structures move 1,1").is_err());
+        assert!(Mission::parse("map X\narmy 0\narmy 1\nwhen at 0:01 do order 1 BT 1,1").is_err());
+        let mut w = crate::skirmish::tests::test_world(7);
+        w.set_mission(Mission::parse(src).unwrap());
+        let first_order = |w: &Skirmish| -> Vec<Option<crate::skirmish::UnitOrder>> {
+            w.units().filter(|u| u.army == 1 && u.type_id == "BT").map(|u| u.orders.front().cloned()).collect()
+        };
+        w.run(20);
+        assert!(first_order(&w).iter().all(|o| o.is_none()), "spawned idle");
+        w.run(20);
+        let moved = first_order(&w);
+        assert_eq!(moved.len(), 3);
+        assert!(moved.iter().all(|o| matches!(o, Some(crate::skirmish::UnitOrder::Move { .. }))), "{moved:?}");
+        w.run(20);
+        assert!(
+            first_order(&w).iter().all(|o| matches!(o, Some(crate::skirmish::UnitOrder::Patrol { .. }))),
+            "re-tasked again"
+        );
+    }
+
+    #[test]
+    fn campaign_suite_reports_missing_game_data_as_an_error() {
+        let r = run_campaign_suite(Path::new("/nonexistent/farust-suite"), &[1], 10, None, None);
+        assert!(r.is_err());
+    }
+
     #[test]
     fn campaign_operations_two_and_three_parse_with_phases_and_win_paths() {
-        for (src, map, phases) in [(CAMPAIGN_OP2, "X1CA_002", 4), (CAMPAIGN_OP3, "X1CA_003", 3)] {
+        for (src, map, phases) in [(CAMPAIGN_OP2, "X1CA_002", 4), (CAMPAIGN_OP3, "X1CA_003", 4)] {
             let m = Mission::parse(src).unwrap();
             assert_eq!(m.map, map);
             assert_eq!(m.phases.len(), phases, "{map}");
