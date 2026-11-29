@@ -1,0 +1,420 @@
+# Forged Alliance Campaign Operation 2 — Operation: Dawn (X1CA_002)
+# FARust mission DSL v2 (Phase 68). Map, markers, areas, base layouts and the operation's
+# structure (Order assault -> Order base -> prison -> combined counterattack -> Celene turns ->
+# QAI) come from the user's X1CA_002 scenario data; script and dialogue are FARust's own.
+#
+# Headless:  farust mission missions/x1ca_002.farust-mission --human-ai hard [--difficulty hard] [--trace 2]
+# Campaign:  farust campaign --op X1CA_002 --human-ai hard   (unlocked by completing X1CA_001)
+# Play:      farust play --mission missions/x1ca_002.farust-mission
+
+mission "Operation: Dawn"
+map X1CA_002
+victory sandbox
+
+# --- Briefing & debriefing ---
+briefing "[Date]: 14-August-3847"
+briefing "[HQ]: Rhiza's Loyalists ran sabotage raids against Order and QAI installations on this world. Most of the cell was caught. The survivors are dug in at a ruined camp in the southwest, and the Order is closing in."
+briefing "[HQ]: You gate in beside their camp. Break the Order assault, then take apart the Order base east of the camp so the Loyalists can breathe."
+briefing "[HQ]: QAI is holding the captured Loyalists in a fortified compound past the canyon. Get them out before QAI finishes rewriting their minds."
+briefing "[HQ]: After that, the planet's two commanders are yours: Evaluator Celene of the Order and the QAI construct itself. Expect them to come at you together."
+debrief victory "[HQ]: QAI's construct is scrap, the Loyalist captives are free and Celene's Order has turned on its old masters. A good dawn for the Coalition, Commander."
+debrief defeat "[QAI]: The Loyalist cell has been processed. Your intervention changed nothing, Commander."
+
+# --- Phases (X1CA_002 M1 / M2 / M2_2 / M3 playable areas) ---
+phase m1 "The Loyalist camp" area M1_Playable_Area
+phase m2 "The holding facility" area M2_Playable_Area
+phase m3 "Counterattack" area M2_Playable_Area_2
+phase m4 "QAI" area M3_Playable_Area
+
+# Coalition (Team 0): the player, Thalia's Loyalists and Celene's own command (it stays out of the
+# fight until she breaks with QAI in phase m4)
+army 0 faction uef team 0 human at 59.5,981.5
+army 1 faction aeon team 0 ai none at Loyalist_M1_Pinned_Base no_acu
+army 6 faction aeon team 0 ai none at Order_M4_Main_Base_Marker no_acu
+# Enemies (Team 1): the Order assault group, the Order forward base, QAI's southern base, the Order
+# northern base with the holding-facility garrison, and QAI's main base (the sim has 8 army slots)
+army 2 faction aeon team 1 ai none at 150.5,860.5 no_acu
+army 3 faction aeon team 1 ai none at Order_M1_Order_MainBase_Marker no_acu
+army 4 faction cybran team 1 ai none at M2_QAI_Base_Marker no_acu
+army 5 faction aeon team 1 ai none at Translator_Marker no_acu
+army 7 faction cybran team 1 ai none at 449.5,91.5
+
+# --- Objectives ---
+objective m1_camp     primary   "Keep the Loyalist camp standing" area Initial_Area
+objective m1_assault  primary   "Break the Order assault on the Loyalist camp" at 130.5,860.5
+objective m1_base     primary   "Destroy the Order forward base" area M1_Order_Factories_Area
+objective m1_outpost  secondary "Destroy the Order resource outpost" area M1_NE_Base_Area
+during m2
+objective m2_prison   primary   "Clear the guard posts around the QAI holding facility" area 700.5,600.5,758.5,686.5
+objective m2_captives secondary "Keep the holding facility intact until its guards are gone" at 746.5,628.5
+objective m2_qai      secondary "Destroy QAI's southern base" area 690.5,740.5,835.5,825.5
+during m3
+objective m3_hold     primary   "Hold out against the combined Order and QAI counterattack" at 627.5,975.5
+during m4
+objective m4_qai      primary   "Destroy QAI's commander" at 449.5,91.5
+during all
+
+# --- Player gate-in: UEF ACU, an engineering detachment and a pre-fab forward camp ---
+start 0 UEL0105 x4 at 52.5,966.5
+start 0 UEL0201 x6 at 70.5,950.5
+start 0 UEL0103 x2 at 60.5,950.5
+start 0 UEB0101 x1 at 40.5,960.5
+start 0 UEB0101 x1 at 40.5,940.5
+start 0 UEB0102 x1 at 30.5,980.5
+start 0 UEB1202 x1 at 69.5,916.5
+start 0 UEB1202 x1 at 65.5,882.5
+start 0 UEB1202 x1 at 71.5,877.5
+start 0 UEB1202 x1 at 133.5,930.5
+start 0 UEB1201 x1 at 45.5,925.5
+start 0 UEB1201 x1 at 30.5,925.5
+start 0 UEB1101 x1 at 30.5,945.5
+start 0 UEB1101 x1 at 30.5,955.5
+start 0 UEB1101 x1 at 20.5,945.5
+start 0 UEB1101 x1 at 20.5,955.5
+start 0 UEB1101 x1 at 20.5,965.5
+start 0 UEB1101 x1 at 30.5,965.5
+
+# --- Thalia's Loyalists: the ruined camp, the canyon line and two guerrilla bases further east ---
+start 1 UAB2101 x1 at 67.5,974.5
+start 1 UAB2101 x1 at 87.5,959.5
+start 1 UAB2101 x1 at 95.5,959.5
+start 1 UAB2101 x1 at 91.5,983.5
+start 1 UAB2101 x1 at 115.5,974.5
+start 1 UAB2104 x1 at 91.5,967.5
+start 1 UAB0201 x1 at 74.5,968.5
+start 1 UAB0101 x1 at 84.5,964.5
+start 1 UAB1201 x1 at 91.5,961.5
+start 1 UAB1105 x1 at 89.5,965.5
+start 1 UAB3201 x1 at 91.5,985.5
+start 1 UAL0208 x1 at 89.5,975.5
+start 1 UAL0106 x3 at 79.5,959.5
+start 1 UAB2101 x1 at 155.5,842.5
+start 1 UAB2101 x1 at 135.5,861.5
+start 1 UAB2101 x1 at 133.5,809.5
+start 1 UAB2101 x1 at 98.5,812.5
+start 1 UAB2101 x1 at 158.5,845.5
+start 1 UAB2101 x1 at 132.5,858.5
+start 1 UAB2104 x1 at 157.5,843.5
+start 1 UAB2104 x1 at 134.5,859.5
+start 1 UAB2104 x1 at 99.5,810.5
+start 1 UAB3201 x1 at 155.5,845.5
+# The QAI holding facility with the Loyalist captives inside (destroying it kills them)
+start 1 XAC1101 x1 at 746.5,628.5
+# West guerrilla base
+start 1 UAB2101 x1 at 641.5,979.5
+start 1 UAB2101 x1 at 613.5,979.5
+start 1 UAB2101 x1 at 643.5,981.5
+start 1 UAB2101 x1 at 611.5,981.5
+start 1 UAB4203 x1 at 627.5,977.5
+start 1 UAB3104 x1 at 627.5,967.5
+start 1 UAB0201 x1 at 620.5,976.5
+start 1 UAB0101 x1 at 634.5,976.5
+start 1 UAB1201 x1 at 627.5,971.5
+start 1 UAB1202 x1 at 634.5,940.5
+start 1 UAL0208 x1 at 627.5,981.5
+# East guerrilla base
+start 1 UAB2101 x1 at 836.5,923.5
+start 1 UAB2101 x1 at 844.5,923.5
+start 1 UAB2101 x1 at 802.5,923.5
+start 1 UAB2101 x1 at 810.5,923.5
+start 1 UAB2204 x1 at 827.5,923.5
+start 1 UAB2104 x1 at 813.5,935.5
+start 1 UAB2104 x1 at 833.5,935.5
+start 1 UAB4202 x1 at 823.5,942.5
+start 1 UAB3104 x1 at 823.5,934.5
+start 1 UAB0202 x1 at 833.5,918.5
+start 1 UAB0101 x1 at 823.5,916.5
+start 1 UAB1201 x1 at 840.5,921.5
+start 1 UAB1201 x1 at 806.5,921.5
+start 1 UAL0208 x1 at 814.5,925.5
+
+# --- Act 1: the Order assault group (M1_Starting_Attack_Group) and the Order forward base ---
+start 2 UAL0106 x6 at 120.5,900.5 attack 91.5,976.5
+start 2 UAL0103 x5 at 150.5,880.5 attack 91.5,976.5
+start 2 XAL0203 x3 at 180.5,860.5 attack 91.5,976.5
+start 2 UAL0201 x2 at 200.5,840.5 attack 91.5,976.5
+
+start 3 UAB0201 x1 at 297.5,929.5
+start 3 UAB0201 x1 at 287.5,927.5
+start 3 UAB0201 x1 at 277.5,929.5
+start 3 UAB0202 x1 at 281.5,955.5
+start 3 UAB0202 x1 at 295.5,955.5
+start 3 UAB0101 x1 at 307.5,935.5
+start 3 UAB0101 x1 at 267.5,935.5
+start 3 UAB2101 x1 at 282.5,926.5
+start 3 UAB2101 x1 at 249.5,934.5
+start 3 UAB2101 x1 at 294.5,895.5
+start 3 UAB2101 x1 at 292.5,926.5
+start 3 UAB2101 x1 at 288.5,988.5
+start 3 UAB2204 x1 at 312.5,938.5
+start 3 UAB2204 x1 at 292.5,893.5
+start 3 UAB2204 x1 at 262.5,938.5
+start 3 UAB2204 x1 at 247.5,932.5
+start 3 UAB2204 x1 at 291.5,933.5
+start 3 UAB2301 x1 at 304.5,930.5
+start 3 UAB2104 x1 at 250.5,931.5
+start 3 UAB2104 x1 at 313.5,942.5
+start 3 UAB2104 x1 at 282.5,983.5
+start 3 UAB4202 x1 at 286.5,945.5
+start 3 UAB1201 x1 at 285.5,962.5
+start 3 UAB1104 x1 at 276.5,954.5
+start 3 UAB1104 x1 at 300.5,954.5
+start 3 UAL0205 x2 at 254.5,962.5 patrol 340.5,984.5
+start 3 UAL0104 x2 at 232.5,892.5 patrol 318.5,928.5
+start 3 UAL0111 x1 at 284.5,896.5
+# Resource outpost (M1_NE_Base_Area)
+start 3 UAB2101 x1 at 329.5,836.5
+start 3 UAB2101 x1 at 329.5,816.5
+start 3 UAB2204 x1 at 327.5,826.5
+start 3 UAB2104 x1 at 329.5,811.5
+start 3 UAB1301 x1 at 324.5,821.5
+start 3 UAB1301 x1 at 324.5,831.5
+start 3 UAB1105 x1 at 325.5,816.5
+start 3 UAB1105 x1 at 321.5,826.5
+
+# --- Act 2: QAI's southern base (M2_South_Base) ---
+start 4 URB0201 x1 at 744.5,782.5
+start 4 URB0201 x1 at 756.5,782.5
+start 4 URB0101 x1 at 729.5,769.5
+start 4 URB0301 x1 at 740.5,805.5
+start 4 URB0202 x1 at 796.5,783.5
+start 4 URB1302 x1 at 779.5,767.5
+start 4 URB1302 x1 at 695.5,765.5
+start 4 URB1301 x1 at 774.5,814.5
+start 4 URB1201 x1 at 785.5,801.5
+start 4 URB1201 x1 at 733.5,812.5
+start 4 URB2101 x1 at 708.5,794.5
+start 4 URB2101 x1 at 779.5,814.5
+start 4 URB2101 x1 at 722.5,776.5
+start 4 URB2101 x1 at 693.5,765.5
+start 4 URB2101 x1 at 795.5,776.5
+start 4 URB2101 x1 at 717.5,803.5
+start 4 URB2204 x1 at 780.5,762.5
+start 4 URB2204 x1 at 720.5,784.5
+start 4 URB2204 x1 at 739.5,752.5
+start 4 URB2104 x1 at 722.5,794.5
+start 4 URB4302 x1 at 777.0,781.0
+start 4 URL0205 x2 at 688.5,744.5
+start 4 URL0107 x4 at 698.5,736.5
+start 4 URL0104 x2 at 804.5,758.5
+
+# --- Act 2: Order northern base & the prison garrison (M2_North_Base, M2_Prison_Defenses) ---
+start 5 UAB2204 x1 at 748.5,588.5
+start 5 UAB2204 x1 at 707.5,634.5
+start 5 UAB2204 x1 at 742.5,626.5
+start 5 UAB2204 x1 at 752.5,592.5
+start 5 UAB2204 x1 at 750.5,626.5
+start 5 UAB2304 x1 at 709.5,632.5
+start 5 UAB2304 x1 at 750.5,590.5
+start 5 UAB2101 x1 at 718.5,660.5
+start 5 UAB2101 x1 at 735.5,668.5
+start 5 UAB2101 x1 at 725.5,655.5
+start 5 UAB4202 x1 at 752.5,640.5
+start 5 UAB1201 x1 at 756.5,636.5
+start 5 UAB1201 x1 at 736.5,636.5
+start 5 UAB0302 x1 at 824.5,678.5
+start 5 UAB0301 x1 at 762.5,688.5
+start 5 UAB0202 x1 at 826.5,664.5
+start 5 UAB0301 x1 at 776.5,700.5
+start 5 UAB1301 x1 at 816.5,680.5
+start 5 UAB1301 x1 at 793.5,667.5
+start 5 UAB1301 x1 at 768.5,696.5
+start 5 UAB2304 x1 at 796.5,662.5
+start 5 UAB2101 x1 at 829.5,677.5
+start 5 UAB2101 x1 at 763.5,695.5
+start 5 UAB2101 x1 at 813.5,693.5
+start 5 UAB2104 x1 at 769.5,701.5
+start 5 UAB2104 x1 at 811.5,693.5
+start 5 UAL0201 x5 at 748.5,684.5 patrol 852.5,728.5
+start 5 UAL0205 x2 at 760.5,700.5
+start 5 XAA0202 x4 at 694.5,602.5 patrol 852.5,714.5
+
+# --- Act 4: QAI main base (M4_Main_Base) & QAI's commander ---
+start 7 URB0302 x1 at 455.5,111.5
+start 7 URB0201 x1 at 466.5,100.5
+start 7 URB0302 x1 at 440.5,105.5
+start 7 URB0301 x1 at 424.5,119.5
+start 7 URB0202 x1 at 414.5,96.5
+start 7 URB0201 x1 at 428.5,88.5
+start 7 URB0301 x1 at 463.5,81.5
+start 7 URB1301 x1 at 449.5,81.5
+start 7 URB1301 x1 at 398.5,69.5
+start 7 URB1301 x1 at 390.5,65.5
+start 7 URB1301 x1 at 438.5,97.5
+start 7 URB1301 x1 at 452.5,97.5
+start 7 URB2301 x1 at 477.5,104.5
+start 7 URB2301 x1 at 511.5,109.5
+start 7 URB2301 x1 at 444.5,155.5
+start 7 URB2301 x1 at 393.5,112.5
+start 7 URB2301 x1 at 446.5,155.5
+start 7 URB2301 x1 at 428.5,55.5
+start 7 URB2301 x1 at 462.5,143.5
+start 7 URB2301 x1 at 389.5,108.5
+start 7 URB2301 x1 at 397.5,161.5
+start 7 URB2301 x1 at 511.5,113.5
+start 7 URB2304 x1 at 513.5,111.5
+start 7 URB2304 x1 at 426.5,55.5
+start 7 URB2304 x1 at 389.5,110.5
+start 7 URB2304 x1 at 449.5,153.5
+start 7 URB2303 x1 at 449.5,150.5
+start 7 URB2303 x1 at 397.5,164.5
+start 7 URB2303 x1 at 464.5,141.5
+start 7 URB4202 x1 at 441.5,112.5
+start 7 URB4202 x1 at 421.5,84.5
+start 7 URB4202 x1 at 445.5,151.5
+start 7 URB4202 x1 at 393.5,108.5
+start 7 URB4202 x1 at 507.5,110.5
+start 7 URB4302 x1 at 439.0,77.0
+start 7 URL0303 x4 at 348.5,76.5 patrol 476.5,150.5
+start 7 URL0205 x2 at 364.5,64.5
+start 7 URA0303 x4 at 428.5,189.5 patrol 300.5,120.5
+
+
+# --- Celene's own command: her main base in the northeast (M4_Order_Main_Base; joins the fight in
+# phase m4) ---
+start 6 UAL0001 x1 at 878.5,248.5
+start 6 UAB2301 x1 at 870.5,247.5
+start 6 UAB2301 x1 at 842.5,187.5
+start 6 UAB2104 x1 at 844.5,184.5
+start 6 UAB2304 x1 at 845.5,186.5
+start 6 UAB2204 x1 at 845.5,188.5
+start 6 UAB2204 x1 at 871.5,244.5
+start 6 UAB2104 x1 at 844.5,190.5
+start 6 UAB2104 x1 at 870.5,137.5
+start 6 UAB2104 x1 at 907.5,189.5
+start 6 UAB2304 x1 at 869.5,244.5
+start 6 UAB2101 x1 at 870.5,160.5
+start 6 UAB2101 x1 at 892.5,170.5
+start 6 UAB2101 x1 at 865.5,143.5
+start 6 UAB2101 x1 at 848.5,205.5
+start 6 UAB2101 x1 at 875.5,143.5
+start 6 UAB2204 x1 at 866.5,198.5
+start 6 UAB2204 x1 at 873.5,174.5
+start 6 UAB4301 x1 at 870.5,156.5
+start 6 UAB1102 x1 at 870.5,202.5
+start 6 UAB5202 x1 at 884.5,214.5
+start 6 UAB5202 x1 at 856.5,214.5
+start 6 UAB5202 x1 at 884.5,161.5
+start 6 UAB5202 x1 at 838.5,187.5
+start 6 UAB4301 x1 at 870.5,196.5
+start 6 UAB4202 x1 at 901.5,187.5
+start 6 UAB3104 x1 at 868.5,215.5
+start 6 UAB4301 x1 at 870.5,179.5
+start 6 UAB4301 x1 at 870.5,219.5
+start 6 UAB5202 x1 at 856.5,161.5
+start 6 UAB1303 x1 at 920.5,187.5
+start 6 UAB1302 x1 at 825.5,127.5
+start 6 UAB1302 x1 at 827.5,240.5
+start 6 UAB1302 x1 at 905.5,155.5
+start 6 UAB1302 x1 at 895.5,217.5
+start 6 UAB1302 x1 at 905.5,189.5
+start 6 UAB1302 x1 at 798.5,73.5
+start 6 UAB1302 x1 at 965.5,47.5
+start 6 UAB1302 x1 at 843.5,133.5
+start 6 UAB1302 x1 at 811.5,249.5
+start 6 UAB1302 x1 at 893.5,107.5
+start 6 UAB1302 x1 at 934.5,187.5
+start 6 UAB1302 x1 at 934.5,60.5
+start 6 UAB1201 x1 at 886.5,202.5
+start 6 UAB1201 x1 at 854.5,202.5
+start 6 UAB1105 x1 at 875.5,145.5
+start 6 UAB1101 x1 at 907.5,175.5
+start 6 UAB1301 x1 at 877.5,159.5
+start 6 UAB1301 x1 at 863.5,159.5
+start 6 UAB1101 x1 at 907.5,199.5
+start 6 UAB1301 x1 at 870.5,142.5
+start 6 UAB1301 x1 at 863.5,216.5
+start 6 UAB1105 x1 at 890.5,171.5
+start 6 UAB1201 x1 at 886.5,173.5
+start 6 UAB1105 x1 at 865.5,145.5
+start 6 UAB1301 x1 at 870.5,232.5
+start 6 UAB1201 x1 at 854.5,173.5
+start 6 UAB1101 x1 at 918.5,191.5
+start 6 UAB1101 x1 at 918.5,183.5
+start 6 UAB1301 x1 at 877.5,216.5
+start 6 UAB1105 x1 at 850.5,171.5
+start 6 UAB0201 x1 at 879.5,199.5
+start 6 UAB0202 x1 at 904.5,180.5
+start 6 UAB0202 x1 at 861.5,176.5
+start 6 UAB0302 x1 at 879.5,176.5
+start 6 UAB0201 x1 at 904.5,194.5
+start 6 UAB0301 x1 at 861.5,199.5
+start 6 UAL0303 x4 at 878.5,112.5
+
+# ==============================================================================
+# Mission triggers
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# Phase m1 — gate in at the Loyalist camp, break the assault, destroy the Order base
+# ------------------------------------------------------------------------------
+during m1
+when at 0:00 do camera Cam_1_1 zoom 120; nis 0:08; camera Cam_1_2 zoom 110 over 0:04; camera Cam_1_3 zoom 85 over 0:03; say "[HQ]: Gate-in confirmed, Commander. Thalia's camp is right next to you and the Order is already on the move. HQ out."
+when at 0:08 do say "[Thalia]: About time someone answered our call. Celene's troops are coming down the canyon -- help us throw them back."
+when at 0:30 do say "[HQ]: The Order assault group is marked. Use the Loyalist pillboxes in the canyon as an anvil. HQ out."
+when at 1:30 do say "[Celene]: Thalia, your little rebellion ends today. And whoever you dragged in to help you shares your fate."
+
+# Order raids from the forward base (stop once it is destroyed)
+when every 2:00 from 3:00 do spawn 3 UAL0202 x2 at 270.5,930.5 attack 91.5,976.5
+when difficulty hard and every 2:15 from 3:30 do spawn 3 UAA0103 x2 at 300.5,950.5 attack 59.5,981.5
+when difficulty hard and every 2:00 from 2:45 do spawn 3 UAL0202 x3 at 270.5,930.5 attack 91.5,976.5
+when difficulty easy and at 1:00 do say "[Thalia]: Take these -- we salvaged them from the wreckage."; reinforce 0 UEL0202 x3 at 30.5,995.5 move 70.5,950.5 in 0:30
+
+when no units 2 do objective m1_assault complete; defeat 2; say "[Thalia]: They're breaking! Now hit them where they live -- Celene's forward base is due east."
+when count 3 structures in area M1_NE_Base_Area == 0 do objective m1_outpost complete; say "[HQ]: The Order resource outpost is down. Their production just took a hit. HQ out."
+when count 3 structures in area M1_Order_Factories_Area == 0 and objective m1_assault complete do objective m1_base complete; objective m1_camp complete; defeat 3; say "[HQ]: Forward base destroyed. Thalia's people can finally move. HQ out."; phase m2
+when at 20:00 do say "[Thalia]: Long-range scans show Celene's main battle group moving toward us. If her forward base still stands when they arrive, we are finished."
+when every 3:00 from 23:00 do say "[HQ]: Order battle group inbound to the Loyalist camp!"; spawn 3 UAL0303 x8 at 270.5,930.5 attack 91.5,976.5; spawn 3 UAL0202 x8 at 270.5,930.5 attack 91.5,976.5; spawn 3 UAL0111 x4 at 270.5,930.5 attack 59.5,981.5
+when count 1 structures in area Initial_Area == 0 do objective m1_camp fail; say "[Thalia]: The camp is gone ... we have nothing left to hold."; lose 0
+
+# ------------------------------------------------------------------------------
+# Phase m2 — through the canyon to QAI's holding facility (map expands north and east)
+# ------------------------------------------------------------------------------
+during m2
+when at 0:00 do nis 0:12; camera Cam_2_1 zoom 120 over 0:03; camera Cam_2_3 zoom 120 over 0:03; camera Cam_2_5 zoom 110 over 0:03; camera Cam_2_6 zoom 100 over 0:03; say "[HQ]: The captives are held in that compound up north. The pass in front of it is covered from both sides. HQ out."; say "[HQ]: QAI is running a conversion process on them. Every minute counts, Commander."
+when at 0:15 do say "[Thalia]: Our two guerrilla bases in the east still stand. Keep QAI off them and they will keep feeding you intelligence."
+when at 0:20 do say "[HQ]: Engineers are gating a forward squad of Titans to the old Order base site. HQ out."; reinforce 0 UEL0303 x6 at 280.5,940.5 attack 725.5,655.5 in 0:40
+when every 2:00 from 1:00 until 14:00 and count 4 structures in area 690.5,740.5,835.5,825.5 >= 1 do spawn 4 URL0202 x3 at 735.5,770.5 attack 287.5,948.5; spawn 4 URL0103 x1 at 735.5,770.5 attack 287.5,948.5
+when every 2:00 from 1:30 until 14:00 do spawn 5 UAL0202 x3 at 790.5,690.5 attack 287.5,948.5; spawn 5 UAA0203 x2 at 790.5,690.5 attack 287.5,948.5
+when difficulty hard and every 2:30 from 2:00 until 14:00 and count 4 structures in area 690.5,740.5,835.5,825.5 >= 1 do spawn 4 URL0303 x2 at 735.5,770.5 attack 287.5,948.5
+when at 5:00 do say "[QAI]: The Loyalist minds are almost ready. They will serve me better than they ever served their princess."
+
+when count 1 XAC1101 == 0 do objective m2_captives fail; say "[Thalia]: The facility ... it's gone. They were still inside."
+when count 5 structures in area 700.5,600.5,758.5,686.5 == 0 do objective m2_prison complete; say "[HQ]: The guard posts are down. Get those people out of there. HQ out."; phase m3
+when objective m2_prison complete and count 1 XAC1101 >= 1 do objective m2_captives complete; spawn 1 UAL0303 x4 at 740.5,640.5 attack 755.5,791.5; spawn 1 UAL0202 x6 at 752.5,640.5 attack 755.5,791.5; say "[Mathea]: The doors are open! A few more hours and we would have belonged to QAI. We will fight beside you, Commander."
+
+# ------------------------------------------------------------------------------
+# Phase m3 — survive the joint Order / QAI counterattack; the Princess speaks
+# ------------------------------------------------------------------------------
+during m3
+when at 0:00 do say "[HQ]: Big contacts to the northeast -- Order and QAI forces moving together. Monkeylords and a Colossus among them. Dig in! HQ out."; spawn 7 URL0402 x2 at 780.5,470.5 attack 627.5,975.5; spawn 5 UAL0401 x1 at 820.5,480.5 attack 287.5,948.5; spawn 5 UAL0303 x6 at 840.5,500.5 attack 287.5,948.5; spawn 7 URL0303 x6 at 760.5,450.5 attack 627.5,975.5
+when at 1:00 do spawn 7 URA0203 x6 at 700.5,400.5 attack 287.5,948.5; spawn 5 UAL0201 x6 at 660.5,400.5 attack 627.5,975.5
+when difficulty hard and at 1:30 do spawn 7 URL0402 x1 at 740.5,430.5 attack 287.5,948.5
+when at 2:00 do spawn 7 URL0107 x10 at 600.5,400.5 attack 287.5,948.5; spawn 5 UAL0202 x6 at 700.5,420.5 attack 627.5,975.5
+when at 2:30 do say "[Princess]: People of the Illuminate, hear me. I am Rhianne Burke. The Seraphim are not our salvation -- they are the end of us. The Order's leaders have lied to you."
+when at 3:00 do say "[Celene]: ... The Princess lives? Then everything I have done in her name ..."
+when at 3:30 do spawn 7 URL0303 x4 at 760.5,450.5 attack 627.5,975.5; spawn 7 URL0202 x6 at 700.5,420.5 attack 287.5,948.5
+when at 4:00 do say "[Rhiza]: You chose your side long ago, Celene. Choose again, and live with it."
+when at 5:00 do objective m3_hold complete; defeat 5; say "[Celene]: I was wrong. My forces will stand down -- and turn on QAI. Let me make this right."; phase m4
+
+# ------------------------------------------------------------------------------
+# Phase m4 — Celene joins the Coalition; destroy QAI (full map)
+# ------------------------------------------------------------------------------
+during m4
+when at 0:00 do nis 0:08; camera Cam_4_1 zoom 120 over 0:03; camera Cam_4_3 zoom 120 over 0:03; camera Cam_4_5 zoom 110 over 0:02; say "[HQ]: Celene is moving against QAI from the northeast. Don't trust her too far -- but use her. QAI's commander sits in its fortress to the northwest. HQ out."; spawn 6 UAL0401 x1 at 860.5,200.5 attack 449.5,91.5; spawn 6 UAL0303 x6 at 840.5,190.5 attack 449.5,91.5
+when at 0:05 do say "[HQ]: More Titans gating in at the holding facility, ETA forty seconds. HQ out."; reinforce 0 UEL0303 x6 at 746.5,600.5 attack 449.5,91.5 in 0:40
+when every 2:00 from 1:00 do spawn 6 UAL0303 x4 at 840.5,190.5 attack 449.5,91.5; spawn 6 UAL0202 x4 at 840.5,190.5 attack 449.5,91.5
+when every 1:30 from 1:00 do spawn 7 URL0303 x3 at 470.5,170.5 attack 746.5,628.5; spawn 7 URL0202 x4 at 470.5,170.5 attack 746.5,628.5
+when every 2:00 from 1:45 do spawn 7 URL0303 x3 at 520.5,130.5 attack 878.5,187.5; spawn 7 URA0203 x3 at 470.5,120.5 attack 878.5,187.5
+when difficulty hard and every 2:30 from 2:00 do spawn 7 URL0303 x3 at 470.5,170.5 attack 746.5,628.5
+when at 3:00 do say "[QAI]: Celene's betrayal was calculated. I adjusted for it long ago."; spawn 7 URL0402 x1 at 474.5,156.5 attack 746.5,628.5
+when dead commander 7 do objective m4_qai complete; defeat 7; say "[Celene]: QAI's construct is silent. Whatever it promised us died with it."
+
+# ------------------------------------------------------------------------------
+# Victory & defeat (any phase)
+# ------------------------------------------------------------------------------
+during all
+# QAI's southern base may fall in phase m3 or m4 as well
+when count 4 structures in area 690.5,740.5,835.5,825.5 == 0 do objective m2_qai complete; defeat 4; say "[Thalia]: QAI's southern base is silent. Our eastern camps can breathe again."
+when all primary complete do say "[HQ]: QAI's construct is down and the Loyalists are free. Mission accomplished, Commander."; win 0
+when dead commander 0 do say "[QAI]: Commander signal terminated. The Loyalist cell will be processed."; lose 0

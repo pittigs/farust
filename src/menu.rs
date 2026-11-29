@@ -3421,8 +3421,10 @@ pub fn cmd_campaign(args: &[String]) -> Result<(), String> {
         .map(|s| s.parse::<u64>().map_err(|_| "bad --seed"))
         .transpose()?
         .unwrap_or(crate::sim::DEFAULT_SEED);
-    let max_ticks =
-        flag("--max-ticks").map(|s| s.parse::<u64>().map_err(|_| "bad --max-ticks")).transpose()?.unwrap_or(36_000);
+    let max_ticks = flag("--max-ticks")
+        .map(|s| s.parse::<u64>().map_err(|_| "bad --max-ticks"))
+        .transpose()?
+        .unwrap_or(crate::mission::DEFAULT_MISSION_TICKS);
     let human_ai = flag("--human-ai");
     let opts =
         crate::mission::HeadlessOpts { seed, max_ticks, human_ai: human_ai.as_deref(), record: false, trace: None };

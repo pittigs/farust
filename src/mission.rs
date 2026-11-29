@@ -40,6 +40,11 @@
 //! - Objective markers: `objective ID primary|secondary "TEXT" [at P | area AREA]` (minimap/HUD).
 //! - Campaign shell data: `difficulty easy|normal|hard` (condition `difficulty [OP] D`),
 //!   `briefing "TEXT" [voice CUE]`, `debrief victory|defeat "TEXT"`.
+//!
+//! Phase 68 additions (existing scripts unchanged):
+//! - `count … in area X0,Z0,X1,Z1 OP N` (a world rectangle) next to `in area AREA`.
+//! - `objective ID active` (neither complete nor failed yet), e.g. for deadlines:
+//!   `when at 12:00 and objective aa active do objective aa fail; lose 0`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -298,9 +303,10 @@ pub enum Cond {
         cmp: Cmp,
         n: i64,
     },
+    /// `objective ID complete|failed|active` (Phase 68: `active` = neither yet).
     Objective {
         id: String,
-        failed: bool,
+        state: ObjectiveState,
     },
     AllPrimaryComplete,
     /// Phase 39: every part holds (`COND and COND ...`).
@@ -316,6 +322,16 @@ pub const TUTORIAL: &str = include_str!("../missions/tutorial.farust-mission");
 
 /// Phase 49: Forged Alliance campaign Operation 1 (`X1CA_001` — Operation: Black Day).
 pub const CAMPAIGN: &str = include_str!("../missions/x1ca_001.farust-mission");
+
+/// Phase 68: Operation 2 (`X1CA_002` — Operation: Dawn).
+pub const CAMPAIGN_OP2: &str = include_str!("../missions/x1ca_002.farust-mission");
+
+/// Phase 68: Operation 3 (`X1CA_003` — Operation: Red Flag).
+pub const CAMPAIGN_OP3: &str = include_str!("../missions/x1ca_003.farust-mission");
+
+/// Phase 68: default headless tick limit of `farust mission` / `farust campaign` (2 h of game
+/// time; the island operation X1CA_003 runs past one hour).
+pub const DEFAULT_MISSION_TICKS: u64 = 72_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnitGoal {
@@ -548,7 +564,11 @@ fn parse_cond(t: &[String]) -> Result<Cond, String> {
                     if area.is_empty() {
                         return Err("count: empty area name".into());
                     }
-                    (Region::Area(area.to_string()), 6)
+                    // Phase 68: `in area X0,Z0,X1,Z1` (a world rectangle) as well as a named area.
+                    match PlayArea::parse(area) {
+                        Ok(PlayArea::Rect(r)) => (Region::Rect(r), 6),
+                        _ => (Region::Area(area.to_string()), 6),
+                    }
                 } else {
                     let at = parse_place(w(4)?)?;
                     let radius = w(5)?
@@ -571,9 +591,10 @@ fn parse_cond(t: &[String]) -> Result<Cond, String> {
         }
         "objective" => Ok(Cond::Objective {
             id: w(1)?.to_string(),
-            failed: match w(2)? {
-                "complete" => false,
-                "failed" | "fail" => true,
+            state: match w(2)? {
+                "complete" => ObjectiveState::Complete,
+                "failed" | "fail" => ObjectiveState::Failed,
+                "active" => ObjectiveState::Active,
                 o => return Err(format!("objective state '{o}'")),
             },
         }),
@@ -1364,8 +1385,10 @@ pub fn cmd_mission(args: &[String]) -> Result<(), String> {
         .map(|s| s.parse::<u64>().map_err(|_| "bad --seed"))
         .transpose()?
         .unwrap_or(crate::sim::DEFAULT_SEED);
-    let max_ticks =
-        flag("--max-ticks").map(|s| s.parse::<u64>().map_err(|_| "bad --max-ticks")).transpose()?.unwrap_or(36_000);
+    let max_ticks = flag("--max-ticks")
+        .map(|s| s.parse::<u64>().map_err(|_| "bad --max-ticks"))
+        .transpose()?
+        .unwrap_or(DEFAULT_MISSION_TICKS);
     let mut source = load_file(Path::new(file))?.source;
     if let Some(d) = flag("--difficulty") {
         let d = MissionDifficulty::parse(&d).ok_or("bad --difficulty (easy, normal, hard)")?;
@@ -1595,10 +1618,7 @@ impl MissionRuntime {
                     .count() as i64;
                 cmp.test(c, *n)
             }
-            Cond::Objective { id, failed } => self
-                .objectives
-                .get(id)
-                .is_some_and(|s| *s == if *failed { ObjectiveState::Failed } else { ObjectiveState::Complete }),
+            Cond::Objective { id, state } => self.objectives.get(id) == Some(state),
             Cond::AllPrimaryComplete => self.all_primary_complete(),
             Cond::All(parts) => parts.iter().all(|p| self.cond_true(p, w, tick)),
             Cond::Phase(id) => self.current_phase().is_some_and(|p| &p.id == id),
@@ -1901,6 +1921,70 @@ when all primary complete do win 0
             w.state_hash()
         };
         assert_eq!(run(), run(), "v2 missions are deterministic");
+    }
+
+    #[test]
+    fn objective_active_deadline_and_rect_area_counts() {
+        let src = "mission \"Deadline\"\nmap TESTMAP\nvictory sandbox\narmy 0 faction red human\n\
+                   army 1 faction blue ai none\nobjective build primary \"Build\"\nobjective seen secondary \"Seen\"\n\
+                   objective empty secondary \"Empty\"\n\
+                   when count 1 any in area 0,0,256,256 >= 1 do objective seen complete\n\
+                   when count 1 any in area 255,255,256,256 >= 1 do objective empty complete\n\
+                   when at 0:02 and objective build active do objective build fail; lose 0\n";
+        let m = Mission::parse(src).unwrap();
+        assert!(matches!(&m.triggers[0].cond, Cond::Count { region: Region::Rect((0, 0, 256_000, 256_000)), .. }));
+        assert!(matches!(&m.triggers[2].cond, Cond::All(p)
+            if p[1] == Cond::Objective { id: "build".into(), state: ObjectiveState::Active }));
+        assert!(
+            Mission::parse("map X\narmy 0\narmy 1\nobjective o primary \"T\"\nwhen objective o pending do win 0")
+                .is_err()
+        );
+        let run = |extra: &str| {
+            let mut w = crate::skirmish::tests::test_world(5);
+            w.set_mission(Mission::parse(&format!("{src}{extra}")).unwrap());
+            w.run(30);
+            (w.mission().unwrap().objectives.clone(), w.result())
+        };
+        // Missed deadline: the objective fails and the player loses.
+        let (obj, result) = run("");
+        assert_eq!(obj["build"], ObjectiveState::Failed);
+        assert_eq!(obj["seen"], ObjectiveState::Complete, "rectangle covering the map counts army 1");
+        assert_eq!(obj["empty"], ObjectiveState::Active, "empty corner rectangle counts nothing");
+        assert!(matches!(result, Some(GameResult::Victory(a)) if a != 0), "{result:?}");
+        // Met in time: `active` is false at the deadline, nothing happens.
+        let (obj, result) = run("when at 0:01 do objective build complete\n");
+        assert_eq!(obj["build"], ObjectiveState::Complete);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn campaign_operations_two_and_three_parse_with_phases_and_win_paths() {
+        for (src, map, phases) in [(CAMPAIGN_OP2, "X1CA_002", 4), (CAMPAIGN_OP3, "X1CA_003", 3)] {
+            let m = Mission::parse(src).unwrap();
+            assert_eq!(m.map, map);
+            assert_eq!(m.phases.len(), phases, "{map}");
+            assert_eq!(m.human_army(), Some(0));
+            assert!(!m.briefing.is_empty() && m.debrief_win.is_some() && m.debrief_lose.is_some(), "{map}");
+            // Every primary objective has a trigger that completes it, and the operation can be won and lost.
+            for o in m.objectives.iter().filter(|o| o.primary) {
+                assert!(
+                    m.triggers.iter().any(|t| t
+                        .actions
+                        .iter()
+                        .any(|a| matches!(a, Action::Objective { id, failed: false } if *id == o.id))),
+                    "{map}: primary objective {} can never complete",
+                    o.id
+                );
+                assert!(o.marker.is_some(), "{map}: {} has no marker", o.id);
+            }
+            let acts = || m.triggers.iter().flat_map(|t| t.actions.iter());
+            assert!(acts().any(|a| *a == Action::Win(0)) && acts().any(|a| *a == Action::Lose(0)), "{map}");
+            // Later-phase objectives are hidden at the start; each phase is entered by a trigger.
+            assert!(m.objectives.iter().any(|o| o.phase.is_some()));
+            for p in &m.phases[1..] {
+                assert!(acts().any(|a| matches!(a, Action::Phase(id) if *id == p.id)), "{map}: phase {}", p.id);
+            }
+        }
     }
 
     #[test]

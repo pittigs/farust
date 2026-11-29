@@ -1,0 +1,452 @@
+# Forged Alliance Campaign Operation 3 — Operation: Red Flag (X1CA_003)
+# FARust mission DSL v2 (Phase 68). Map, markers, areas, base layouts and the operation's
+# structure (Seraphim naval base -> experimental bomber yard -> two Seraphim commanders besieging
+# the Princess's palace) come from the user's X1CA_003 scenario data; script and dialogue are
+# FARust's own.
+#
+# Headless:  farust mission missions/x1ca_003.farust-mission --human-ai hard [--difficulty hard] [--trace 2]
+# Campaign:  farust campaign --op X1CA_003 --human-ai hard   (unlocked by completing X1CA_002)
+# Play:      farust play --mission missions/x1ca_003.farust-mission
+
+mission "Operation: Red Flag"
+map X1CA_003
+victory sandbox
+
+# --- Briefing & debriefing ---
+briefing "[Date]: 02-September-3847"
+briefing "[HQ]: Princess Burke has surfaced on Blue Sky, and the Seraphim know it. Two of their commanders are closing on her palace on the eastern continent."
+briefing "[HQ]: Crusader Rhiza holds a beachhead in the southwest. You gate in next to her. First the Seraphim naval base north of you has to go -- it controls every channel out of here."
+briefing "[HQ]: Further east the Seraphim are assembling experimental bombers. If those get airborne, the palace is a crater. Then go after the two commanders themselves."
+debrief victory "[Princess]: Both Seraphim commanders are gone and my people are alive because of you. The Aeon will not forget this, Commander."
+debrief defeat "[HQ]: We lost the Princess. Whatever hope the Aeon had of breaking with the Seraphim died with her palace."
+
+# --- Phases (X1CA_003 M1 / M2 / M3 playable areas) ---
+phase m1 "Blue Sky: the Seraphim naval base" area M1_Playable_Area
+phase m2 "The experimental bombers" area M2_Playable_Area
+phase m3 "The Princess's palace" area M3_Playable_Area
+
+# Coalition (Team 0): the player (UEF_Player_CDR), Rhiza's Loyalists and the Princess's palace
+army 0 faction uef team 0 human at 255.5,912.5
+army 1 faction aeon team 0 ai none at Rhiza_M1_Base
+army 7 faction aeon team 0 ai none at 1818.5,777.5 no_acu
+# Seraphim (Team 1; one army per base, the sim has 8 army slots): M1 naval base with the
+# middle-island battery, M2 southern base, M2 northern base with the experimental bomber yard,
+# and the two M3 commanders (M3_Seraphim_ACU_North / _South)
+army 2 faction seraphim team 1 ai none at 186.5,173.5 no_acu
+army 3 faction seraphim team 1 ai none at Seraphim_M2_South_Mass_Base no_acu
+army 4 faction seraphim team 1 ai none at M2_Seraph_Exper_Base no_acu
+army 5 faction seraphim team 1 ai none at 1870.5,194.5
+army 6 faction seraphim team 1 ai none at 1407.5,693.5
+
+# --- Objectives ---
+objective m1_naval    primary   "Destroy the factories of the Seraphim naval base" area M1_Naval_Base_Area
+objective m1_battery  secondary "Silence the Seraphim battery on the middle island" area M1_MiddleIsland_Area
+objective m1_fleet    secondary "Sink the Seraphim destroyer screen" at 330.5,460.5
+during m2
+objective m2_bombers  primary   "Kill the engineer crews assembling the experimental bombers" area 1000.5,180.5,1120.5,290.5
+objective m2_south    secondary "Destroy the factories of the Seraphim southern base" area M2_SouthBase_Carrier_Area
+during m3
+objective m3_palace   primary   "Protect the Princess's palace" at 1818.5,777.5
+objective m3_north    primary   "Defeat the northern Seraphim commander" at 1870.5,194.5
+objective m3_west     primary   "Defeat the western Seraphim commander" at 1407.5,693.5
+during all
+
+# --- Player gate-in: UEF ACU, engineers and a pre-fab beachhead next to Rhiza ---
+start 0 UEL0105 x4 at 262.5,890.5
+start 0 UEL0201 x6 at 280.5,880.5
+start 0 UEL0203 x4 at 240.5,880.5
+start 0 UEB0101 x1 at 270.5,930.5
+start 0 UEB0101 x1 at 290.5,930.5
+start 0 UEB0102 x1 at 230.5,935.5
+start 0 UEB1202 x1 at 283.5,895.5
+start 0 UEB1202 x1 at 245.5,897.5
+start 0 UEB1202 x1 at 309.5,907.5
+start 0 UEB1202 x1 at 329.5,847.5
+start 0 UEB1102 x1 at 246.5,907.5
+start 0 UEB1201 x1 at 300.5,945.5
+start 0 UEB1201 x1 at 315.5,945.5
+
+# --- Rhiza's Loyalist beachhead (M1_Rhiza_Base) ---
+start 1 UAB0302 x1 at 130.5,861.5
+start 1 UAB0202 x1 at 116.5,861.5
+start 1 UAB0202 x1 at 147.5,830.5
+start 1 UAB0203 x1 at 202.0,819.0
+start 1 UAB1301 x1 at 123.5,846.5
+start 1 UAB1301 x1 at 109.5,822.5
+start 1 UAB1301 x1 at 133.5,836.5
+start 1 UAB1201 x1 at 144.5,851.5
+start 1 UAB1201 x1 at 146.5,837.5
+start 1 UAB1302 x1 at 122.5,781.5
+start 1 UAB1302 x1 at 106.5,827.5
+start 1 UAB1302 x1 at 129.5,812.5
+start 1 UAB4301 x1 at 152.5,837.5
+start 1 UAB4301 x1 at 130.5,843.5
+start 1 UAB4202 x1 at 121.5,785.5
+start 1 UAB3201 x1 at 158.5,726.5
+start 1 UAB2204 x1 at 191.5,750.5
+start 1 UAB2204 x1 at 124.5,762.5
+start 1 UAB2204 x1 at 186.5,845.5
+start 1 UAB2204 x1 at 149.5,825.5
+start 1 UAB2204 x1 at 117.5,866.5
+start 1 UAB2204 x1 at 116.5,819.5
+start 1 UAB2109 x1 at 252.5,744.5
+start 1 UAB2109 x1 at 216.5,706.5
+start 1 UAB2109 x1 at 164.5,697.5
+start 1 UAB2109 x1 at 109.5,719.5
+start 1 UAB2301 x1 at 200.5,760.5
+start 1 UAB2301 x1 at 240.5,770.5
+start 1 UAL0309 x2 at 172.5,817.5
+start 1 UAS0201 x2 at 105.5,700.5 patrol 230.5,690.5
+start 1 UAA0203 x4 at 170.5,780.5 patrol 250.5,700.5
+
+# --- Act 1: the Seraphim naval base (M1_North_Base) and its middle-island battery (M1_MiddleIsland) ---
+start 2 XSB2303 x1 at 208.5,459.5
+start 2 XSB2303 x1 at 284.5,461.5
+start 2 XSB2301 x1 at 246.5,455.5
+start 2 XSB2204 x1 at 244.5,468.5
+start 2 XSB2204 x1 at 252.5,468.5
+start 2 XSB2204 x1 at 210.5,459.5
+start 2 XSB4202 x1 at 280.5,457.5
+start 2 XSB4202 x1 at 212.5,455.5
+start 2 XSB1302 x1 at 245.5,410.5
+start 2 XSB1302 x1 at 188.5,408.5
+start 2 XSL0309 x2 at 227.5,467.5
+
+# Naval base
+start 2 XSB0302 x1 at 365.5,159.5
+start 2 XSB0302 x1 at 357.5,151.5
+start 2 XSB0202 x1 at 329.5,142.5
+start 2 XSB0202 x1 at 311.5,125.5
+start 2 XSB0203 x1 at 250.0,147.0
+start 2 XSB0203 x1 at 186.0,173.0
+start 2 XSB0303 x1 at 273.0,151.0
+start 2 XSB0303 x1 at 165.0,185.0
+start 2 XSB2301 x1 at 314.5,219.5
+start 2 XSB2301 x1 at 91.5,207.5
+start 2 XSB2301 x1 at 203.5,143.5
+start 2 XSB2301 x1 at 208.5,138.5
+start 2 XSB2304 x1 at 306.5,227.5
+start 2 XSB2304 x1 at 310.5,130.5
+start 2 XSB2304 x1 at 205.5,143.5
+start 2 XSB2304 x1 at 329.5,200.5
+start 2 XSB2204 x1 at 331.5,201.5
+start 2 XSB2204 x1 at 375.6,174.7
+start 2 XSB2109 x1 at 106.5,231.5
+start 2 XSB2109 x1 at 206.5,159.5
+start 2 XSB2109 x1 at 278.5,239.5
+start 2 XSB4302 x1 at 299.0,117.0
+start 2 XSB1301 x1 at 285.5,109.5
+start 2 XSB1301 x1 at 215.5,112.5
+start 2 XSB1301 x1 at 191.5,128.5
+start 2 XSB1301 x1 at 267.5,99.5
+start 2 XSB1301 x1 at 321.5,115.5
+start 2 XSB1201 x1 at 300.5,112.5
+start 2 XSB1201 x1 at 265.5,106.5
+start 2 XSL0309 x4 at 286.5,158.5
+# The destroyer screen and frigates between the islands (M1_Seraph_Battleship_Mid / MidFleet)
+start 2 XSS0201 x3 at 339.5,460.5 patrol 202.5,320.5
+start 2 XSS0103 x4 at 300.5,340.5 patrol 120.5,430.5
+
+# --- Act 2: Seraphim southern base (M2_Seraph_South_Base) ---
+start 3 XSB0303 x1 at 909.0,685.0
+start 3 XSB0303 x1 at 883.0,690.0
+start 3 XSB0303 x1 at 826.0,721.0
+start 3 XSB0302 x1 at 862.5,782.5
+start 3 XSB0302 x1 at 860.5,772.5
+start 3 XSB2301 x1 at 879.5,798.5
+start 3 XSB2301 x1 at 892.5,763.5
+start 3 XSB2301 x1 at 840.5,760.5
+start 3 XSB2304 x1 at 877.5,795.5
+start 3 XSB2304 x1 at 889.5,771.5
+start 3 XSB2204 x1 at 851.5,739.5
+start 3 XSB2204 x1 at 745.5,789.5
+start 3 XSB2109 x1 at 850.5,735.5
+start 3 XSB2109 x1 at 776.5,723.5
+start 3 XSB4302 x1 at 883.0,753.0
+start 3 XSB1301 x1 at 880.5,758.5
+start 3 XSB1301 x1 at 905.5,746.5
+start 3 XSB1301 x1 at 870.5,782.5
+start 3 XSB4301 x1 at 866.5,760.5
+start 3 XSL0303 x3 at 830.5,780.5
+start 3 XSL0202 x4 at 810.5,770.5
+
+# --- Act 2: Seraphim northern base (M2_Seraph_North_Base) ---
+start 4 XSB0302 x1 at 975.5,289.5
+start 4 XSB0302 x1 at 968.5,273.5
+start 4 XSB0302 x1 at 953.5,274.5
+start 4 XSB0303 x1 at 877.0,262.0
+start 4 XSB0303 x1 at 849.0,270.0
+start 4 XSB1301 x1 at 945.5,264.5
+start 4 XSB1301 x1 at 986.5,310.5
+start 4 XSB1301 x1 at 988.5,302.5
+start 4 XSB2301 x1 at 973.5,276.5
+start 4 XSB2301 x1 at 987.5,315.5
+start 4 XSB2301 x1 at 946.5,275.5
+start 4 XSB2304 x1 at 948.5,275.5
+start 4 XSB2304 x1 at 985.5,315.5
+start 4 XSB2304 x1 at 877.5,404.5
+start 4 XSB4302 x1 at 964.0,287.0
+# The experimental bomber yard (Experimental_Base: six crews of three engineers, each assembling an
+# experimental bomber, and the yard's own defences)
+start 4 XSB2304 x1 at 1103.5,261.5
+start 4 XSB4301 x1 at 1094.5,256.5
+start 4 XSB4203 x1 at 1042.5,253.5
+start 4 XSB2301 x1 at 1098.5,268.5
+start 4 XSB2304 x1 at 1033.5,197.5
+start 4 XSB4301 x1 at 1078.5,216.5
+start 4 XSB1301 x1 at 1043.5,260.5
+start 4 XSB4301 x1 at 1088.5,201.5
+start 4 XSB4301 x1 at 1036.5,259.5
+start 4 XSB1303 x1 at 1032.5,245.5
+start 4 XSB2304 x1 at 1097.5,201.5
+start 4 XSB1301 x1 at 1035.5,252.5
+start 4 XSB4301 x1 at 1094.5,270.5
+start 4 XSB2304 x1 at 1103.5,265.5
+start 4 XSB2304 x1 at 1093.5,197.5
+start 4 XSB2301 x1 at 1032.5,257.5
+start 4 XSB4302 x1 at 1047.0,254.0
+start 4 XSB4301 x1 at 1079.5,263.5
+start 4 XSB2304 x1 at 1054.5,264.5
+start 4 XSB4301 x1 at 1038.5,206.5
+start 4 XSB4301 x1 at 1094.5,207.5
+start 4 XSB1301 x1 at 1031.5,205.5
+start 4 XSB2304 x1 at 1031.5,197.5
+start 4 XSB2101 x1 at 1022.5,202.5
+start 4 XSB2304 x1 at 1029.5,197.5
+start 4 XSB4302 x1 at 1042.0,249.0
+start 4 XSB4301 x1 at 1024.5,206.5
+start 4 XSB1301 x1 at 1095.5,263.5
+start 4 XSB2304 x1 at 1031.5,241.5
+start 4 XSB1303 x1 at 1050.5,263.5
+start 4 XSL0309 x1 at 1059.5,230.5
+start 4 XSL0309 x1 at 1060.5,232.5
+start 4 XSL0309 x1 at 1061.5,230.5
+start 4 XSL0309 x1 at 1058.5,236.5
+start 4 XSL0309 x1 at 1056.5,236.5
+start 4 XSL0309 x1 at 1057.5,238.5
+start 4 XSL0309 x1 at 1021.5,202.5
+start 4 XSL0309 x1 at 1042.5,234.5
+start 4 XSL0309 x1 at 1061.5,195.5
+start 4 XSL0309 x1 at 1054.5,228.5
+start 4 XSL0309 x1 at 1056.5,228.5
+start 4 XSL0309 x1 at 1055.5,230.5
+start 4 XSL0309 x1 at 1082.5,213.5
+start 4 XSL0309 x1 at 1072.5,242.5
+start 4 XSL0309 x1 at 1071.5,266.5
+start 4 XSL0309 x1 at 1065.5,230.5
+start 4 XSL0309 x1 at 1063.5,230.5
+start 4 XSL0309 x1 at 1064.5,232.5
+
+# --- Act 3: the northern Seraphim commander (North_Base mini-bases and defences) ---
+start 5 XSB2304 x1 at 1904.5,203.5
+start 5 XSB2304 x1 at 1826.5,182.5
+start 5 XSB2304 x1 at 1867.5,156.5
+start 5 XSB2301 x1 at 1879.5,166.5
+start 5 XSB2301 x1 at 1800.5,206.5
+start 5 XSB4302 x1 at 1860.0,190.0
+start 5 XSB4302 x1 at 1879.0,190.0
+start 5 XSB2301 x1 at 1859.5,166.5
+start 5 XSB2304 x1 at 1792.5,204.5
+start 5 XSB1303 x1 at 1883.5,164.5
+start 5 XSB1302 x1 at 1869.5,156.5
+start 5 XSB1303 x1 at 1855.5,164.5
+start 5 XSB1303 x1 at 1863.5,177.5
+start 5 XSB1303 x1 at 1875.5,177.5
+start 5 XSB1106 x1 at 1847.5,140.5
+start 5 XSB1101 x1 at 1867.5,179.5
+start 5 XSB1301 x1 at 1884.5,189.5
+start 5 XSB1101 x1 at 1871.5,179.5
+start 5 XSB1301 x1 at 1876.5,161.5
+start 5 XSB1301 x1 at 1876.5,184.5
+start 5 XSB1301 x1 at 1862.5,184.5
+start 5 XSB1301 x1 at 1854.5,189.5
+start 5 XSB1301 x1 at 1862.5,161.5
+start 5 XSB3101 x1 at 1869.5,179.5
+start 5 XSB4202 x1 at 1889.5,168.5
+start 5 XSB4301 x1 at 1869.5,160.5
+start 5 XSB4301 x1 at 1869.5,183.5
+start 5 XSB5202 x1 at 1869.5,145.5
+start 5 XSB4202 x1 at 1883.5,182.5
+start 5 XSB4202 x1 at 1849.5,168.5
+start 5 XSB4202 x1 at 1855.5,182.5
+start 5 XSB4301 x1 at 1869.5,175.5
+start 5 XSB4301 x1 at 1824.5,235.5
+start 5 XSB0201 x1 at 1831.5,234.5
+start 5 XSB0301 x1 at 1823.5,242.5
+start 5 XSB0301 x1 at 1831.5,204.5
+start 5 XSB4301 x1 at 1834.5,197.5
+start 5 XSB0201 x1 at 1841.5,200.5
+start 5 XSB0302 x1 at 1821.5,185.5
+start 5 XSB4301 x1 at 1824.5,178.5
+start 5 XSB0301 x1 at 1831.5,181.5
+start 5 XSB4301 x1 at 1896.5,215.5
+start 5 XSB0201 x1 at 1899.5,222.5
+start 5 XSB0301 x1 at 1889.5,218.5
+start 5 XSB0201 x1 at 1915.5,242.5
+start 5 XSB0201 x1 at 1907.5,234.5
+start 5 XSB4301 x1 at 1914.5,235.5
+start 5 XSB4301 x1 at 1906.5,197.5
+start 5 XSB0202 x1 at 1899.5,200.5
+start 5 XSB0302 x1 at 1909.5,204.5
+start 5 XSB0201 x1 at 1840.5,222.5
+start 5 XSB0201 x1 at 1850.5,218.5
+start 5 XSB4301 x1 at 1843.5,215.5
+start 5 XSB0301 x1 at 1869.5,215.5
+start 5 XSB0302 x1 at 1869.5,201.5
+start 5 XSB4202 x1 at 1869.5,208.5
+start 5 XSB4301 x1 at 1796.5,202.5
+start 5 XSB0301 x1 at 1803.5,201.5
+start 5 XSB0301 x1 at 1795.5,209.5
+start 5 XSB4301 x1 at 1810.5,220.5
+start 5 XSB0301 x1 at 1817.5,219.5
+start 5 XSB0301 x1 at 1809.5,227.5
+start 5 XSL0303 x4 at 1850.5,300.5 patrol 1850.5,420.5
+
+# --- Act 3: the western Seraphim commander (South_Base factories and defences) ---
+start 6 XSB2101 x1 at 1338.5,733.5
+start 6 XSB2204 x1 at 1333.5,736.5
+start 6 XSB2109 x1 at 1327.5,594.5
+start 6 XSB2109 x1 at 1479.5,786.5
+start 6 XSB2104 x1 at 1446.5,636.5
+start 6 XSB2101 x1 at 1347.5,656.5
+start 6 XSB2109 x1 at 1446.5,635.5
+start 6 XSB2109 x1 at 1394.5,557.5
+start 6 XSB2109 x1 at 1395.5,553.5
+start 6 XSB2109 x1 at 1331.5,594.5
+start 6 XSB2204 x1 at 1478.5,758.5
+start 6 XSB4302 x1 at 1441.0,716.0
+start 6 XSB2304 x1 at 1335.5,736.5
+start 6 XSB2304 x1 at 1478.5,756.5
+start 6 XSB2204 x1 at 1345.5,654.5
+start 6 XSB2109 x1 at 1468.5,657.5
+start 6 XSB2109 x1 at 1420.5,627.5
+start 6 XSB2304 x1 at 1347.5,654.5
+start 6 XSB2204 x1 at 1478.5,754.5
+start 6 XSB2204 x1 at 1335.5,738.5
+start 6 XSB2109 x1 at 1475.5,786.5
+start 6 XSB2204 x1 at 1349.5,654.5
+start 6 XSB1302 x1 at 1356.5,673.5
+start 6 XSB1302 x1 at 1474.5,745.5
+start 6 XSB1302 x1 at 1380.5,689.5
+start 6 XSB1303 x1 at 1445.5,720.5
+start 6 XSB1301 x1 at 1446.5,713.5
+start 6 XSB1301 x1 at 1415.5,688.5
+start 6 XSB1105 x1 at 1420.5,691.5
+start 6 XSB1301 x1 at 1423.5,696.5
+start 6 XSB1301 x1 at 1438.5,721.5
+start 6 XSB0303 x1 at 1449.0,644.0
+start 6 XSB0302 x1 at 1388.5,693.5
+start 6 XSB0303 x1 at 1423.0,638.0
+start 6 XSB0302 x1 at 1408.5,719.5
+start 6 XSB0302 x1 at 1408.5,711.5
+start 6 XSB0302 x1 at 1400.5,711.5
+start 6 XSB0302 x1 at 1392.5,703.5
+start 6 XSB0302 x1 at 1400.5,703.5
+start 6 XSB0302 x1 at 1418.5,723.5
+start 6 XSB0303 x1 at 1471.0,668.0
+start 6 XSL0309 x1 at 1411.5,726.5
+start 6 XSL0309 x1 at 1422.5,657.5
+start 6 XSL0309 x1 at 1448.5,664.5
+start 6 XSB3202 x1 at 1446.5,634.5
+start 6 XSB3104 x1 at 1418.5,693.5
+start 6 XSB5202 x1 at 1472.5,756.5
+start 6 XSB5202 x1 at 1347.5,660.5
+start 6 XSL0303 x4 at 1440.5,680.5 patrol 1500.5,720.5
+
+# --- Act 3: the Princess's palace (Palace_Buildings) and its northern defence line (Line_4) ---
+start 7 UAC1301 x1 at 1815.5,786.5
+start 7 XAC2101 x1 at 1818.5,777.5
+start 7 UAC1201 x1 at 1828.5,777.5
+start 7 UAC1301 x1 at 1821.5,768.5
+start 7 UAC1201 x1 at 1808.5,777.5
+start 7 UAC1301 x1 at 1821.5,786.5
+start 7 UAC1501 x1 at 1844.5,770.5
+start 7 UAC1501 x1 at 1792.5,770.5
+start 7 UAC1301 x1 at 1815.5,768.5
+start 7 UAA0303 x1 at 1854.5,778.5
+start 7 UAA0203 x1 at 1786.5,793.5
+start 7 UAB2301 x1 at 1824.5,656.5
+start 7 UAB4301 x1 at 1843.5,658.5
+start 7 UAB2301 x1 at 1818.5,656.5
+start 7 UAB4301 x1 at 1866.5,660.5
+start 7 UAB2204 x1 at 1816.5,660.5
+start 7 UAB2204 x1 at 1839.5,664.5
+start 7 UAB5202 x1 at 1821.5,666.5
+start 7 UAB2204 x1 at 1871.5,660.5
+start 7 UAB4301 x1 at 1821.5,660.5
+start 7 UAB2301 x1 at 1863.5,656.5
+start 7 UAB2301 x1 at 1869.5,656.5
+start 7 UAB5202 x1 at 1866.5,666.5
+start 7 UAB2301 x1 at 1843.5,654.5
+start 7 UAB5202 x1 at 1843.5,664.5
+
+# ==============================================================================
+# Mission triggers
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# Phase m1 — the Seraphim naval base and its island battery (western islands)
+# ------------------------------------------------------------------------------
+during m1
+when at 0:00 do camera Intro_NIS_Cam_0 zoom 110; nis 0:10; camera Intro_NIS_Cam_2 zoom 130 over 0:04; camera Intro_NIS_Cam_4 zoom 120 over 0:03; camera Intro_NIS_Cam_6 zoom 85 over 0:03; say "[HQ]: You're down, Commander. Rhiza holds the island west of you. The Seraphim naval base is on the big island to the north. HQ out."
+when at 0:10 do say "[Rhiza]: Welcome to Blue Sky. Nothing that walks will reach their shipyards -- bring hovercraft, amphibious walkers or wings."
+when at 0:40 do say "[HQ]: Their factories are the target. Flatten them and the western sea is ours. HQ out."
+when at 1:30 do say "[Seraphim]: [The transmission is not in any known language.]"
+when at 30:00 do say "[HQ]: Intelligence reports the Seraphim are assembling something big further east. We're running out of time, Commander. HQ out."
+
+# Seraphim pressure on the beachhead (stops once the naval base falls): hovercraft and gunships
+when every 2:00 from 2:00 do spawn 2 XSL0203 x3 at 300.5,250.5 attack 255.5,912.5
+when every 2:30 from 3:00 do spawn 2 XSA0203 x2 at 290.5,140.5 attack 255.5,912.5
+when difficulty hard and every 2:00 from 2:45 do spawn 2 XSL0303 x2 at 300.5,250.5 attack 255.5,912.5
+when difficulty easy and at 1:00 do say "[Rhiza]: Take some of my hover tanks, Commander."; reinforce 0 UEL0203 x4 at 300.5,960.5 move 280.5,880.5 in 0:30
+# Rhiza's gunships harass the naval base
+when every 2:30 from 1:30 do spawn 1 UAA0203 x3 at 170.5,780.5 attack 300.5,160.5
+
+when count 2 XSS0201 == 0 do objective m1_fleet complete; say "[Rhiza]: Their destroyers are on the seabed. The channel belongs to us."
+when count 2 structures in area M1_MiddleIsland_Area == 0 do objective m1_battery complete; say "[Rhiza]: The island battery is silent."
+when count 2 XSB0302 == 0 and count 2 XSB0202 == 0 and count 2 XSB0203 == 0 and count 2 XSB0303 == 0 do objective m1_naval complete; defeat 2; say "[Rhiza]: Their shipyards are burning. The western sea is ours."; say "[HQ]: Good work. Shift east -- we've found something you need to see. HQ out."; phase m2
+when dead commander 1 do say "[HQ]: Rhiza's ACU is down! She got out before the blast -- but her base is on its own now. HQ out."
+# Deadline: the bombers are finished while the player is still stuck in the west
+when at 45:00 do say "[HQ]: Ten minutes, Commander. If that naval base still stands then, nobody gets east in time. HQ out."
+when at 55:00 do say "[HQ]: Experimental bombers just launched from an island to the east ... they are heading for the Princess. HQ out."; lose 0
+
+# ------------------------------------------------------------------------------
+# Phase m2 — stop the experimental bombers (map expands east)
+# ------------------------------------------------------------------------------
+during m2
+when at 0:00 do nis 0:09; camera Cam_2_1 zoom 120 over 0:03; camera Cam_2_3 zoom 120 over 0:03; camera Cam_2_5 zoom 100 over 0:03; say "[HQ]: There. Six engineer crews are assembling experimental bombers in that yard. Once those are airborne nothing on this planet stops them reaching the palace. HQ out."
+when at 0:10 do say "[HQ]: Best estimate: twenty-five minutes until launch. Their southern base will try to slow you down. HQ out."
+when at 0:20 do say "[HQ]: Percivals gating in at the old naval base. HQ out."; reinforce 0 XEL0305 x6 at 300.5,200.5 attack 1059.5,230.5 in 0:40
+when every 2:00 from 1:00 do spawn 3 XSL0203 x3 at 830.5,760.5 attack 255.5,912.5; spawn 3 XSL0303 x1 at 830.5,760.5 attack 255.5,912.5
+when every 2:30 from 1:30 do spawn 4 XSA0203 x2 at 960.5,280.5 attack 300.5,200.5; spawn 4 XSL0203 x3 at 900.5,330.5 attack 300.5,200.5
+when difficulty hard and every 2:30 from 2:00 do spawn 4 XSL0303 x2 at 900.5,330.5 attack 300.5,200.5
+when at 10:00 do say "[HQ]: Fifteen minutes until the bombers launch. HQ out."
+when at 19:00 do say "[HQ]: Six minutes. Commander, those crews have to die NOW. HQ out."
+when at 22:00 do say "[Princess]: Commander, my people can see the bombers being fuelled. Please hurry."
+
+when count 3 XSB0302 == 0 and count 3 XSB0303 == 0 do objective m2_south complete; defeat 3; say "[Rhiza]: Their southern base is finished. Good hunting."
+when count 4 XSL0309 in area 1000.5,180.5,1120.5,290.5 == 0 do objective m2_bombers complete; defeat 4; say "[HQ]: The crews are dead and the bombers will never fly. HQ out."; phase m3
+when at 25:00 do objective m2_bombers fail; spawn 4 XSA0402 x3 at 1059.5,230.5 attack 1818.5,777.5; say "[HQ]: The experimental bombers are airborne ... the palace will not survive this. HQ out."; lose 0
+
+# ------------------------------------------------------------------------------
+# Phase m3 — the two Seraphim commanders besiege the palace (full map)
+# ------------------------------------------------------------------------------
+during m3
+when at 0:00 do nis 0:09; camera Cam_3_1 zoom 120 over 0:03; camera Cam_3_3 zoom 130 over 0:03; camera Cam_3_4 zoom 110 over 0:03; say "[Princess]: Commander, the Seraphim are at my walls. Two of their commanders lead the assault -- one from the north, one from the west."; spawn 5 XSL0202 x4 at 1850.5,440.5 attack 1818.5,777.5; spawn 5 XSL0303 x2 at 1870.5,420.5 attack 1818.5,777.5
+when at 0:02 do say "[HQ]: Whatever is left of the southern base is pulling out to join the siege. Forget it -- the palace comes first. HQ out."; defeat 3
+when at 0:05 do say "[HQ]: Percivals are gating in at the palace in forty seconds. Hold that line. HQ out."; reinforce 0 XEL0305 x8 at 1780.5,810.5 move 1818.5,700.5 in 0:40
+when every 2:00 from 1:30 do spawn 5 XSL0202 x3 at 1850.5,440.5 attack 1818.5,777.5; spawn 5 XSL0303 x1 at 1870.5,420.5 attack 1818.5,777.5
+when every 2:30 from 2:00 do spawn 6 XSL0203 x3 at 1460.5,700.5 attack 1818.5,777.5; spawn 6 XSA0203 x2 at 1440.5,680.5 attack 1818.5,777.5
+when difficulty hard and every 2:00 from 2:00 do spawn 5 XSL0303 x2 at 1850.5,440.5 attack 1818.5,777.5
+when at 4:00 do say "[Rhiza]: I am bringing what is left of my hover squadrons around the southern cape. Hold on, Princess."; spawn 1 XAL0203 x6 at 1700.5,880.5 attack 1407.5,693.5
+when dead commander 5 do objective m3_north complete; defeat 5; say "[HQ]: The northern commander is down! HQ out."
+when dead commander 6 do objective m3_west complete; defeat 6; say "[HQ]: The western commander is finished! HQ out."
+when objective m3_north complete and objective m3_west complete do objective m3_palace complete; say "[Princess]: They are retreating ... no. They are gone. Thank you, Commander."
+
+# ------------------------------------------------------------------------------
+# Victory & defeat (any phase)
+# ------------------------------------------------------------------------------
+during all
+when all primary complete do say "[HQ]: Both Seraphim commanders are dead and the Princess is safe. Outstanding work, Commander."; win 0
+when dead commander 0 do say "[HQ]: We've lost the Commander's signal. Pull everyone back."; lose 0
+when count 7 XAC2101 == 0 do objective m3_palace fail; say "[HQ]: The palace has fallen. We were too late."; lose 0

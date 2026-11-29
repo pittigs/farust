@@ -41,6 +41,7 @@ army 6 faction seraphim team 1 ai none at 944.5,87.5
 objective m1_bases     primary   "Destroy the two Order forward bases north of the channel" area 215.5,605.5,386.5,766.5
 objective m1_artillery secondary "Clear the Order coastal artillery positions" at 255.5,705.5
 objective m1_subs      secondary "Destroy the Order submarine patrol in the channel" at 243.5,849.5
+objective m1_aa        primary   "Raise anti-air defences at the LZ before the Order air wing arrives" at CDRWarp
 during m2
 objective m2_seabring  primary   "Defend Seabring and destroy the Order assault base" area M2_OrderBase_Area
 during m3
@@ -214,6 +215,9 @@ when objective m3_exp complete and objective m3_seraphim complete do objective m
 # Victory & defeat (any phase)
 # ------------------------------------------------------------------------------
 during all
+# Phase 68: the LZ needs its own anti-air (two T1 AA turrets) before 12:00
+when count 0 UEB2104 >= 2 do objective m1_aa complete; say "[HQ]: Air defences at the LZ are up. HQ out."
+when at 12:00 and objective m1_aa active do objective m1_aa fail; say "[HQ]: The Order air wing caught the LZ without cover ... the Colonel is down. HQ out."; lose 0
 when all primary complete do say "[Hall]: All enemy forces have been defeated and Fort Clarke is safe. Well done, Commander. This is an important victory for us." voice X01_Hall_M03_04258; win 0
 when dead commander 0 do say "[Kael]: Fort Clarke has fallen and the Coalition is no more!" voice X01_Kael_DB01_04259; lose 0
 when count 1 UEC1101 in 192.0,378.0 r55 < 3 do objective m2_seabring fail; say "[Graham]: Oh no ... they've wiped out the entire town. All those civilians ... dead." voice X01_Graham_M02_03643; lose 0

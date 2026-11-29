@@ -49,7 +49,7 @@ impl Operation {
 
 /// The built-in operations, in campaign order.
 pub fn builtin_operations() -> Vec<Operation> {
-    [crate::mission::CAMPAIGN]
+    [crate::mission::CAMPAIGN, crate::mission::CAMPAIGN_OP2, crate::mission::CAMPAIGN_OP3]
         .into_iter()
         .map(|src| Operation::from_source(src).expect("built-in operation parses"))
         .collect()
@@ -681,6 +681,12 @@ mod tests {
         assert!(m.phases.len() >= 3);
         assert!(m.debrief_win.is_some() && m.debrief_lose.is_some());
         assert!(m.objectives.iter().filter(|o| o.marker.is_some()).count() >= 4);
+        // Phase 68: Operations 2 and 3 follow, each locked until the previous one is completed.
+        let ids: Vec<&str> = ops.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, ["X1CA_001", "X1CA_002", "X1CA_003"]);
+        assert!(ops.iter().all(|o| !o.mission.briefing.is_empty() && o.mission.phases.len() >= 3));
+        let flow = CampaignFlow::new(ops, None);
+        assert!(flow.unlocked(0) && !flow.unlocked(1) && !flow.unlocked(2));
     }
 
     #[test]

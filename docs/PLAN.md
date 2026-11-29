@@ -1208,9 +1208,59 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   Phases 58–60; easy tuning belongs to Phase 68); NIS has no voice-synced timing or
   unit-level choreography; the 3D view does not draw the playable-area border.
 
-### Phase 68 — Operations 2–3 (planned)
-- `X1CA_002`, `X1CA_003` on the DSL v2, same tuning loop (`--trace`) as Phase 49.
-- Exit: both beatable with `--human-ai hard` (all primaries) and losable on easy.
+### Phase 68 — Operations 2–3 (done)
+- `missions/x1ca_002.farust-mission` ("Operation: Dawn", X1CA_002): 8 armies (player, Loyalist
+  camp + guerrilla bases, Celene's Order command, the Order assault group and forward base, QAI's
+  southern base, the Order prison garrison, QAI's main base and commander), phases m1–m4 on the
+  map's `M1`/`M2`/`M2_2`/`M3_Playable_Area`, 6 primary + 3 secondary objectives (camp, assault,
+  forward base → guard posts around the holding facility → hold the joint counterattack for 5:00 →
+  kill QAI's commander), NIS camera moves on `Cam_*`, Titan reinforcements, hard-only raids, an
+  easy-only tank drop and a late Order battle group that razes the camp if the forward base stands.
+- `missions/x1ca_003.farust-mission` ("Operation: Red Flag", X1CA_003, island map): 8 armies
+  (player, Rhiza's beachhead, the Princess's palace, the Seraphim naval base, southern base,
+  bomber yard and the two Seraphim commanders), phases m1–m3, 5 primary + 3 secondary objectives
+  (naval-base factories → kill the bomber-yard engineer crews within 25:00 → defeat both
+  commanders while the palace stands); losing deadline at 55:00 if the naval base still stands.
+  Base layouts, markers and areas from the scenario data; script, briefings and dialogue are
+  FARust's own wording.
+- Both registered in `campaign::builtin_operations()` after X1CA_001 (each unlocks on completing
+  the previous one); `farust campaign`/`mission` default tick limit 36000 → 72000 (Op 3 runs
+  ~1 h).
+- DSL: `objective ID active` (neither complete nor failed, for deadlines) and `count … in area
+  X0,Z0,X1,Z1` (world rectangle). Skirmish AI, only in missions with a playable area (so
+  skirmishes and v1 missions are untouched): targets/focus enemies inside the playable area first,
+  a razed enemy start is not re-targeted, a push that gets no closer for 2 min marks the spot
+  unreachable for 4 min, and on water-locked maps (no enemy start reachable by land, one by
+  amphibious units) land factories build amphibious/hover units or only 12 base guards.
+- X1CA_001 retune: new primary `m1_aa` — two T1 AA turrets (`UEB2104`) at the LZ by 12:00, else
+  defeat. The easy AI wins every combat phase faster than normal/hard (~17:30 vs 25–31 min), so
+  extra Ythotha waves never fired; it never builds AA and loses at 12:00.
+- Tuning with `--trace`: QAI's commander died around 20–25 min but no trigger completed `m4_qai`
+  (hard runs hit the tick limit at 120 min) → `dead commander 7` trigger; QAI's southern base was
+  usually razed in m3/m4, after its `during m2` trigger → moved to `during all`, and its raids stop
+  once it is gone; Op 3's 45:00 naval-base deadline beat the hard AI on `--difficulty hard` (seed
+  99 finished m1 at 42:04 on normal) → 55:00 (easy has not touched the base by then: 30/30
+  structures at 45:00).
+- Exit met (`farust mission … --human-ai D [--seed S]`, mission difficulty normal, seeds
+  default/7/99/1234):
+  - X1CA_001: easy loses 4/4 (12:00, AA deadline); normal wins 4/4 (13729–17740 ticks); hard wins
+    4/4 (15843–18645), all primaries; `--difficulty hard` + hard AI 4/4.
+  - X1CA_002: easy loses 4/4 (ACU killed at 10:01, or the camp razed at 27:56–37:28); normal wins
+    4/4 (19780–27855); hard wins 4/4 (12188–14384), all 6 primaries; `--difficulty hard` 4/4.
+  - X1CA_003: easy loses 4/4 (55:00 deadline, naval base untouched); normal wins 4/4
+    (27371–35606); hard wins 4/4 (33572–36621), all 5 primaries; `--difficulty hard` 3/4 (seed 7
+    leaves 5 naval-base structures at the deadline).
+  - Recorded hard replays verify: X1CA_001 `5b265a8f2dbbff7d` (18645 ticks), X1CA_002
+    `ada842c2d6b8fa3c` (12440), X1CA_003 `fb65114b2d8b8723` (36621). `farust campaign --human-ai
+    hard` chained X1CA_001 → 002 → 003 on one progress file (002 refused as locked before), each
+    `completed = normal` with its debrief.
+- No `RULES_VERSION` bump: `sim-run --ticks 10000` `35db8f2bd7a6faf2`, AI match
+  `0x7f12_b2d3_2c96_8cc9` and `hold_the_line` `9d6d7d5e0d135125` unchanged. 424/424 tests
+  (`objective … active` deadline + rectangle counts at runtime, both operations parse with a
+  completion trigger and marker for every primary and a trigger into every phase, campaign order
+  and locking).
+- Not done: X1CA_002/003 have no voice cues (captions only); Op 3's bombers are a scripted defeat,
+  not flying experimentals; `--difficulty hard` Op 3 not 100%.
 
 ### Phase 69 — Operations 4–6 (planned)
 - `X1CA_004`–`X1CA_006`, including the final operation's experimental set pieces.

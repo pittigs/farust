@@ -370,6 +370,11 @@ impl Reach {
         self.bits[i / 64] & (1 << (i % 64)) != 0
     }
 
+    /// Phase 68: [`Self::near`] with the slack given in world milli-units.
+    pub fn near_world(&self, p: (i64, i64), radius: i64) -> bool {
+        self.near(p, (radius / self.cell.max(1)).max(1))
+    }
+
     /// True if the cell of `p`, or one within `slack` cells of it, is reachable.
     pub fn near(&self, p: (i64, i64), slack: i64) -> bool {
         let cs = self.cell.max(1);
