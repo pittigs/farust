@@ -1266,7 +1266,7 @@ pub fn render_png(
     images: &ImageStore,
     build: impl FnOnce(&mut Canvas),
 ) -> Result<String, String> {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let instance = crate::gpu_ctx::instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
@@ -1378,7 +1378,7 @@ impl WindowGpu {
             .with_min_inner_size(PhysicalSize::new(800u32, 600u32));
         let attrs = crate::settings::apply_window_attrs(attrs);
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = crate::gpu_ctx::instance();
         let surface =
             instance.create_surface(window.clone()).map_err(|e| format!("failed to create wgpu surface: {e}"))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
