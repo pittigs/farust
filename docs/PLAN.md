@@ -1932,6 +1932,213 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   threads) pass, and 10/10 rounds of two simultaneously launched GUIs closed via KWin
   exit 0.
 
+## Roadmap — Phases 92–121 (planned)
+
+Goal of this block: turn a feature-complete engine into a product people install,
+finish their first match in, and keep playing: first-run polish, FA-faithful feel,
+replayable single-player, a living community, reach on more devices, and the
+tooling to keep it healthy after 1.0. Same rules as 58–91 (sim phases bump
+`RULES_VERSION`, re-baseline goldens on purpose, keep `1t == Nt`; one concrete exit
+check each). Leftovers of 71/73/78–91 are folded in below where they fit.
+
+### Arc Q — First hour (92–96)
+
+### Phase 92 — First-run experience (planned)
+- Guided first launch: game-dir detection result with a folder picker and clear
+  "what is missing" diagnostics (wrong folder, SupCom without FA, partial install),
+  hardware probe → graphics preset, language pick, then tutorial / skirmish / campaign.
+- Exit: on a clean profile, a scripted UI run reaches the first skirmish in ≤ 5 clicks;
+  each of 6 broken-install fixtures shows its specific message instead of a panic.
+
+### Phase 93 — Settings completeness & presets (planned)
+- One options screen covering every flag/env knob that players need (graphics, audio
+  buses, camera, controls, net, accessibility), live-apply where possible, auto
+  preset from a 10-second benchmark, settings schema versioning and migration.
+- Exit: no player-relevant `FARUST_*` env var remains without a menu equivalent; settings
+  files from every earlier schema version migrate in tests.
+
+### Phase 94 — Low-end & laptop target (planned)
+- Minimum-spec profile (integrated GPU, 4 cores, 8 GB): dynamic resolution, half-rate
+  shadows/water, particle and decal budgets tied to frame time, battery mode cap.
+- Exit: 2v2 on a 20 km map with 1,500 units holds ≥ 45 fps at 1080p on an iGPU-class
+  bench config (`bench-render --profile min`), image still readable at strategic zoom.
+
+### Phase 95 — Stability soak & hardening (planned)
+- 8-hour soak (AI 4v4 loops, reconnects, seek-heavy replays) watching memory/handles;
+  structured fuzzing of every network decoder and the rendezvous protocol
+  (`fuzz-net`), save/replay corruption recovery, OOM-safe asset loading.
+- Exit: 8 h soak with flat RSS (< 5 % drift) and 0 crashes; 10M fuzz cases per decoder,
+  0 panics; truncated saves/replays give an error message, never a crash.
+
+### Phase 96 — Updates, patch notes & legacy replays (planned)
+- In-app "new version" notice (GitHub releases, opt-in, no data sent beyond the
+  request), patch-notes screen, and legacy replay playback: replays record their rules
+  version, and the vault can fetch/run the matching archived build (or a bundled
+  legacy-rules interpreter for the last N rules versions).
+- Exit: a replay recorded under rules 14 plays to its recorded final hash on a build
+  with rules ≥ 15.
+
+### Arc R — Feels like Forged Alliance (97–101)
+
+### Phase 97 — Balance parity harness (planned)
+- Automated check of every unit's DPS, range, speed, build time and TTK matchups vs
+  values derived from the original blueprints; a report lists divergences with
+  cause (engine approximation vs bug). Optional FAF-balance ruleset as a bundled mod.
+- Exit: ≥ 95 % of T1–T3 land/air/naval units within 5 % of reference DPS/TTK in the
+  harness; remaining ones documented with a reason.
+
+### Phase 98 — Pathfinding & formations II (planned)
+- Hierarchical flow fields for large groups, FA-style formation movement (speed
+  matching, attack-move formations), better congestion at chokes and factory exits,
+  naval/hover/amphibious layer transitions.
+- Exit: 200 mixed units cross a choke map in ≤ 1.2× the time of an ideal stream with no
+  stuck units after 5 min; sim ticks/s at 10k units within 10 % of before.
+
+### Phase 99 — Map script compatibility subset (planned)
+- Run the common subset of custom-map `_script.lua` (ScenarioFramework / ScenarioUtils
+  calls used by popular survival and scenario maps) through a sandboxed, deterministic
+  interpreter mapped onto the mission engine; unsupported calls listed per map.
+- Exit: 10 chosen community script maps load; ≥ 7 play to completion with the same
+  outcome on 1t and Nt.
+
+### Phase 100 — Interface parity & polish (planned)
+- Remaining FA UI behaviours: unit-view panel details, enhancement queue UI,
+  multi-selection grid with sub-group cycling, economy overlay, ping/marker wheel, and
+  a full sound-cue pass (incl. the campaign voice cues still missing from 67–71).
+- Exit: checklist of FA HUD features (docs/UI-PARITY.md) 100 % ticked or waived with a
+  reason; every campaign operation plays all its voice cues.
+
+### Phase 101 — Campaign polish (planned)
+- Briefing screens with map previews, mid-mission cinematics via the camera script,
+  Gari/Seraphim/ops 3–6 base managers (71 leftovers), op 1 hard-difficulty fix,
+  difficulty-balanced co-op scaling, per-op medals.
+- Exit: all six ops won by hard AI 5/5 seeds on every difficulty in the campaign suite,
+  normal AI ≥ 3/5 on easy; no op won by a co-op easy pair on hard.
+
+### Arc S — Replayable single-player (102–105)
+
+### Phase 102 — Random map generator (planned)
+- Seeded generator (terrain, water, mass/hydro, props, symmetric spawns for 2–8
+  players) writing real `.scmap` + scenario files; generated maps sync via seed only.
+- Exit: 100 seeds × 3 sizes generate valid maps that pass map lint, are fair (spawn
+  resource deltas < 5 %), and AI-vs-AI completes on each.
+
+### Phase 103 — Game modes (planned)
+- Survival waves, king of the hill, assassination/supremacy/annihilation variants,
+  unit caps and share conditions as lobby options, all as data-driven mission rules.
+- Exit: each mode plays a full AI match headless with the expected win condition and
+  a verifying replay.
+
+### Phase 104 — Challenges & achievements (planned)
+- Hand-made challenge scenarios (defend X minutes, eco race, micro tests) with
+  bronze/silver/gold, local achievements tracked from replays (verifiable, so they
+  can later map to Steam achievements).
+- Exit: 15 challenges, each with a scripted solution replay reaching gold; achievements
+  recomputed from replays match the live counters.
+
+### Phase 105 — AI coach & post-game analysis (planned)
+- Post-match report: eco curves vs a reference, idle factories/engineers, unspent
+  resources, army trades, with timestamps that jump into the replay.
+- Exit: on 20 recorded games the report flags injected mistakes (idle factory 2 min,
+  mass overflow 1 min) with their correct timestamps.
+
+### Arc T — Community (106–110)
+
+### Phase 106 — Friends, parties & presence (planned)
+- Rendezvous friends list (names only, opt-in), party queue for 2v2, presence
+  (in menu / in lobby / watching), invites without codes.
+- Exit: 3 clients befriend, form a party, queue as a pair and are matched together.
+
+### Phase 107 — Broadcast browser & casting II (planned)
+- List of live broadcasts on the rendezvous, watch from the menu, host-migration
+  handoff of the broadcast upload, broadcast from any peer, minimum delay policy
+  (73 leftovers); caster overlay presets.
+- Exit: after a host migration the broadcast continues and 20 watchers keep matching
+  hashes; menu lists and opens a running broadcast.
+
+### Phase 108 — Tournaments (planned)
+- Brackets (single/double elimination, Swiss), check-in, auto-created lobbies with
+  fixed settings, results from confirmed final hashes, casting integration.
+- Exit: an 8-player headless bracket runs to a champion with every result confirmed.
+
+### Phase 109 — Clips & video export (planned)
+- Deterministic replay rendering to video (offline, fixed frame rate, audio mix),
+  highlight detection (big fights, experimental deaths), shareable clip links in the vault.
+- Exit: a 60 s clip renders bit-identically twice to the same frames; the highlight
+  finder hits ≥ 4 of 5 hand-marked fights in a test replay.
+
+### Phase 110 — Moderation & safety (planned)
+- Report flow, chat filters (opt-in), rate limits, per-account blocks, admin tools on
+  the rendezvous, a written code of conduct and privacy notice.
+- Exit: abuse scenarios (chat spam, lobby flood, fake results) are each stopped by a
+  test; privacy notice lists every stored field.
+
+### Arc U — Reach (111–115)
+
+### Phase 111 — Controller & handheld (planned)
+- Full gamepad scheme (radial build menu, cursor snap, group cycling), Steam Deck /
+  handheld layout at 1280×800, on-screen keyboard for chat.
+- Exit: tutorial and a full skirmish vs easy AI completed with a gamepad only.
+
+### Phase 112 — Distribution channels (planned)
+- Flathub submission, AUR/Homebrew/winget/Scoop manifests generated by the release
+  workflow, signed macOS build, Windows code signing (once certificates exist).
+- Exit: install from at least three channels on clean VMs launches and finds the game.
+
+### Phase 113 — Dedicated servers & self-hosting (planned)
+- Container image for rendezvous + relay, config docs, metrics endpoint, horizontal
+  relay scaling, community-server list in the client.
+- Exit: `docker compose up` gives a working rendezvous; 50 concurrent headless matches
+  on one relay with < 5 ms added latency p95.
+
+### Phase 114 — Platform proof (planned; closes 63)
+- Close Phase 63 with CI artifacts: Linux/Windows/macOS lockstep on one hash, ARM64
+  Linux, Wayland/X11 matrix, HiDPI and multi-monitor checks.
+- Exit: the Phase 63 exit plus an ARM64 Linux client in the same match.
+
+### Phase 115 — Localization of farust strings (planned)
+- All engine-owned strings (menus, campaign shell, errors) in translatable files, with
+  community translation workflow and RTL-safe text layout checks.
+- Exit: the menu and HUD in 3 non-English languages with 100 % engine-string coverage.
+
+### Arc V — Sustain (116–121)
+
+### Phase 116 — Modding SDK & docs site (planned)
+- Generated reference for the mission DSL, blueprint extensions and mod manifest; an
+  example-mods repo; a static docs site built in CI.
+- Exit: a new modder follows the guide to publish an ability mod (Phase 89) without
+  reading engine code (dry-run by a fresh agent following only the docs).
+
+### Phase 117 — Opt-in telemetry & perf dashboards (planned)
+- Strictly opt-in, anonymous perf/crash summaries (frame-time percentiles, GPU model,
+  crash signatures), a public dashboard, data retention policy.
+- Exit: off by default; when on, one session uploads only the fields in the published
+  schema (test asserts the payload), dashboard shows it.
+
+### Phase 118 — Balance patch pipeline (planned)
+- Balance changes as versioned rules data with changelog, A/B ladder seasons, the
+  Phase 79 tuner and Phase 97 harness gating each patch.
+- Exit: a sample balance patch goes from data change → harness → tuner check →
+  release notes automatically.
+
+### Phase 119 — Contributor experience (planned)
+- `CONTRIBUTING.md`, architecture overview, good-first-issue labels, faster CI
+  (cache, split test shards), golden-hash re-baseline helper.
+- Exit: CI wall time ≤ 15 min; a fresh checkout builds and passes tests by following
+  the guide only.
+
+### Phase 120 — Performance budget gates II (planned)
+- Frame-time and memory budgets per scene in CI (render + sim + load time), regression
+  bisect bot on failures, cold start ≤ 5 s to menu.
+- Exit: CI fails on a > 10 % frame-time or > 15 % memory regression in the bench scenes;
+  cold start to menu ≤ 5 s on the reference machine.
+
+### Phase 121 — 1.x launch readiness review (planned)
+- End-to-end audit: install → tutorial → campaign → ranked → replay → mod, with a
+  bug bash, accessibility review, and a release-candidate freeze.
+- Exit: zero open "blocker" issues; the full journey passes as a scripted smoke test on
+  all three platforms.
+
 ## Risks / non-goals
 
 - Not a drop-in `ForgedAlliance.exe` replacement; no FAF network/replay
