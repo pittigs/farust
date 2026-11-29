@@ -2141,6 +2141,8 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 
 ## Roadmap — Phases 122–130: new factions (planned)
 
+Full design (mechanics, rosters, balance bands): `docs/FACTIONS.md`; art: `docs/ART_STYLE.md`.
+
 Goal: original factions next to UEF / Aeon / Cybran / Seraphim, each with its own
 economy twist and play pattern, playable against and with the FA factions. FA data
 stays read from the user's install; new-faction art, audio and text are original
@@ -2225,6 +2227,70 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
   framework (122) + pipeline (123) + AI tables (127) + presentation (128).
 - Exit: a fresh agent following only the docs ships a small 10-unit faction mod that
   plays a full AI match.
+
+## Roadmap — Phases 131–138: Nemesis, the learning AI (planned)
+
+Goal: in bot games the AI learns the human it plays against (from finished games and the
+player's replays) and counters them hard, while staying deterministic, fog-honest and
+beatable. Design: `docs/FACTIONS.md` → "Nemesis AI". Builds on Phases 79 (self-play tuner),
+82 (adaptive difficulty) and 105 (post-game analysis). No learning inside the sim: the
+model only changes between matches and its snapshot is part of the match setup.
+
+### Arc Z — Learning AI (131–138)
+
+### Phase 131 — Strategy portfolio (planned)
+- Turn the AI's plan into explicit, data-defined strategy templates per faction (rush, eco,
+  air-first, naval, tech-rush, raid-heavy, turtle-breaker, …) with parameters the Phase 79
+  tuner can optimise; the AI can be forced to a template (`--ai-plan NAME`).
+- Exit: ≥ 8 templates per FA faction, each with a distinct measured signature (timings,
+  composition) and each ≥ 40 % vs current hard over 100 games.
+
+### Phase 132 — Player model from replays (planned)
+- Extract openings, composition curves, aggression, tech timings and weak spots from replays
+  into a per-profile model (`<data>/nemesis/`, opt-in, deletable, local only);
+  `farust nemesis rebuild|show|forget`. Deterministic: same replays → bit-identical model.
+- Exit: model rebuilt twice from 50 replays is identical; the model's opening cluster for a
+  scripted stand-in matches its scripted opening in ≥ 95 % of games.
+
+### Phase 133 — Prediction (planned)
+- In-match predictor: next tech timing, next attack target/time, composition shift; Bayesian
+  update from scouting; feeds the AI's threat map and scouting schedule.
+- Exit: on held-out replays the predictor beats a "population average" baseline by ≥ 20 %
+  (log-loss) on T2 timing and first-attack target.
+
+### Phase 134 — Counter planning (planned)
+- Contextual bandit (Thompson sampling) picks the strategy template vs this human before the
+  match; the AI pre-positions counters to predictions and probes recorded weak spots;
+  re-plans when scouting contradicts the prediction. Model snapshot + plan + seed go into the
+  replay header.
+- Exit: vs a fixed-opening stand-in, Nemesis climbs from ≤ 50 % to ≥ 80 % within 15 games while
+  hard AI stays flat; every game replays to its final hash.
+
+### Phase 135 — Robustness vs adaptive humans (planned)
+- Anti-overfit: exploration floor, decay of old data, detection of "the human changed style",
+  mixed strategies; stand-ins that switch strategy, mirror the AI, or bait predictions.
+- Exit: vs a switching stand-in Nemesis stays ≥ 55 %; vs a baiting stand-in it never falls
+  below hard AI's win rate by more than 5 points.
+
+### Phase 136 — Micro learning (planned)
+- Learn the human's micro habits (kiting, focus fire, retreat thresholds, ACU aggression) and
+  adapt engagement decisions (when to take fights, target priority, retreat timing); trained
+  offline by self-play against stand-ins with those habits, shipped as data.
+- Exit: in a 20-unit skirmish micro test vs a kiting stand-in, Nemesis's trade efficiency
+  improves ≥ 25 % after learning, without regressions vs non-kiting stand-ins.
+
+### Phase 137 — Nemesis difficulty & UI (planned)
+- "Nemesis" difficulty with a strength slider, profile picker, "What Nemesis learned about
+  you" post-game screen (predictions, hits/misses, exploited weak spot, link to replay times),
+  privacy controls (view/export/delete model), co-op consent.
+- Exit: UI run shows the learned screen after 3 games; deleting the model resets behaviour to
+  the base portfolio (hash-checked).
+
+### Phase 138 — Nemesis for the new factions (planned; after 127)
+- Strategy portfolios, predictors and counters for Bloom, Rustborn and Lattice mechanics
+  (root/biomass denial, hauler sniping, node hunting), and learning which new-faction
+  mechanics the human uses.
+- Exit: Phase 134's exit holds for each of the 7 factions as the AI's side.
 
 ## Risks / non-goals
 
