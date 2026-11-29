@@ -129,11 +129,7 @@ pub(super) fn serve_upload(
     }
     let _ = stream.set_read_timeout(Some(SILENCE_LIMIT));
     let mut turns = 0u64;
-    loop {
-        let raw = match rv_read_frame_checked(&mut stream) {
-            Ok(raw) => raw,
-            Err(_) => break,
-        };
+    while let Ok(raw) = rv_read_frame_checked(&mut stream) {
         match decode_msg(&raw) {
             Ok(RvMsg::BcastBundle { turn, .. }) if turn == turns => {
                 let Ok(mut f) = b.feed.lock() else { break };
@@ -149,11 +145,14 @@ pub(super) fn serve_upload(
             }
             Ok(RvMsg::Ping) => {}
             Ok(RvMsg::BcastEnd { .. }) => break,
-            Ok(other) => {
-                eprintln!("rendezvous: broadcast {} got {other:?} after {turns} turns; closing", b.code);
+            Ok(RvMsg::BcastBundle { turn, .. }) => {
+                eprintln!("rendezvous: broadcast {} sent turn {turn} after {turns} turns; closing", b.code);
                 break;
             }
-            Err(_) => break,
+            Ok(_) | Err(_) => {
+                eprintln!("rendezvous: broadcast {} sent an unexpected message after {turns} turns; closing", b.code);
+                break;
+            }
         }
     }
     b.finish(turns);

@@ -1478,10 +1478,53 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   pipeline); caster toggles are not saved in `settings.ini`; graphs use the 3×5 bitmap
   font, not the TTF atlas.
 
-### Phase 73 — Broadcast relay (planned)
-- Delayed (e.g. 2–5 min) observer stream through the rendezvous: many observers fed
-  from one bundle stream without touching player latency.
-- Exit: 1 match, 20 relay observers, players' turn latency unchanged, all hashes agree.
+### Phase 73 — Broadcast relay (done)
+- `farust host … --broadcast [--broadcast-delay SECS]` (default 120 s, server max 15 min)
+  opens a delayed observer stream on the rendezvous (`--rendezvous`, as for `--code`; works
+  for TCP, UDP and code hosts, interactive or headless) and prints a **broadcast code**,
+  separate from the invite code (an invite code can take a dropped seat, a broadcast code
+  only watches). `farust watch CODE [--play]` is a relay observer (army 254
+  `RELAY_OBSERVER_ARMY`, observer HUD, fog off).
+- Lockstep side (`src/net/broadcast.rs`): `Broadcasting<T>` wraps the turn-stream holder's
+  transport; every confirmed bundle is a channel push to an uploader thread that encodes it
+  and sends it **once** over one TCP stream (`BroadcastUplink`). The turn path never waits
+  on the rendezvous: a dead, slow (> 20k bundles behind) or refusing rendezvous only stops
+  the broadcast. Headless hosts `finish()` (upload rest + end marker) before exiting.
+  `RelayObserver` is a `TurnTransport` that sends nothing and returns the feed's next bundle,
+  so the normal `LockstepCore` runs the match and verifies every player hash of every
+  bundle against its own state (desync report + dump like any peer).
+- Rendezvous side (`src/rendezvous_broadcast.rs`, backward-compatible v1 messages
+  `23..=28`: open / opened / bundle / end / watch / info): the server stores each bundle
+  frame once with its arrival time (payloads stay opaque) and feeds every watcher from that
+  buffer on its own thread, releasing a bundle (and the end) `delay` after arrival. A late
+  watcher gets the handshake + every bundle already past the delay as one batched burst
+  (`join_turn` = that count, so `--play` re-simulates behind the Phase 64 overlay), then the
+  delayed live edge. 5 s keepalives both ways, 45 s silence limit; a lost upload ends the
+  broadcast after the bundles that arrived; limits 64 broadcasts, 512 watchers each,
+  120k bundles / 96 MiB each; ended broadcasts stay watchable for delay + 5 min.
+- The lockstep wire format is unchanged (the feed carries the regular encoded handshake and
+  bundles), so `PROTOCOL_VERSION` stays 20; `RULES_VERSION` 14 and golden hashes unchanged.
+- Exit met. Loopback test
+  `twenty_relay_observers_follow_one_match_without_touching_player_latency`: one 2-player TCP
+  match (2400 ticks) broadcast to 20 relay observers (15 from turn 0 — 2 simulating live, the
+  rest buffering the feed so 20 in-process sims don't steal the players' CPU — and 5 joining
+  after a third of the match, catching up): all 20 end on the players' hash, which equals the
+  unbroadcast match's. Players' per-exchange turn latency: without relay host p50 0.007 /
+  p95 0.014 ms, client 0.008 / 0.021 ms; with 20 relay observers host 0.007 / 0.014 ms,
+  client 0.007 / 0.014 ms. Also: `relay_observers_verify_the_player_hashes_of_every_bundle`
+  (a flipped hash in bundle 100 → desync at turn 100), `a_dead_rendezvous_only_stops_the_broadcast`,
+  `broadcast_relay_applies_the_delay_and_catches_up_late_watchers` (400 ms delay: nothing
+  early, late watcher's catch-up is one burst), `lost_upload_ends_the_broadcast`.
+- Real binary (SCMP_001, seed 7373, headless, local `farust rendezvous`, `--broadcast-delay 5`,
+  15 `farust watch` processes from the start + 5 joining 6–8 s later): 9000 ticks → host,
+  client and all 20 watchers on `7201de36b2c3ee71` (host 1778 ms vs. 1721 / 1788 ms without
+  `--broadcast`); `--headless-ticks 36000` (match decided at tick 16915) → all 22 on
+  `5cb52468343898a3`, the late watchers catching up 2227–2228 of 5640 turns.
+- Not done: only the host broadcasts (the wrapper works on any peer's transport, but `join`
+  has no `--broadcast` and a host migration ends the broadcast instead of moving the upload
+  to the new host); no menu UI for broadcasts or watching; the delay is the host's choice
+  (no server-enforced minimum); no rendezvous-side listing of running broadcasts; the
+  in-process latency numbers are loopback (sub-ms), not WAN.
 
 ### Arc L — Rendering IV (74–78)
 

@@ -115,6 +115,8 @@ cargo run --release -- host 127.0.0.1:15000 SCMP_001 --players 3 --headless-tick
 cargo run --release -- host 127.0.0.1:15000 SCMP_001 --players 2 --observers 1 --play  # 3rd joiner spectates
 cargo run --release -- host 127.0.0.1:15000 SCMP_001 --players 2 --play --rejoin-grace 30  # dropped players may reconnect
 cargo run --release -- join 127.0.0.1:15000 --rejoin 1 --play        # reconnect as army 1 (or --rejoin observer)
+cargo run --release -- host 127.0.0.1:15000 SCMP_001 --players 2 --play --broadcast --broadcast-delay 180  # prints a broadcast code
+cargo run --release -- watch XXXX-XXXX --play             # relay observer, 3 min behind, fed by the rendezvous
 cargo run --release -- audio render-mix fa-unpack/audio/mix.wav SCMP_001 --from 7200 --ticks 1200
 ```
 
