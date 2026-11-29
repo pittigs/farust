@@ -71,6 +71,9 @@ pub enum Difficulty {
     Adaptive,
     /// Phase 52: the Phase 19 `hard` profile, frozen as an arena benchmark (`hard19`).
     Hard19,
+    /// Phase 79: the hand-written Phase 52 `hard` profile, frozen as the benchmark the
+    /// self-play tuned `hard` ([`HARD_PROFILE`]) is measured against (`hard52`).
+    Hard52,
 }
 
 impl Difficulty {
@@ -85,6 +88,7 @@ impl Difficulty {
             Difficulty::Hard => "hard",
             Difficulty::Adaptive => "adaptive",
             Difficulty::Hard19 => "hard19",
+            Difficulty::Hard52 => "hard52",
         }
     }
 
@@ -94,9 +98,10 @@ impl Difficulty {
             Difficulty::Legacy => "original Phase 6-12 scripted AI",
             Difficulty::Easy => "slow decisions, loose opening, fixed waves, no micro",
             Difficulty::Normal => "faction openings, threat-map targeting, scouting, retreats",
-            Difficulty::Hard => "fast APM, tight queued openings, raids, overcharge & focus-fire micro",
+            Difficulty::Hard => "self-play tuned: fast APM, tight queued openings, raids, overcharge & focus-fire micro",
             Difficulty::Adaptive => "normal that plays harder while losing and softer while winning",
             Difficulty::Hard19 => "the Phase 19 hard AI, kept as a benchmark",
+            Difficulty::Hard52 => "the hand-written Phase 52 hard AI, kept as a benchmark",
         }
     }
 }
@@ -113,6 +118,7 @@ impl FromStr for Difficulty {
         match s.trim().to_ascii_lowercase().as_str() {
             "legacy" | "old" => Ok(Difficulty::Legacy),
             "hard19" => Ok(Difficulty::Hard19),
+            "hard52" => Ok(Difficulty::Hard52),
             "easy" => Ok(Difficulty::Easy),
             "normal" | "medium" => Ok(Difficulty::Normal),
             "hard" => Ok(Difficulty::Hard),
@@ -199,8 +205,9 @@ pub fn parse_personality_list(s: &str, armies: usize) -> Result<Vec<Personality>
 /// Phase 52: Elo ladder over arena results `(left, right, winner side)` (draws = ½).
 /// Batch Elo: 40 passes over the games with a shrinking K so the ratings do not depend
 /// on game order; everyone starts at 1500.
-pub fn elo_ratings(games: &[(Difficulty, Difficulty, Option<u8>)]) -> std::collections::BTreeMap<Difficulty, f64> {
-    let mut r: std::collections::BTreeMap<Difficulty, f64> = std::collections::BTreeMap::new();
+/// Phase 79: generic over the player key (difficulties in `ai-arena`, profiles in `ai-tune`).
+pub fn elo_ratings<K: Ord + Copy>(games: &[(K, K, Option<u8>)]) -> std::collections::BTreeMap<K, f64> {
+    let mut r: std::collections::BTreeMap<K, f64> = std::collections::BTreeMap::new();
     for &(a, b, _) in games {
         r.entry(a).or_insert(1500.0);
         r.entry(b).or_insert(1500.0);
@@ -293,6 +300,23 @@ pub struct Profile {
     pub turtle: bool,
     pub air_focus: bool,
     pub exp_income: i64,
+    /// Phase 79 tuner knobs (former constants; the defaults keep every older profile's
+    /// behaviour). Mass income per second for the land factory T1→T2 / T2→T3 upgrades.
+    pub fac_t2_income: i64,
+    pub fac_t3_income: i64,
+    /// Mass income per second for the first air factory (without enemy air seen).
+    pub air_income: i64,
+    /// Mass income per second for T2→T3 extractor upgrades.
+    pub mex_t3_income: i64,
+    /// Tick from which raid groups are formed.
+    pub raid_start: u64,
+    /// Micro: units below this percent of max HP retreat home.
+    pub hurt_pct: i64,
+    /// An attack is broken off for base defence when the raid's power exceeds this percent
+    /// of the home defence.
+    pub defend_urgent: i64,
+    /// Mass income per second for the first point defense (0 = derived: 10 micro, 8 tech, 5).
+    pub pd_income: i64,
 }
 
 impl Profile {
@@ -335,6 +359,14 @@ impl Profile {
             turtle: false,
             air_focus: false,
             exp_income: 0,
+            fac_t2_income: 15,
+            fac_t3_income: 35,
+            air_income: 18,
+            mex_t3_income: 40,
+            raid_start: RAID_START,
+            hurt_pct: 25,
+            defend_urgent: 80,
+            pd_income: 0,
         };
         match d {
             Difficulty::Easy => Self {
@@ -368,9 +400,12 @@ impl Profile {
                 naval: false,
                 ..normal
             },
+            // Phase 79: hard is data — the self-play tuned profile checked in as
+            // `data/ai/hard.profile` (over hard52).
+            Difficulty::Hard => *tuned_hard(),
             // Phase 52: hard keeps hard19's economy / APM but fights like a committed
             // normal (Phase 19 hard over-retreated and bled units into raids).
-            Difficulty::Hard => Self {
+            Difficulty::Hard52 => Self {
                 attack_ratio: 110,
                 retreat_ratio: 180,
                 min_attack_power: 900,
@@ -415,6 +450,214 @@ impl Profile {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 79: profiles as data
+// ---------------------------------------------------------------------------
+
+/// The self-play tuned `hard` profile (`farust ai-tune`), embedded at build time so every
+/// lockstep peer of a build plays the same AI; [`profiles_digest`] is part of the net
+/// handshake.
+pub const HARD_PROFILE: &str = include_str!("../data/ai/hard.profile");
+
+fn tuned_hard() -> &'static Profile {
+    static P: std::sync::OnceLock<Profile> = std::sync::OnceLock::new();
+    P.get_or_init(|| Profile::parse_text(HARD_PROFILE).unwrap_or_else(|e| panic!("data/ai/hard.profile: {e}")))
+}
+
+/// Integer view of one profile field (booleans are 0 / 1).
+trait Knob {
+    fn get(&self) -> i64;
+    fn put(&mut self, v: i64);
+}
+
+impl Knob for i64 {
+    fn get(&self) -> i64 {
+        *self
+    }
+    fn put(&mut self, v: i64) {
+        *self = v;
+    }
+}
+
+impl Knob for u64 {
+    fn get(&self) -> i64 {
+        i64::try_from(*self).unwrap_or(i64::MAX)
+    }
+    fn put(&mut self, v: i64) {
+        *self = v.max(0) as u64;
+    }
+}
+
+impl Knob for usize {
+    fn get(&self) -> i64 {
+        i64::try_from(*self).unwrap_or(i64::MAX)
+    }
+    fn put(&mut self, v: i64) {
+        *self = v.max(0) as usize;
+    }
+}
+
+impl Knob for bool {
+    fn get(&self) -> i64 {
+        i64::from(*self)
+    }
+    fn put(&mut self, v: i64) {
+        *self = v != 0;
+    }
+}
+
+macro_rules! profile_knobs {
+    ($($f:ident),* $(,)?) => {
+        impl Profile {
+            /// Every field name, in file order.
+            pub const KNOBS: &'static [&'static str] = &[$(stringify!($f)),*];
+
+            /// Field `k` as an integer (booleans 0 / 1).
+            pub fn knob(&self, k: &str) -> Option<i64> {
+                match k {
+                    $(stringify!($f) => Some(Knob::get(&self.$f)),)*
+                    _ => None,
+                }
+            }
+
+            /// Sets field `k` (negative values clamp to 0 for unsigned fields).
+            pub fn set_knob(&mut self, k: &str, v: i64) -> Result<(), String> {
+                match k {
+                    $(stringify!($f) => {
+                        Knob::put(&mut self.$f, v);
+                        Ok(())
+                    })*
+                    _ => Err(format!("unknown AI profile key '{k}'")),
+                }
+            }
+        }
+    };
+}
+
+profile_knobs!(
+    think,
+    max_cmds,
+    reorder,
+    eng_base,
+    eng_max,
+    eng_parallel,
+    max_land_fac,
+    fac_per_income,
+    queue_opening,
+    sloppy_opening,
+    energy_margin,
+    energy_ratio,
+    max_pgen_batch,
+    attack_ratio,
+    retreat_ratio,
+    min_attack_power,
+    wave_units,
+    micro,
+    overcharge,
+    scouting,
+    raids,
+    guards,
+    smart_comp,
+    threat_targets,
+    mex_danger,
+    mex_range,
+    mex_upgrade_income,
+    mex_parallel,
+    fac_upgrade,
+    team_coord,
+    tech,
+    air,
+    naval,
+    tech_push,
+    turtle,
+    air_focus,
+    exp_income,
+    fac_t2_income,
+    fac_t3_income,
+    air_income,
+    mex_t3_income,
+    raid_start,
+    hurt_pct,
+    defend_urgent,
+    pd_income,
+);
+
+impl Profile {
+    /// Parses a profile file: `#` comments, `base = <difficulty>` (default `hard52`) gives
+    /// every key not listed, then `key = integer` lines (booleans `true`/`false` or 0/1).
+    pub fn parse_text(src: &str) -> Result<Self, String> {
+        let mut base = Difficulty::Hard52;
+        let mut sets: Vec<(String, i64)> = Vec::new();
+        for (n, raw) in src.lines().enumerate() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let (k, v) = line.split_once('=').ok_or_else(|| format!("line {}: expected 'key = value'", n + 1))?;
+            let (k, v) = (k.trim(), v.trim());
+            if k == "base" {
+                base = v.parse().map_err(|e| format!("line {}: {e}", n + 1))?;
+                if base == Difficulty::Hard {
+                    return Err(format!("line {}: base must not be the tuned 'hard' itself", n + 1));
+                }
+                continue;
+            }
+            let val = match v {
+                "true" => 1,
+                "false" => 0,
+                _ => v.parse::<i64>().map_err(|_| format!("line {}: '{k}' needs an integer, got '{v}'", n + 1))?,
+            };
+            if Self::of(Difficulty::Normal).knob(k).is_none() {
+                return Err(format!("line {}: unknown AI profile key '{k}'", n + 1));
+            }
+            sets.push((k.to_string(), val));
+        }
+        let mut p = Self::of(base);
+        for (k, v) in sets {
+            p.set_knob(&k, v)?;
+        }
+        Ok(p)
+    }
+
+    /// Profile file listing every key over `base`; keys that differ from it are marked.
+    pub fn to_text(&self, base: Difficulty, header: &str) -> String {
+        let b = Self::of(base);
+        let mut out = String::new();
+        for l in header.lines() {
+            out.push_str(&format!("# {l}\n").replace("# \n", "#\n"));
+        }
+        out.push_str(&format!("base = {}\n", base.name()));
+        for k in Self::KNOBS {
+            let (v, bv) = (self.knob(k).unwrap_or(0), b.knob(k).unwrap_or(0));
+            if v == bv {
+                out.push_str(&format!("{k} = {v}\n"));
+            } else {
+                out.push_str(&format!("{k} = {v}  # {} {bv}\n", base.name()));
+            }
+        }
+        out
+    }
+
+    /// FNV-1a over every field.
+    pub fn digest(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for k in Self::KNOBS {
+            for b in self.knob(k).unwrap_or(0).to_le_bytes() {
+                h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        h
+    }
+}
+
+/// Phase 79: digest of every difficulty's profile. Lockstep peers run the AI slots
+/// locally, so the net handshake refuses peers whose AI profiles differ.
+pub fn profiles_digest() -> u64 {
+    [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Hard19, Difficulty::Hard52]
+        .iter()
+        .fold(0x5157_1a1e_u64, |h, d| splitmix(h ^ Profile::of(*d).digest()))
+}
+
+// ---------------------------------------------------------------------------
 // Public AI handle
 // ---------------------------------------------------------------------------
 
@@ -451,6 +694,15 @@ impl ScriptedAi {
         let mut ai = Self::with_difficulty(army, difficulty);
         if let Brain::Smart(s) = &mut ai.brain {
             s.personality = personality;
+        }
+        ai
+    }
+
+    /// Phase 79: a smart AI playing an explicit `profile` (the tuner's candidates).
+    pub fn with_profile(army: ArmyId, profile: Profile) -> Self {
+        let mut ai = Self::with_difficulty(army, Difficulty::Hard);
+        if let Brain::Smart(s) = &mut ai.brain {
+            s.custom = Some(profile);
         }
         ai
     }
@@ -890,6 +1142,8 @@ struct Smart {
     ping_seen: (u64, ArmyId),
     /// Engineers lent to an ally after a move ping, until the given tick.
     lent: BTreeMap<UnitId, u64>,
+    /// Phase 79: explicit profile overriding the difficulty's (tuner candidates).
+    custom: Option<Profile>,
 }
 
 impl Smart {
@@ -931,7 +1185,12 @@ impl Smart {
             personality: Personality::Balanced,
             ping_seen: (0, 0),
             lent: BTreeMap::new(),
+            custom: None,
         }
+    }
+
+    fn profile(&self) -> Profile {
+        self.custom.unwrap_or_else(|| Profile::of(self.eff))
     }
 
     fn rand(&mut self) -> u64 {
@@ -1012,7 +1271,7 @@ impl Smart {
             return Vec::new();
         }
         let tick = w.tick();
-        let think = Profile::of(self.eff).think;
+        let think = self.profile().think.max(1);
         if !(tick + self.army as u64 * 3).is_multiple_of(think) {
             return Vec::new();
         }
@@ -1029,7 +1288,7 @@ impl Smart {
             self.initialize(w);
         }
         self.adapt(w);
-        let p = self.personality.apply(Profile::of(self.eff));
+        let p = self.personality.apply(self.profile());
         self.prune(w, tick);
         let mut v = self.view(w, f, p);
         self.update_intel(&mut v);
@@ -1383,7 +1642,7 @@ impl Smart {
         if v.mass_float() && lands >= want.land {
             want.land = (lands + 1).min(p.max_land_fac as u32);
         }
-        if p.air && has(w, &f.air_factory) && lands >= 1 && (self.enemy_air_seen > 0 || inc >= 18) {
+        if p.air && has(w, &f.air_factory) && lands >= 1 && (self.enemy_air_seen > 0 || inc >= p.air_income) {
             want.air = 1 + u32::from(p.micro && inc >= 45);
         }
         if p.naval && self.naval_home.is_some() && has(w, &f.naval_factory) && inc >= 10 && lands >= 2 {
@@ -1404,7 +1663,9 @@ impl Smart {
         }
         if has(w, &f.point_defense) {
             let attacked = self.base_hit_tick > 0 && v.tick < self.base_hit_tick + 1_500;
-            let base_inc = if p.micro {
+            let base_inc = if p.pd_income > 0 {
+                p.pd_income
+            } else if p.micro {
                 10
             } else if p.tech {
                 8
@@ -1490,7 +1751,7 @@ impl Smart {
                 && v.tick >= self.scout_lost_tick + if p.micro { 900 } else { 1_800 }
             {
                 Task::Scout
-            } else if p.raids > 0 && fast_land && n[slot(Task::Raid)] < p.raids && v.tick >= RAID_START {
+            } else if p.raids > 0 && fast_land && n[slot(Task::Raid)] < p.raids && v.tick >= p.raid_start {
                 Task::Raid
             } else if n[slot(Task::Guard)] < guard_target {
                 Task::Guard
@@ -2034,7 +2295,7 @@ impl Smart {
         }
         let top = cands.iter().map(|(_, t)| t.tier).max().unwrap_or(1);
         let raiders = self.tasks.values().filter(|t| **t == Task::Raid).count();
-        let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= RAID_START;
+        let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= v.p.raid_start;
         let items: Vec<(String, u32)> = cands
             .iter()
             .map(|(id, t)| {
@@ -2135,8 +2396,8 @@ impl Smart {
             .iter()
             .filter(|f| p.tech_push || (is_idle(f) && f.production.is_empty()))
             .filter(|f| match (f.role, f.tier) {
-                (Role::Factory, 1) => inc >= 15,
-                (Role::Factory, 2) => inc >= 35,
+                (Role::Factory, 1) => inc >= p.fac_t2_income,
+                (Role::Factory, 2) => inc >= p.fac_t3_income,
                 (Role::AirFactory, 1) => p.micro && inc >= 30,
                 _ => false,
             })
@@ -2262,7 +2523,7 @@ impl Smart {
         let tm = self.tm();
         let mut best: Option<((u8, i128, UnitId), String)> = None;
         for m in &v.mexes {
-            if !is_idle(m) || m.tier >= 3 || (m.tier == 2 && inc < 40) {
+            if !is_idle(m) || m.tier >= 3 || (m.tier == 2 && inc < p.mex_t3_income) {
                 continue;
             }
             if tm.surface_threat(pos(m), U) > 0 {
@@ -2528,7 +2789,7 @@ impl Smart {
                 .iter()
                 .filter(|u| {
                     u.role != Role::Experimental
-                        && u.hp * 4 < u.max_hp
+                        && u.hp * 100 < u.max_hp * p.hurt_pct
                         && d2(pos(u), v.start) > sq(80 * U)
                         && !self.recent(u.id, tick, p.reorder)
                 })
@@ -2567,7 +2828,7 @@ impl Smart {
             tm.sum(&tm.ally, v.start, DEFEND_RADIUS) - power.min(tm.sum(&tm.ally, v.start, DEFEND_RADIUS))
         };
         let defend_at = if let Some(ip) = bt.pos {
-            let urgent = bt.power * 100 > home_def * 80;
+            let urgent = bt.power * 100 > home_def * p.defend_urgent;
             (self.phase != Phase::Attack || urgent).then_some(ip)
         } else if p.team_coord && bt.ally_power >= 100 && self.phase != Phase::Attack {
             bt.ally_pos.filter(|ap| d2(*ap, v.start) <= sq(450 * U))

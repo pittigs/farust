@@ -94,7 +94,9 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// v19 (Phase 65): host migration (`NetControl::MigrateAddr`, migration hello / resume frames).
 /// v20 (Phase 70): co-op campaign — handshake carries the mission script; sim rules v13
 /// (`Command::GiveUnits`, up to 16 armies).
-pub const PROTOCOL_VERSION: u32 = 20;
+/// v21 (Phase 79): handshake carries the AI profiles digest (`skirmish_ai::profiles_digest`);
+/// every peer runs the AI slots, so peers whose (self-play tuned) profiles differ are refused.
+pub const PROTOCOL_VERSION: u32 = 21;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -343,6 +345,8 @@ fn encode_handshake(h: &Handshake) -> Vec<u8> {
         }
         None => out.push(0),
     }
+    // Protocol v21 (Phase 79): AI profile data every peer's AI slots must share.
+    out.extend_from_slice(&crate::skirmish_ai::profiles_digest().to_le_bytes());
     out
 }
 
@@ -381,6 +385,13 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
         0 => None,
         _ => Some(read_str(data, &mut pos)?),
     };
+    let ai_digest = read_u64(data, &mut pos)?;
+    if ai_digest != crate::skirmish_ai::profiles_digest() {
+        return Err(format!(
+            "AI profile mismatch: host {ai_digest:016x}, local {:016x} (different data/ai/hard.profile)",
+            crate::skirmish_ai::profiles_digest()
+        ));
+    }
     if player_count < 2 || player_count > setups.len() {
         return Err(format!("handshake player_count {player_count} invalid for {} armies", setups.len()));
     }
