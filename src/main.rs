@@ -79,6 +79,10 @@ fn print_usage() {
     eprintln!(
         "                                                 (drive CAMPAIGN -> briefing -> play -> debrief headless)"
     );
+    eprintln!(
+        "  farust mission FILE [GAME_DIR] [--seed S] [--human-ai DIFF] [--difficulty D] [--trace MIN] [--record OUT]"
+    );
+    eprintln!("  farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]");
     eprintln!("  farust inventory [GAME_DIR]");
     eprintln!("  farust list <FILE.scd> [--limit N]");
     eprintln!("  farust cat <FILE.scd> <INNER_PATH>");

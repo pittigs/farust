@@ -1262,9 +1262,66 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 - Not done: X1CA_002/003 have no voice cues (captions only); Op 3's bombers are a scripted defeat,
   not flying experimentals; `--difficulty hard` Op 3 not 100%.
 
-### Phase 69 — Operations 4–6 (planned)
-- `X1CA_004`–`X1CA_006`, including the final operation's experimental set pieces.
-- Exit: all six operations beatable end to end; `mission --suite campaign` runs them.
+### Phase 69 — Operations 4–6 (done)
+- `missions/x1ca_004.farust-mission` ("Operation: Meltdown", Hades): player, Dostya's base, the
+  Seraphim forward base, the two western bases with the captured jammer, the ring of nine M3 bases
+  and HQ's recall pylons; phases m1 → m2 → m2b (Dostya's base overrun and defeated) → m3 (hold the
+  plateau 20:00); 3 primaries + 3 secondaries. Ythotha set pieces walk out of the ring at 5:00,
+  10:00 and 17:00 (hard: more) and go for two recall pylons on the rim, guarded by an HQ
+  detachment (Fatboy, Percivals, PD), so they are fought away from the commander.
+- `missions/x1ca_005.farust-mission` ("Operation: Mind Games", Pearl II): Hex5's northern forces
+  (landing zone, three resource camps, prison camp), Hex5's southern fortress and ACU, QAI's
+  bases, Fletcher (gates in with a base after m1) and Brackman; m1 clear the landing zone's
+  factories/defences → m2 kill Hex5 (Monkeylords, Fletcher's Fatboys) → m3 destroy QAI's land-base
+  factories, then Brackman's Megalith walks to the mainframe (`order`); 5 primaries + 4 secondaries.
+- `missions/x1ca_006.farust-mission` ("Operation: Overlord", Earth): player on Fletcher's and
+  Rhiza's coastal camps with their gifts (Fatboy, Colossus, two SCUs), Rhiza, Fletcher and Vedetta
+  (both turn in m2), the coastal, forward and Arch Seraphim bases and their commander; m1 coastal
+  base → m2 kill Fletcher and Vedetta → m3 destroy both Quantum Arch supports. Final set pieces: a
+  Seraphim SCU, Ythothas rift in at 6:00/13:00 (hard: every 5:00) and patrol the approach, an
+  Ahwassa experimental bomber flies out at 9:00 (hard: also 16:00) and bombs Rhiza's base,
+  Rhiza's fleet and gunships join. 4 primaries + 2 secondaries.
+- Layouts come from the scenario `_save.lua` groups (normal = the `_D2` groups incl. nested `_D1`;
+  western Hades bases, Pearl II and the Arch stronghold use the lighter `_D1` layouts, walls,
+  wreckage, engineers, naval bases and adaptive groups dropped), markers/areas/cameras from the
+  maps; titles from FA, scripts and all dialogue FARust's own. Easy loses on deadlines: Op 4 m1/m2
+  40:00, Op 5 m1 45:00 (m2 60:00, m3 55:00), Op 6 m1 45:00 (m2 55:00, m3 70:00).
+- Registered after X1CA_003 in `campaign::builtin_operations()`; each unlocks on completing the
+  previous one. Campaign select rows shrink (70 → 56 px) so six operations fit.
+- DSL: action `order A TYPE|any|experimental attack|move|patrol P` (re-tasks existing mobile
+  units, commanders excluded). `farust mission --suite campaign [--seeds S,S] [--human-ai D]
+  [--difficulty D]` plays all operations in parallel and prints per-run and per-op results;
+  `--trace` accepts fractional minutes and prints each commander's position (read-only).
+- Phase 68 leftovers: Op 3's experimental bombers now launch at 25:00 as three XSA0402 flying at
+  the palace (new phase m2x; shooting all three down completes the objective, the palace falling
+  loses; they reach it in ~70 s); Op 3's naval-base deadline 55:00 → 60:00 (hard-difficulty seed 7
+  cleared it at 57:25).
+- Tuning found with `--trace`: Ythothas placed at tick 0 wandered into Dostya's base and the
+  player (spawned in m3 instead); hard-only Seraphim snipers, not the Ythothas, killed the ACU on
+  `--difficulty hard`; an Ahwassa aimed at open ground hunted the player's base and wiped its
+  power; Pearl II's QAI naval base (water) and the main base north of the mainframe were targets
+  the AI never reached (stalled 30 min with 800 units) → dropped / taken out of `m3_path`; Hex5's
+  landing zone kept a few economy buildings the AI ignored → objective counts factories and
+  defences, like FA's; the second T3 fab in the Pearl II prefab drove energy negative.
+- Exit met (`farust mission --suite campaign --seeds 64087,1,7,99,1234`, 71 s wall on 20 cores):
+  - `--human-ai hard`: 30/30 wins, all primaries (X1CA_004 40:24–42:05, X1CA_005 46:04–86:30,
+    X1CA_006 48:56–67:03; ops 1–3 20:18–61:02).
+  - `--human-ai easy`: 0/30 (deadlines; Op 4 seed 7 ACU killed at 10:02).
+  - `--human-ai hard --difficulty hard`: 28/30 (X1CA_004 seed 64087 and X1CA_005 seed 1 lost).
+  - `--human-ai normal`: 20/30 (ops 2–4 5/5 each, Op 1 4/5, Op 5 1/5 — m2 deadline, Op 6 0/5 —
+    the Arch phase outlasts the 2 h limit).
+  - Recorded hard replays verify: X1CA_003 `35f80f83c8908c99` (36621 ticks), X1CA_004
+    `6bb1fa0bf6a63216` (25253), X1CA_005 `6977a89fb412ebb5` (27645), X1CA_006
+    `cb28fdbde4d60285` (33343). `farust campaign --human-ai hard` refused X1CA_005 while locked,
+    then chained X1CA_004 → 005 → 006 on one progress file, same hashes as headless.
+- No `RULES_VERSION` bump (no sim or AI change): `sim-run --ticks 10000` `35db8f2bd7a6faf2`, AI
+  match `0x7f12_b2d3_2c96_8cc9`, `hold_the_line` `9d6d7d5e0d135125`, X1CA_001 hard
+  `5b265a8f2dbbff7d` unchanged. 440/440 tests (static walk of all six scripts: every phase
+  reachable, every primary completable, losable; `order` at runtime; six-op unlock chain; suite
+  error without game data).
+- Not done: captions only (no voice cues) for ops 2–6; Op 5 Brackman escort is a plain move (no
+  path-following escort AI); normal AI does not finish Op 6 within 2 h; nukes, the control
+  centre and faction-specific secondaries of ops 4–6 are left out.
 
 ### Phase 70 — Co-op campaign (planned)
 - Operations playable by 2 humans over lockstep (shared player team, mission

@@ -1,0 +1,713 @@
+# Forged Alliance Campaign Operation 4 — Operation: Meltdown (X1CA_004)
+# FARust mission DSL v2 (Phase 69). Map, markers, areas, base layouts and the operation's
+# structure (Seraphim forward base on the plateau -> the jammer hiding the western bases and the
+# fall of Dostya's base -> hold the plateau against the ring of Seraphim bases and their Ythotha
+# experimentals until the recall) come from the user's X1CA_004 scenario data; script and dialogue
+# are FARust's own.
+#
+# Headless:  farust mission missions/x1ca_004.farust-mission --human-ai hard [--difficulty hard] [--trace 2]
+# Campaign:  farust campaign --op X1CA_004 --human-ai hard   (unlocked by completing X1CA_003)
+# Play:      farust play --mission missions/x1ca_004.farust-mission
+
+mission "Operation: Meltdown"
+map X1CA_004
+victory sandbox
+
+# --- Briefing & debriefing ---
+briefing "[Date]: 19-September-3847"
+briefing "[HQ]: Hades. Our long-range scans say the Seraphim are massing here, and whoever holds this rock can strike anywhere in Coalition space. You and Elite Commander Dostya are going in to find out how bad it is."
+briefing "[HQ]: You gate onto the central plateau. A Seraphim forward base sits on its western rim -- clear it first. Dostya is working the northern ridge on her own."
+briefing "[HQ]: Something is blinding our sensors west of the plateau. Once we see what is out there, we decide whether to stay or pull you out."
+debrief victory "[HQ]: Recall complete. Hades was a trap, Commander, and you walked out of it with your skin. Dostya did not. Make it count."
+debrief defeat "[HQ]: The plateau is lost. Hades belongs to the Seraphim now, and so does every gate route out of it."
+
+# --- Phases (X1CA_004 M1Area / M2Area / DostyaDeath / M3Area) ---
+phase m1 "Hades: the forward base" area M1Area
+phase m2 "The western jammer" area M2Area
+phase m2b "Dostya's last stand" area DostyaDeath
+phase m3 "Hold the plateau" area M3Area
+
+# Coalition (Team 0): the player and Dostya's Cybran base on the northern ridge
+army 0 faction uef team 0 human at 469.5,618.5
+army 1 faction cybran team 0 ai none at 585.5,371.5
+# The two recall pylons HQ gates onto the plateau rim in act 3
+army 5 faction uef team 0 ai none at 558.5,518.5 no_acu
+# Seraphim (Team 1): the plateau forward base, the two bases behind the jammer, and the ring of
+# bases around the plateau that open fire once the map expands
+army 2 faction seraphim team 1 ai none at 320.5,565.5 no_acu
+army 3 faction seraphim team 1 ai none at 125.5,465.5 no_acu
+army 4 faction seraphim team 1 ai none at 480.5,880.5 no_acu
+
+# --- Objectives ---
+objective m1_base     primary   "Destroy the factories of the Seraphim forward base" area M1_Seraph_Base_Area
+during m2
+objective m2_jammer   primary   "Destroy the jammer hidden in the western Seraphim base" at 112.5,443.5
+objective m2_bases    secondary "Destroy the factories of both western Seraphim bases" area M2BaseArea
+during m3
+objective m3_hold     primary   "Hold the plateau until the recall gate is ready (20:00)" area M3_Square
+objective m3_pylons   secondary "Keep both recall pylons on the plateau rim standing" at 558.5,518.5
+objective m3_ring     secondary "Destroy the factories of the Seraphim ring bases" area M3Area
+during all
+
+# --- Player gate-in on the plateau ---
+start 0 UEL0105 x4 at 476.5,628.5
+start 0 UEL0208 x2 at 462.5,628.5
+start 0 UEB0101 x1 at 480.5,640.5
+start 0 UEB1101 x1 at 455.5,640.5
+start 0 UEB1101 x1 at 459.5,640.5
+
+# --- Dostya's base on the northern ridge (Dostya_Base, M2_Dostya_Base_Defenders) ---
+start 1 URB2101 x1 at 578.5,352.5
+start 1 URB2301 x1 at 572.5,357.5
+start 1 URB2301 x1 at 601.5,376.5
+start 1 URB2301 x1 at 585.5,364.5
+start 1 URB2104 x1 at 552.5,357.5
+start 1 URB2204 x1 at 626.5,357.5
+start 1 URB2301 x1 at 609.5,361.5
+start 1 URB2301 x1 at 570.5,361.5
+start 1 URB2204 x1 at 585.5,342.5
+start 1 URB2101 x1 at 570.5,368.5
+start 1 URB2204 x1 at 556.5,403.5
+start 1 URB2301 x1 at 607.5,356.5
+start 1 URB2204 x1 at 576.5,403.5
+start 1 URB2301 x1 at 578.5,376.5
+start 1 URB2101 x1 at 558.5,355.5
+start 1 URB2301 x1 at 582.5,370.5
+start 1 URB2301 x1 at 600.5,370.5
+start 1 URB2301 x1 at 584.5,344.5
+start 1 URB2301 x1 at 598.5,366.5
+start 1 URB2301 x1 at 595.5,359.5
+start 1 URB2101 x1 at 610.5,368.5
+start 1 URB2104 x1 at 628.5,357.5
+start 1 URB2101 x1 at 602.5,352.5
+start 1 URB2301 x1 at 624.5,355.5
+start 1 URB2301 x1 at 587.5,359.5
+start 1 URB0302 x1 at 595.5,383.5
+start 1 URB0201 x1 at 575.5,367.5
+start 1 URB0301 x1 at 601.5,359.5
+start 1 URB0301 x1 at 583.5,351.5
+start 1 URB0302 x1 at 585.5,383.5
+start 1 URB0201 x1 at 605.5,367.5
+start 1 URB0301 x1 at 579.5,359.5
+start 1 URB1303 x1 at 609.5,392.5
+start 1 URB1104 x1 at 610.5,370.5
+start 1 URB1302 x1 at 627.5,341.5
+start 1 URB1302 x1 at 570.5,370.5
+start 1 URB1302 x1 at 537.5,399.5
+start 1 URB1302 x1 at 552.5,410.5
+start 1 URB1101 x1 at 600.5,380.5
+start 1 URB1101 x1 at 609.5,388.5
+start 1 URB1101 x1 at 574.5,362.5
+start 1 URB1201 x1 at 576.5,399.5
+start 1 URB1105 x1 at 570.5,387.5
+start 1 URB1101 x1 at 586.5,388.5
+start 1 URB1201 x1 at 590.5,390.5
+start 1 URB1101 x1 at 606.5,362.5
+start 1 URB1201 x1 at 605.5,398.5
+start 1 URB1301 x1 at 571.5,392.5
+start 1 URB1101 x1 at 625.5,400.5
+start 1 URB1101 x1 at 602.5,354.5
+start 1 URB1105 x1 at 562.5,387.5
+start 1 URB1101 x1 at 605.5,394.5
+start 1 URB1101 x1 at 576.5,395.5
+start 1 URB1101 x1 at 586.5,346.5
+start 1 URB1201 x1 at 556.5,399.5
+start 1 URB1101 x1 at 552.5,401.5
+start 1 URB1101 x1 at 601.5,400.5
+start 1 URB1101 x1 at 556.5,395.5
+start 1 URB1101 x1 at 578.5,354.5
+start 1 URB1301 x1 at 561.5,392.5
+start 1 URB1101 x1 at 580.5,401.5
+start 1 URB1105 x1 at 590.5,394.5
+start 1 URB1201 x1 at 621.5,398.5
+start 1 URB1101 x1 at 594.5,388.5
+start 1 URB1101 x1 at 566.5,381.5
+start 1 URB1201 x1 at 566.5,385.5
+start 1 URB3101 x1 at 624.5,358.5
+start 1 URB4205 x1 at 590.5,376.5
+start 1 URB4205 x1 at 590.5,364.5
+start 1 URL0303 x8 at 593.2,353.4
+start 1 URL0107 x6 at 569.5,347.8
+start 1 XRL0305 x1 at 563.5,370.5
+start 1 URL0103 x2 at 567.5,351.5
+start 1 URL0202 x1 at 567.5,366.5
+start 1 URL0107 x23 at 594.7,362.8
+start 1 XRL0305 x2 at 612.0,358.0
+start 1 URL0202 x3 at 588.5,367.8
+start 1 URL0103 x2 at 607.5,350.0
+
+# --- Act 1: the Seraphim forward base on the plateau rim (M1_Seraph_West) and its patrols ---
+start 2 XSB2301 x1 at 352.5,543.5
+start 2 XSB2204 x1 at 301.5,541.5
+start 2 XSB2301 x1 at 357.5,561.5
+start 2 XSB2104 x1 at 328.5,560.5
+start 2 XSB2301 x1 at 344.5,533.5
+start 2 XSB2101 x1 at 355.5,541.5
+start 2 XSB2101 x1 at 346.5,530.5
+start 2 XSB2101 x1 at 356.5,539.5
+start 2 XSB2101 x1 at 329.5,597.5
+start 2 XSB2301 x1 at 354.5,543.5
+start 2 XSB2101 x1 at 295.5,539.5
+start 2 XSB2101 x1 at 282.5,571.5
+start 2 XSB2101 x1 at 347.5,532.5
+start 2 XSB5202 x1 at 291.5,573.5
+start 2 XSB2204 x1 at 320.5,563.5
+start 2 XSB2204 x1 at 287.5,573.5
+start 2 XSB2101 x1 at 359.5,560.5
+start 2 XSB2104 x1 at 325.5,601.5
+start 2 XSB2301 x1 at 326.5,598.5
+start 2 XSB2101 x1 at 315.5,561.5
+start 2 XSB0304 x1 at 350.5,549.5
+start 2 XSB3101 x1 at 339.5,536.5
+start 2 XSB0201 x1 at 324.5,545.5
+start 2 XSB0101 x1 at 334.5,541.5
+start 2 XSB0202 x1 at 298.5,576.5
+start 2 XSB0201 x1 at 333.5,561.5
+start 2 XSB0202 x1 at 316.5,588.5
+start 2 XSB0102 x1 at 308.5,580.5
+start 2 XSB0201 x1 at 341.5,556.5
+start 2 XSB0201 x1 at 314.5,543.5
+start 2 XSB1105 x1 at 320.5,561.5
+start 2 XSB1101 x1 at 293.5,577.5
+start 2 XSB1101 x1 at 319.5,593.5
+start 2 XSB1101 x1 at 344.5,551.5
+start 2 XSB1105 x1 at 349.5,571.5
+start 2 XSB1101 x1 at 319.5,542.5
+start 2 XSB1101 x1 at 338.5,561.5
+start 2 XSB1101 x1 at 319.5,546.5
+start 2 XSB1101 x1 at 346.5,555.5
+start 2 XSB1105 x1 at 341.5,575.5
+start 2 XSB1101 x1 at 329.5,544.5
+start 2 XSB1105 x1 at 328.5,562.5
+start 2 XSB1101 x1 at 337.5,536.5
+start 2 XSB1201 x1 at 345.5,573.5
+start 2 XSB1105 x1 at 309.5,541.5
+start 2 XSB1101 x1 at 336.5,556.5
+start 2 XSB1201 x1 at 351.5,567.5
+start 2 XSB1201 x1 at 324.5,562.5
+start 2 XSB1105 x1 at 347.5,569.5
+start 2 XSB1101 x1 at 303.5,579.5
+start 2 XSB1101 x1 at 287.5,571.5
+start 2 XSB1101 x1 at 313.5,583.5
+start 2 XSB1105 x1 at 301.5,539.5
+start 2 XSB1201 x1 at 305.5,541.5
+start 2 XSB1101 x1 at 311.5,585.5
+start 2 XSB1202 x1 at 321.5,593.5
+start 2 XSB1104 x1 at 299.5,539.5
+start 2 XSB1106 x1 at 321.5,591.5
+start 2 XSB1202 x1 at 339.5,538.5
+start 2 XSB1104 x1 at 299.5,541.5
+start 2 XSB1106 x1 at 293.5,555.5
+start 2 XSB1104 x1 at 285.5,571.5
+start 2 XSB1104 x1 at 309.5,539.5
+start 2 XSB1106 x1 at 282.5,533.5
+start 2 XSB1104 x1 at 319.5,544.5
+start 2 XSB1106 x1 at 339.5,540.5
+start 2 XSB1202 x1 at 293.5,557.5
+start 2 XSB1104 x1 at 309.5,543.5
+start 2 XSB1104 x1 at 303.5,577.5
+start 2 XSB1104 x1 at 311.5,587.5
+start 2 XSB1104 x1 at 318.5,561.5
+start 2 XSB1106 x1 at 321.5,595.5
+start 2 XSB1104 x1 at 328.5,564.5
+start 2 XSB1104 x1 at 313.5,581.5
+start 2 XSB1106 x1 at 293.5,559.5
+start 2 XSB1106 x1 at 284.5,535.5
+start 2 XSB1202 x1 at 284.5,533.5
+start 2 XSB1106 x1 at 291.5,557.5
+start 2 XSB1106 x1 at 284.5,531.5
+start 2 XSB1104 x1 at 297.5,539.5
+start 2 XSB1106 x1 at 323.5,593.5
+start 2 XSB2301 x1 at 342.5,535.5
+start 2 XSB2301 x1 at 324.5,596.5
+start 2 XSB2104 x1 at 294.5,538.5
+start 2 XSB2303 x1 at 282.5,531.5
+start 2 XSL0103 x4 at 378.8,513.0 patrol 330.5,560.5
+start 2 XSL0101 x1 at 377.5,511.5 patrol 330.5,560.5
+start 2 XSL0201 x3 at 379.2,515.8 patrol 330.5,560.5
+start 2 XSL0104 x2 at 379.5,519.5 patrol 330.5,560.5
+start 2 XSL0201 x2 at 378.5,522.0 patrol 330.5,560.5
+start 2 XSL0104 x2 at 335.0,645.5 patrol 330.5,560.5
+start 2 XSL0201 x2 at 335.0,647.0 patrol 330.5,560.5
+start 2 XSL0103 x4 at 335.0,637.5 patrol 330.5,560.5
+start 2 XSL0101 x1 at 334.5,635.5 patrol 330.5,560.5
+start 2 XSL0201 x3 at 335.2,640.5 patrol 330.5,560.5
+start 2 XSA0102 x4 at 296.5,560.5 patrol 330.5,560.5
+start 2 XSA0101 x1 at 283.5,594.5 patrol 330.5,560.5
+start 2 XSA0103 x2 at 306.0,528.5 patrol 330.5,560.5
+start 2 XSA0103 x3 at 303.0,554.2 patrol 330.5,560.5
+start 2 XSA0203 x1 at 296.5,602.5 patrol 330.5,560.5
+
+# --- Act 2: the western Seraphim bases (M2_Seraph_UpperBase / LowerBase) and the jammer ---
+start 3 XRC1101 x1 at 112.5,443.5
+start 3 XSB2101 x1 at 151.5,494.5
+start 3 XSB2304 x1 at 153.5,486.5
+start 3 XSB2204 x1 at 153.5,490.5
+start 3 XSB2104 x1 at 170.5,616.5
+start 3 XSB2104 x1 at 170.5,614.5
+start 3 XSB2104 x1 at 266.5,441.5
+start 3 XSB2204 x1 at 264.5,441.5
+start 3 XSB2303 x1 at 85.5,505.5
+start 3 XSB2104 x1 at 262.5,441.5
+start 3 XSB2304 x1 at 117.5,444.5
+start 3 XSB2204 x1 at 83.5,505.5
+start 3 XSB2303 x1 at 172.5,615.5
+start 3 XSB2104 x1 at 84.5,503.5
+start 3 XSB2101 x1 at 161.5,484.5
+start 3 XSB2104 x1 at 172.5,617.5
+start 3 XSB2204 x1 at 157.5,486.5
+start 3 XSB2104 x1 at 172.5,613.5
+start 3 XSB2204 x1 at 109.5,469.5
+start 3 XSB2101 x1 at 146.5,434.5
+start 3 XSB2101 x1 at 103.5,475.5
+start 3 XSB2204 x1 at 151.5,484.5
+start 3 XSB2204 x1 at 138.5,440.5
+start 3 XSB2104 x1 at 84.5,507.5
+start 3 XSB1106 x1 at 96.5,505.5
+start 3 XSB1302 x1 at 125.5,436.5
+start 3 XSB1302 x1 at 107.5,459.5
+start 3 XSB1303 x1 at 105.5,469.5
+start 3 XSB1302 x1 at 138.5,454.5
+start 3 XSB1302 x1 at 96.5,503.5
+start 3 XSB4301 x1 at 132.5,436.5
+start 3 XSB5202 x1 at 155.5,482.5
+start 3 XSB4203 x1 at 134.5,442.5
+start 3 XSB3101 x1 at 155.5,488.5
+start 3 XSB4301 x1 at 118.5,449.5
+start 3 XSB4301 x1 at 105.5,463.5
+start 3 XSB4203 x1 at 149.5,488.5
+start 3 XSB4203 x1 at 111.5,465.5
+start 3 XSB1101 x1 at 146.5,458.5
+start 3 XSB1301 x1 at 139.5,435.5
+start 3 XSB1301 x1 at 127.5,443.5
+start 3 XSB1301 x1 at 112.5,458.5
+start 3 XSB1101 x1 at 127.5,477.5
+start 3 XSB0302 x1 at 149.5,453.5
+start 3 XSB0202 x1 at 141.5,459.5
+start 3 XSB0202 x1 at 128.5,472.5
+start 3 XSB0302 x1 at 122.5,480.5
+start 3 XSB2101 x1 at 252.5,487.5
+start 3 XSB2104 x1 at 161.5,597.5
+start 3 XSB2204 x1 at 164.5,592.5
+start 3 XSB2204 x1 at 160.5,536.5
+start 3 XSB2101 x1 at 164.5,590.5
+start 3 XSB2101 x1 at 164.5,596.5
+start 3 XSB2104 x1 at 161.5,589.5
+start 3 XSB2104 x1 at 189.5,525.5
+start 3 XSB2204 x1 at 254.5,487.5
+start 3 XSB2204 x1 at 166.5,530.5
+start 3 XSB2204 x1 at 164.5,594.5
+start 3 XSB2104 x1 at 193.5,521.5
+start 3 XSB2204 x1 at 198.5,496.5
+start 3 XSB4201 x1 at 177.5,507.5
+start 3 XSB2101 x1 at 162.5,589.5
+start 3 XSB2204 x1 at 204.5,490.5
+start 3 XSB2101 x1 at 191.5,482.5
+start 3 XSB2204 x1 at 256.5,487.5
+start 3 XSB2104 x1 at 259.5,484.5
+start 3 XSB2104 x1 at 251.5,484.5
+start 3 XSB2301 x1 at 208.5,511.5
+start 3 XSB2101 x1 at 162.5,597.5
+start 3 XSB2304 x1 at 193.5,525.5
+start 3 XSB2301 x1 at 181.5,540.5
+start 3 XSB2101 x1 at 150.5,526.5
+start 3 XSB2101 x1 at 258.5,487.5
+start 3 XSB1302 x1 at 137.5,537.5
+start 3 XSB1302 x1 at 148.5,528.5
+start 3 XSB1106 x1 at 146.5,528.5
+start 3 XSB1106 x1 at 148.5,526.5
+start 3 XSB1302 x1 at 141.5,549.5
+start 3 XSB0301 x1 at 198.5,522.5
+start 3 XSB0301 x1 at 219.5,510.5
+start 3 XSB0301 x1 at 211.5,516.5
+start 3 XSB0201 x1 at 186.5,543.5
+start 3 XSB0201 x1 at 180.5,551.5
+start 3 XSB0201 x1 at 190.5,530.5
+start 3 XSB1101 x1 at 193.5,519.5
+start 3 XSB1102 x1 at 199.5,500.5
+start 3 XSB1301 x1 at 172.5,504.5
+start 3 XSB1101 x1 at 187.5,525.5
+start 3 XSB1201 x1 at 179.5,501.5
+start 3 XSB1101 x1 at 185.5,548.5
+start 3 XSB1303 x1 at 170.5,531.5
+start 3 XSB1101 x1 at 191.5,480.5
+start 3 XSB1201 x1 at 169.5,511.5
+start 3 XSB1201 x1 at 208.5,493.5
+start 3 XSB1101 x1 at 216.5,515.5
+start 3 XSB1105 x1 at 175.5,499.5
+start 3 XSB1105 x1 at 167.5,507.5
+start 3 XSB1201 x1 at 163.5,540.5
+start 3 XSB1101 x1 at 193.5,478.5
+start 3 XSB4203 x1 at 185.5,500.5
+start 3 XSB5202 x1 at 255.5,483.5
+start 3 XSB3101 x1 at 193.5,480.5
+start 3 XSB4203 x1 at 168.5,517.5
+start 3 XSB5202 x1 at 160.5,593.5
+start 3 XSL0202 x3 at 251.5,510.5 patrol 190.5,530.5
+start 3 XSL0101 x1 at 251.5,505.5 patrol 190.5,530.5
+start 3 XSL0205 x2 at 251.5,508.5 patrol 190.5,530.5
+start 3 XSA0303 x9 at 208.5,537.3 patrol 190.5,530.5
+start 3 XSA0302 x1 at 222.5,540.0 patrol 190.5,530.5
+start 3 XSL0205 x2 at 193.0,573.5 patrol 190.5,530.5
+start 3 XSL0202 x3 at 192.8,577.2 patrol 190.5,530.5
+start 3 XSL0101 x1 at 192.5,576.5 patrol 190.5,530.5
+
+# --- Act 3: the ring of Seraphim bases around the plateau (M3_* bases, radars, defence swap) ---
+start 4 XSB4301 x1 at 631.5,188.5
+start 4 XSB4301 x1 at 605.5,178.5
+start 4 XSB3201 x1 at 599.5,170.5
+start 4 XSB4301 x1 at 579.5,188.5
+start 4 XSB2304 x1 at 599.5,172.5
+start 4 XSB2301 x1 at 577.5,184.5
+start 4 XSB2303 x1 at 575.5,186.5
+start 4 XSB2303 x1 at 575.5,190.5
+start 4 XSB2304 x1 at 633.5,182.5
+start 4 XSB4201 x1 at 601.5,170.5
+start 4 XSB2303 x1 at 635.5,186.5
+start 4 XSB2301 x1 at 609.5,173.5
+start 4 XSB2304 x1 at 577.5,182.5
+start 4 XSB2304 x1 at 639.5,186.5
+start 4 XSB4302 x1 at 610.0,171.0
+start 4 XSB2303 x1 at 635.5,190.5
+start 4 XSB2204 x1 at 637.5,186.5
+start 4 XSB2303 x1 at 601.5,172.5
+start 4 XSB2301 x1 at 633.5,184.5
+start 4 XSB2304 x1 at 605.5,182.5
+start 4 XSB2204 x1 at 573.5,186.5
+start 4 XSB2304 x1 at 571.5,186.5
+start 4 XSB1302 x1 at 585.5,156.5
+start 4 XSB1302 x1 at 581.5,184.5
+start 4 XSB1302 x1 at 601.5,174.5
+start 4 XSB0302 x1 at 624.5,187.5
+start 4 XSB0302 x1 at 586.5,187.5
+start 4 XSB0302 x1 at 632.5,195.5
+start 4 XSB0302 x1 at 578.5,195.5
+start 4 XSB4203 x1 at 723.5,375.5
+start 4 XSB2204 x1 at 721.5,367.5
+start 4 XSB4202 x1 at 717.5,369.5
+start 4 XSB2204 x1 at 725.5,371.5
+start 4 XSB2301 x1 at 721.5,371.5
+start 4 XSB3201 x1 at 717.5,375.5
+start 4 XSB3201 x1 at 382.5,272.5
+start 4 XSB3201 x1 at 186.5,801.5
+start 4 XSB2204 x1 at 378.5,264.5
+start 4 XSB4203 x1 at 382.5,266.5
+start 4 XSB4202 x1 at 376.5,272.5
+start 4 XSB2204 x1 at 374.5,268.5
+start 4 XSB2301 x1 at 378.5,268.5
+start 4 XSB2204 x1 at 182.5,809.5
+start 4 XSB4203 x1 at 180.5,801.5
+start 4 XSB4202 x1 at 186.5,807.5
+start 4 XSB2204 x1 at 178.5,805.5
+start 4 XSB2301 x1 at 182.5,805.5
+start 4 XSB5202 x1 at 488.5,868.5
+start 4 XSB4301 x1 at 494.5,868.5
+start 4 XSB3104 x1 at 494.5,854.5
+start 4 XSB4301 x1 at 468.5,860.5
+start 4 XSB4301 x1 at 521.5,860.5
+start 4 XSB5202 x1 at 500.5,868.5
+start 4 XSB4201 x1 at 498.5,872.5
+start 4 XSB2301 x1 at 484.5,866.5
+start 4 XSB2204 x1 at 527.5,862.5
+start 4 XSB2301 x1 at 523.5,864.5
+start 4 XSB2301 x1 at 466.5,864.5
+start 4 XSB2304 x1 at 523.5,866.5
+start 4 XSB2304 x1 at 487.5,872.5
+start 4 XSB2303 x1 at 464.5,862.5
+start 4 XSB2204 x1 at 462.5,862.5
+start 4 XSB2304 x1 at 466.5,866.5
+start 4 XSB2303 x1 at 504.5,866.5
+start 4 XSB4302 x1 at 490.0,873.0
+start 4 XSB2303 x1 at 525.5,862.5
+start 4 XSB2304 x1 at 493.5,856.5
+start 4 XSB1302 x1 at 461.5,886.5
+start 4 XSB1302 x1 at 544.5,826.5
+start 4 XSB1302 x1 at 447.5,860.5
+start 4 XSB0302 x1 at 514.5,859.5
+start 4 XSB0302 x1 at 522.5,853.5
+start 4 XSB0302 x1 at 494.5,861.5
+start 4 XSB0302 x1 at 475.5,859.5
+start 4 XSB0302 x1 at 467.5,853.5
+start 4 XSB3201 x1 at 653.5,854.5
+start 4 XSB4301 x1 at 657.5,833.5
+start 4 XSB4301 x1 at 651.5,858.5
+start 4 XSB4301 x1 at 626.5,864.5
+start 4 XSB2303 x1 at 655.5,837.5
+start 4 XSB2204 x1 at 655.5,860.5
+start 4 XSB2301 x1 at 645.5,862.5
+start 4 XSB4302 x1 at 647.0,857.0
+start 4 XSB4201 x1 at 641.5,862.5
+start 4 XSB2304 x1 at 657.5,837.5
+start 4 XSB2303 x1 at 649.5,854.5
+start 4 XSB2204 x1 at 647.5,860.5
+start 4 XSB2301 x1 at 655.5,852.5
+start 4 XSB2304 x1 at 653.5,866.5
+start 4 XSB2303 x1 at 630.5,862.5
+start 4 XSB2304 x1 at 630.5,864.5
+start 4 XSB2304 x1 at 659.5,860.5
+start 4 XSB4201 x1 at 655.5,848.5
+start 4 XSB0301 x1 at 627.5,857.5
+start 4 XSB0301 x1 at 650.5,834.5
+start 4 XSB0301 x1 at 644.5,851.5
+start 4 XSB0301 x1 at 619.5,863.5
+start 4 XSB0301 x1 at 656.5,826.5
+start 4 XSB1302 x1 at 673.5,866.5
+start 4 XSB1302 x1 at 664.5,844.5
+start 4 XSB2303 x1 at 758.5,208.5
+start 4 XSB2301 x1 at 769.5,209.5
+start 4 XSB2304 x1 at 781.5,205.5
+start 4 XSB2304 x1 at 777.5,223.5
+start 4 XSB4201 x1 at 780.5,217.5
+start 4 XSB2303 x1 at 775.5,215.5
+start 4 XSB2304 x1 at 758.5,206.5
+start 4 XSB2204 x1 at 782.5,217.5
+start 4 XSB4302 x1 at 778.0,218.0
+start 4 XSB2304 x1 at 787.5,211.5
+start 4 XSB2301 x1 at 783.5,223.5
+start 4 XSB2204 x1 at 775.5,213.5
+start 4 XSB2303 x1 at 783.5,234.5
+start 4 XSB2304 x1 at 785.5,234.5
+start 4 XSB1302 x1 at 766.5,262.5
+start 4 XSB1302 x1 at 805.5,178.5
+start 4 XSB1302 x1 at 801.5,197.5
+start 4 XSB4301 x1 at 779.5,213.5
+start 4 XSB3201 x1 at 775.5,211.5
+start 4 XSB4301 x1 at 754.5,206.5
+start 4 XSB4301 x1 at 785.5,238.5
+start 4 XSB0301 x1 at 784.5,245.5
+start 4 XSB0301 x1 at 772.5,220.5
+start 4 XSB0301 x1 at 755.5,213.5
+start 4 XSB0301 x1 at 747.5,207.5
+start 4 XSB0301 x1 at 778.5,237.5
+start 4 XSB3104 x1 at 696.5,593.5
+start 4 XSB4301 x1 at 708.5,542.5
+start 4 XSB4301 x1 at 708.5,589.5
+start 4 XSB3201 x1 at 718.5,562.5
+start 4 XSB4301 x1 at 720.5,566.5
+start 4 XSB4201 x1 at 708.5,550.5
+start 4 XSB2303 x1 at 708.5,583.5
+start 4 XSB2304 x1 at 708.5,546.5
+start 4 XSB2304 x1 at 716.5,565.5
+start 4 XSB2301 x1 at 718.5,572.5
+start 4 XSB4302 x1 at 716.0,569.0
+start 4 XSB2303 x1 at 716.5,563.5
+start 4 XSB2303 x1 at 708.5,548.5
+start 4 XSB2304 x1 at 708.5,585.5
+start 4 XSB2304 x1 at 718.5,574.5
+start 4 XSB2304 x1 at 728.5,570.5
+start 4 XSB2304 x1 at 718.5,556.5
+start 4 XSB2204 x1 at 718.5,560.5
+start 4 XSB2204 x1 at 728.5,562.5
+start 4 XSB2301 x1 at 718.5,558.5
+start 4 XSB4201 x1 at 718.5,570.5
+start 4 XSB1302 x1 at 665.5,582.5
+start 4 XSB1302 x1 at 710.5,585.5
+start 4 XSB1302 x1 at 680.5,548.5
+start 4 XSB0301 x1 at 703.5,582.5
+start 4 XSB0301 x1 at 710.5,566.5
+start 4 XSB0301 x1 at 701.5,590.5
+start 4 XSB0301 x1 at 703.5,549.5
+start 4 XSB0301 x1 at 701.5,541.5
+start 4 XSB3201 x1 at 268.5,839.5
+start 4 XSB4301 x1 at 263.5,818.5
+start 4 XSB4301 x1 at 294.5,849.5
+start 4 XSB4301 x1 at 269.5,843.5
+start 4 XSB2304 x1 at 261.5,845.5
+start 4 XSB2301 x1 at 265.5,833.5
+start 4 XSB2303 x1 at 273.5,841.5
+start 4 XSB4302 x1 at 271.0,839.0
+start 4 XSB4201 x1 at 265.5,837.5
+start 4 XSB2301 x1 at 278.5,847.5
+start 4 XSB2304 x1 at 290.5,849.5
+start 4 XSB2204 x1 at 273.5,843.5
+start 4 XSB2304 x1 at 267.5,851.5
+start 4 XSB2303 x1 at 265.5,822.5
+start 4 XSB2304 x1 at 263.5,822.5
+start 4 XSB2204 x1 at 274.5,847.5
+start 4 XSB2303 x1 at 290.5,847.5
+start 4 XSB2304 x1 at 275.5,841.5
+start 4 XSB1302 x1 at 246.5,859.5
+start 4 XSB1302 x1 at 283.5,869.5
+start 4 XSB0301 x1 at 293.5,842.5
+start 4 XSB0301 x1 at 276.5,836.5
+start 4 XSB0301 x1 at 270.5,819.5
+start 4 XSB0301 x1 at 301.5,848.5
+start 4 XSB0301 x1 at 264.5,811.5
+start 4 XSB3201 x1 at 725.5,751.5
+start 4 XSB4301 x1 at 707.5,725.5
+start 4 XSB4301 x1 at 715.5,751.5
+start 4 XSB4301 x1 at 707.5,777.5
+start 4 XSB0302 x1 at 706.5,732.5
+start 4 XSB0302 x1 at 700.5,724.5
+start 4 XSB0302 x1 at 700.5,778.5
+start 4 XSB0302 x1 at 706.5,770.5
+start 4 XSB0302 x1 at 708.5,751.5
+start 4 XSB1302 x1 at 723.5,743.5
+start 4 XSB2304 x1 at 721.5,745.5
+start 4 XSB2301 x1 at 720.5,755.5
+start 4 XSB2303 x1 at 710.5,721.5
+start 4 XSB2204 x1 at 709.5,783.5
+start 4 XSB2301 x1 at 711.5,779.5
+start 4 XSB4201 x1 at 711.5,725.5
+start 4 XSB2304 x1 at 703.5,751.5
+start 4 XSB2303 x1 at 709.5,781.5
+start 4 XSB2304 x1 at 713.5,779.5
+start 4 XSB2301 x1 at 723.5,745.5
+start 4 XSB4201 x1 at 721.5,747.5
+start 4 XSB2301 x1 at 711.5,723.5
+start 4 XSB4302 x1 at 723.0,756.0
+start 4 XSB2304 x1 at 713.5,723.5
+start 4 XSB2204 x1 at 710.5,719.5
+start 4 XSB2303 x1 at 723.5,747.5
+start 4 XSB2304 x1 at 387.5,185.5
+start 4 XSB4302 x1 at 390.0,181.0
+start 4 XSB2304 x1 at 406.5,172.5
+start 4 XSB4201 x1 at 389.5,178.5
+start 4 XSB2303 x1 at 381.5,200.5
+start 4 XSB2301 x1 at 381.5,189.5
+start 4 XSB2304 x1 at 379.5,200.5
+start 4 XSB2304 x1 at 383.5,171.5
+start 4 XSB2204 x1 at 385.5,183.5
+start 4 XSB2304 x1 at 377.5,177.5
+start 4 XSB2301 x1 at 395.5,175.5
+start 4 XSB2303 x1 at 406.5,174.5
+start 4 XSB2204 x1 at 391.5,175.5
+start 4 XSB2303 x1 at 387.5,183.5
+start 4 XSB0301 x1 at 380.5,211.5
+start 4 XSB0301 x1 at 409.5,179.5
+start 4 XSB0301 x1 at 417.5,173.5
+start 4 XSB0301 x1 at 386.5,203.5
+start 4 XSB0301 x1 at 392.5,186.5
+start 4 XSB1302 x1 at 404.5,148.5
+start 4 XSB1302 x1 at 381.5,185.5
+start 4 XSB4301 x1 at 379.5,204.5
+start 4 XSB4301 x1 at 385.5,179.5
+start 4 XSB4301 x1 at 410.5,172.5
+start 4 XSB3201 x1 at 383.5,183.5
+start 4 XSB1302 x1 at 74.5,308.5
+start 4 XSB3201 x1 at 84.5,319.5
+start 4 XSB4301 x1 at 92.5,321.5
+start 4 XSB4301 x1 at 117.5,312.5
+start 4 XSB4301 x1 at 85.5,346.5
+start 4 XSB0302 x1 at 116.5,319.5
+start 4 XSB0302 x1 at 124.5,313.5
+start 4 XSB0302 x1 at 85.5,353.5
+start 4 XSB0302 x1 at 92.5,345.5
+start 4 XSB0302 x1 at 99.5,328.5
+start 4 XSB2204 x1 at 81.5,346.5
+start 4 XSB2303 x1 at 115.5,308.5
+start 4 XSB2204 x1 at 117.5,308.5
+start 4 XSB2304 x1 at 96.5,320.5
+start 4 XSB2303 x1 at 94.5,325.5
+start 4 XSB4201 x1 at 92.5,325.5
+start 4 XSB2101 x1 at 82.5,311.5
+start 4 XSB2304 x1 at 90.5,313.5
+start 4 XSB2301 x1 at 113.5,310.5
+start 4 XSB2303 x1 at 81.5,344.5
+start 4 XSB2304 x1 at 83.5,342.5
+start 4 XSB4302 x1 at 97.0,323.0
+start 4 XSB2301 x1 at 94.5,331.5
+start 4 XSB2301 x1 at 85.5,342.5
+start 4 XSB2304 x1 at 113.5,312.5
+start 4 XSB2301 x1 at 653.5,862.5
+start 4 XSB2301 x1 at 377.5,200.5
+start 4 XSB2101 x1 at 659.5,820.5
+start 4 XSB2301 x1 at 769.5,215.5
+start 4 XSB2101 x1 at 758.5,204.5
+start 4 XSB2301 x1 at 696.5,591.5
+start 4 XSB2101 x1 at 613.5,866.5
+start 4 XSB2101 x1 at 696.5,538.5
+start 4 XSB2101 x1 at 597.5,170.5
+start 4 XSB2101 x1 at 498.5,874.5
+start 4 XSB2301 x1 at 119.5,308.5
+start 4 XSB2301 x1 at 495.5,856.5
+start 4 XSB2101 x1 at 406.5,170.5
+start 4 XSB2301 x1 at 102.5,323.5
+start 4 XSB2104 x1 at 583.5,192.5
+start 4 XSB2101 x1 at 787.5,234.5
+start 4 XSB2301 x1 at 612.5,170.5
+start 4 XSB2104 x1 at 521.5,864.5
+start 4 XSB2101 x1 at 290.5,851.5
+start 4 XSB2101 x1 at 723.5,758.5
+start 4 XSB2301 x1 at 701.5,773.5
+start 4 XSB2301 x1 at 281.5,831.5
+start 4 XSB2101 x1 at 261.5,822.5
+
+# ==============================================================================
+# Mission triggers
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# Phase m1 — the forward base on the plateau rim
+# ------------------------------------------------------------------------------
+during m1
+when at 0:00 do camera Cam_1_1 zoom 120; nis 0:10; camera Cam_1_2 zoom 120 over 0:03; camera Cam_1_4 zoom 110 over 0:04; camera Cam_1_6 zoom 90 over 0:03; say "[HQ]: You're on the plateau, Commander. That Seraphim base on the western rim is the only thing between you and a foothold. HQ out."
+when at 0:12 do say "[Dostya]: I am on the ridge to your north. My base is holding. Clear your rim and we will compare notes."
+when at 0:40 do say "[HQ]: Their factories are the target. Without them they cannot hold the rim. HQ out."
+when at 2:30 do say "[Seraphim]: [A long, low tone. Then silence.]"
+when every 2:30 from 2:00 do spawn 2 XSL0201 x4 at 340.5,560.5 attack 469.5,618.5; spawn 2 XSL0103 x2 at 340.5,560.5 attack 469.5,618.5
+when every 3:00 from 4:00 do spawn 2 XSA0203 x2 at 300.5,560.5 attack 469.5,618.5
+when difficulty hard and every 2:30 from 3:15 do spawn 2 XSL0202 x3 at 340.5,560.5 attack 469.5,618.5
+when difficulty easy and at 1:00 do say "[Dostya]: Take these, Commander. I can spare them."; reinforce 0 URL0107 x6 at 520.5,520.5 move 470.5,600.5 in 0:30
+# Dostya's bricks harass the forward base
+when every 3:00 from 3:00 do spawn 1 URL0303 x4 at 486.5,525.5 attack 330.5,560.5
+when count 2 XSB0101 == 0 and count 2 XSB0102 == 0 and count 2 XSB0201 == 0 and count 2 XSB0202 == 0 and count 2 XSB0304 == 0 do objective m1_base complete; defeat 2; say "[HQ]: The rim is ours. Now we've got a problem: something west of you is jamming every sensor we own. HQ out."; phase m2
+when at 30:00 do say "[HQ]: Commander, that base is still producing. You have ten minutes before we abort the operation. HQ out."
+when at 40:00 do objective m1_base fail; say "[HQ]: Out of time. We are scrubbing Hades."; lose 0
+
+# ------------------------------------------------------------------------------
+# Phase m2 — the jammer in the western bases (map expands west)
+# ------------------------------------------------------------------------------
+during m2
+when at 0:00 do nis 0:08; camera Cam_2_1 zoom 120 over 0:03; camera Cam_2_2 zoom 120 over 0:03; camera Cam_2_3 zoom 100 over 0:02; say "[HQ]: There. Two Seraphim bases, and a captured Cybran jammer in the northern one hiding everything behind it. Take the jammer out and we can see what we are dealing with. HQ out."
+when at 0:15 do say "[Dostya]: That jammer is one of ours -- stolen from QAI's stock. Hex5 has been here. I do not like this."
+when at 0:30 do say "[HQ]: Percivals inbound to the rim. HQ out."; reinforce 0 XEL0305 x4 at 340.5,600.5 move 300.5,560.5 in 0:40
+when every 2:00 from 1:00 do spawn 3 XSL0202 x3 at 210.5,520.5 attack 340.5,580.5; spawn 3 XSL0303 x1 at 210.5,520.5 attack 340.5,580.5
+when every 2:30 from 1:30 do spawn 3 XSA0203 x3 at 140.5,470.5 attack 340.5,580.5
+when difficulty hard and every 2:00 from 2:00 do spawn 3 XSL0303 x2 at 210.5,520.5 attack 340.5,580.5
+when every 3:00 from 2:00 do spawn 1 URA0203 x4 at 560.5,380.5 attack 190.5,520.5
+when count 3 XSB0301 == 0 and count 3 XSB0201 == 0 and count 3 XSB0302 == 0 and count 3 XSB0202 == 0 do objective m2_bases complete; say "[HQ]: Both western bases are down. HQ out."
+when count 3 XRC1101 == 0 do objective m2_jammer complete; say "[HQ]: Jammer's gone and ... Commander, the scans are lighting up. There are Seraphim bases all around the plateau. Dozens. HQ out."; phase m2b
+when at 30:00 do say "[HQ]: That jammer is still up. If we can't see by the 40-minute mark, we pull you out blind. HQ out."
+when at 40:00 do objective m2_jammer fail; say "[HQ]: We're aborting. Whatever is out there, we'll never know."; lose 0
+
+# ------------------------------------------------------------------------------
+# Phase m2b — the Seraphim fall on Dostya's base
+# ------------------------------------------------------------------------------
+during m2b
+when at 0:00 do nis 0:20; camera Cam_3_1 zoom 120 over 0:04; camera Cam_3_2 zoom 110 over 0:08; say "[Dostya]: They were waiting for the jammer to fall. Everything is coming at my ridge at once."; spawn 3 XSL0303 x7 at 638.5,335.5 attack 588.5,374.5; spawn 3 XSL0202 x9 at 638.5,335.5 attack 588.5,374.5; spawn 3 XSL0303 x6 at 534.5,333.5 attack 588.5,374.5; spawn 3 XSL0305 x6 at 534.5,333.5 attack 588.5,374.5; spawn 3 XSA0203 x10 at 600.5,229.5 attack 588.5,374.5
+when at 0:10 do say "[HQ]: Dostya, pull back to the plateau!"
+when at 0:20 do say "[Dostya]: No. If I run, they follow me straight to you. Hold them, Commander. I will buy you the time."
+when at 1:20 do say "[HQ]: ... We've lost Dostya's signal. Her base is gone."; defeat 1
+when at 1:30 do phase m3
+
+# ------------------------------------------------------------------------------
+# Phase m3 — hold the plateau against the Seraphim ring (full map)
+# ------------------------------------------------------------------------------
+during m3
+
+when at 0:00 do nis 0:09; camera Cam_3_5 zoom 160 over 0:03; camera Cam_3_7 zoom 150 over 0:03; camera Cam_3_9 zoom 120 over 0:03; say "[HQ]: Commander, it will take us twenty minutes to bring a recall gate to bear on Hades. Hold the plateau until then. HQ out."; spawn 4 XSL0202 x6 at 506.5,504.5 attack 469.5,618.5; spawn 4 XSA0203 x4 at 784.5,756.5 attack 469.5,618.5
+when at 0:03 do say "[HQ]: We are dropping two recall pylons on the rim. The gate needs both of them to lock on -- a guard detachment comes with each. HQ out."; spawn 5 UEB0304 x1 at 558.5,518.5; spawn 5 UEB0304 x1 at 346.5,678.5; spawn 5 UEB4301 x1 at 566.5,526.5; spawn 5 UEB4301 x1 at 338.5,686.5; spawn 5 UEL0401 x1 at 548.5,532.5; spawn 5 UEL0401 x1 at 356.5,664.5; spawn 5 XEL0305 x4 at 550.5,526.5; spawn 5 XEL0305 x4 at 354.5,670.5; spawn 5 UEB2301 x1 at 568.5,510.5; spawn 5 UEB2301 x1 at 552.5,512.5; spawn 5 UEB2301 x1 at 336.5,672.5; spawn 5 UEB2301 x1 at 352.5,688.5
+when at 0:05 do say "[HQ]: Percivals and a Fatboy are gating onto the plateau. HQ out."; reinforce 0 XEL0305 x6 at 470.5,640.5 move 470.5,600.5 in 0:30; reinforce 0 UEL0401 x1 at 450.5,650.5 move 460.5,610.5 in 0:45
+when every 2:00 from 1:00 do spawn 4 XSL0303 x2 at 672.5,564.5 attack 469.5,618.5; spawn 4 XSL0202 x3 at 410.5,212.5 attack 469.5,618.5
+when every 2:30 from 1:30 do spawn 4 XSL0303 x2 at 300.5,806.5 attack 469.5,618.5; spawn 4 XSA0203 x3 at 480.5,876.5 attack 469.5,618.5
+when difficulty hard and every 2:00 from 2:00 do spawn 4 XSL0303 x3 at 730.5,255.5 attack 469.5,618.5; spawn 4 XSA0203 x2 at 140.5,336.5 attack 469.5,618.5
+# Experimental set pieces: single Ythothas walk onto the plateau, then the whole ring converges
+when at 5:00 do say "[HQ]: Experimental on the move from the east base! HQ out."; spawn 4 XSL0401 x1 at 691.5,575.5 attack 558.5,518.5
+when at 10:00 do say "[HQ]: Another experimental, coming down from the north base. HQ out."; spawn 4 XSL0401 x1 at 580.5,163.5 attack 558.5,518.5
+when difficulty hard and at 12:30 do say "[HQ]: Experimental from the southwest base!"; spawn 4 XSL0401 x1 at 292.5,832.5 attack 346.5,678.5
+when at 15:00 do say "[HQ]: Five minutes, Commander."
+when at 17:00 do say "[Seraphim]: [Every Seraphim transmitter on Hades speaks at once.]"; say "[HQ]: They're throwing everything at you. Hold on!"; spawn 4 XSL0401 x1 at 688.5,720.5 attack 558.5,518.5; spawn 4 XSL0401 x1 at 479.5,844.5 attack 346.5,678.5; spawn 4 XSL0401 x1 at 367.5,180.5 attack 558.5,518.5; spawn 4 XSA0203 x6 at 784.5,756.5 attack 469.5,618.5
+when difficulty hard and at 17:00 do spawn 4 XSL0401 x1 at 106.5,354.5 attack 346.5,678.5; spawn 4 XSL0401 x1 at 670.5,858.5 attack 558.5,518.5
+when at 19:00 do say "[HQ]: Recall gate charging. Sixty seconds. HQ out."
+when at 20:00 and count 5 UEB0304 >= 2 do objective m3_pylons complete
+when at 20:00 do objective m3_hold complete; say "[HQ]: Recall gate is open. We're pulling you out, Commander."
+when at 0:10 and count 5 UEB0304 < 2 and objective m3_pylons active do objective m3_pylons fail; say "[HQ]: We've lost a pylon. Hang on, Commander -- we will bring you out the hard way."
+when count 4 XSB0301 == 0 and count 4 XSB0302 == 0 do objective m3_ring complete; say "[HQ]: Every factory in the ring is burning. They will not forget you, Commander. HQ out."
+
+# ------------------------------------------------------------------------------
+# Victory & defeat (any phase)
+# ------------------------------------------------------------------------------
+during all
+when all primary complete do say "[HQ]: Recall complete. Welcome back, Commander."; win 0
+when dead commander 0 do say "[HQ]: Commander's signal is gone. Hades has claimed another one."; lose 0

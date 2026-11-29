@@ -49,7 +49,8 @@ impl Operation {
 
 /// The built-in operations, in campaign order.
 pub fn builtin_operations() -> Vec<Operation> {
-    [crate::mission::CAMPAIGN, crate::mission::CAMPAIGN_OP2, crate::mission::CAMPAIGN_OP3]
+    use crate::mission::{CAMPAIGN, CAMPAIGN_OP2, CAMPAIGN_OP3, CAMPAIGN_OP4, CAMPAIGN_OP5, CAMPAIGN_OP6};
+    [CAMPAIGN, CAMPAIGN_OP2, CAMPAIGN_OP3, CAMPAIGN_OP4, CAMPAIGN_OP5, CAMPAIGN_OP6]
         .into_iter()
         .map(|src| Operation::from_source(src).expect("built-in operation parses"))
         .collect()
@@ -681,12 +682,18 @@ mod tests {
         assert!(m.phases.len() >= 3);
         assert!(m.debrief_win.is_some() && m.debrief_lose.is_some());
         assert!(m.objectives.iter().filter(|o| o.marker.is_some()).count() >= 4);
-        // Phase 68: Operations 2 and 3 follow, each locked until the previous one is completed.
+        // Phases 68/69: Operations 2–6 follow, each locked until the previous one is completed.
         let ids: Vec<&str> = ops.iter().map(|o| o.id.as_str()).collect();
-        assert_eq!(ids, ["X1CA_001", "X1CA_002", "X1CA_003"]);
+        assert_eq!(ids, ["X1CA_001", "X1CA_002", "X1CA_003", "X1CA_004", "X1CA_005", "X1CA_006"]);
         assert!(ops.iter().all(|o| !o.mission.briefing.is_empty() && o.mission.phases.len() >= 3));
-        let flow = CampaignFlow::new(ops, None);
-        assert!(flow.unlocked(0) && !flow.unlocked(1) && !flow.unlocked(2));
+        let mut flow = CampaignFlow::new(ops, None);
+        assert!(flow.unlocked(0) && (1..6).all(|i| !flow.unlocked(i)));
+        // Completing each operation in turn unlocks exactly the next one.
+        for i in 0..6 {
+            let id = flow.ops[i].id.clone();
+            flow.progress.ops.entry(id).or_default().completed = Some(MissionDifficulty::Normal);
+            assert!((0..6).all(|j| flow.unlocked(j) == (j <= i + 1)), "after completing op {}", i + 1);
+        }
     }
 
     #[test]

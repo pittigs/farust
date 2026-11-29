@@ -23,6 +23,7 @@ debrief defeat "[HQ]: We lost the Princess. Whatever hope the Aeon had of breaki
 # --- Phases (X1CA_003 M1 / M2 / M3 playable areas) ---
 phase m1 "Blue Sky: the Seraphim naval base" area M1_Playable_Area
 phase m2 "The experimental bombers" area M2_Playable_Area
+phase m2x "The bombers are airborne" area M3_Playable_Area
 phase m3 "The Princess's palace" area M3_Playable_Area
 
 # Coalition (Team 0): the player (UEF_Player_CDR), Rhiza's Loyalists and the Princess's palace
@@ -43,7 +44,7 @@ objective m1_naval    primary   "Destroy the factories of the Seraphim naval bas
 objective m1_battery  secondary "Silence the Seraphim battery on the middle island" area M1_MiddleIsland_Area
 objective m1_fleet    secondary "Sink the Seraphim destroyer screen" at 330.5,460.5
 during m2
-objective m2_bombers  primary   "Kill the engineer crews assembling the experimental bombers" area 1000.5,180.5,1120.5,290.5
+objective m2_bombers  primary   "Stop the experimental bombers: kill their engineer crews, or shoot them down" area 1000.5,180.5,1120.5,290.5
 objective m2_south    secondary "Destroy the factories of the Seraphim southern base" area M2_SouthBase_Carrier_Area
 during m3
 objective m3_palace   primary   "Protect the Princess's palace" at 1818.5,777.5
@@ -407,8 +408,8 @@ when count 2 structures in area M1_MiddleIsland_Area == 0 do objective m1_batter
 when count 2 XSB0302 == 0 and count 2 XSB0202 == 0 and count 2 XSB0203 == 0 and count 2 XSB0303 == 0 do objective m1_naval complete; defeat 2; say "[Rhiza]: Their shipyards are burning. The western sea is ours."; say "[HQ]: Good work. Shift east -- we've found something you need to see. HQ out."; phase m2
 when dead commander 1 do say "[HQ]: Rhiza's ACU is down! She got out before the blast -- but her base is on its own now. HQ out."
 # Deadline: the bombers are finished while the player is still stuck in the west
-when at 45:00 do say "[HQ]: Ten minutes, Commander. If that naval base still stands then, nobody gets east in time. HQ out."
-when at 55:00 do say "[HQ]: Experimental bombers just launched from an island to the east ... they are heading for the Princess. HQ out."; lose 0
+when at 50:00 do say "[HQ]: Ten minutes, Commander. If that naval base still stands then, nobody gets east in time. HQ out."
+when at 60:00 do say "[HQ]: Experimental bombers just launched from an island to the east ... they are heading for the Princess. HQ out."; lose 0
 
 # ------------------------------------------------------------------------------
 # Phase m2 — stop the experimental bombers (map expands east)
@@ -425,8 +426,18 @@ when at 19:00 do say "[HQ]: Six minutes. Commander, those crews have to die NOW.
 when at 22:00 do say "[Princess]: Commander, my people can see the bombers being fuelled. Please hurry."
 
 when count 3 XSB0302 == 0 and count 3 XSB0303 == 0 do objective m2_south complete; defeat 3; say "[Rhiza]: Their southern base is finished. Good hunting."
-when count 4 XSL0309 in area 1000.5,180.5,1120.5,290.5 == 0 do objective m2_bombers complete; defeat 4; say "[HQ]: The crews are dead and the bombers will never fly. HQ out."; phase m3
-when at 25:00 do objective m2_bombers fail; spawn 4 XSA0402 x3 at 1059.5,230.5 attack 1818.5,777.5; say "[HQ]: The experimental bombers are airborne ... the palace will not survive this. HQ out."; lose 0
+when count 4 XSL0309 in area 1000.5,180.5,1120.5,290.5 == 0 and objective m2_bombers active do objective m2_bombers complete; defeat 4; say "[HQ]: The crews are dead and the bombers will never fly. HQ out."; phase m3
+# Phase 69: the bombers really launch (army 6, so clearing the yard does not delete them) and
+# fly at the palace; shooting all three down still saves the operation.
+when at 25:00 do spawn 6 XSA0402 x3 at 1059.5,230.5 attack 1818.5,777.5; say "[HQ]: The experimental bombers are airborne and heading for the palace! Shoot them down! HQ out."; phase m2x
+
+# ------------------------------------------------------------------------------
+# Phase m2x — the experimental bombers fly at the palace (map opens to the east)
+# ------------------------------------------------------------------------------
+during m2x
+when at 0:00 do say "[Princess]: I see them. Commander ... my people cannot run fast enough."
+when at 0:05 do reinforce 0 UEA0303 x10 at 1700.5,700.5 attack 1500.5,550.5 in 0:10; say "[HQ]: Every interceptor we have left is scrambling from the palace pad. HQ out."
+when at 0:02 and count 6 XSA0402 == 0 do objective m2_bombers complete; defeat 4; say "[HQ]: All three bombers are down! The palace is safe -- for now. HQ out."; phase m3
 
 # ------------------------------------------------------------------------------
 # Phase m3 — the two Seraphim commanders besiege the palace (full map)

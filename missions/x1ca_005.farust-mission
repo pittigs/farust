@@ -1,0 +1,607 @@
+# Forged Alliance Campaign Operation 5 — Operation: Mind Games (X1CA_005)
+# FARust mission DSL v2 (Phase 69). Map, markers, areas, base layouts and the operation's
+# structure (clear Hex5's base off Fletcher's landing zone -> kill Hex5 in his southern fortress
+# while Fletcher builds up -> clear QAI's land and main bases and escort Dr. Brackman's Megalith to
+# the mainframe) come from the user's X1CA_005 scenario data; script and dialogue are FARust's own.
+#
+# Headless:  farust mission missions/x1ca_005.farust-mission --human-ai hard [--difficulty hard] [--trace 2]
+# Campaign:  farust campaign --op X1CA_005 --human-ai hard   (unlocked by completing X1CA_004)
+# Play:      farust play --mission missions/x1ca_005.farust-mission
+
+mission "Operation: Mind Games"
+map X1CA_005
+victory sandbox
+
+# --- Briefing & debriefing ---
+briefing "[Date]: 26-September-3847"
+briefing "[HQ]: After Hades, QAI goes. The Seven Hand Node led us to Pearl II, where its mainframe sits under a mountain of Cybran hardware."
+briefing "[HQ]: Hex5 holds the ground where Fletcher wants to land. Push him off it, then finish him in his southern fortress."
+briefing "[HQ]: When the way is clear, Dr. Brackman comes down in person to pull QAI's plug. Nothing touches him, Commander. Nothing."
+debrief victory "[Brackman]: There we are. Quiet at last. Do you know, I think it was frightened at the end? Thank you, Commander."
+debrief defeat "[HQ]: Pearl II is lost, and QAI is still awake. We will not get a second shot at this."
+
+# --- Phases (X1CA_005 M1Area / M2Area / M3Area) ---
+phase m1 "Pearl II: the landing zone" area M1Area
+phase m2 "Hex5's fortress" area M2Area
+phase m3 "QAI's mainframe" area M3Area
+
+# Coalition (Team 0): the player, Fletcher (gates in once his landing zone is clear) and Brackman
+army 0 faction uef team 0 human at 284.5,599.5
+army 1 faction uef team 0 ai none at 801.5,505.5 no_acu
+army 5 faction cybran team 0 ai none at 37.5,641.5 no_acu
+# Cybran (Team 1): Hex5's northern forces, Hex5 himself in his southern fortress, and QAI
+army 2 faction cybran team 1 ai none at 790.5,540.5 no_acu
+army 3 faction cybran team 1 ai none at 966.5,949.5
+army 4 faction cybran team 1 ai none at 587.5,254.5 no_acu
+
+# --- Objectives ---
+objective m1_lz       primary   "Destroy Hex5's factories and defences in Fletcher's landing zone" area M1_FletcherLandingArea
+objective m1_fire     secondary "Destroy Hex5's three resource bases" area M1_ResourceBase2_Area
+objective m1_prison   secondary "Free the Loyalist commander from Hex5's prison camp" at 567.5,679.5
+during m2
+objective m2_hex5     primary   "Defeat Hex5" at 966.5,949.5
+objective m2_fletcher secondary "Keep Fletcher alive" at 801.5,505.5
+during m3
+objective m3_path     primary   "Destroy the factories of QAI's land base on the road to the mainframe" area M3_QAI_Land_Base
+objective m3_escort   primary   "Escort Dr. Brackman to QAI's mainframe" area M3_BrackmanEscortArea
+objective m3_brackman primary   "Keep Dr. Brackman alive" at 300.5,600.5
+objective m3_exp      secondary "Destroy QAI's experimental base" area M3_QAI_Exper_Base
+during all
+
+# --- Player gate-in west of the landing zone ---
+start 0 UEL0105 x6 at 292.5,620.5
+start 0 UEL0208 x2 at 276.5,620.5
+start 0 UEB0101 x1 at 310.5,625.5
+start 0 UEB0102 x1 at 255.5,630.5
+start 0 UEB1202 x1 at 297.5,613.5
+start 0 UEB1202 x1 at 299.5,593.5
+start 0 UEB1202 x1 at 270.5,580.5
+start 0 UEB1202 x1 at 267.5,613.5
+start 0 UEB1201 x1 at 285.5,640.5
+start 0 UEB1201 x1 at 300.5,645.5
+start 0 UEB1301 x1 at 245.5,600.5
+start 0 UEB1303 x1 at 250.5,580.5
+start 0 UEB1301 x1 at 245.5,620.5
+
+# --- Act 1: Hex5's northern forces (M1_Hex5_Main_Base, the resource bases, the prison camp) ---
+start 2 XRC1502 x1 at 567.5,679.5
+start 2 URB2104 x1 at 478.5,609.5
+start 2 URB2104 x1 at 497.5,684.5
+start 2 URB2104 x1 at 497.5,690.5
+start 2 URB2104 x1 at 535.5,538.5
+start 2 URB2104 x1 at 539.5,748.5
+start 2 URB2104 x1 at 539.5,742.5
+start 2 URB2104 x1 at 479.5,614.5
+start 2 URB2104 x1 at 538.5,747.5
+start 2 URB2104 x1 at 536.5,543.5
+start 2 URB2104 x1 at 479.5,608.5
+start 2 URB2104 x1 at 496.5,685.5
+start 2 URB2104 x1 at 535.5,542.5
+start 2 URB2104 x1 at 496.5,689.5
+start 2 URB2104 x1 at 536.5,537.5
+start 2 URB2104 x1 at 478.5,613.5
+start 2 URB2104 x1 at 538.5,743.5
+start 2 URB2204 x1 at 760.5,712.5
+start 2 URB2204 x1 at 761.5,688.5
+start 2 URB2101 x1 at 740.5,700.5
+start 2 URB2101 x1 at 739.5,700.5
+start 2 URB3201 x1 at 742.5,700.5
+start 2 URB4203 x1 at 746.5,700.5
+start 2 URB5202 x1 at 756.5,707.5
+start 2 URB0302 x1 at 753.5,700.5
+start 2 URB1201 x1 at 756.5,693.5
+start 2 URB1101 x1 at 752.5,705.5
+start 2 URB1101 x1 at 752.5,695.5
+start 2 URB1202 x1 at 758.5,703.5
+start 2 URB1202 x1 at 769.5,706.5
+start 2 URB3101 x1 at 475.5,526.5
+start 2 URB0301 x1 at 475.5,537.5
+start 2 URB1201 x1 at 468.5,540.5
+start 2 URB1201 x1 at 482.5,540.5
+start 2 URB1302 x1 at 470.5,534.5
+start 2 URB1302 x1 at 512.5,527.5
+start 2 URB1106 x1 at 470.5,536.5
+start 2 URB1302 x1 at 480.5,536.5
+start 2 URB2104 x1 at 479.5,532.5
+start 2 URB2101 x1 at 460.5,546.5
+start 2 URB2204 x1 at 475.5,524.5
+start 2 URB2104 x1 at 471.5,532.5
+start 2 URB3101 x1 at 630.5,497.5
+start 2 URB5202 x1 at 637.5,513.5
+start 2 URB0302 x1 at 630.5,510.5
+start 2 URB1105 x1 at 635.5,509.5
+start 2 URB1101 x1 at 630.5,499.5
+start 2 URB1201 x1 at 623.5,513.5
+start 2 URB1202 x1 at 625.5,509.5
+start 2 URB1202 x1 at 648.5,487.5
+start 2 URB1106 x1 at 650.5,487.5
+start 2 URB2104 x1 at 616.5,519.5
+start 2 URB2104 x1 at 644.5,519.5
+start 2 URB2104 x1 at 630.5,515.5
+start 2 URB2204 x1 at 563.5,679.5
+start 2 URB2104 x1 at 578.5,677.5
+start 2 URB2104 x1 at 578.5,681.5
+start 2 URB2204 x1 at 580.5,689.5
+start 2 URB2204 x1 at 572.5,675.5
+start 2 URB2204 x1 at 572.5,683.5
+start 2 URB2104 x1 at 578.5,689.5
+start 2 URB2104 x1 at 559.5,679.5
+start 2 URB2101 x1 at 580.5,671.5
+start 2 URB2101 x1 at 578.5,669.5
+start 2 URB1201 x1 at 576.5,673.5
+start 2 URB1201 x1 at 576.5,685.5
+start 2 URB3101 x1 at 561.5,679.5
+start 2 URB2101 x1 at 727.5,597.5
+start 2 URB2204 x1 at 759.5,581.5
+start 2 URB2204 x1 at 762.5,543.5
+start 2 URB2204 x1 at 766.5,524.5
+start 2 URB2101 x1 at 755.5,587.5
+start 2 URB2101 x1 at 757.5,589.5
+start 2 URB2204 x1 at 772.5,518.5
+start 2 URB2104 x1 at 765.5,583.5
+start 2 URB2104 x1 at 801.5,488.5
+start 2 URB2204 x1 at 763.5,583.5
+start 2 URB2104 x1 at 750.5,559.5
+start 2 URB2101 x1 at 725.5,595.5
+start 2 URB2101 x1 at 772.5,520.5
+start 2 URB2101 x1 at 768.5,524.5
+start 2 URB2204 x1 at 839.5,543.5
+start 2 URB2104 x1 at 729.5,587.5
+start 2 URB2104 x1 at 759.5,579.5
+start 2 URB2101 x1 at 829.5,520.5
+start 2 URB2204 x1 at 733.5,591.5
+start 2 URB2101 x1 at 833.5,524.5
+start 2 URB2204 x1 at 835.5,524.5
+start 2 URB2204 x1 at 829.5,518.5
+start 2 URB4302 x1 at 801.0,534.0
+start 2 URB2204 x1 at 802.5,490.5
+start 2 URB2204 x1 at 729.5,589.5
+start 2 URB2101 x1 at 819.5,516.5
+start 2 URB2101 x1 at 783.5,516.5
+start 2 URB2204 x1 at 800.5,490.5
+start 2 URB2104 x1 at 735.5,591.5
+start 2 URB2104 x1 at 851.5,559.5
+start 2 URB2301 x1 at 725.5,597.5
+start 2 URB3201 x1 at 801.5,498.5
+start 2 URB5202 x1 at 779.5,555.5
+start 2 URB5202 x1 at 822.5,555.5
+start 2 URB5202 x1 at 729.5,593.5
+start 2 URB1101 x1 at 845.5,551.5
+start 2 URB1101 x1 at 805.5,496.5
+start 2 URB1101 x1 at 813.5,508.5
+start 2 URB1201 x1 at 797.5,500.5
+start 2 URB1101 x1 at 796.5,529.5
+start 2 URB1101 x1 at 809.5,502.5
+start 2 URB1201 x1 at 805.5,500.5
+start 2 URB1101 x1 at 790.5,537.5
+start 2 URB1101 x1 at 806.5,529.5
+start 2 URB1101 x1 at 756.5,551.5
+start 2 URB1101 x1 at 789.5,508.5
+start 2 URB1101 x1 at 793.5,502.5
+start 2 URB1101 x1 at 780.5,551.5
+start 2 URB1101 x1 at 816.5,543.5
+start 2 URB1201 x1 at 759.5,585.5
+start 2 URB1301 x1 at 801.5,526.5
+start 2 URB1101 x1 at 822.5,551.5
+start 2 URB1301 x1 at 788.5,513.5
+start 2 URB1101 x1 at 783.5,553.5
+start 2 URB1105 x1 at 801.5,521.5
+start 2 URB1101 x1 at 833.5,535.5
+start 2 URB1301 x1 at 814.5,513.5
+start 2 URB1101 x1 at 797.5,496.5
+start 2 URB1101 x1 at 812.5,537.5
+start 2 URB1101 x1 at 786.5,543.5
+start 2 URB1101 x1 at 818.5,553.5
+start 2 URB1302 x1 at 830.5,482.5
+start 2 URB1106 x1 at 819.5,566.5
+start 2 URB1302 x1 at 798.5,510.5
+start 2 URB1302 x1 at 841.5,496.5
+start 2 URB1302 x1 at 772.5,522.5
+start 2 URB1303 x1 at 809.5,506.5
+start 2 URB1106 x1 at 800.5,531.5
+start 2 URB1302 x1 at 756.5,506.5
+start 2 URB1106 x1 at 821.5,564.5
+start 2 URB1303 x1 at 793.5,506.5
+start 2 URB1302 x1 at 819.5,564.5
+start 2 URB1106 x1 at 742.5,551.5
+start 2 URB1302 x1 at 802.5,531.5
+start 2 URB1106 x1 at 740.5,549.5
+start 2 URB1106 x1 at 841.5,498.5
+start 2 URB1302 x1 at 742.5,549.5
+start 2 URB1302 x1 at 768.5,535.5
+start 2 URB0302 x1 at 755.5,556.5
+start 2 URB0202 x1 at 761.5,548.5
+start 2 URB0302 x1 at 767.5,540.5
+start 2 URB0301 x1 at 785.5,548.5
+start 2 URB0201 x1 at 807.5,534.5
+start 2 URB0201 x1 at 834.5,540.5
+start 2 URB0201 x1 at 846.5,556.5
+start 2 URB0301 x1 at 817.5,548.5
+start 2 URB0201 x1 at 840.5,548.5
+start 2 URB0201 x1 at 795.5,534.5
+start 2 URL0101 x1 at 712.5,609.5
+start 2 URL0103 x2 at 713.0,611.5
+start 2 URL0107 x1 at 713.5,613.5
+start 2 URL0205 x2 at 715.5,616.5
+start 2 URL0104 x2 at 476.5,560.5
+start 2 URL0101 x1 at 476.5,559.5
+start 2 URL0107 x1 at 476.5,561.5
+start 2 URA0102 x4 at 621.5,530.5
+start 2 URA0101 x1 at 622.5,526.5
+start 2 URL0202 x1 at 585.5,659.5
+start 2 URL0107 x3 at 582.5,659.5
+start 2 URA0102 x3 at 732.5,511.5
+start 2 URA0303 x2 at 732.5,516.0
+start 2 URA0101 x1 at 732.5,508.5
+start 2 URL0101 x1 at 868.5,556.5
+start 2 URL0111 x1 at 868.5,562.5
+start 2 URL0103 x2 at 869.0,558.5
+start 2 URL0107 x1 at 868.5,560.5
+start 2 URA0303 x1 at 758.5,721.0
+start 2 URA0101 x1 at 762.5,717.5
+start 2 URA0102 x1 at 758.5,724.5
+
+# --- Act 2: Hex5's southern fortress (M2_Hex5_Main_Base, MountainDefense) ---
+start 3 URB2204 x1 at 796.5,827.5
+start 3 URB2204 x1 at 791.5,822.5
+start 3 URB2301 x1 at 883.5,939.5
+start 3 URB4201 x1 at 796.5,935.5
+start 3 URB2301 x1 at 935.5,912.5
+start 3 URB2304 x1 at 881.5,825.5
+start 3 URB2301 x1 at 891.5,939.5
+start 3 URB2204 x1 at 937.5,916.5
+start 3 URB2301 x1 at 790.5,965.5
+start 3 URB4201 x1 at 987.5,891.5
+start 3 URB2204 x1 at 884.5,821.5
+start 3 URB4201 x1 at 871.5,968.5
+start 3 URB2304 x1 at 792.5,824.5
+start 3 URB2304 x1 at 794.5,826.5
+start 3 URB4201 x1 at 883.5,941.5
+start 3 URB4201 x1 at 935.5,920.5
+start 3 URB2304 x1 at 883.5,823.5
+start 3 URB2301 x1 at 804.5,935.5
+start 3 URB2204 x1 at 879.5,826.5
+start 3 URB2301 x1 at 795.5,823.5
+start 3 URB4201 x1 at 902.5,966.5
+start 3 URB2301 x1 at 985.5,891.5
+start 3 URB2301 x1 at 880.5,822.5
+start 3 URB2204 x1 at 962.5,974.5
+start 3 URB4201 x1 at 931.5,851.5
+start 3 URB2301 x1 at 931.5,859.5
+start 3 URB4206 x1 at 867.5,968.5
+start 3 URB4206 x1 at 906.5,968.5
+start 3 URB3104 x1 at 887.5,931.5
+start 3 URB1201 x1 at 775.5,977.5
+start 3 URB1301 x1 at 978.5,883.5
+start 3 URB1201 x1 at 929.5,855.5
+start 3 URB1105 x1 at 902.5,958.5
+start 3 URB1201 x1 at 933.5,916.5
+start 3 URB1301 x1 at 892.5,983.5
+start 3 URB1301 x1 at 968.5,937.5
+start 3 URB1301 x1 at 860.5,983.5
+start 3 URB1301 x1 at 912.5,983.5
+start 3 URB1301 x1 at 882.5,983.5
+start 3 URB1301 x1 at 973.5,991.5
+start 3 URB1201 x1 at 871.5,962.5
+start 3 URB1102 x1 at 902.5,962.5
+start 3 URB1201 x1 at 887.5,935.5
+start 3 URB1201 x1 at 800.5,929.5
+start 3 URB1201 x1 at 786.5,959.5
+start 3 URB1301 x1 at 978.5,899.5
+start 3 URB1201 x1 at 797.5,977.5
+start 3 URB1301 x1 at 968.5,923.5
+start 3 URB1301 x1 at 951.5,991.5
+start 3 URB1301 x1 at 969.5,983.5
+start 3 URB1301 x1 at 955.5,983.5
+start 3 URB1106 x1 at 928.5,1004.5
+start 3 URB1303 x1 at 985.5,895.5
+start 3 URB1106 x1 at 771.5,993.5
+start 3 URB1303 x1 at 985.5,887.5
+start 3 URB1303 x1 at 966.5,976.5
+start 3 URB1302 x1 at 928.5,1002.5
+start 3 URB1106 x1 at 858.5,940.5
+start 3 URB1303 x1 at 961.5,934.5
+start 3 URB1302 x1 at 908.5,927.5
+start 3 URB1302 x1 at 771.5,991.5
+start 3 URB1302 x1 at 776.5,862.5
+start 3 URB1303 x1 at 961.5,926.5
+start 3 URB1302 x1 at 860.5,940.5
+start 3 URB1302 x1 at 979.5,915.5
+start 3 URB1302 x1 at 871.5,958.5
+start 3 URB1302 x1 at 830.5,909.5
+start 3 URB1303 x1 at 958.5,976.5
+start 3 URB0301 x1 at 878.5,975.5
+start 3 URB0301 x1 at 909.5,975.5
+start 3 URB0301 x1 at 793.5,940.5
+start 3 URB0301 x1 at 864.5,975.5
+start 3 URB0302 x1 at 940.5,848.5
+start 3 URB0301 x1 at 779.5,970.5
+start 3 URB0301 x1 at 894.5,946.5
+start 3 URB0302 x1 at 940.5,921.5
+start 3 URB0301 x1 at 895.5,975.5
+start 3 URB0302 x1 at 940.5,911.5
+start 3 URB0301 x1 at 807.5,940.5
+start 3 URB0301 x1 at 880.5,946.5
+start 3 URB0301 x1 at 793.5,970.5
+start 3 URB0302 x1 at 940.5,862.5
+start 3 URB2303 x1 at 913.5,813.5
+start 3 URB2303 x1 at 762.5,842.5
+start 3 URB2303 x1 at 910.5,810.5
+start 3 URB3101 x1 at 914.5,809.5
+start 3 URB3101 x1 at 544.5,872.5
+start 3 URB5202 x1 at 918.5,805.5
+start 3 URB5202 x1 at 991.5,891.5
+start 3 URB2101 x1 at 922.5,801.5
+start 3 URB2303 x1 at 759.5,845.5
+start 3 URB5202 x1 at 754.5,837.5
+start 3 URB2301 x1 at 750.5,833.5
+start 3 URB4302 x1 at 937.0,957.0
+start 3 URB3101 x1 at 552.5,966.5
+start 3 URB3101 x1 at 740.5,937.5
+start 3 URB5202 x1 at 744.5,937.5
+start 3 URB5202 x1 at 962.5,970.5
+start 3 URB4302 x1 at 951.0,887.0
+start 3 URB5202 x1 at 767.5,931.5
+start 3 URB5202 x1 at 830.5,957.5
+start 3 URB3101 x1 at 758.5,841.5
+start 3 URB2204 x1 at 948.5,885.5
+start 3 URB3101 x1 at 607.5,882.5
+start 3 URB5202 x1 at 937.5,961.5
+start 3 URB4302 x1 at 830.0,953.0
+start 3 URA0203 x4 at 853.5,878.5
+start 3 URA0302 x1 at 853.5,874.5
+start 3 URA0101 x2 at 669.5,912.5
+start 3 URA0302 x1 at 669.5,912.5
+start 3 URA0203 x4 at 675.0,920.5
+start 3 URA0203 x3 at 670.5,987.5
+start 3 URA0102 x3 at 671.5,982.5
+start 3 URA0103 x2 at 672.0,990.5
+start 3 URA0303 x2 at 526.5,894.0
+start 3 URA0203 x4 at 526.5,897.5
+start 3 URA0203 x3 at 1009.5,998.5
+start 3 URA0103 x2 at 1011.0,1001.5
+# Hex5's experimental guard (M2 Experimentals: two Monkeylords and a Soul Ripper at the gates)
+start 3 URL0402 x1 at 828.5,842.5
+start 3 URL0402 x1 at 863.5,842.5
+start 3 URA0401 x1 at 842.5,817.0
+start 3 URL0303 x6 at 860.5,880.5
+start 3 URL0202 x8 at 900.5,900.5
+
+# --- Act 3: QAI (naval, experimental, land, air, main and resource bases; the mainframe) ---
+start 4 URB0301 x1 at 479.5,245.5
+start 4 URB4206 x1 at 455.5,216.5
+start 4 URB4207 x1 at 471.5,234.5
+start 4 URB3104 x1 at 475.5,232.5
+start 4 URB4203 x1 at 462.5,228.5
+start 4 URB1201 x1 at 473.5,228.5
+start 4 URB1201 x1 at 498.5,244.5
+start 4 URB1105 x1 at 502.5,242.5
+start 4 URB1201 x1 at 481.5,208.5
+start 4 URB1201 x1 at 499.5,220.5
+start 4 URB1201 x1 at 486.5,244.5
+start 4 URB1201 x1 at 487.5,227.5
+start 4 URB1201 x1 at 478.5,214.5
+start 4 URB1201 x1 at 458.5,222.5
+start 4 URB1302 x1 at 483.5,198.5
+start 4 URB2204 x1 at 474.5,242.5
+start 4 URB2204 x1 at 479.5,226.5
+start 4 URB4201 x1 at 477.5,226.5
+start 4 URB2204 x1 at 451.5,209.5
+start 4 URB4302 x1 at 453.0,212.0
+start 4 URB1303 x1 at 709.5,139.5
+start 4 URB1302 x1 at 687.5,119.5
+start 4 URB1303 x1 at 709.5,130.5
+start 4 URB1302 x1 at 719.5,71.5
+start 4 URB1302 x1 at 717.5,147.5
+start 4 URB1303 x1 at 696.5,115.5
+start 4 URB1302 x1 at 686.5,135.5
+start 4 URB1303 x1 at 715.5,125.5
+start 4 URB1302 x1 at 708.5,96.5
+start 4 URB1302 x1 at 815.5,56.5
+start 4 URB1302 x1 at 680.5,105.5
+start 4 URB1303 x1 at 700.5,109.5
+start 4 URB1303 x1 at 668.5,147.5
+start 4 URB1301 x1 at 702.5,134.5
+start 4 URB1301 x1 at 722.5,147.5
+start 4 URB1201 x1 at 721.5,121.5
+start 4 URB1301 x1 at 675.5,142.5
+start 4 URB1102 x1 at 684.5,109.5
+start 4 URB1201 x1 at 715.5,143.5
+start 4 URB1201 x1 at 687.5,115.5
+start 4 URB1301 x1 at 705.5,102.5
+start 4 URB1301 x1 at 692.5,122.5
+start 4 URB2101 x1 at 679.5,103.5
+start 4 URB2204 x1 at 686.5,133.5
+start 4 URB4302 x1 at 708.0,135.0
+start 4 URB2204 x1 at 700.5,113.5
+start 4 URB2101 x1 at 728.5,152.5
+start 4 URB2104 x1 at 698.5,297.5
+start 4 URB2104 x1 at 704.5,291.5
+start 4 URB2303 x1 at 700.5,295.5
+start 4 XRC2201 x1 at 648.5,209.5
+start 4 URC1902 x1 at 669.5,227.5
+start 4 URC1902 x1 at 644.5,188.5
+start 4 URC1901 x1 at 659.5,222.5
+start 4 URC1902 x1 at 648.5,181.5
+start 4 URC1902 x1 at 625.5,221.5
+start 4 URC1902 x1 at 629.5,227.5
+start 4 URC1901 x1 at 664.5,214.5
+start 4 URC1902 x1 at 652.5,188.5
+start 4 URC1902 x1 at 672.5,221.5
+start 4 URC1901 x1 at 633.5,214.5
+start 4 URC1901 x1 at 655.5,197.5
+start 4 URC1901 x1 at 638.5,222.5
+start 4 URC1902 x1 at 677.5,229.5
+start 4 URC1902 x1 at 621.5,229.5
+start 4 URC1901 x1 at 642.5,197.5
+start 4 URB2204 x1 at 554.5,224.5
+start 4 URB2204 x1 at 588.5,235.5
+start 4 URB2101 x1 at 574.5,284.5
+start 4 URB2101 x1 at 590.5,202.5
+start 4 URB2204 x1 at 581.5,266.5
+start 4 URB4207 x1 at 583.5,239.5
+start 4 URB5202 x1 at 614.5,257.5
+start 4 URB3101 x1 at 575.5,278.5
+start 4 URB1201 x1 at 572.5,236.5
+start 4 URB1201 x1 at 584.5,233.5
+start 4 URB1201 x1 at 587.5,219.5
+start 4 URB1201 x1 at 576.5,274.5
+start 4 URB1201 x1 at 589.5,239.5
+start 4 URB1201 x1 at 589.5,207.5
+start 4 URB1201 x1 at 594.5,254.5
+start 4 URB1302 x1 at 605.5,239.5
+start 4 URB1106 x1 at 607.5,239.5
+start 4 URB0301 x1 at 578.5,261.5
+start 4 URB0301 x1 at 596.5,238.5
+start 4 URB0301 x1 at 587.5,254.5
+start 4 URB0301 x1 at 586.5,226.5
+start 4 URB0301 x1 at 601.5,256.5
+start 4 URB0301 x1 at 565.5,231.5
+start 4 URB0301 x1 at 613.5,149.5
+start 4 URB0301 x1 at 597.5,157.5
+start 4 URB0302 x1 at 579.5,157.5
+start 4 URB0302 x1 at 603.5,130.5
+start 4 URB1302 x1 at 621.5,126.5
+start 4 URB1302 x1 at 618.5,148.5
+start 4 URB1106 x1 at 618.5,146.5
+start 4 URB5202 x1 at 636.5,160.5
+start 4 URB3104 x1 at 604.5,142.5
+start 4 URB4207 x1 at 600.5,144.5
+start 4 URB4205 x1 at 604.5,117.5
+start 4 URB1201 x1 at 596.5,164.5
+start 4 URB1201 x1 at 594.5,174.5
+start 4 URB1301 x1 at 584.5,149.5
+start 4 URB1201 x1 at 630.5,157.5
+start 4 URB1201 x1 at 603.5,123.5
+start 4 URB1201 x1 at 620.5,152.5
+start 4 URB1201 x1 at 606.5,146.5
+start 4 URB1201 x1 at 598.5,150.5
+start 4 URB1201 x1 at 610.5,129.5
+start 4 URB2204 x1 at 602.5,150.5
+start 4 URB4302 x1 at 643.0,164.0
+start 4 URB2204 x1 at 626.5,154.5
+start 4 URB2301 x1 at 577.5,162.5
+start 4 URB2204 x1 at 603.5,113.5
+start 4 URB4302 x1 at 585.0,155.0
+start 4 URB2104 x1 at 596.5,146.5
+start 4 URB0302 x1 at 765.5,208.5
+start 4 URB0302 x1 at 755.5,227.5
+start 4 URB0302 x1 at 709.5,191.5
+start 4 URB0302 x1 at 765.5,190.5
+start 4 URB0302 x1 at 731.5,210.5
+start 4 URB0302 x1 at 723.5,198.5
+start 4 URB5202 x1 at 772.5,185.5
+start 4 URB4207 x1 at 758.5,195.5
+start 4 URB3104 x1 at 722.5,221.5
+start 4 URB4206 x1 at 752.5,220.5
+start 4 URB5202 x1 at 757.5,234.5
+start 4 URB1301 x1 at 579.5,253.5
+start 4 URB1301 x1 at 751.5,200.5
+start 4 URB1201 x1 at 750.5,214.5
+start 4 URB1201 x1 at 736.5,203.5
+start 4 URB1201 x1 at 730.5,200.5
+start 4 UEB1105 x1 at 732.5,205.5
+start 4 URB1201 x1 at 758.5,204.5
+start 4 URB1302 x1 at 772.5,212.5
+start 4 URB1302 x1 at 685.5,180.5
+start 4 URB1302 x1 at 717.5,227.5
+start 4 URB1302 x1 at 740.5,202.5
+start 4 URB1302 x1 at 726.5,213.5
+start 4 URB2204 x1 at 736.5,207.5
+start 4 URB2304 x1 at 730.5,205.5
+start 4 URB2301 x1 at 728.5,205.5
+start 4 URB2303 x1 at 761.5,236.5
+start 4 URB2303 x1 at 759.5,238.5
+start 4 URB2304 x1 at 762.5,195.5
+start 4 URA0101 x3 at 546.4,152.9
+start 4 URA0302 x2 at 588.4,162.5
+start 4 URA0303 x4 at 563.5,206.1
+start 4 URL0205 x4 at 544.2,136.2
+start 4 URL0101 x2 at 549.0,142.5
+start 4 URL0111 x3 at 548.2,141.8
+start 4 URL0202 x1 at 539.5,141.5
+start 4 XRL0305 x1 at 539.5,147.5
+start 4 URA0303 x3 at 481.8,196.2
+start 4 URA0101 x1 at 311.5,259.5
+start 4 URA0302 x2 at 566.0,155.0
+start 4 XRL0302 x3 at 565.5,299.5
+start 4 URL0101 x1 at 561.5,296.5
+# QAI's experimental guard (Experimental_Defenders, normal-difficulty share)
+start 4 URL0402 x1 at 404.5,267.5
+start 4 UAL0401 x1 at 550.5,205.5
+start 4 URA0401 x1 at 698.5,220.0
+start 4 URL0402 x1 at 730.5,323.5
+
+# ==============================================================================
+# Mission triggers
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# Phase m1 — Fletcher's landing zone
+# ------------------------------------------------------------------------------
+during m1
+when at 0:00 do camera Cam_1_1 zoom 120; nis 0:10; camera Cam_1_2 zoom 120 over 0:03; camera Cam_1_4 zoom 110 over 0:04; camera Cam_1_5 zoom 90 over 0:03; say "[HQ]: You're on Pearl II, Commander. Hex5 has dug in right where Fletcher needs to land, east of you. Clear it. HQ out."
+when at 0:12 do say "[Fletcher]: I'm sitting in orbit with a fleet's worth of hardware and nowhere to put it. Make me a hole, Commander."
+when at 0:30 do say "[HQ]: Hex5 also runs three resource camps and a prison. We think one of the Loyalist commanders is in that prison. HQ out."
+when at 2:00 do say "[Hex5]: Oh, it's YOU. QAI said you'd come. QAI says a lot of things about you."
+when every 2:30 from 2:00 do spawn 2 URL0107 x4 at 700.5,605.5 attack 284.5,599.5; spawn 2 URL0103 x2 at 700.5,605.5 attack 284.5,599.5
+when every 3:00 from 3:00 do spawn 2 URA0103 x3 at 682.5,592.5 attack 284.5,599.5
+when difficulty hard and every 2:30 from 3:15 do spawn 2 URL0202 x4 at 700.5,605.5 attack 284.5,599.5
+when difficulty easy and at 1:00 do say "[Fletcher]: Here's something to hold you over."; reinforce 0 UEL0202 x6 at 300.5,640.5 move 300.5,600.5 in 0:30
+when count 2 structures in area M1_ResourceBase1_Area == 0 and count 2 structures in area M1_ResourceBase2_Area == 0 and count 2 structures in area M1_ResourceBase3_Area == 0 do objective m1_fire complete; say "[HQ]: All three resource camps are down. Hex5 is running on fumes. HQ out."
+when count 2 structures in 567.5,679.5 r40 <= 1 do objective m1_prison complete; say "[HQ]: The prison guards are gone. The Loyalist commander is out and asking for orders -- she's yours. HQ out."; spawn 0 UAL0301 x1 at 560.5,672.5
+# Like FA's objective: Hex5's factories and defences in the zone (economy buildings do not count)
+when count 2 URB0201 in area M1_FletcherLandingArea == 0 and count 2 URB0202 in area M1_FletcherLandingArea == 0 and count 2 URB0301 in area M1_FletcherLandingArea == 0 and count 2 URB0302 in area M1_FletcherLandingArea == 0 and count 2 URB2101 in area M1_FletcherLandingArea == 0 and count 2 URB2104 in area M1_FletcherLandingArea == 0 and count 2 URB2204 in area M1_FletcherLandingArea == 0 and count 2 URB2301 in area M1_FletcherLandingArea == 0 do objective m1_lz complete; defeat 2; say "[Fletcher]: That's what I like to see. Coming down!"; phase m2
+when at 35:00 do say "[Fletcher]: Commander, I can't hold orbit forever. Ten minutes and I'm gone."
+when at 45:00 do objective m1_lz fail; say "[HQ]: Fletcher has pulled out. Without him we cannot take Pearl II."; lose 0
+
+# ------------------------------------------------------------------------------
+# Phase m2 — Hex5's southern fortress (map expands south); Fletcher builds up
+# ------------------------------------------------------------------------------
+during m2
+when at 0:00 do nis 0:08; camera Cam_2_1 zoom 130 over 0:04; camera Cam_2_2 zoom 110 over 0:04; say "[HQ]: Fletcher is down. Hex5's fortress is in the southern mountains -- he's been building experimentals in there. Kill him. HQ out."; spawn 1 UEL0001 x1 at 801.5,505.5; spawn 1 UEB1105 x1 at 813.5,516.5; spawn 1 UEB0302 x1 at 822.5,519.5; spawn 1 UEB1105 x1 at 811.5,522.5; spawn 1 UEB1105 x1 at 819.5,510.5; spawn 1 UEB1101 x1 at 784.5,514.5; spawn 1 UEB1101 x1 at 786.5,516.5; spawn 1 UEB1101 x1 at 784.5,508.5; spawn 1 UEB0302 x1 at 789.5,511.5; spawn 1 UEB1101 x1 at 786.5,522.5; spawn 1 UEB0301 x1 at 781.5,519.5; spawn 1 UEB1101 x1 at 792.5,516.5; spawn 1 UEB1101 x1 at 778.5,514.5; spawn 1 UEB0302 x1 at 814.5,511.5; spawn 1 UEB2204 x1 at 845.5,545.5; spawn 1 UEB2301 x1 at 815.5,490.5; spawn 1 UEB2301 x1 at 811.5,520.5; spawn 1 UEB2204 x1 at 811.5,506.5; spawn 1 UEB2301 x1 at 788.5,490.5; spawn 1 UEB2204 x1 at 758.5,483.5; spawn 1 UEB2301 x1 at 786.5,520.5; spawn 1 UEB2204 x1 at 792.5,506.5; spawn 1 UEB2204 x1 at 847.5,482.5; spawn 1 UEB2204 x1 at 758.5,545.5; spawn 1 UEB2204 x1 at 845.5,516.5; spawn 1 UEB2204 x1 at 784.5,568.5; spawn 1 UEB4201 x1 at 784.5,566.5; spawn 1 UEB2301 x1 at 784.5,570.5; spawn 1 UEB2204 x1 at 758.5,517.5; spawn 1 UEB2301 x1 at 819.5,570.5; spawn 1 UEB2204 x1 at 819.5,568.5; spawn 1 UEB2204 x1 at 798.5,508.5; spawn 1 UEB2301 x1 at 857.5,546.5; spawn 1 UEB2301 x1 at 740.5,551.5; spawn 1 UEB5202 x1 at 845.5,541.5; spawn 1 UEB2301 x1 at 746.5,487.5; spawn 1 UEB5202 x1 at 758.5,541.5; spawn 1 UEB2301 x1 at 857.5,486.5; spawn 1 UEB1201 x1 at 815.5,520.5; spawn 1 UEB1101 x1 at 817.5,516.5; spawn 1 UEB1101 x1 at 819.5,514.5; spawn 1 UEB1201 x1 at 823.5,512.5; spawn 1 UEB3104 x1 at 802.5,527.5; spawn 1 UEB4301 x1 at 845.5,498.5; spawn 1 UEB4301 x1 at 845.5,534.5; spawn 1 UEB4301 x1 at 758.5,535.5; spawn 1 UEB4301 x1 at 758.5,499.5; spawn 1 UEB4301 x1 at 780.5,506.5; spawn 1 UEB4301 x1 at 823.5,506.5
+when at 0:10 do say "[Fletcher]: Base is up. I'll be building Fatboys as fast as this rock lets me."
+when at 0:30 do say "[Hex5]: Fletcher! QAI has a special message for you. It's very, very large."
+when every 2:30 from 1:00 do spawn 3 URL0303 x3 at 775.5,698.5 attack 801.5,505.5; spawn 3 URL0202 x4 at 464.5,703.5 attack 284.5,599.5
+when every 3:00 from 2:00 do spawn 3 URA0203 x2 at 919.5,822.5 attack 284.5,599.5; spawn 3 URA0203 x2 at 866.5,583.5 attack 801.5,505.5
+when difficulty hard and every 2:30 from 2:00 do spawn 3 URL0303 x3 at 464.5,703.5 attack 284.5,599.5
+# Experimental set pieces: Hex5's Monkeylords walk north one at a time
+when at 6:00 do say "[HQ]: Monkeylord coming out of the mountains, heading for Fletcher! HQ out."; spawn 3 URL0402 x1 at 727.5,900.5 attack 801.5,505.5
+when difficulty hard and at 12:00 do say "[HQ]: Second Monkeylord, also going for Fletcher. HQ out."; spawn 3 URL0402 x1 at 621.5,926.5 attack 801.5,505.5
+when difficulty hard and at 9:00 do spawn 3 URA0401 x1 at 864.5,830.0 attack 284.5,599.5
+when every 4:00 from 4:00 do spawn 1 UEL0303 x6 at 801.5,560.5 attack 884.5,908.5
+when at 8:00 do say "[Fletcher]: First Fatboy's rolling. Point me at something."; spawn 1 UEL0401 x1 at 806.5,560.5 attack 884.5,908.5
+when at 16:00 do spawn 1 UEL0401 x1 at 806.5,560.5 attack 884.5,908.5
+when at 0:05 and dead commander 1 and objective m2_fletcher active do objective m2_fletcher fail; say "[HQ]: Fletcher's ACU is down! He made it to an escape pod. His base is on its own. HQ out."
+when dead commander 3 do objective m2_hex5 complete; objective m2_fletcher complete; defeat 3; say "[Hex5]: QAI ... QAI, help me--"; say "[HQ]: Hex5 is dead. And Commander -- Brackman is on his way down. HQ out."; phase m3
+when at 50:00 do say "[HQ]: Hex5 is still breathing and QAI is moving its defences up. We have ten minutes, Commander. HQ out."
+when at 60:00 do objective m2_hex5 fail; say "[HQ]: QAI has sealed the mainframe. We're too late."; lose 0
+
+# ------------------------------------------------------------------------------
+# Phase m3 — QAI's mainframe and Brackman's escort (full map)
+# ------------------------------------------------------------------------------
+during m3
+when at 0:00 do nis 0:10; camera Cam_3_1 zoom 140 over 0:03; camera Cam_3_2 zoom 120 over 0:04; camera Cam_3_4 zoom 110 over 0:03; say "[QAI]: You cannot stop what is already finished."; spawn 5 XRL0403 x1 at 37.5,641.5 move 300.5,600.5
+when at 0:12 do say "[Brackman]: Hello, Commander! I'm coming in on the west side in my, ah, little walker. I'll wait at your base until you have cleared the way to the mainframe."
+when at 0:30 do say "[HQ]: QAI's land base guards the approach to the mainframe. Its factories go first, then Brackman walks in. HQ out."; reinforce 0 XEL0305 x6 at 300.5,560.5 move 330.5,540.5 in 0:40
+when every 2:30 from 1:30 and objective m3_path active do spawn 4 URL0303 x3 at 652.5,297.5 attack 300.5,600.5; spawn 4 URL0202 x4 at 464.5,172.5 attack 300.5,600.5
+when every 3:00 from 2:00 and objective m3_path active do spawn 4 URA0203 x4 at 740.5,210.5 attack 300.5,600.5
+when difficulty hard and every 2:30 from 2:00 and objective m3_path active do spawn 4 XRL0305 x3 at 652.5,297.5 attack 300.5,600.5
+# Experimental set pieces from QAI's experimental base
+when at 5:00 and objective m3_path active do say "[QAI]: I have built something for your doctor."; spawn 4 URL0402 x1 at 468.5,250.5 attack 300.5,600.5
+when at 10:00 and objective m3_path active do say "[HQ]: QAI is sending a Fatboy it stole from us! HQ out."; spawn 4 UEL0401 x1 at 457.0,243.0 attack 300.5,600.5
+when difficulty hard and at 7:30 and objective m3_path active do spawn 4 URA0401 x1 at 468.5,251.0 attack 300.5,600.5
+when count 4 URB0301 in area M3_QAI_Land_Base == 0 and count 4 URB0302 in area M3_QAI_Land_Base == 0 do objective m3_path complete; say "[HQ]: The way is open. Dr. Brackman, you're clear to go. HQ out."; say "[Brackman]: Oh, splendid. Off we go, then."; say "[QAI]: Pulling my defences back. Come, then, doctor."; order 5 XRL0403 move 648.5,227.5
+when count 4 structures in area M3_QAI_Exper_Base == 0 do objective m3_exp complete; say "[HQ]: QAI's experimental yard is rubble. HQ out."
+when count 5 XRL0403 in area M3_BrackmanEscortArea >= 1 do objective m3_escort complete; objective m3_brackman complete; say "[Brackman]: Now then, QAI. Let us have a little chat."
+when at 0:05 and count 5 XRL0403 == 0 and objective m3_brackman active do objective m3_brackman fail; say "[HQ]: Brackman is down! Get him out of there -- this operation is over."; lose 0
+when at 45:00 do say "[QAI]: Your doctor is old. I am patient."
+when at 55:00 do objective m3_escort fail; say "[HQ]: QAI has copied itself off Pearl II. We were too slow."; lose 0
+when objective m3_escort complete do say "[QAI]: ..."; defeat 4
+
+# ------------------------------------------------------------------------------
+# Victory & defeat (any phase)
+# ------------------------------------------------------------------------------
+during all
+when all primary complete do say "[HQ]: QAI is offline. Outstanding work, Commander."; win 0
+when dead commander 0 do say "[HQ]: We've lost the Commander. Pull back."; lose 0
