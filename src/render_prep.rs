@@ -4215,7 +4215,7 @@ impl LivingBattlefield {
         if f.vfx.is_gpu() {
             let _p = crate::profiler::scope("render.particles.upload");
             let frame = f.vfx.take_gpu_frame();
-            resources.upload_particles(device, &frame, right, up, &planes);
+            resources.upload_particles(device, frame, right, up, &planes);
         }
         resources.set_particle_stats(f.vfx.stats());
         // Phase 74: particles, streaks, glows, beams and trails are built in parallel pieces

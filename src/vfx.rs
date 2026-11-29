@@ -46,6 +46,21 @@ impl PoolBudgets {
     /// Compute pool: 128 Ki particles (30 MiB of state + quads).
     pub const GPU: Self = Self([53248, 40960, 24576, 12288]);
 
+    /// The CPU fallback's budgets: [`Self::CPU`], or `FARUST_CPU_PARTICLES=N` slots split like
+    /// [`Self::GPU`] (benchmarks: the CPU path holding as many particles as the compute pool).
+    pub fn cpu_fallback() -> Self {
+        static B: std::sync::OnceLock<PoolBudgets> = std::sync::OnceLock::new();
+        *B.get_or_init(|| {
+            let Some(n) = std::env::var("FARUST_CPU_PARTICLES").ok().and_then(|v| v.trim().parse::<u32>().ok()) else {
+                return Self::CPU;
+            };
+            let n = n.clamp(1024, 1 << 20);
+            let g = Self::GPU;
+            let t = g.total();
+            Self(g.0.map(|b| (u64::from(b) * u64::from(n) / u64::from(t)) as u32))
+        })
+    }
+
     pub fn total(&self) -> u32 {
         self.0.iter().sum()
     }
@@ -305,8 +320,6 @@ pub fn billboard_visible(b: &Billboard, planes: &[[f32; 4]; 6]) -> bool {
 
 #[derive(Debug, Clone, Copy)]
 struct SlotMeta {
-    age: f32,
-    lifetime: f32,
     /// Bumped on every allocation (stale FIFO entries / superseded GPU spawns).
     generation: u32,
     /// Index in the class's `live` list, `u32::MAX` when free.
@@ -319,6 +332,9 @@ struct ClassPool {
     /// Free slots (popped from the back: ascending slot order on a fresh pool).
     free: Vec<u32>,
     live: Vec<u32>,
+    /// Age and lifetime of `live[i]` (dense, so the per-frame age sweep is a linear scan).
+    live_age: Vec<f32>,
+    live_life: Vec<f32>,
     /// Allocation order `(slot, gen)` for evicting the oldest particle.
     fifo: VecDeque<(u32, u32)>,
 }
@@ -372,7 +388,7 @@ impl Default for VfxSystem {
 
 impl VfxSystem {
     pub fn new() -> Self {
-        Self::with_backend(false, PoolBudgets::CPU)
+        Self::with_backend(false, PoolBudgets::cpu_fallback())
     }
 
     /// A pool integrated on the CPU (`gpu = false`) or by the compute pool, with `budgets`.
@@ -399,7 +415,7 @@ impl VfxSystem {
 
     fn reset_pool(&mut self) {
         let total = self.budgets.total() as usize;
-        self.slots = vec![SlotMeta { age: 0.0, lifetime: 0.0, generation: 0, live_idx: u32::MAX }; total];
+        self.slots = vec![SlotMeta { generation: 0, live_idx: u32::MAX }; total];
         for (c, cp) in self.classes.iter_mut().enumerate() {
             let base = self.budgets.base(c);
             let budget = self.budgets.0[c];
@@ -407,6 +423,8 @@ impl VfxSystem {
                 budget,
                 free: (base..base + budget).rev().collect(),
                 live: Vec::with_capacity(budget.min(4096) as usize),
+                live_age: Vec::with_capacity(budget.min(4096) as usize),
+                live_life: Vec::with_capacity(budget.min(4096) as usize),
                 fifo: VecDeque::new(),
             };
         }
@@ -473,7 +491,7 @@ impl VfxSystem {
             Vec::new()
         };
         self.gpu = gpu;
-        self.budgets = if gpu { PoolBudgets::GPU } else { PoolBudgets::CPU };
+        self.budgets = if gpu { PoolBudgets::GPU } else { PoolBudgets::cpu_fallback() };
         self.reset_pool();
         for (c, p) in carried {
             if let Some(slot) = self.alloc(c, p.age, p.lifetime, false) {
@@ -525,10 +543,10 @@ impl VfxSystem {
         let cp = &mut self.classes[c];
         let m = &mut self.slots[slot as usize];
         m.generation = m.generation.wrapping_add(1);
-        m.age = age;
-        m.lifetime = lifetime;
         m.live_idx = cp.live.len() as u32;
         cp.live.push(slot);
+        cp.live_age.push(age);
+        cp.live_life.push(lifetime);
         cp.fifo.push_back((slot, m.generation));
         self.stats.spawned += 1;
         Some(slot)
@@ -539,6 +557,8 @@ impl VfxSystem {
         let cp = &mut self.classes[c];
         let idx = self.slots[slot as usize].live_idx as usize;
         cp.live.swap_remove(idx);
+        cp.live_age.swap_remove(idx);
+        cp.live_life.swap_remove(idx);
         if let Some(&moved) = cp.live.get(idx) {
             self.slots[moved as usize].live_idx = idx as u32;
         }
@@ -1135,6 +1155,10 @@ impl VfxSystem {
     /// Advances all live particles by `dt_sec` seconds and removes expired ones. On the GPU
     /// path only the slot ages advance here; the step is queued for the compute pool.
     pub fn step(&mut self, dt_sec: f32) {
+        if self.gpu && self.pending.entries.len() > 4 * self.slots.len() {
+            // Frames built for a long time without an upload: start over instead of growing.
+            self.reset_pool();
+        }
         if self.gpu {
             let end = self.pending.entries.len() as u32;
             let full = self.pending.steps.len() >= MAX_PENDING_STEPS;
@@ -1150,17 +1174,22 @@ impl VfxSystem {
             return;
         }
         for c in 0..FX_CLASSES {
+            if self.gpu {
+                // Same `age += dt` as `cs_integrate`; a vectorised pass, then the (few) deaths.
+                for a in &mut self.classes[c].live_age {
+                    *a += dt_sec;
+                }
+            }
             let mut i = 0;
             while i < self.classes[c].live.len() {
-                let slot = self.classes[c].live[i] as usize;
+                let cp = &mut self.classes[c];
+                let slot = cp.live[i] as usize;
                 let alive = if self.gpu {
-                    let m = &mut self.slots[slot];
-                    m.age += dt_sec;
-                    m.age < m.lifetime
+                    cp.live_age[i] < cp.live_life[i]
                 } else {
                     let p = &mut self.particles[slot];
                     let alive = p.step(dt_sec);
-                    self.slots[slot].age = p.age;
+                    cp.live_age[i] = p.age;
                     alive
                 };
                 if alive {

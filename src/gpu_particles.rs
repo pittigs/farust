@@ -593,7 +593,7 @@ impl GpuParticlePool {
     pub(crate) fn upload(
         &mut self,
         device: &wgpu::Device,
-        frame: &GpuParticleFrame,
+        frame: GpuParticleFrame,
         cam_right: [f32; 3],
         cam_up: [f32; 3],
         planes: &[[f32; 4]; 6],
@@ -605,17 +605,20 @@ impl GpuParticlePool {
             *pending = Pending { clear: true, ..Pending::default() };
         }
         let rec_base = pending.records.len() as u32;
-        pending.records.extend_from_slice(&frame.records);
+        let entry_base = pending.entries.len() as u32;
+        if pending.records.is_empty() && pending.entries.is_empty() {
+            // Common case (every upload is encoded): take the vectors, no copy.
+            pending.records = frame.records;
+            pending.entries = frame.entries;
+        } else {
+            pending.records.extend_from_slice(&frame.records);
+            pending.entries.extend(frame.entries.iter().map(|e| SpawnEntry { record: e.record + rec_base, ..*e }));
+        }
         let mut prev = 0u32;
         for &(end, dt) in &frame.steps {
-            let first = pending.entries.len() as u32;
-            pending.entries.extend(
-                frame.entries[prev as usize..end as usize]
-                    .iter()
-                    .map(|e| SpawnEntry { record: e.record + rec_base, ..*e }),
-            );
+            let first = entry_base + prev;
+            let count = end - prev;
             prev = end;
-            let count = pending.entries.len() as u32 - first;
             let full = pending.steps.len() >= MAX_STEP_SLOTS;
             match pending.steps.last_mut() {
                 // Out of uniform slots (many uploads without an encode): merge into the last step.
@@ -847,7 +850,7 @@ mod tests {
             assert_eq!(cpu.active_count(), gpu.active_count(), "frame {frame}");
             assert_eq!(cpu.stats().evicted, gpu.stats().evicted);
             let fr = gpu.take_gpu_frame();
-            pool.upload(&device, &fr, right, up, &planes);
+            pool.upload(&device, fr, right, up, &planes);
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
             pool.encode(&mut enc, None);
             queue.submit(Some(enc.finish()));
@@ -922,7 +925,7 @@ mod tests {
         vfx.spawn_explosion([0.0; 3], 3.0);
         vfx.step(0.05);
         let all = [[0.0, 0.0, 0.0, 1.0e6]; 6];
-        pool.upload(&device, &vfx.take_gpu_frame(), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &all);
+        pool.upload(&device, vfx.take_gpu_frame(), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &all);
         for _ in 0..2 {
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
             pool.encode(&mut enc, None);
@@ -936,7 +939,7 @@ mod tests {
         vfx.clear();
         vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
         vfx.step(0.0);
-        pool.upload(&device, &vfx.take_gpu_frame(), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &all);
+        pool.upload(&device, vfx.take_gpu_frame(), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &all);
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         pool.encode(&mut enc, None);
         queue.submit(Some(enc.finish()));

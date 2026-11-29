@@ -4402,7 +4402,7 @@ impl GpuSceneResources {
     pub(crate) fn upload_particles(
         &mut self,
         device: &wgpu::Device,
-        frame: &crate::gpu_particles::GpuParticleFrame,
+        frame: crate::gpu_particles::GpuParticleFrame,
         cam_right: [f32; 3],
         cam_up: [f32; 3],
         planes: &[[f32; 4]; 6],
