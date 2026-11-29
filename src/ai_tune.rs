@@ -325,6 +325,9 @@ pub struct TuneSetup<'a> {
     pub threads: usize,
     pub max_ticks: u64,
     pub make: &'a WorldFn<'a>,
+    /// Racing: a candidate whose score against the anchor trails the incumbent's by more
+    /// than this many points (wins + ½ draws) is rejected without its other pool games.
+    pub race: Option<f64>,
 }
 
 /// Fitness of one profile against the pool.
@@ -335,6 +338,12 @@ pub struct Rating {
     pub vs: Vec<Tally>,
     /// Mean game length in ticks.
     pub ticks: u64,
+    /// Rejected early by racing (only `vs[0]` was played; `elo` is −∞).
+    pub raced: bool,
+}
+
+fn points(t: &Tally) -> f64 {
+    t.wins as f64 + 0.5 * t.draws as f64
 }
 
 /// Pool-internal games, played once so the ladder has fixed anchors.
@@ -356,15 +365,27 @@ impl TuneSetup<'_> {
     }
 
     /// Rates `p` (contestant index `pool.len()`) against the pool.
-    pub fn rate(&self, p: &Profile, ladder: &Ladder) -> Result<Rating, String> {
+    /// With `bar`, the anchor games are played first and the candidate is dropped when its
+    /// points against the anchor fall below `bar`.
+    pub fn rate(&self, p: &Profile, ladder: &Ladder, bar: Option<f64>) -> Result<Rating, String> {
         let me = self.pool.len();
         let mut who = self.pool.clone();
         who.push(Contestant::custom("candidate", *p));
-        let mut games = Vec::new();
-        for i in 0..self.pool.len() {
-            games.extend(mirrored(&self.slots, me, i));
+        let mut games = mirrored(&self.slots, me, 0);
+        let mut outcomes = play_games(&games, &who, self.threads, self.max_ticks, self.make)?;
+        if let Some(bar) = bar {
+            let t = Tally::of(&games, &outcomes, me);
+            if points(&t) < bar {
+                let ticks = outcomes.iter().map(|o| o.ticks).sum::<u64>() / outcomes.len().max(1) as u64;
+                return Ok(Rating { elo: f64::NEG_INFINITY, vs: vec![t], ticks, raced: true });
+            }
         }
-        let outcomes = play_games(&games, &who, self.threads, self.max_ticks, self.make)?;
+        let mut rest = Vec::new();
+        for i in 1..self.pool.len() {
+            rest.extend(mirrored(&self.slots, me, i));
+        }
+        outcomes.extend(play_games(&rest, &who, self.threads, self.max_ticks, self.make)?);
+        games.extend(rest);
         let vs: Vec<Tally> = (0..self.pool.len())
             .map(|i| {
                 let idx: Vec<usize> = (0..games.len()).filter(|&k| games[k].left == i || games[k].right == i).collect();
@@ -379,7 +400,7 @@ impl TuneSetup<'_> {
         }
         let elo = elo_ratings(&rows);
         let ticks = outcomes.iter().map(|o| o.ticks).sum::<u64>() / outcomes.len().max(1) as u64;
-        Ok(Rating { elo: elo[&me] - elo[&0], vs, ticks })
+        Ok(Rating { elo: elo[&me] - elo[&0], vs, ticks, raced: false })
     }
 }
 
@@ -404,7 +425,7 @@ pub fn tune(
 ) -> Result<Tuned, String> {
     let ladder = setup.ladder()?;
     let mut best = explicit(start);
-    let mut best_r = setup.rate(&best, &ladder)?;
+    let mut best_r = setup.rate(&best, &ladder, None)?;
     let start_rating = best_r.clone();
     let mut rng = rng_seed ^ 0x7E57_AB1E_0000_0079;
     let mut scale = 2i64;
@@ -425,7 +446,8 @@ pub fn tune(
             (cand, desc) = mutate(&best, &mut rng, scale);
         }
         tried.insert(cand.digest());
-        let r = setup.rate(&cand, &ladder)?;
+        let bar = setup.race.map(|m| points(&best_r.vs[0]) - m);
+        let r = setup.rate(&cand, &ladder, bar)?;
         let keep = r.elo > best_r.elo;
         on_iter(it, &cand, &r, &desc, keep, &best, &best_r);
         if keep {
@@ -553,6 +575,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let mut rng = 79u64;
     let mut minutes: Option<f64> = None;
     let mut json: Option<PathBuf> = None;
+    let mut race: Option<f64> = None;
     let mut names: Vec<String> = Vec::new();
     let mut i = if eval { 3 } else { 2 };
     while i < args.len() {
@@ -571,6 +594,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--rng" => rng = value(args, &mut i, a)?.parse().map_err(|_| "invalid --rng")?,
             "--minutes" => minutes = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --minutes")?),
             "--json" => json = Some(value(args, &mut i, a)?.into()),
+            "--race" => race = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --race")?),
             "--victory" | "--unit-cap" => i += 1,
             f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for ai-tune")),
             p => {
@@ -599,16 +623,17 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let start = Contestant::parse(&start)?;
     let l = load(&c)?;
     let make = world_fn(&l, options);
-    let setup = TuneSetup { slots: l.slots.clone(), pool, threads: c.threads, max_ticks: c.max_ticks, make: &make };
+    let setup = TuneSetup { slots: l.slots.clone(), pool, threads: c.threads, max_ticks: c.max_ticks, make: &make, race };
     let per_iter = setup.slots.len() * 2 * setup.pool.len();
     let flags = format!(
-        "--maps {} --seeds {} --factions {} --pool {} --start {} --iters {iters} --rng {rng} --max-ticks {}",
+        "--maps {} --seeds {} --factions {} --pool {} --start {} --iters {iters} --rng {rng} --max-ticks {}{}",
         c.maps,
         c.seeds,
         c.factions,
         setup.pool.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(","),
         start.name,
-        c.max_ticks
+        c.max_ticks,
+        race.map(|m| format!(" --race {m}")).unwrap_or_default()
     );
     println!("ai-tune: {per_iter} games per candidate, {} threads; {flags}", c.threads);
     let mut log_file = match &log {
@@ -659,7 +684,13 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             best_r.elo,
             fmt_vs(r),
             r.ticks,
-            if keep { "  ACCEPT" } else { "" },
+            if keep {
+                "  ACCEPT"
+            } else if r.raced {
+                "  (raced out)"
+            } else {
+                ""
+            },
             t0.elapsed().as_secs_f64()
         ));
         if keep && let Err(e) = write_profile(cand, r, it) {
@@ -823,6 +854,7 @@ mod tests {
             threads: 4,
             max_ticks: 600,
             make: &test_make,
+            race: Some(0.5),
         };
         let mut seen = Vec::new();
         let res = tune(&setup, Profile::of(Difficulty::Hard52), 3, 1, None, &mut |it, _, r, _, keep, _, best| {

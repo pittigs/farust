@@ -3464,7 +3464,8 @@ mod tests {
 
     #[test]
     fn profiles_scale_with_difficulty() {
-        let (e, n, h) = (Profile::of(Difficulty::Easy), Profile::of(Difficulty::Normal), Profile::of(Difficulty::Hard));
+        // Phase 79: the hand-written ladder; the tuned `hard` is checked below.
+        let (e, n, h) = (Profile::of(Difficulty::Easy), Profile::of(Difficulty::Normal), Profile::of(Difficulty::Hard52));
         assert!(e.think > n.think && n.think > h.think, "decision cadence");
         assert!(e.max_cmds < n.max_cmds && n.max_cmds < h.max_cmds, "APM");
         assert!(e.eng_max < n.eng_max && n.eng_max < h.eng_max);
@@ -3521,5 +3522,54 @@ mod tests {
         let fac = |a: ArmyId| w.units().filter(|u| u.army == a && u.role == Role::Factory).count();
         assert!(fac(0) >= 1 && mex(0) >= 1, "hard built eco: fac={} mex={}", fac(0), mex(0));
         assert!(w.units().any(|u| u.army == 0 && u.role == Role::Engineer));
+    }
+
+    #[test]
+    fn profile_files_round_trip_and_reject_bad_input() {
+        for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Hard19, Difficulty::Hard52] {
+            let p = Profile::of(d);
+            let txt = p.to_text(Difficulty::Hard52, "test header\n\nsecond line");
+            assert!(txt.starts_with("# test header\n#\n# second line\nbase = hard52\n"), "{txt}");
+            assert_eq!(Profile::parse_text(&txt), Ok(p), "{d}");
+            assert_eq!(p.digest(), Profile::parse_text(&txt).unwrap().digest());
+        }
+        // Missing keys come from the base; booleans accept true/false; comments anywhere.
+        let p = Profile::parse_text("base = normal\nattack_ratio = 150 # tuned\nmicro = true\n").unwrap();
+        assert_eq!(p, Profile { attack_ratio: 150, micro: true, ..Profile::of(Difficulty::Normal) });
+        assert_eq!(Profile::parse_text("# only a comment\n").unwrap(), Profile::of(Difficulty::Hard52));
+        assert!(Profile::parse_text("bogus_key = 1").unwrap_err().contains("unknown AI profile key"));
+        assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
+        assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
+        assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
+        assert_eq!(Profile::KNOBS.len(), 45);
+        assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
+    }
+
+    #[test]
+    fn tuned_hard_is_the_checked_in_profile() {
+        let h = Profile::of(Difficulty::Hard);
+        assert_eq!(Profile::parse_text(HARD_PROFILE), Ok(h));
+        let base = Profile::of(Difficulty::Hard52);
+        // The tuner never touches the cadence / APM budget or the hard-only switches.
+        assert_eq!((h.think, h.max_cmds, h.reorder, h.micro), (base.think, base.max_cmds, base.reorder, true));
+        assert!(h.think < Profile::of(Difficulty::Normal).think);
+        assert_eq!("hard52".parse::<Difficulty>(), Ok(Difficulty::Hard52));
+        assert!(!Difficulty::ALL.contains(&Difficulty::Hard52), "benchmark only, not in the menu");
+        // An explicit profile plays exactly like the difficulty it was taken from.
+        let mut w1 = crate::skirmish::tests::test_world(11);
+        let mut w2 = w1.clone();
+        let mut a = [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Normal)];
+        let mut b = [ScriptedAi::with_profile(0, h), ScriptedAi::with_difficulty(1, Difficulty::Normal)];
+        for _ in 0..800 {
+            for ai in &mut a {
+                ai.think(&mut w1);
+            }
+            for ai in &mut b {
+                ai.think(&mut w2);
+            }
+            w1.step();
+            w2.step();
+        }
+        assert_eq!(w1.state_hash(), w2.state_hash());
     }
 }
