@@ -663,6 +663,8 @@ pub struct PlaySession {
     pub latency_probe: crate::pending_orders::LatencyProbe,
     /// Phase 72: caster view state (graphs, PiP minimap, follow camera, observer POV).
     pub caster: crate::caster::CasterState,
+    /// Phase 74: sim-derived HUD pieces (observer rows, minimap dots), rebuilt per sim change.
+    pub hud_cache: std::cell::RefCell<hud::HudCache>,
 }
 
 impl PlaySession {
@@ -713,6 +715,7 @@ impl PlaySession {
             pending: Default::default(),
             latency_probe: Default::default(),
             caster: Default::default(),
+            hud_cache: Default::default(),
         }
     }
 
@@ -750,6 +753,7 @@ impl PlaySession {
             pending: Default::default(),
             latency_probe: Default::default(),
             caster: Default::default(),
+            hud_cache: Default::default(),
         }
     }
 
@@ -1449,54 +1453,102 @@ pub(crate) fn build_skirmish_render_frame(
         }
     };
 
-    // 1. Unclaimed mass deposit pads + emerald locator rings
-    for (idx, &(mx, mz)) in world.mass_points().iter().enumerate() {
-        if world.mass_claim(idx).is_some() {
-            continue;
-        }
-        let wx = mx as f32 / scale;
-        let wz = mz as f32 / scale;
-        let wy = sample_terrain_y(scmap, wx, wz) + 0.10;
-        let s = zoom_boost.sqrt();
-        append_box_world(&mut verts, &mut indices, [wx, wy - 0.06, wz], 0.85 * s, 0.12, [0.018, 0.022, 0.028, 0.45]);
-        append_ring(&mut verts, &mut indices, [wx, wy + 0.08, wz], 1.15 * s, 0.26 * s, [0.14, 0.86, 0.40, 0.22], 12);
+    // 1. Unclaimed mass deposit pads + emerald locator rings (Phase 74: rebuilt only when the
+    //    claims (world stamp), the zoom boost or the map change; the first dynamic segment).
+    {
+        let key = (hud::WorldStamp::of(world), zoom_boost.to_bits(), std::ptr::from_ref(scmap) as usize);
+        let mut cache = session.hud_cache.borrow_mut();
+        let pads = cache.mass_pads(key, || {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            for (idx, &(mx, mz)) in world.mass_points().iter().enumerate() {
+                if world.mass_claim(idx).is_some() {
+                    continue;
+                }
+                let wx = mx as f32 / scale;
+                let wz = mz as f32 / scale;
+                let wy = sample_terrain_y(scmap, wx, wz) + 0.10;
+                let s = zoom_boost.sqrt();
+                append_box_world(&mut v, &mut i, [wx, wy - 0.06, wz], 0.85 * s, 0.12, [0.018, 0.022, 0.028, 0.45]);
+                append_ring(&mut v, &mut i, [wx, wy + 0.08, wz], 1.15 * s, 0.26 * s, [0.14, 0.86, 0.40, 0.22], 12);
+            }
+            (v, i)
+        });
+        verts.extend_from_slice(&pads.0);
+        indices.extend_from_slice(&pads.1);
     }
 
     // 2. Reclaimable wrecks (charred real unit .scm meshes; box fallback in strategic zoom or missing type)
+    //    Phase 74: parallel chunks in wreck order. Box fallbacks become their own dynamic
+    //    segments right after the mass pads; mesh records use a chunk-local batch table and are
+    //    appended + remapped in chunk order (same records, keys and draw order as a serial pass).
     let wreck_span = crate::profiler::scope("render.wrecks");
-    for w in world.wrecks() {
-        let Some(wt) = meshes.living.wreck_pose(w, scmap) else {
-            continue;
-        };
-        let wx = w.pos.x as f32 / scale;
-        let wz = w.pos.y as f32 / scale;
-        let wy = sample_terrain_y(scmap, wx, wz) + wt.dy;
-        if strategic_zoom || w.type_id.is_empty() {
-            let sz = 0.48 * zoom_boost.sqrt();
-            append_box_world(&mut verts, &mut indices, [wx, wy, wz], sz, sz * 0.35, [0.05, 0.045, 0.042, 0.25]);
-        } else {
-            let use_tex = if meshes.mesh_for(&w.type_id, Role::Mobile).albedo.is_some() { 1.0 } else { 0.0 };
-            let yaw = wt
-                .yaw
-                .unwrap_or_else(|| ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU);
-            let render_scale = zoom_boost * 1.10;
-            let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch, wt.roll);
-            let b = batches.batch(&w.type_id);
-            batches.push(
-                GpuUnitInstance::from_basis(
-                    [wx, wy - 0.12 * render_scale, wz],
-                    l,
-                    up,
-                    fw,
-                    [render_scale; 3],
-                    [0.45, 0.42, 0.40, 0.12],
-                    [use_tex, 0.0, 1.0, 0.10],
-                ),
-                [wx, wy, wz],
-                6.0 * render_scale + 4.0,
-                b,
-                None,
-            );
+    #[derive(Default)]
+    struct WreckChunk {
+        verts: Vec<GpuVertex>,
+        indices: Vec<u32>,
+        keys: Vec<String>,
+        records: Vec<crate::gpu_cull::CullRecord>,
+    }
+    let wrecks: Vec<&crate::skirmish::Wreck> = world.wrecks().collect();
+    let tex_lookup = meshes.tex_lookup();
+    let wreck_chunks: Vec<WreckChunk> = meshes.living.with_wreck_view(|wv| {
+        crate::render_prep::par_chunks(meshes.living.render_pool(), &wrecks, 256, |out: &mut WreckChunk, _, w| {
+            let Some(wt) = wv.pose(w, scmap) else {
+                return;
+            };
+            let wx = w.pos.x as f32 / scale;
+            let wz = w.pos.y as f32 / scale;
+            let wy = sample_terrain_y(scmap, wx, wz) + wt.dy;
+            if strategic_zoom || w.type_id.is_empty() {
+                let sz = 0.48 * zoom_boost.sqrt();
+                append_box_world(
+                    &mut out.verts,
+                    &mut out.indices,
+                    [wx, wy, wz],
+                    sz,
+                    sz * 0.35,
+                    [0.05, 0.045, 0.042, 0.25],
+                );
+            } else {
+                let use_tex = if tex_lookup.mesh_for(&w.type_id, Role::Mobile).albedo.is_some() { 1.0 } else { 0.0 };
+                let yaw = wt.yaw.unwrap_or_else(|| {
+                    ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU
+                });
+                let render_scale = zoom_boost * 1.10;
+                let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch, wt.roll);
+                let b = match out.keys.iter().position(|k| *k == w.type_id) {
+                    Some(b) => b as u32,
+                    None => {
+                        out.keys.push(w.type_id.clone());
+                        (out.keys.len() - 1) as u32
+                    }
+                };
+                out.records.push(crate::gpu_cull::make_record(
+                    GpuUnitInstance::from_basis(
+                        [wx, wy - 0.12 * render_scale, wz],
+                        l,
+                        up,
+                        fw,
+                        [render_scale; 3],
+                        [0.45, 0.42, 0.40, 0.12],
+                        [use_tex, 0.0, 1.0, 0.10],
+                    ),
+                    [wx, wy, wz],
+                    6.0 * render_scale + 4.0,
+                    b,
+                    None,
+                ));
+            }
+        })
+    });
+    let mut wreck_segs = Vec::new();
+    for c in wreck_chunks {
+        let r0 = batches.records.len();
+        batches.records.extend(c.records);
+        let r1 = batches.records.len();
+        batches.remap_range(r0..r1, &c.keys);
+        if !c.indices.is_empty() {
+            wreck_segs.push((c.verts, c.indices));
         }
     }
 
@@ -1511,7 +1563,6 @@ pub(crate) fn build_skirmish_render_frame(
         16
     };
     let draw_full_hp_sel_bars = selected_set.len() <= 256;
-    let tex_lookup = meshes.tex_lookup();
     let tick = world.tick();
 
     let units_span = crate::profiler::scope("render.units");
@@ -1525,6 +1576,9 @@ pub(crate) fn build_skirmish_render_frame(
                      u: &crate::skirmish::Unit,
                      slot: &mut crate::render_prep::UnitSlot<'_>,
                      rec: &mut crate::gpu_cull::CullRecord| {
+        if u.build.is_some() {
+            out.builders.push(i);
+        }
         let vis = if let Some(viewer) = fow_viewer {
             if let Some(cid) = u.carried_by
                 && let Some(carrier) = world.unit(cid)
@@ -1708,14 +1762,17 @@ pub(crate) fn build_skirmish_render_frame(
     //    projectile meshes (glows/trails: VFX pass).
     let mut dyn_mesh = DynSegments::default();
     dyn_mesh.segs.push((std::mem::take(&mut verts), std::mem::take(&mut indices)));
+    dyn_mesh.segs.extend(wreck_segs);
     let mut poses = Vec::with_capacity(chunks.len());
     let mut icons = Vec::new();
+    let mut builders = Vec::new();
     for (start, n, c) in chunks {
         let r0 = unit_rec_base + start;
         batches.remap_range(r0..r0 + n, &c.keys);
         dyn_mesh.segs.push((c.verts, c.indices));
         poses.push(c.poses);
         icons.extend(c.icons);
+        builders.extend(c.builders);
     }
     meshes.living.push_icons(icons);
     drop(merge_span);
@@ -1724,6 +1781,7 @@ pub(crate) fn build_skirmish_render_frame(
     meshes.living.append_frame_instances(
         world,
         &alive,
+        &builders,
         scmap,
         fow_viewer,
         zoom_boost,
@@ -1807,6 +1865,8 @@ struct UnitChunk {
     types: std::collections::HashMap<String, TypeBatch>,
     poses: Vec<(usize, crate::render_prep::PendingPose)>,
     icons: Vec<crate::render_prep::IconAnchor>,
+    /// Indices (into the frame's live units) of units with a build job (construction ghosts).
+    builders: Vec<usize>,
 }
 
 impl UnitChunk {
@@ -2336,7 +2396,7 @@ pub(crate) fn upload_frame_resources(
     }
 
     let _p = crate::profiler::scope("render.hud");
-    let mut g = hud::build_hud_geometry_ex(session, map, camera, width, height, crate::settings::ui_theme());
+    let mut g = hud::build_hud_geometry_split(session, map, camera, width, height, crate::settings::ui_theme());
     crate::profiler::append_overlay(&mut g.bg_v, &mut g.bg_i, &mut g.fg_v, &mut g.fg_i, width as f32, height as f32);
     session.latency_probe.append_hud_overlay(
         &mut g.bg_v,
@@ -2347,7 +2407,9 @@ pub(crate) fn upload_frame_resources(
         width as f32,
         height as f32,
     );
+    let _hu = crate::profiler::scope("render.hud_upload");
     resources.set_hud(device, &g.mm_v, &g.mm_i, &g.bg_v, &g.bg_i, &g.ic_v, &g.ic_i, &g.fg_v, &g.fg_i);
+    resources.set_hud_dots(device, &g.dots);
     resources.set_hud_ttf(device, &g.ttf_v, &g.ttf_i);
 }
 

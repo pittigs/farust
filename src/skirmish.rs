@@ -3803,6 +3803,11 @@ impl Skirmish {
     pub fn commands_applied(&self) -> u64 {
         self.commands_applied
     }
+    /// Phase 74 (render-only): number of unit slots (live and dead), a cheap change marker for
+    /// HUD caches keyed on the sim state.
+    pub fn unit_slots(&self) -> usize {
+        self.units.len()
+    }
     pub fn commands_rejected(&self) -> u64 {
         self.commands_rejected
     }

@@ -52,10 +52,60 @@ pub fn next_series(s: Series) -> Series {
 // ---------------------------------------------------------------------------
 
 /// Living mobile units of `army` per tech tier `[T1, T2, T3, EXP]` (commander excluded).
+/// The HUD uses the single-pass [`army_census`]; this per-army scan is its reference.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn tier_counts(world: &Skirmish, army: ArmyId) -> [u32; 4] {
     let mut out = [0u32; 4];
     for u in world.units().filter(|u| u.army == army && !u.role.is_structure() && u.role != Role::Commander) {
         out[(u.tier.clamp(1, 4) - 1) as usize] += 1;
+    }
+    out
+}
+
+/// Phase 74: one army's observer-panel numbers: `Skirmish::army_summary` (mobile units,
+/// structures, army value in whole mass) plus [`tier_counts`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArmyCensus {
+    pub mobile: u32,
+    pub structs: u32,
+    pub value: i64,
+    pub tiers: [u32; 4],
+}
+
+/// Phase 74: [`ArmyCensus`] of every army (indexed like `world.armies()`) in a single pass over
+/// the live units, instead of two full passes per army. Same numbers as `army_summary` and
+/// [`tier_counts`].
+pub fn army_census(world: &Skirmish) -> Vec<ArmyCensus> {
+    let n = world.armies().len();
+    let mut out = vec![ArmyCensus::default(); n];
+    let mut milli = vec![0i64; n];
+    // Units of one type tend to come in runs: memoize the last cost lookup.
+    let mut last: Option<(&str, i64)> = None;
+    for u in world.units() {
+        let Some(c) = out.get_mut(usize::from(u.army)) else {
+            continue;
+        };
+        if u.role.is_structure() {
+            c.structs += 1;
+            continue;
+        }
+        c.mobile += 1;
+        if u.role == Role::Commander {
+            continue;
+        }
+        c.tiers[(u.tier.clamp(1, 4) - 1) as usize] += 1;
+        let cost = match last {
+            Some((tid, cost)) if tid == u.type_id => cost,
+            _ => {
+                let cost = world.catalog().get(&u.type_id).map_or(0, |t| t.cost_mass);
+                last = Some((u.type_id.as_str(), cost));
+                cost
+            }
+        };
+        milli[usize::from(u.army)] += cost;
+    }
+    for (c, m) in out.iter_mut().zip(milli) {
+        c.value = m / SCALE;
     }
     out
 }
@@ -502,6 +552,13 @@ mod tests {
             assert_eq!(t[0], t1);
         }
         assert!(s.world.armies().iter().any(|a| tier_counts(&s.world, a.id)[0] > 0), "AIs built T1 units");
+        // Phase 74: the single-pass census matches the per-army scans.
+        let census = army_census(&s.world);
+        assert_eq!(census.len(), s.world.armies().len());
+        for (a, c) in s.world.armies().iter().zip(&census) {
+            let (mobile, structs, value) = s.world.army_summary(a.id);
+            assert_eq!((c.mobile, c.structs, c.value, c.tiers), (mobile, structs, value, tier_counts(&s.world, a.id)));
+        }
     }
 
     #[test]

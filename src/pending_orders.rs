@@ -212,6 +212,17 @@ pub struct PendingOrderTracker {
     last_ack_seq: u64,
     acks_emitted: u64,
     last_world_tick: u64,
+    /// Phase 74: the army scan behind [`Self::persistent_build_ghosts`] for the render overlay,
+    /// redone only when the world stamp moves (render frames between sim ticks reuse it).
+    build_scan: std::cell::RefCell<Option<(crate::hud::WorldStamp, ArmyId, BuildScan)>>,
+}
+
+/// Phase 74: started build sites and committed queued build orders `(builder, type, x, y)` of
+/// one army, in unit order.
+#[derive(Debug, Clone, Default)]
+struct BuildScan {
+    started: HashSet<(String, i64, i64)>,
+    queued: Vec<(u32, String, i64, i64)>,
 }
 
 impl PendingOrderTracker {
@@ -933,13 +944,62 @@ impl PendingOrderTracker {
                 }
             }
         }
+        self.ghosts_from_scan(world, human_army, |t, x, y| started_sites.contains(&(t, x, y)), queued.into_iter())
+    }
 
+    /// Phase 74: [`Self::persistent_build_ghosts`] with the army scan cached per world stamp
+    /// (the per-frame overlay; locally cleared builders are still filtered every call).
+    pub(crate) fn persistent_build_ghosts_cached(
+        &self,
+        world: &Skirmish,
+        human_army: ArmyId,
+    ) -> Vec<PendingBuildGhost> {
+        let stamp = crate::hud::WorldStamp::of(world);
+        let mut cache = self.build_scan.borrow_mut();
+        if cache.as_ref().is_none_or(|(s, a, _)| *s != stamp || *a != human_army) {
+            let mut scan = BuildScan::default();
+            for u in world.units() {
+                if !u.alive || u.army != human_army {
+                    continue;
+                }
+                if let Some(ref job) = u.build {
+                    scan.started.insert((job.unit_type.clone(), job.x, job.y));
+                }
+                for ord in &u.orders {
+                    if let UnitOrder::Build { unit_type, x, y } = ord {
+                        scan.queued.push((u.id, unit_type.clone(), *x, *y));
+                    }
+                }
+            }
+            *cache = Some((stamp, human_army, scan));
+        }
+        let Some((_, _, scan)) = cache.as_ref() else {
+            return Vec::new();
+        };
+        let queued = scan
+            .queued
+            .iter()
+            .filter(|(b, ..)| !self.cleared_builders.contains_key(b))
+            .map(|(b, t, x, y)| (*b, t.as_str(), *x, *y));
+        // `HashSet<(String, ..)>` cannot be probed with a borrowed `(&str, ..)` key: the started
+        // sites are few, so a linear probe is fine.
+        let started = |t: &str, x: i64, y: i64| scan.started.iter().any(|(st, sx, sy)| *sx == x && *sy == y && st == t);
+        self.ghosts_from_scan(world, human_army, started, queued)
+    }
+
+    fn ghosts_from_scan<'s>(
+        &self,
+        world: &Skirmish,
+        human_army: ArmyId,
+        started: impl Fn(&str, i64, i64) -> bool,
+        queued: impl Iterator<Item = (u32, &'s str, i64, i64)>,
+    ) -> Vec<PendingBuildGhost> {
         let mut seen: BTreeSet<(i64, i64, String)> = BTreeSet::new();
         let mut out = Vec::new();
 
         // 1. Committed queued build orders on live own builders (unless locally cleared in-flight).
         for (builder, unit_type, x, y) in queued {
-            if started_sites.contains(&(unit_type, x, y)) {
+            if started(unit_type, x, y) {
                 continue;
             }
             if seen.insert((x, y, unit_type.to_string())) {
@@ -955,7 +1015,7 @@ impl PendingOrderTracker {
             if !u.alive || u.army != human_army {
                 continue;
             }
-            if started_sites.contains(&(b.unit_type.as_str(), b.x, b.y)) {
+            if started(b.unit_type.as_str(), b.x, b.y) {
                 continue;
             }
             if seen.insert((b.x, b.y, b.unit_type.clone())) {
@@ -1229,7 +1289,7 @@ pub fn append_pending_overlays(
 
     // 2. Persistent build ghosts (stay visible from click/lockstep until the site starts),
     // drawn as the structure's Phase 60 rectangular box (same box as the queued-build checks).
-    for ghost in session.pending.persistent_build_ghosts(world, session.human_army) {
+    for ghost in session.pending.persistent_build_ghosts_cached(world, session.human_army) {
         let gx = ghost.x as f32 / scale;
         let gz = ghost.y as f32 / scale;
         let gy = sample_terrain_y(scmap, gx, gz) + 0.26;

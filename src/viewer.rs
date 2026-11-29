@@ -1711,7 +1711,7 @@ pub(crate) struct GpuSceneResources {
     base_vertex_ok: bool,
     shield_mesh: (wgpu::Buffer, wgpu::Buffer, u32),
     shield_instances: Option<(wgpu::Buffer, u32)>,
-    vfx_draw: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    vfx_draw: Option<DynamicMeshBuf>,
     dynamic: Option<DynamicMeshBuf>,
 
     hud_strat_icons: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
@@ -1720,6 +1720,11 @@ pub(crate) struct GpuSceneResources {
     hud_icons: Option<DynamicMeshBuf>,
     hud_text: Option<DynamicMeshBuf>,
     hud_ttf: Option<DynamicMeshBuf>,
+    /// Phase 74: minimap dot layers (uploaded when their ids change) and where they are drawn
+    /// inside the foreground pass: `(fg index position, first index, count, base vertex)`.
+    hud_dots: Option<DynamicMeshBuf>,
+    hud_dot_ids: Vec<u64>,
+    hud_dot_draws: Vec<(u32, u32, u32, i32)>,
 
     lighting: ScMapLighting,
     map_size: [f32; 2],
@@ -3846,6 +3851,9 @@ impl GpuSceneResources {
             hud_icons: None,
             hud_text: None,
             hud_ttf: None,
+            hud_dots: None,
+            hud_dot_ids: Vec::new(),
+            hud_dot_draws: Vec::new(),
             lighting,
             map_size,
             water_levels,
@@ -4120,6 +4128,54 @@ impl GpuSceneResources {
         DynamicMeshBuf::upload(&mut self.hud_bg, device, &self.queue, bg_v, bg_i, "hud_bg");
         DynamicMeshBuf::upload(&mut self.hud_icons, device, &self.queue, icons_v, icons_i, "hud_icons");
         DynamicMeshBuf::upload(&mut self.hud_text, device, &self.queue, text_v, text_i, "hud_text");
+        self.hud_dot_draws.clear();
+    }
+
+    /// Phase 74: this frame's minimap dot layers (`(foreground index position, layer)`, after
+    /// [`Self::set_hud`]). Layers are re-uploaded only when the set of layer ids changes.
+    pub(crate) fn set_hud_dots(&mut self, device: &wgpu::Device, dots: &[(u32, Arc<crate::hud::DotMesh>)]) {
+        self.hud_dot_draws.clear();
+        let mut uniq: Vec<&crate::hud::DotMesh> = Vec::new();
+        for (_, m) in dots {
+            if !m.i.is_empty() && !uniq.iter().any(|u| u.id == m.id) {
+                uniq.push(m);
+            }
+        }
+        if uniq.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = uniq.iter().map(|m| m.id).collect();
+        if ids != self.hud_dot_ids || self.hud_dots.is_none() {
+            let segs: Vec<(&[HudVertex], &[u32])> = uniq.iter().map(|m| (m.v.as_slice(), m.i.as_slice())).collect();
+            if self.base_vertex_ok || segs.len() <= 1 {
+                DynamicMeshBuf::upload_segments(&mut self.hud_dots, device, &self.queue, &segs, "hud_dots", None);
+            } else {
+                let mut v = Vec::new();
+                let mut i = Vec::new();
+                let mut ranges = Vec::new();
+                for (sv, si) in &segs {
+                    let base = v.len() as u32;
+                    ranges.push((i.len() as u32, si.len() as u32, 0));
+                    v.extend_from_slice(sv);
+                    i.extend(si.iter().map(|&x| x + base));
+                }
+                DynamicMeshBuf::upload(&mut self.hud_dots, device, &self.queue, &v, &i, "hud_dots");
+                if let Some(b) = self.hud_dots.as_mut() {
+                    b.ranges = ranges;
+                }
+            }
+            self.hud_dot_ids = ids;
+        }
+        let Some(buf) = self.hud_dots.as_ref() else {
+            return;
+        };
+        for (pos, m) in dots {
+            if let Some(k) = self.hud_dot_ids.iter().position(|&id| id == m.id)
+                && let Some(&(first, n, base)) = buf.ranges.get(k)
+            {
+                self.hud_dot_draws.push((*pos, first, n, base));
+            }
+        }
     }
 
     /// Replaces the main terrain vertex/index buffers after live heightmap edits.
@@ -4322,27 +4378,40 @@ impl GpuSceneResources {
         }
     }
 
-    /// Phase 74: [`Self::set_bone_palette`] from consecutive segments of `total` matrices: one
-    /// staging write, the segments copied into it in parallel on `pool` when given.
-    pub(crate) fn set_bone_palette_segments(
+    /// Phase 74: uploads a palette of `total` matrices that `fill` writes in place: straight
+    /// into the queue's staging buffer (one write, no intermediate vector), or into a vector
+    /// when the buffer has to grow (or the staging view is not matrix-aligned).
+    pub(crate) fn set_bone_palette_with(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        segs: &[Vec<[[f32; 4]; 4]>],
         total: usize,
-        pool: Option<&crate::jobs::WorkerPool>,
+        fill: impl FnOnce(&mut [[[f32; 4]; 4]]),
     ) {
+        const ZERO: [[f32; 4]; 4] = [[0.0; 4]; 4];
         if total == 0 {
             return;
         }
-        if total > self.bone_buf_cap || segs.len() == 1 {
-            let flat: Vec<[[f32; 4]; 4]> = if segs.len() == 1 { Vec::new() } else { segs.concat() };
-            let mats = if segs.len() == 1 { segs[0].as_slice() } else { flat.as_slice() };
-            self.set_bone_palette(device, queue, mats);
+        if total > self.bone_buf_cap {
+            let mut mats = vec![ZERO; total];
+            fill(&mut mats);
+            self.set_bone_palette(device, queue, &mats);
             return;
         }
-        let bytes: Vec<&[u8]> = segs.iter().map(|m| bytemuck::cast_slice::<_, u8>(m)).collect();
-        crate::gpu_cull::write_segments(queue, &self.bone_buf, 0, &bytes, pool);
+        let Some(size) = wgpu::BufferSize::new((total * std::mem::size_of::<[[f32; 4]; 4]>()) as u64) else {
+            return;
+        };
+        let Some(mut view) = queue.write_buffer_with(&self.bone_buf, 0, size) else {
+            return;
+        };
+        match bytemuck::try_cast_slice_mut::<u8, [[f32; 4]; 4]>(&mut view) {
+            Ok(dst) => fill(dst),
+            Err(_) => {
+                let mut mats = vec![ZERO; total];
+                fill(&mut mats);
+                view.copy_from_slice(bytemuck::cast_slice(&mats));
+            }
+        }
     }
 
     pub(crate) fn update_fow_texture(&self, queue: &wgpu::Queue, rgba_128x128: &[u8]) {
@@ -4399,22 +4468,32 @@ impl GpuSceneResources {
         );
     }
 
+    #[allow(dead_code)] // the living battlefield uploads segments
     pub(crate) fn set_vfx(&mut self, device: &wgpu::Device, vertices: &[VfxVertex], indices: &[u32]) {
-        if vertices.is_empty() || indices.is_empty() {
-            self.vfx_draw = None;
+        self.set_vfx_segments(device, &[(vertices, indices)], None);
+    }
+
+    /// Phase 74: this frame's VFX geometry as consecutive segments with local indices (drawn in
+    /// order, one `base_vertex` range each; merged on the CPU without `BASE_VERTEX`), uploaded
+    /// into persistent buffers instead of two fresh buffers per frame.
+    pub(crate) fn set_vfx_segments(
+        &mut self,
+        device: &wgpu::Device,
+        segs: &[(&[VfxVertex], &[u32])],
+        pool: Option<&crate::jobs::WorkerPool>,
+    ) {
+        if self.base_vertex_ok || segs.len() <= 1 {
+            DynamicMeshBuf::upload_segments(&mut self.vfx_draw, device, &self.queue, segs, "vfx_buf", pool);
             return;
         }
-        let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("vfx_vb"),
-            contents: bytemuck::cast_slice(vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("vfx_ib"),
-            contents: bytemuck::cast_slice(indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-        self.vfx_draw = Some((vb, ib, indices.len() as u32));
+        let mut v = Vec::with_capacity(segs.iter().map(|s| s.0.len()).sum());
+        let mut i = Vec::with_capacity(segs.iter().map(|s| s.1.len()).sum());
+        for (sv, si) in segs {
+            let base = v.len() as u32;
+            v.extend_from_slice(sv);
+            i.extend(si.iter().map(|&x| x + base));
+        }
+        DynamicMeshBuf::upload(&mut self.vfx_draw, device, &self.queue, &v, &i, "vfx_buf");
     }
 
     pub(crate) fn set_strategic_icons_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &RgbaImage) {
@@ -4806,14 +4885,16 @@ impl GpuSceneResources {
         }
 
         // GPU Billboard Particle VFX
-        if let Some((vb, ib, n)) = &self.vfx_draw {
+        if let Some(d) = self.vfx_draw.as_ref()
+            && let Some((vb, ib, _)) = d.active()
+        {
             rpass.set_pipeline(&self.scene_pipes.vfx_pipeline);
             rpass.set_bind_group(0, &self.vfx_bind_group, &[]);
             rpass.set_vertex_buffer(0, vb.slice(..));
             rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-            {
-                st.add(*n, 1);
-                rpass.draw_indexed(0..*n, 0, 0..1);
+            for &(first, n, base) in &d.ranges {
+                st.add(n, 1);
+                rpass.draw_indexed(first..first + n, base, 0..1);
             }
         }
         drop(rpass);
@@ -5017,13 +5098,40 @@ impl GpuSceneResources {
                     hpass.draw_indexed(0..n, 0, 0..1);
                 }
             }
-            if let Some((vb, ib, n)) = hud_text {
+            // Phase 74: the foreground layer, with the minimap dot layers drawn at their
+            // positions inside it (same pipeline and bind group, so the result is unchanged).
+            let dot_buf =
+                self.hud_dots.as_ref().and_then(DynamicMeshBuf::active).filter(|_| !self.hud_dot_draws.is_empty());
+            if hud_text.is_some() || dot_buf.is_some() {
                 hpass.set_bind_group(0, &self.overlay_bind_group, &[]);
-                hpass.set_vertex_buffer(0, vb.slice(..));
-                hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                let n_text = hud_text.map_or(0, |t| t.2);
+                let mut cur = 0u32;
+                let draws = if dot_buf.is_some() { self.hud_dot_draws.as_slice() } else { &[] };
+                for &(pos, first, n, base) in draws {
+                    let pos = pos.min(n_text);
+                    if let Some((vb, ib, _)) = hud_text
+                        && pos > cur
+                    {
+                        hpass.set_vertex_buffer(0, vb.slice(..));
+                        hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                        st.add(pos - cur, 1);
+                        hpass.draw_indexed(cur..pos, 0, 0..1);
+                    }
+                    cur = cur.max(pos);
+                    if let Some((dvb, dib, _)) = dot_buf {
+                        hpass.set_vertex_buffer(0, dvb.slice(..));
+                        hpass.set_index_buffer(dib.slice(..), wgpu::IndexFormat::Uint32);
+                        st.add(n, 1);
+                        hpass.draw_indexed(first..first + n, base, 0..1);
+                    }
+                }
+                if let Some((vb, ib, _)) = hud_text
+                    && n_text > cur
                 {
-                    st.add(n, 1);
-                    hpass.draw_indexed(0..n, 0, 0..1);
+                    hpass.set_vertex_buffer(0, vb.slice(..));
+                    hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    st.add(n_text - cur, 1);
+                    hpass.draw_indexed(cur..n_text, 0, 0..1);
                 }
             }
             if let Some((vb, ib, n)) = hud_ttf {

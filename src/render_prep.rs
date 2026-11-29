@@ -431,6 +431,75 @@ pub fn vehicle_suspension(t: f32, phase: f32, speed: f32, accel: f32) -> (f32, f
     (pitch, roll)
 }
 
+/// Phase 74: the per-frame state [`LivingBattlefield::wreck_pose`] reads, shareable across the
+/// render pool.
+pub(crate) struct WreckView<'a> {
+    time: f32,
+    /// Ids still playing a death clip (sorted).
+    dying: Vec<u32>,
+    wrecks_seen: &'a U32Map<(f32, u64)>,
+    dead_poses: &'a U32Map<DeadPose>,
+}
+
+impl WreckView<'_> {
+    /// Wreck render transform (`dy`, preserved `yaw`, `pitch`, `roll`); `None` hides the wreck
+    /// while its unit is still playing a death clip.
+    /// - Crashing air wrecks tumble from their last airborne altitude onto the ground/water.
+    /// - Land wrecks settle smoothly into their crater with resting tilt.
+    /// - Deep-water wrecks list and sink from the surface to the sea floor.
+    pub(crate) fn pose(&self, w: &crate::skirmish::Wreck, scmap: &crate::scmap::ScMap) -> Option<WreckTransform> {
+        let f = self;
+        if f.dying.binary_search(&w.id).is_ok() {
+            return None;
+        }
+        let scale = crate::sim::SCALE as f32;
+        let (wx, wz) = (w.pos.x as f32 / scale, w.pos.y as f32 / scale);
+        let floor = crate::scene::sample_scmap_height(scmap, wx, wz);
+        let since = f.wrecks_seen.get(&w.id).map(|&(s, _)| s).unwrap_or(f32::NEG_INFINITY);
+        let age = f.time - since;
+        let dp = f.dead_poses.get(&w.id).copied();
+
+        let target_pitch = (((w.id % 5) as f32) - 2.0) * 0.085;
+        let target_roll = ((((w.id / 5) % 5) as f32) - 2.0) * 0.095;
+        let yaw_deflect = ((((w.id / 25) % 7) as f32) - 3.0) * 0.07;
+        let preserved_yaw = dp.map(|p| crate::sca::wrap_angle_pi(p.yaw + yaw_deflect));
+
+        let deep_water = scmap.water.has_water && floor < scmap.water.elevation - 0.5;
+        let surface_y = if scmap.water.has_water { floor.max(scmap.water.elevation) } else { floor };
+
+        // 1. Crashing air wreck: tumble from altitude before settling / sinking.
+        if let Some(p) = dp
+            && p.was_air
+        {
+            let start_dy = (p.world_y - surface_y).max(0.0);
+            if start_dy > 0.5 && age < WRECK_AIR_FALL_SECS {
+                let (dy, pitch, roll, _) = air_wreck_fall(age, WRECK_AIR_FALL_SECS, start_dy, w.id);
+                return Some(WreckTransform { dy, yaw: preserved_yaw, pitch, roll });
+            }
+        }
+
+        // 2. Deep-water naval / crashed wreck sinking to the sea floor.
+        if deep_water {
+            let sink_age = if dp.is_some_and(|p| p.was_air) { (age - WRECK_AIR_FALL_SECS).max(0.0) } else { age };
+            let s = sink_fraction(sink_age, WRECK_SINK_SECS);
+            let list_sign = if w.id.is_multiple_of(2) { 1.0 } else { -1.0 };
+            return Some(WreckTransform {
+                dy: (floor - scmap.water.elevation) * s,
+                yaw: preserved_yaw,
+                pitch: target_pitch + 0.30 * s,
+                roll: target_roll + list_sign * 0.42 * s,
+            });
+        }
+
+        // 3. Land wreck settle into terrain crater.
+        let settle_age = if dp.is_some_and(|p| p.was_air) { (age - WRECK_AIR_FALL_SECS).max(0.0) } else { age };
+        let (sp, sr) = dp.map(|p| (p.pitch, p.roll)).unwrap_or((0.0, 0.0));
+        let (dy, pitch, roll) =
+            land_wreck_settle(settle_age, WRECK_LAND_SETTLE_SECS, sp, sr, target_pitch, target_roll, 0.16);
+        Some(WreckTransform { dy, yaw: preserved_yaw, pitch, roll })
+    }
+}
+
 /// Rendered wreck pose returned by [`LivingBattlefield::wreck_pose`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct WreckTransform {
@@ -897,7 +966,7 @@ struct Dying {
 /// A projectile to draw this frame.
 #[derive(Clone, Debug)]
 struct ProjDraw {
-    key: Option<String>,
+    key: Option<Arc<str>>,
     pos: [f32; 3],
     dir: [f32; 3],
     scale: f32,
@@ -947,7 +1016,7 @@ struct LivingFrame {
     dying: Vec<Dying>,
     wrecks_seen: U32Map<(f32, u64)>,
     builder_origins: U32Map<Vec<[f32; 3]>>,
-    proj_kind: U32Map<Option<String>>,
+    proj_kind: U32Map<Option<Arc<str>>>,
     proj_shooter: U32Map<String>,
     prev_proj: U32Map<([f32; 3], f32, u64)>,
     proj_draw: Vec<ProjDraw>,
@@ -991,76 +1060,115 @@ struct PoseJob {
     proc_pose: crate::sca::ProceduralPose,
 }
 
-fn compute_pose_palette(assets: &[UnitRenderAssets], j: &PoseJob) -> Vec<[[f32; 4]; 4]> {
+/// Matrices [`compute_pose_palette_into`] writes for `j` (one per rig bone, 0 without a rig).
+fn pose_palette_len(assets: &[UnitRenderAssets], j: &PoseJob) -> usize {
+    assets.get(j.asset_idx).and_then(|a| a.rig.as_ref()).map_or(0, |r| r.bones.len())
+}
+
+/// Samples `j`'s blended clip pose + procedural layers into `out`
+/// (`out.len() == pose_palette_len(assets, j)`).
+fn compute_pose_palette_into(assets: &[UnitRenderAssets], j: &PoseJob, out: &mut [[[f32; 4]; 4]]) {
     let Some(rig) = assets.get(j.asset_idx).and_then(|a| a.rig.as_ref()) else {
-        return Vec::new();
+        return;
     };
-    let mut pose = rig.sample_pose(rig.clip_for(j.mode), rig.clip_time(j.mode, j.t, j.phase), true);
+    POSE_SCRATCH.with(|sc| match sc.try_borrow_mut() {
+        Ok(mut sc) => sample_job_pose(rig, j, out, &mut sc),
+        Err(_) => sample_job_pose(rig, j, out, &mut PoseScratch::default()),
+    });
+}
+
+/// Phase 74: reused per-thread pose buffers of [`compute_pose_palette_into`].
+#[derive(Default)]
+struct PoseScratch {
+    pose: Vec<crate::sca::ScaBonePose>,
+    layer: Vec<crate::sca::ScaBonePose>,
+    tmp: Vec<crate::sca::ScaBonePose>,
+    sampled: Vec<crate::sca::ScaBonePose>,
+}
+
+impl PoseScratch {
+    /// `pose = blend(pose, sample(clip, t), w)` (the layering step of every overlay clip).
+    fn layer(&mut self, rig: &crate::sca::UnitRig, clip: &crate::sca::AnimClip, t: f32, looping: bool, w: f32) {
+        rig.sample_pose_into(Some(clip), t, looping, &mut self.layer, &mut self.sampled);
+        crate::sca::blend_poses_into(&self.pose, &self.layer, w, &mut self.tmp);
+        std::mem::swap(&mut self.pose, &mut self.tmp);
+    }
+}
+
+thread_local! {
+    static POSE_SCRATCH: std::cell::RefCell<PoseScratch> = std::cell::RefCell::new(PoseScratch::default());
+}
+
+fn sample_job_pose(rig: &crate::sca::UnitRig, j: &PoseJob, out: &mut [[[f32; 4]; 4]], sc: &mut PoseScratch) {
+    rig.sample_pose_into(
+        rig.clip_for(j.mode),
+        rig.clip_time(j.mode, j.t, j.phase),
+        true,
+        &mut sc.pose,
+        &mut sc.sampled,
+    );
     if j.blending {
-        let prev = rig.sample_pose(rig.clip_for(j.prev_mode), rig.clip_time(j.prev_mode, j.t, j.phase), true);
-        pose = crate::sca::blend_poses(&prev, &pose, j.w);
+        rig.sample_pose_into(
+            rig.clip_for(j.prev_mode),
+            rig.clip_time(j.prev_mode, j.t, j.phase),
+            true,
+            &mut sc.layer,
+            &mut sc.sampled,
+        );
+        crate::sca::blend_poses_into(&sc.layer, &sc.pose, j.w, &mut sc.tmp);
+        std::mem::swap(&mut sc.pose, &mut sc.tmp);
     }
     if j.water_w > 1e-3
         && let Some(clip) = &rig.water
     {
-        let wp = rig.sample_pose(Some(clip), j.water_w * clip.duration(), false);
-        pose = crate::sca::blend_poses(&pose, &wp, j.water_w);
+        sc.layer(rig, clip, j.water_w * clip.duration(), false, j.water_w);
     }
     if j.activate_on
         && let Some(clip) = &rig.activate
     {
-        let ap = rig.sample_pose(Some(clip), j.activate_t, true);
-        pose = crate::sca::blend_poses(&pose, &ap, 1.0);
+        sc.layer(rig, clip, j.activate_t, true, 1.0);
     }
     if j.work_w > 1e-3
         && let Some((clip, looping)) = &rig.work
     {
-        let wp = rig.sample_pose(Some(clip), j.work_t, *looping);
-        pose = crate::sca::blend_poses(&pose, &wp, j.work_w);
+        sc.layer(rig, clip, j.work_t, *looping, j.work_w);
     }
     if j.door_w > 1e-3
         && let Some(clip) = &rig.door
     {
-        let dp = rig.sample_pose(Some(clip), j.door_w * clip.duration(), false);
-        pose = crate::sca::blend_poses(&pose, &dp, j.door_w.clamp(0.0, 1.0));
+        sc.layer(rig, clip, j.door_w * clip.duration(), false, j.door_w.clamp(0.0, 1.0));
     }
     if j.upgrade_w > 1e-3
         && let Some(clip) = &rig.upgrade
     {
-        let up = rig.sample_pose(Some(clip), j.upgrade_prog.clamp(0.0, 1.0) * clip.duration(), false);
-        pose = crate::sca::blend_poses(&pose, &up, j.upgrade_w);
+        sc.layer(rig, clip, j.upgrade_prog.clamp(0.0, 1.0) * clip.duration(), false, j.upgrade_w);
     }
     if j.gear_clip_on {
         if let Some((clip, rev_to_deploy)) = &rig.land {
             let frac = if *rev_to_deploy { 1.0 - j.gear_deploy.clamp(0.0, 1.0) } else { j.gear_deploy.clamp(0.0, 1.0) };
-            let gp = rig.sample_pose(Some(clip), frac * clip.duration(), false);
-            pose = crate::sca::blend_poses(&pose, &gp, 1.0);
+            sc.layer(rig, clip, frac * clip.duration(), false, 1.0);
         } else if let Some(clip) = &rig.takeoff {
             let frac = 1.0 - j.gear_deploy.clamp(0.0, 1.0);
-            let gp = rig.sample_pose(Some(clip), frac * clip.duration(), false);
-            pose = crate::sca::blend_poses(&pose, &gp, 1.0);
+            sc.layer(rig, clip, frac * clip.duration(), false, 1.0);
         }
     }
     if j.transport_open_w > 1e-3
         && let Some(clip) = &rig.transport_open
     {
-        let tp = rig.sample_pose(Some(clip), j.transport_open_w * clip.duration(), false);
-        pose = crate::sca::blend_poses(&pose, &tp, j.transport_open_w.clamp(0.0, 1.0));
+        sc.layer(rig, clip, j.transport_open_w * clip.duration(), false, j.transport_open_w.clamp(0.0, 1.0));
     }
     if j.unpack_w > 1e-3
         && let Some((clip, _)) = &rig.weapon_unpack
     {
-        let up = rig.sample_pose(Some(clip), j.unpack_w * clip.duration(), false);
-        pose = crate::sca::blend_poses(&pose, &up, j.unpack_w.clamp(0.0, 1.0));
+        sc.layer(rig, clip, j.unpack_w * clip.duration(), false, j.unpack_w.clamp(0.0, 1.0));
     }
     if j.reload_elapsed >= 0.0
         && let Some(clip) = &rig.reload
     {
         let dur = clip.duration().max(1e-3);
         if j.reload_elapsed < dur {
-            let rp = rig.sample_pose(Some(clip), j.reload_elapsed, false);
             let env = (1.0 - (j.reload_elapsed / dur).powi(4)).clamp(0.0, 1.0);
-            pose = crate::sca::blend_poses(&pose, &rp, env);
+            sc.layer(rig, clip, j.reload_elapsed, false, env);
         }
     }
     if j.fire_elapsed >= 0.0
@@ -1068,21 +1176,85 @@ fn compute_pose_palette(assets: &[UnitRenderAssets], j: &PoseJob) -> Vec<[[f32; 
     {
         let play = fire.play_secs().max(1e-3);
         if j.fire_elapsed < play {
-            let fp = rig.sample_pose(Some(&fire.clip), j.fire_elapsed * fire.rate, false);
             let env = (1.0 - (j.fire_elapsed / play).powi(3)).clamp(0.0, 1.0);
-            pose = crate::sca::blend_poses(&pose, &fp, env);
+            sc.layer(rig, &fire.clip, j.fire_elapsed * fire.rate, false, env);
         }
     }
-    rig.palette_from_pose_ex(&pose, j.proc_pose)
+    rig.palette_from_pose_ex_into(&sc.pose, j.proc_pose, out);
 }
 
-/// The frame's bone palette as contiguous segments (pose chunks are appended whole, so the
-/// parallel pose pass never copies into one big vector); uploaded segment by segment.
+/// One run of the frame's bone palette: ready matrices, or (Phase 74) pose jobs whose palettes
+/// are sampled at upload time straight into the GPU staging buffer.
+enum PaletteSeg {
+    Mats(Vec<[[f32; 4]; 4]>),
+    Poses { jobs: Vec<PoseJob>, len: usize },
+}
+
+impl PaletteSeg {
+    fn len(&self) -> usize {
+        match self {
+            Self::Mats(m) => m.len(),
+            Self::Poses { len, .. } => *len,
+        }
+    }
+
+    /// Splits the segment over `dst` (`dst.len() == self.len()`) into work pieces of at most
+    /// `POSE_PIECE` pose jobs (balanced across the pool whatever the list sizes).
+    fn pieces<'s, 'd>(
+        &'s self,
+        assets: &[UnitRenderAssets],
+        dst: &'d mut [[[f32; 4]; 4]],
+        out: &mut Vec<PalPiece<'s, 'd>>,
+    ) {
+        match self {
+            Self::Mats(m) => out.push(PalPiece::Mats(m, dst)),
+            Self::Poses { jobs, .. } => {
+                let mut rest = dst;
+                for js in jobs.chunks(POSE_PIECE) {
+                    let n: usize = js.iter().map(|j| pose_palette_len(assets, j)).sum();
+                    let (d, tail) = std::mem::take(&mut rest).split_at_mut(n);
+                    out.push(PalPiece::Poses(js, d));
+                    rest = tail;
+                }
+            }
+        }
+    }
+}
+
+/// Pose jobs per parallel palette work piece.
+const POSE_PIECE: usize = 32;
+
+/// One parallel work piece of [`PaletteSegments::write`]: source and destination.
+enum PalPiece<'s, 'd> {
+    Mats(&'s [[[f32; 4]; 4]], &'d mut [[[f32; 4]; 4]]),
+    Poses(&'s [PoseJob], &'d mut [[[f32; 4]; 4]]),
+}
+
+impl PalPiece<'_, '_> {
+    /// Writes every destination matrix exactly once.
+    fn write(&mut self, assets: &[UnitRenderAssets]) {
+        match self {
+            Self::Mats(m, d) => d.copy_from_slice(m),
+            Self::Poses(jobs, d) => {
+                let mut rest: &mut [[[f32; 4]; 4]] = d;
+                for j in jobs.iter() {
+                    let (o, tail) = std::mem::take(&mut rest).split_at_mut(pose_palette_len(assets, j));
+                    compute_pose_palette_into(assets, j, o);
+                    rest = tail;
+                }
+            }
+        }
+    }
+}
+
+/// The frame's bone palette as contiguous segments (one per pose list of the parallel unit
+/// pass, plus the ready matrices of death clips); written into the upload buffer segment by
+/// segment in parallel.
 #[derive(Default)]
 struct PaletteSegments {
-    segs: Vec<Vec<[[f32; 4]; 4]>>,
+    segs: Vec<PaletteSeg>,
     len: usize,
-    /// The last segment accepts [`Self::push`] appends.
+    /// The last segment is `Mats` and accepts [`Self::push`] appends.
     open: bool,
 }
 
@@ -1101,21 +1273,39 @@ impl PaletteSegments {
     fn push(&mut self, mats: &[[[f32; 4]; 4]]) -> usize {
         let base = self.len;
         if !self.open {
-            self.segs.push(Vec::new());
+            self.segs.push(PaletteSeg::Mats(Vec::new()));
             self.open = true;
         }
-        self.segs.last_mut().expect("open segment").extend_from_slice(mats);
+        if let Some(PaletteSeg::Mats(m)) = self.segs.last_mut() {
+            m.extend_from_slice(mats);
+        }
         self.len += mats.len();
         base
     }
 
-    fn append_segment(&mut self, mats: Vec<[[f32; 4]; 4]>) {
-        if mats.is_empty() {
+    /// Appends a deferred run of `len` matrices sampled from `jobs` at upload time.
+    fn append_poses(&mut self, jobs: Vec<PoseJob>, len: usize) {
+        if len == 0 {
             return;
         }
-        self.len += mats.len();
-        self.segs.push(mats);
+        self.len += len;
+        self.segs.push(PaletteSeg::Poses { jobs, len });
         self.open = false;
+    }
+
+    /// Writes the whole palette into `dst` (`dst.len() == self.len()`), segments in parallel.
+    fn write(&self, assets: &[UnitRenderAssets], dst: &mut [[[f32; 4]; 4]], pool: &crate::jobs::WorkerPool) {
+        let mut rest = dst;
+        let mut pieces = Vec::with_capacity(self.segs.len() * 2);
+        for seg in &self.segs {
+            let (d, tail) = std::mem::take(&mut rest).split_at_mut(seg.len());
+            seg.pieces(assets, d, &mut pieces);
+            rest = tail;
+        }
+        let pieces: Vec<std::sync::Mutex<PalPiece<'_, '_>>> = pieces.into_iter().map(std::sync::Mutex::new).collect();
+        pool.scoped_for_each(pieces.len(), &|k| {
+            pieces[k].lock().unwrap_or_else(|e| e.into_inner()).write(assets);
+        });
     }
 }
 
@@ -1218,6 +1408,36 @@ struct UnitPassOut<'a> {
 
 /// Units per parallel chunk of the per-unit render passes (below this: one inline chunk).
 const UNIT_CHUNK_MIN: usize = 128;
+
+/// Phase 74: how long idle render-pool workers poll for the next dispatch before sleeping.
+const RENDER_POOL_SPIN_US: u64 = 300;
+
+/// Smallest projectile / wreck chunk of the parallel passes.
+const PROJ_CHUNK_MIN: usize = 256;
+
+/// Phase 74: runs `body(out, index, item)` over `items` in parallel contiguous chunks on
+/// `pool`; returns one output per chunk, in item order.
+pub(crate) fn par_chunks<T, R, F>(pool: &crate::jobs::WorkerPool, items: &[T], min_chunk: usize, body: F) -> Vec<R>
+where
+    T: Sync,
+    R: Default + Send,
+    F: Fn(&mut R, usize, &T) + Sync,
+{
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let chunk = (n / (pool.threads() * 3).max(1)).max(min_chunk.max(1));
+    let work: Vec<std::sync::Mutex<R>> = (0..n.div_ceil(chunk)).map(|_| std::sync::Mutex::new(R::default())).collect();
+    pool.scoped_for_each(work.len(), &|ci| {
+        let mut out = work[ci].lock().unwrap_or_else(|e| e.into_inner());
+        let start = ci * chunk;
+        for (k, item) in items[start..(start + chunk).min(n)].iter().enumerate() {
+            body(&mut out, start + k, item);
+        }
+    });
+    work.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+}
 
 /// Runs `body(out, index, unit, state, ext)` for every live unit, in parallel contiguous
 /// chunks on `pool`; `units[i]` owns `vis[i]` and `ext[i]`. Returns `(first index, count,
@@ -3305,49 +3525,81 @@ impl LivingBattlefield {
         drop(_sec);
         let _sec = crate::profiler::scope("render.begin.proj");
         // Projectiles: arcs, meshes/glows, continuous missile smoke, impacts when they vanish.
-        let mut proj_count = 0usize;
-        for p in world.projectiles() {
-            proj_count += 1;
-            let kind = ArcKind::of(p);
-            let tt = (p.ticks_lived as f32 / p.total_ticks.max(1) as f32).clamp(0.0, 1.0);
-            let (h, dh) = arc_profile(kind, tt);
-            let arc_h = p.arc_height as f32 / scale;
-            let base = ground(p.pos.x, p.pos.y, 1.2);
-            let pos = [base[0], base[1] + h * arc_h, base[2]];
-            let hd = [(p.target.x - p.start.x) as f32 / scale, (p.target.y - p.start.y) as f32 / scale];
-            let dir = normalize3([hd[0], dh * arc_h, hd[1]]);
-            let r = if p.is_nuke { 18.0 } else { (p.splash_radius as f32 / scale).max(0.8) * zb };
-            let key = match f.proj_kind.get(&p.id) {
-                Some(k) => k.clone(),
-                None => {
-                    let (k, shooter_tid) = self.resolve_projectile_key(world, p);
-                    f.proj_kind.insert(p.id, k.clone());
-                    if let Some(tid) = shooter_tid {
-                        f.proj_shooter.insert(p.id, tid);
-                    }
-                    k
+        // Phase 74: fresh projectiles get their mesh key / shooter serially (rare), then the
+        // per-projectile geometry and lookups run in parallel chunks; the outputs are applied
+        // in projectile order (particles use a seeded RNG, so the spawn order is kept).
+        let projs: Vec<&crate::skirmish::Projectile> = world.projectiles().collect();
+        let proj_count = projs.len();
+        for p in &projs {
+            if let std::collections::hash_map::Entry::Vacant(e) = f.proj_kind.entry(p.id) {
+                let (k, shooter_tid) = self.resolve_projectile_key(world, p);
+                e.insert(k.map(Arc::from));
+                if let Some(tid) = shooter_tid {
+                    f.proj_shooter.insert(p.id, tid);
                 }
-            };
-            let proj_wfx = f.proj_shooter.get(&p.id).and_then(|tid| self.effects.unit_weapon_fx(tid));
+            }
+        }
+        struct ProjOut<'e> {
+            id: u32,
+            pos: [f32; 3],
+            dir: [f32; 3],
+            r: f32,
+            len: f32,
+            pscale: f32,
+            /// Borrowed from `proj_kind` (cloning a shared `Arc` on every worker would contend).
+            key: Option<&'e Arc<str>>,
+            wfx: Option<&'e crate::effects::UnitWeaponFx>,
+            prev_pos: Option<[f32; 3]>,
+        }
+        let (proj_kind, proj_shooter) = (&f.proj_kind, &f.proj_shooter);
+        let proj_outs: Vec<Vec<ProjOut<'_>>> = {
+            let prev_proj = &f.prev_proj;
+            let (effects, proj_meshes): (&crate::effects::EffectLibrary, &BTreeMap<String, ProjMesh>) =
+                (&self.effects, &self.proj_meshes);
+            par_chunks(self.render_pool(), &projs, PROJ_CHUNK_MIN, |out: &mut Vec<ProjOut<'_>>, _, p| {
+                let kind = ArcKind::of(p);
+                let tt = (p.ticks_lived as f32 / p.total_ticks.max(1) as f32).clamp(0.0, 1.0);
+                let (h, dh) = arc_profile(kind, tt);
+                let arc_h = p.arc_height as f32 / scale;
+                let base = ground(p.pos.x, p.pos.y, 1.2);
+                let pos = [base[0], base[1] + h * arc_h, base[2]];
+                let hd = [(p.target.x - p.start.x) as f32 / scale, (p.target.y - p.start.y) as f32 / scale];
+                let dir = normalize3([hd[0], dh * arc_h, hd[1]]);
+                let r = if p.is_nuke { 18.0 } else { (p.splash_radius as f32 / scale).max(0.8) * zb };
+                let key = proj_kind.get(&p.id).and_then(Option::as_ref);
+                let wfx = proj_shooter.get(&p.id).and_then(|tid| effects.unit_weapon_fx(tid));
+                let mesh_len = key.and_then(|k| proj_meshes.get(&**k)).map(|m| m.length);
+                let min_len = if p.is_nuke {
+                    5.0
+                } else if p.is_missile {
+                    2.2
+                } else {
+                    1.0
+                };
+                let pscale = zb * mesh_len.map(|l| (min_len / l).max(1.0)).unwrap_or(1.0);
+                let len = mesh_len.map(|l| l * pscale).unwrap_or(min_len * zb);
+                let prev_pos = prev_proj.get(&p.id).map(|(pp, _, _)| *pp);
+                out.push(ProjOut { id: p.id, pos, dir, r, len, pscale, key, wfx, prev_pos });
+            })
+        };
+        for (o, p) in proj_outs.into_iter().flatten().zip(&projs) {
+            let ProjOut { id, pos, dir, r, len, pscale, key, wfx: proj_wfx, prev_pos } = o;
             let rgb = army_rgb_fast(p.army);
             let hot = [0.55 + rgb[0] * 0.45, 0.55 + rgb[1] * 0.45, 0.55 + rgb[2] * 0.45, 0.95];
-            let mesh_len = key.as_ref().and_then(|k| self.proj_meshes.get(k)).map(|m| m.length);
-            let (min_len, glow) = if p.is_nuke {
-                (5.0, 3.2)
+            let glow = if p.is_nuke {
+                3.2
             } else if p.is_missile {
-                (2.2, 1.5)
+                1.5
             } else {
-                (1.0, 0.9)
+                0.9
             };
-            let pscale = zb * mesh_len.map(|l| (min_len / l).max(1.0)).unwrap_or(1.0);
-            let len = mesh_len.map(|l| l * pscale).unwrap_or(min_len * zb);
             let tail = add_scaled(pos, dir, -len * 0.5);
             if p.is_overcharge {
                 f.glows.push((pos, 2.4 * zb, [0.45, 0.95, 1.0, 0.95]));
                 f.streaks.push((add_scaled(pos, dir, -4.0 * zb), pos, 0.9 * zb, [0.35, 0.85, 1.0, 0.85]));
             } else if p.is_missile || p.is_nuke {
                 f.glows.push((tail, glow * zb, [1.0, 0.78, 0.40, 0.95]));
-                let prev_tail = f.prev_proj.get(&p.id).map(|(pp, _, _)| add_scaled(*pp, dir, -len * 0.5));
+                let prev_tail = prev_pos.map(|pp| add_scaled(pp, dir, -len * 0.5));
                 let fa_trails = proj_wfx.map(|w| w.trail_emitters.as_slice()).unwrap_or(&[]);
                 match prev_tail {
                     Some(a) if f.primed => {
@@ -3394,7 +3646,7 @@ impl LivingBattlefield {
                 }
                 if let Some(w) = proj_wfx
                     && !w.trail_emitters.is_empty()
-                    && (frame_no + u64::from(p.id)).is_multiple_of(2)
+                    && (frame_no + u64::from(id)).is_multiple_of(2)
                 {
                     f.vfx.spawn_emitter(
                         &w.trail_emitters[0],
@@ -3406,9 +3658,9 @@ impl LivingBattlefield {
                     );
                 }
             }
-            f.prev_proj.insert(p.id, (pos, r, frame_no));
+            f.prev_proj.insert(id, (pos, r, frame_no));
             if key.is_some() {
-                f.proj_draw.push(ProjDraw { key, pos, dir, scale: pscale });
+                f.proj_draw.push(ProjDraw { key: key.cloned(), pos, dir, scale: pscale });
             }
         }
         if f.prev_proj.len() > proj_count {
@@ -3519,46 +3771,44 @@ impl LivingBattlefield {
         }
     }
 
-    /// Samples every queued pose (in parallel, one work item per list), appends the palettes in
-    /// queue order and patches each target record's `extra.x` (bone palette base + 1).
+    /// Lays out every queued pose in the frame's bone palette (one deferred segment per list, in
+    /// list order) and patches each target record's `extra.x` (bone palette base + 1). Phase 74:
+    /// the palettes themselves are sampled in [`Self::upload`], in parallel, straight into the
+    /// GPU staging buffer (no per-frame palette vectors or staging copies).
     pub(crate) fn resolve_poses(&self, list: &mut crate::gpu_cull::UnitDrawList, jobs: Vec<Vec<(usize, PendingPose)>>) {
         let _p = crate::profiler::scope("render.poses");
         if jobs.iter().all(Vec::is_empty) {
             return;
         }
         let assets: &[UnitRenderAssets] = &self.assets;
-        // Per list: concatenated palettes + (record, start, len) per job.
-        type PoseChunk = (Vec<[[f32; 4]; 4]>, Vec<(usize, usize, usize)>);
-        let work: Vec<std::sync::Mutex<PoseChunk>> =
-            jobs.iter().map(|_| std::sync::Mutex::new((Vec::new(), Vec::new()))).collect();
-        self.render_pool().scoped_for_each(work.len(), &|ci| {
-            let mut g = work[ci].lock().unwrap_or_else(|e| e.into_inner());
-            let (mats, spans) = &mut *g;
-            for (rec, job) in &jobs[ci] {
-                let m = compute_pose_palette(assets, &job.0);
-                spans.push((*rec, mats.len(), m.len()));
-                mats.extend_from_slice(&m);
-            }
-        });
-        // Each list's palettes become one upload segment (no merge copy).
         let mut f = self.frame.borrow_mut();
-        for w in work {
-            let (mats, spans) = w.into_inner().unwrap_or_else(|e| e.into_inner());
-            let base = f.palette.len();
-            for (rec, start, len) in spans {
+        for list_jobs in jobs {
+            let mut base = f.palette.len();
+            let start = base;
+            let mut seg = Vec::with_capacity(list_jobs.len());
+            for (rec, PendingPose(job)) in list_jobs {
+                let len = pose_palette_len(assets, &job);
                 if len > 0
                     && let Some(r) = list.records.get_mut(rec)
                 {
-                    r.inst.extra[0] = (base + start) as f32 + 1.0;
+                    r.inst.extra[0] = base as f32 + 1.0;
                 }
+                base += len;
+                seg.push(job);
             }
-            f.palette.append_segment(mats);
+            f.palette.append_poses(seg, base - start);
         }
     }
 
     /// The persistent pool shared by the parallel render passes (units, poses).
     pub(crate) fn render_pool(&self) -> &crate::jobs::WorkerPool {
-        self.pose_pool.get_or_init(|| Arc::new(crate::jobs::WorkerPool::new(crate::jobs::default_thread_count())))
+        // Phase 74: workers poll briefly between the frame's back-to-back dispatches.
+        self.pose_pool.get_or_init(|| {
+            Arc::new(crate::jobs::WorkerPool::with_spin(
+                crate::jobs::default_thread_count(),
+                std::time::Duration::from_micros(RENDER_POOL_SPIN_US),
+            ))
+        })
     }
 
     /// Wreck render transform (`dy`, preserved `yaw`, `pitch`, `roll`); `None` hides the wreck
@@ -3566,56 +3816,18 @@ impl LivingBattlefield {
     /// - Crashing air wrecks tumble from their last airborne altitude onto the ground/water.
     /// - Land wrecks settle smoothly into their crater with resting tilt.
     /// - Deep-water wrecks list and sink from the surface to the sea floor.
+    #[allow(dead_code)] // the frame builder uses `with_wreck_view` (parallel wreck pass)
     pub fn wreck_pose(&self, w: &crate::skirmish::Wreck, scmap: &crate::scmap::ScMap) -> Option<WreckTransform> {
-        let f = self.frame.borrow();
-        if f.dying.iter().any(|d| d.id == w.id) {
-            return None;
-        }
-        let scale = crate::sim::SCALE as f32;
-        let (wx, wz) = (w.pos.x as f32 / scale, w.pos.y as f32 / scale);
-        let floor = crate::scene::sample_scmap_height(scmap, wx, wz);
-        let since = f.wrecks_seen.get(&w.id).map(|&(s, _)| s).unwrap_or(f32::NEG_INFINITY);
-        let age = f.time - since;
-        let dp = f.dead_poses.get(&w.id).copied();
+        self.with_wreck_view(|v| v.pose(w, scmap))
+    }
 
-        let target_pitch = (((w.id % 5) as f32) - 2.0) * 0.085;
-        let target_roll = ((((w.id / 5) % 5) as f32) - 2.0) * 0.095;
-        let yaw_deflect = ((((w.id / 25) % 7) as f32) - 3.0) * 0.07;
-        let preserved_yaw = dp.map(|p| crate::sca::wrap_angle_pi(p.yaw + yaw_deflect));
-
-        let deep_water = scmap.water.has_water && floor < scmap.water.elevation - 0.5;
-        let surface_y = if scmap.water.has_water { floor.max(scmap.water.elevation) } else { floor };
-
-        // 1. Crashing air wreck: tumble from altitude before settling / sinking.
-        if let Some(p) = dp
-            && p.was_air
-        {
-            let start_dy = (p.world_y - surface_y).max(0.0);
-            if start_dy > 0.5 && age < WRECK_AIR_FALL_SECS {
-                let (dy, pitch, roll, _) = air_wreck_fall(age, WRECK_AIR_FALL_SECS, start_dy, w.id);
-                return Some(WreckTransform { dy, yaw: preserved_yaw, pitch, roll });
-            }
-        }
-
-        // 2. Deep-water naval / crashed wreck sinking to the sea floor.
-        if deep_water {
-            let sink_age = if dp.is_some_and(|p| p.was_air) { (age - WRECK_AIR_FALL_SECS).max(0.0) } else { age };
-            let s = sink_fraction(sink_age, WRECK_SINK_SECS);
-            let list_sign = if w.id.is_multiple_of(2) { 1.0 } else { -1.0 };
-            return Some(WreckTransform {
-                dy: (floor - scmap.water.elevation) * s,
-                yaw: preserved_yaw,
-                pitch: target_pitch + 0.30 * s,
-                roll: target_roll + list_sign * 0.42 * s,
-            });
-        }
-
-        // 3. Land wreck settle into terrain crater.
-        let settle_age = if dp.is_some_and(|p| p.was_air) { (age - WRECK_AIR_FALL_SECS).max(0.0) } else { age };
-        let (sp, sr) = dp.map(|p| (p.pitch, p.roll)).unwrap_or((0.0, 0.0));
-        let (dy, pitch, roll) =
-            land_wreck_settle(settle_age, WRECK_LAND_SETTLE_SECS, sp, sr, target_pitch, target_roll, 0.16);
-        Some(WreckTransform { dy, yaw: preserved_yaw, pitch, roll })
+    /// Phase 74: runs `f` with a thread-shareable [`WreckView`] of this frame (the parallel
+    /// wreck pass calls [`WreckView::pose`] from the render pool).
+    pub(crate) fn with_wreck_view<R>(&self, f: impl FnOnce(&WreckView<'_>) -> R) -> R {
+        let fr = self.frame.borrow();
+        let mut dying: Vec<u32> = fr.dying.iter().map(|d| d.id).collect();
+        dying.sort_unstable();
+        f(&WreckView { time: fr.time, dying, wrecks_seen: &fr.wrecks_seen, dead_poses: &fr.dead_poses })
     }
 
     /// Appends this frame's extra mesh instances: death-clip poses, construction build-up ghosts
@@ -3625,6 +3837,7 @@ impl LivingBattlefield {
         &self,
         world: &crate::skirmish::Skirmish,
         alive: &[&crate::skirmish::Unit],
+        builders: &[usize],
         scmap: &crate::scmap::ScMap,
         viewer: Option<crate::skirmish::ArmyId>,
         zoom_boost: f32,
@@ -3658,7 +3871,9 @@ impl LivingBattlefield {
             let scale = crate::sim::SCALE as f32;
             let zb = zoom_boost.max(1.0);
             let mut sites = BTreeSet::new();
-            for u in alive {
+            // `builders` = indices of the live units with a build job, ascending (Phase 74: the
+            // unit pass collects them, so this loop skips the other units).
+            for u in builders.iter().filter_map(|&i| alive.get(i)) {
                 let Some(job) = u.build.as_ref().filter(|_| u.alive) else {
                     continue;
                 };
@@ -3706,7 +3921,9 @@ impl LivingBattlefield {
             }
         }
 
-        // Projectile meshes oriented along their flight direction.
+        // Projectile meshes oriented along their flight direction. Phase 74: shells of one weapon
+        // share their key `Arc`, so the batch lookup is skipped while the key repeats.
+        let mut last: Option<(&Arc<str>, u32)> = None;
         for p in &f.proj_draw {
             let Some(key) = &p.key else {
                 continue;
@@ -3714,8 +3931,16 @@ impl LivingBattlefield {
             let yaw = p.dir[0].atan2(p.dir[2]);
             let pitch_up = p.dir[1].clamp(-1.0, 1.0).asin();
             let (l, up, fw) = ypr_basis(yaw, pitch_up, 0.0);
-            batches.push_always(
-                key,
+            let b = match last {
+                Some((k, b)) if Arc::ptr_eq(k, key) => b,
+                _ => {
+                    let b = batches.batch(key);
+                    last = Some((key, b));
+                    b
+                }
+            };
+            batches.push_always_in(
+                b,
                 GpuUnitInstance::from_basis(p.pos, l, up, fw, [p.scale; 3], [0.9, 0.9, 0.9, 0.6], [1.0, 0.0, 0.0, 0.0]),
             );
         }
@@ -3752,13 +3977,8 @@ impl LivingBattlefield {
 
         let _pal = crate::profiler::scope("render.living.palette");
         if f.palette.len() > 0 {
-            resources.set_bone_palette_segments(
-                device,
-                &queue,
-                &f.palette.segs,
-                f.palette.len(),
-                Some(self.render_pool()),
-            );
+            let (palette, assets, pool) = (&f.palette, &self.assets[..], self.render_pool());
+            resources.set_bone_palette_with(device, &queue, palette.len(), |dst| palette.write(assets, dst, pool));
         }
 
         if !f.vfx_tex_uploaded
@@ -3773,21 +3993,77 @@ impl LivingBattlefield {
         let up = [view[0][1], view[1][1], view[2][1]];
         drop(_pal);
         let _vfx = crate::profiler::scope("render.living.vfx");
-        let (mut vv, mut vi) = f.vfx.build_billboards(right, up);
         let eye = camera.eye_position();
-        for &(a, b, w, c) in &f.streaks {
-            crate::vfx::append_streak(&mut vv, &mut vi, a, b, w, c, eye);
+        // Phase 74: particles, streaks, glows, beams and trails are built in parallel pieces
+        // (local indices) and drawn in this order, one base-vertex range per piece.
+        #[derive(Clone, Copy)]
+        enum VfxPiece {
+            Particles(usize, usize),
+            Streaks(usize, usize),
+            Glows(usize, usize),
+            Beams(usize, usize),
+            Trails(usize, usize),
         }
-        for &(p, s, c) in &f.glows {
-            crate::vfx::append_glow(&mut vv, &mut vi, p, s, c, right, up);
+        const VFX_PIECE: usize = 1024;
+        let mut pieces = Vec::new();
+        let mut split = |n: usize, make: fn(usize, usize) -> VfxPiece| {
+            for a in (0..n).step_by(VFX_PIECE) {
+                pieces.push(make(a, (a + VFX_PIECE).min(n)));
+            }
+        };
+        split(f.vfx.active_count(), VfxPiece::Particles);
+        split(f.streaks.len(), VfxPiece::Streaks);
+        split(f.glows.len(), VfxPiece::Glows);
+        split(f.beams.len(), VfxPiece::Beams);
+        split(f.trails.len(), VfxPiece::Trails);
+        type VfxOut = std::sync::Mutex<(Vec<crate::vfx::VfxVertex>, Vec<u32>)>;
+        let outs: Vec<VfxOut> = pieces.iter().map(|_| VfxOut::default()).collect();
+        {
+            let (vfx, streaks, glows, beams, trails, time) =
+                (&f.vfx, &f.streaks, &f.glows, &f.beams, &f.trails, f.time);
+            self.render_pool().scoped_for_each(pieces.len(), &|k| {
+                let mut g = outs[k].lock().unwrap_or_else(|e| e.into_inner());
+                let (vv, vi) = &mut *g;
+                match pieces[k] {
+                    VfxPiece::Particles(a, b) => vfx.build_billboards_into(a..b, right, up, vv, vi),
+                    VfxPiece::Streaks(a, b) => {
+                        for &(sa, sb, w, c) in &streaks[a..b] {
+                            crate::vfx::append_streak(vv, vi, sa, sb, w, c, eye);
+                        }
+                    }
+                    VfxPiece::Glows(a, b) => {
+                        for &(p, sz, c) in &glows[a..b] {
+                            crate::vfx::append_glow(vv, vi, p, sz, c, right, up);
+                        }
+                    }
+                    VfxPiece::Beams(a, b) => {
+                        for bd in &beams[a..b] {
+                            crate::vfx::append_fa_beam(
+                                vv,
+                                vi,
+                                bd.a,
+                                bd.b,
+                                &bd.beam,
+                                bd.width_scale,
+                                time,
+                                eye,
+                                bd.tint,
+                            );
+                        }
+                    }
+                    VfxPiece::Trails(a, b) => {
+                        for (tail, head, trail, wscale) in &trails[a..b] {
+                            crate::vfx::append_fa_trail(vv, vi, *tail, *head, trail, *wscale, time, eye);
+                        }
+                    }
+                }
+            });
         }
-        for bd in &f.beams {
-            crate::vfx::append_fa_beam(&mut vv, &mut vi, bd.a, bd.b, &bd.beam, bd.width_scale, f.time, eye, bd.tint);
-        }
-        for (tail, head, trail, wscale) in &f.trails {
-            crate::vfx::append_fa_trail(&mut vv, &mut vi, *tail, *head, trail, *wscale, f.time, eye);
-        }
-        resources.set_vfx(device, &vv, &vi);
+        let outs: Vec<(Vec<crate::vfx::VfxVertex>, Vec<u32>)> =
+            outs.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
+        let segs: Vec<(&[crate::vfx::VfxVertex], &[u32])> =
+            outs.iter().map(|(v, i)| (v.as_slice(), i.as_slice())).collect();
+        resources.set_vfx_segments(device, &segs, Some(self.render_pool()));
         resources.set_shield_instances(device, &f.shields);
 
         if let Some(atlas) = &self.icon_atlas {
@@ -3818,7 +4094,20 @@ impl LivingBattlefield {
                     .collect();
                 build_fow_mask(scmap.heightmap_width as f32, scmap.heightmap_height as f32, &circles)
             }
-            None => vec![255u8; 128 * 128 * 4],
+            None => {
+                // Phase 74: no fog: the constant all-visible mask (and its digest) is built once.
+                static CLEAR: std::sync::OnceLock<(Vec<u8>, u64)> = std::sync::OnceLock::new();
+                let (clear, digest) = CLEAR.get_or_init(|| {
+                    let m = vec![255u8; 128 * 128 * 4];
+                    let d = fnv1a_extend(FNV_OFFSET_BASIS, &m);
+                    (m, d)
+                });
+                if f.fow_digest != Some(*digest) {
+                    resources.update_fow_texture(&queue, clear);
+                    f.fow_digest = Some(*digest);
+                }
+                return;
+            }
         };
         let digest = fnv1a_extend(FNV_OFFSET_BASIS, &mask);
         if f.fow_digest != Some(digest) {

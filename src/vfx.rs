@@ -625,11 +625,28 @@ impl VfxSystem {
     }
 
     /// Builds camera-facing billboard quads and horizontal ground quads ready for `vfx_pipeline`.
+    #[cfg_attr(not(test), allow(dead_code))] // the renderer builds ranges in parallel
     pub fn build_billboards(&self, cam_right: [f32; 3], cam_up: [f32; 3]) -> (Vec<VfxVertex>, Vec<u32>) {
         let mut verts = Vec::with_capacity(self.particles.len() * 4);
         let mut indices = Vec::with_capacity(self.particles.len() * 6);
+        self.build_billboards_into(0..self.particles.len(), cam_right, cam_up, &mut verts, &mut indices);
+        (verts, indices)
+    }
 
-        for p in &self.particles {
+    /// Phase 74: [`Self::build_billboards`] for `particles[range]`, appended to `verts` /
+    /// `indices` (indices relative to `verts`).
+    pub fn build_billboards_into(
+        &self,
+        range: std::ops::Range<usize>,
+        cam_right: [f32; 3],
+        cam_up: [f32; 3],
+        verts: &mut Vec<VfxVertex>,
+        indices: &mut Vec<u32>,
+    ) {
+        let range = range.start.min(self.particles.len())..range.end.min(self.particles.len());
+        verts.reserve(range.len() * 4);
+        indices.reserve(range.len() * 6);
+        for p in &self.particles[range] {
             let t = if p.lifetime > 1e-5 { (p.age / p.lifetime).clamp(0.0, 1.0) } else { 1.0 };
             let half = 0.5 * (p.size_start + (p.size_end - p.size_start) * t);
             let col = p.ramp.sample(t);
@@ -692,8 +709,6 @@ impl VfxSystem {
             ]);
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-
-        (verts, indices)
     }
 }
 

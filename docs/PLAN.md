@@ -1272,7 +1272,7 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Arc L — Rendering IV (74–78)
 
-### Phase 74 — GPU-driven culling (partial: culling + parallel prep done; 60 fps at 20k borderline, < 2 ms prep not reached)
+### Phase 74 — GPU-driven culling (done)
 - `src/gpu_cull.rs`: the frame builder emits one `UnitDrawList` (every unit / wreck /
   projectile / death-clip / ghost instance with cull sphere and LOD0/LOD1 batch). A WGSL
   compute pass tests the six frustum planes, picks the LOD by eye distance, appends each
@@ -1285,32 +1285,91 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   `bench-render --cull cpu`, `UnitDrawList::cpu_cull` runs the same predicate into classic
   instanced batches. Test `gpu_cull_matches_cpu_fallback_visible_set` compares both
   visible sets (record + LOD batch) for 1…20,000 records, encoding each upload twice.
-- CPU prep: `begin_frame` and the unit pass run in parallel chunks on the render pool
-  (`WorkerPool::scoped_for_each`), side effects (particles, beams, icons, overlay geometry)
-  merged in unit order; per-unit render state lives in an id-sorted table aligned with
-  `world.units()`; bone palettes are only sampled for units inside a padded frustum
-  (culled units keep their animation history); palette, cull records and the segmented
-  dynamic overlay (`base_vertex` per segment, merged when `BASE_VERTEX` is missing) are
-  copied in parallel into one staging write each; projectile trails share their
-  `CompiledTrail` (`Arc`) instead of cloning three strings each; build ghosts scan the
-  army once instead of twice.
-- Render-only: sim, golden hashes, `RULES_VERSION` 12 and `PROTOCOL_VERSION` 19
-  unchanged. Animation snapshots (`anim --snapshots`: construction, firing, banking) are
-  byte-identical to the previous build on both cull paths; `bench-render --snapshot` at
-  10k / 20k differs from it in < 0.02 % of pixels (sub-pixel distant units).
-  `latency-probe --synthetic` still lands feedback in the next frame. 425 tests pass with
-  `FA_PATH=/nonexistent`.
+- CPU prep, first round: `begin_frame` and the unit pass run in parallel chunks on the render
+  pool (`WorkerPool::scoped_for_each`), side effects (particles, beams, icons, overlay
+  geometry) merged in unit order; per-unit render state lives in an id-sorted table aligned
+  with `world.units()`; bone palettes are only sampled for units inside a padded frustum
+  (culled units keep their animation history); cull records and the segmented dynamic
+  overlay (`base_vertex` per segment, merged when `BASE_VERTEX` is missing) are copied in
+  parallel into one staging write each; projectile trails share their `CompiledTrail`
+  (`Arc`) instead of cloning three strings each.
+  First round measured (same bench, medians of 3 interleaved runs, a game using the GPU at
+  ~70 %): 10k: CPU prep p50 8.86 → 4.76 ms, frame p50 13.02 → 9.33 ms; 20k: prep 22.46 →
+  10.32 ms, frame p50 29.53 → 16.94 ms (~59–62 fps, borderline).
+- CPU prep, second round (profiler-driven, `bench-render` scope table before/after each step):
+  - Worker pool (`src/jobs.rs`): the submitter used to wait until *every* worker had woken up
+    on the shared condvar and left the job, even with nothing to do (~0.1 ms per dispatch,
+    worse under load, ~10 dispatches per frame). It now counts finished chunks and returns
+    when the last one is done (late workers find the job exhausted and never call it; the
+    `scoped_for_each` safety argument was updated). The render pool
+    (`WorkerPool::with_spin`, 300 µs) lets idle workers poll between the frame's
+    back-to-back dispatches before they sleep; the sim's pools keep blocking immediately.
+  - HUD (`HudCache` in `PlaySession`, render-only): observer rows (one census pass for all
+    armies, `caster::army_census`, instead of two full scans per army), the player's unit
+    and idle-engineer counts and the minimap dot layers are keyed on a `WorldStamp` (tick,
+    applied commands, unit slots, colour-blind flag), so they are rebuilt on the first frame
+    after a tick and never older than the current tick. The render path keeps the dot layers
+    out of the foreground mesh (`build_hud_geometry_split`): they live in their own GPU buffer,
+    re-uploaded only when a layer changes, and are drawn at their exact position inside the
+    foreground pass (same pipeline, same triangle order; `build_hud_geometry_ex` still inlines
+    them for tests and other callers).
+  - Wrecks (`WreckView`, shareable view of the wreck state) and projectiles run in parallel
+    chunks; projectile outputs are applied in projectile order (particle RNG order kept),
+    shared mesh keys are borrowed (`Arc<str>`) instead of cloned per worker, fresh projectiles
+    resolve their key serially first. Mass pads are cached per stamp + zoom, the build-ghost
+    army scan of the pending-order overlay per stamp (cleared builders still filtered every
+    frame), construction ghosts iterate only the builders the unit pass collected.
+  - Poses: `resolve_poses` only lays the palette out (offsets from the rig's bone count) and
+    patches `extra.x`; `LivingBattlefield::upload` samples every pose straight into the
+    queue's staging buffer (`set_bone_palette_with`), in pieces of 32 jobs across the pool —
+    no per-frame palette vectors, no second copy. Sampling reuses per-thread scratch
+    (`sample_pose_into`, `blend_poses_into`, skinning straight from the rig's `ScmBone`s
+    without a `SkinBoneRef` list); the math is unchanged (snapshots byte-identical).
+  - VFX: particles / streaks / glows / beams / trails are built in parallel pieces into one
+    persistent segmented buffer (`set_vfx_segments`) instead of two fresh GPU buffers per
+    frame; the no-fog FoW mask and its digest are built once.
+- Render-only: sim, golden hashes (Phase 4 `35db8f2bd7a6faf2` via `bench-multicore`, AI match
+  `0x7f12_b2d3_2c96_8cc9` test), `RULES_VERSION` 12 and `PROTOCOL_VERSION` 19 unchanged; the
+  only `skirmish.rs` change is the read-only `unit_slots()` accessor. Output compared with the
+  previous build with the water-wave clock pinned (a temporary local patch, not committed —
+  `bench-render` snapshots otherwise differ by the wall-clock water phase): `anim
+  --snapshots` (construction, firing, banking) and `bench-render --snapshot --cull cpu` at
+  10k / 20k byte-identical; `--cull gpu` differs in 0.019 % of pixels, the same as two runs of
+  the previous build (0.009–0.02 %, atomic append order); `replay play --snapshot --caster
+  graphs,pip,follow=acu:0` (minimap + PiP dot layers) byte-identical. `latency-probe
+  --synthetic` still lands feedback in the next frame (input→screen p50 3.79 → 2.15 ms).
+  New tests: single-pass census = `army_summary` + `tier_counts`; the HUD cache matches a
+  fresh build every tick and the split dot layers draw the inline foreground's triangles in
+  the same order; the spinning pool finishes every chunk of 2,000 tiny back-to-back jobs.
+  435 tests pass with `FA_PATH=/nonexistent`.
 - Measured (`bench-render SCMP_001 --units 10000,20000 --frames 120 --no-sim`, RTX 5080,
-  1920x1080, medians of 3 interleaved runs; a game was using the same GPU at ~70 %, so
-  GPU wait was ~2× the timed passes): 10k: CPU prep p50 8.86 → 4.76 ms (p95 9.99 →
-  5.85), frame p50 13.02 → 9.33 ms (p95 15.16 → 11.08); 20k: prep 22.46 → 10.32 ms (p95
-  27.15 → 11.52), frame p50 29.53 → 16.94 ms (p95 32.65 → 19.10), runs 16.1 / 16.9 /
-  18.8 ms. Unit draws: 9 indirect draws for 20,790 candidates → 15,479 visible.
-- Exit borderline: 20k sits at ~59–62 fps under that contention (16.3–16.9 ms in quieter
-  runs). Not reached: prep < 2 ms at 10k — the HUD alone is ~1.6 ms at 10k / 3.4 ms at
-  20k (observer `army_summary`, minimap dots; left alone because Phase 72 rewrites that
-  code). Next levers: HUD per-army caches, wreck / projectile instance passes in
-  parallel, sampling poses straight into the staging buffer.
+  1920x1080, medians of 3 interleaved runs against the first-round build; GPU idle, CPU load
+  average 5–10 from another agent's parallel `farust mission` / `skirmish` runs):
+  10k: CPU prep p50 3.62 → 1.62 ms (p95 4.20 → 1.83), frame p50 6.42 → 4.45 ms (p95 7.18 →
+  4.83); 20k: prep 8.07 → 3.78 ms (p95 8.62 → 4.38), frame p50 11.76 → 7.54 ms (p95 12.29 →
+  8.15) ≈ 133 fps. (The first-round figures were taken with a game on the GPU; on that
+  machine state the first-round build measured prep p50 / p95 4.56 / 6.21 ms and frame p50
+  9.19 ms at 10k.) Unit draws: 9 indirect draws for 20,790 candidates → 15,479 visible.
+- Profiler top costs after (10k, avg ms/frame): pose sampling into staging 0.26, VFX pieces
+  0.22, projectile pass 0.20, unit pass 0.19, per-unit animation state 0.17, cull-record /
+  overlay upload 0.13, HUD 0.10 (cache hit), pre-pass 0.10, frame instances 0.09.
+- Re-measured under heavy contention (same bench, 120 frames, medians of 3 interleaved runs
+  against the base build `c65be79`; a game holding the GPU at ~90 % and ~3.6 cores, plus
+  another agent's `farust` runs, load average 11–17 on 20 threads): 10k: prep p50 4.64 →
+  1.85 ms (p95 7.33 → 3.63), frame p50 9.45 → 6.80 ms (p95 12.39 → 8.38); 20k: prep p50
+  11.13 → 4.33 ms (p95 14.36 → 6.56), frame p50 18.07 → 11.04 ms (p95 21.48 → 13.74) ≈ 90 fps.
+  Profiler top costs in that state (10k): unit pass 0.36, palette sampling into staging
+  0.35, `begin.units` 0.26, projectile pass 0.24, VFX 0.16, HUD 0.14 ms.
+- Exit met: CPU prep < 2 ms at 10k (p50 1.62, p95 1.83 idle; p50 1.85 under the contention
+  above, where p95 rises to 3.6 ms because the pool's workers lose their cores), 20k ≥ 60 fps
+  (frame p95 8.15 ms idle, 13.74 ms contended).
+- Tick frames: in `--no-sim` every frame after the first reuses the HUD / overlay caches; a
+  frame right after a sim tick rebuilds them. With a sim step before every frame
+  (`bench-render` without `--no-sim`, prep excludes the step) prep is 6.24 → 4.60 ms at 10k and
+  12.20 → 9.46 ms at 20k; on those frames the HUD costs ~0.6 ms at 10k (observer census 0.25,
+  minimap dots 0.13) and the dynamic terrain decals (`render.decals`, rebuilt per tracker
+  revision) 1.4 ms — the next lever for tick frames, untouched here. At 60 fps and 10 Hz that
+  is one frame in six.
 
 ### Phase 75 — Shadows (planned)
 - Cascaded shadow maps for terrain + units + props, PCF, map-driven sun direction.
