@@ -1,0 +1,301 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="1320" viewBox="0 0 1600 1320">
+  <title>The Lattice — concept sheet</title>
+  <desc>Original faction for farust. Palette, team-colour zones, eight roster silhouettes, strategic icon frames and mechanic visuals (field coverage edges, supply meter, gate transit, drone decay outside the field). CC-BY-SA 4.0. Names and mechanics: docs/FACTIONS.md; rules: docs/ART_STYLE.md section 4.</desc>
+  <style>
+    text { font-family: 'Inter', 'Helvetica Neue', Arial, sans-serif; fill: #E4E1F2; }
+    .h1 { font-family: 'Space Grotesk', 'Helvetica Neue', Arial, sans-serif; font-size: 36px; font-weight: 700; fill: #D4C7FF; letter-spacing: 2px; }
+    .sub { font-size: 15px; fill: #A5A1BE; }
+    .h2 { font-family: 'Space Grotesk', 'Helvetica Neue', Arial, sans-serif; font-size: 21px; font-weight: 700; fill: #D4C7FF; }
+    .lab { font-size: 14px; }
+    .hex { font-family: 'JetBrains Mono', Consolas, monospace; font-size: 13px; fill: #A5A1BE; }
+    .sm { font-size: 12px; fill: #A5A1BE; }
+    .cn { font-size: 15px; font-weight: 700; fill: #17162A; }
+    .cd { font-size: 12px; fill: #4A4862; }
+    .sil { fill: #17162A; }
+    .silS { fill: none; stroke: #17162A; stroke-linecap: round; stroke-linejoin: round; }
+    .cut { fill: none; stroke: #E2E3EA; }
+    .panel { fill: #171628; stroke: #2C2A48; stroke-width: 1; }
+    .card { fill: #E2E3EA; }
+    .fr { fill: #E8EEF5; stroke: #10141A; stroke-width: 2; stroke-linejoin: round; }
+    .frs { fill: #FFFFFF; stroke: #FFE060; stroke-width: 2; stroke-linejoin: round; }
+    .froff { fill: #E8EEF5; stroke: #10141A; stroke-width: 2; stroke-linejoin: round; stroke-dasharray: 5 3; }
+    .gl { fill: #12161E; }
+    .glS { fill: none; stroke: #12161E; stroke-width: 1.8; stroke-linecap: round; }
+    .pip { fill: #E8EEF5; stroke: #10141A; stroke-width: 0.7; }
+  </style>
+  <defs>
+    <pattern id="tess" width="10" height="10" patternUnits="userSpaceOnUse">
+      <rect width="10" height="10" fill="#8464FF" opacity="0.10"/>
+      <path d="M0 10 L5 0 L10 10" fill="none" stroke="#A68CFF" stroke-width="0.5" opacity="0.45"/>
+    </pattern>
+    <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="5" stroke="#4C4A5E" stroke-width="2"/>
+    </pattern>
+    <!-- Lattice strategic icon frames, 32x32 cell -->
+    <path id="la-land" d="M16 3 L29 14 L24 16 L29 18 L16 29 L3 18 L8 16 L3 14 Z"/>
+    <path id="la-air" d="M16 3 L30 28 L16 21 L2 28 Z"/>
+    <path id="la-naval" d="M3 12 L9 6 L23 6 L29 12 L16 29 Z"/>
+    <path id="la-struct" d="M16 2 L26 9 L22 13 L27 18 L16 30 L5 18 L10 13 L6 9 Z"/>
+    <path id="la-node" fill-rule="evenodd" d="M14 2 L18 2 L30 14 L30 18 L18 30 L14 30 L2 18 L2 14 Z M16 7.5 L24.5 16 L16 24.5 L7.5 16 Z M16 10.5 L21.5 16 L16 21.5 L10.5 16 Z"/>
+    <path id="g-tank" d="M11 19 L16 11 L21 19 L18.6 19 L16 15 L13.4 19 Z"/>
+    <path id="g-gun" d="M10 9 L22 9 L22 11 L10 11 Z M11 20 L16 13 L21 20 L18.5 20 L16 16.5 L13.5 20 Z"/>
+    <path id="g-fac" d="M10 20 L10 16 L13 16 L13 13 L16 13 L16 16 L19 16 L19 10 L22 10 L22 20 Z"/>
+    <g id="pips1"><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+    <g id="pips2"><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+    <!-- Walker Node in colour; team zones use currentColor -->
+    <g id="node-c">
+      <ellipse cx="75" cy="146" rx="62" ry="6" fill="#000" opacity="0.3"/>
+      <g stroke="#7E86A3" stroke-width="4" stroke-linecap="round" fill="none">
+        <path d="M75 80 L40 108 L18 144"/><path d="M75 80 L110 108 L132 144"/><path d="M75 84 L78 116 L80 148"/>
+      </g>
+      <g stroke="#7E86A3" stroke-width="1" fill="none"><path d="M75 18 L40 108 M75 18 L110 108 M75 18 L78 116"/></g>
+      <ellipse cx="75" cy="60" rx="50" ry="14" fill="none" stroke="#7E86A3" stroke-width="5"/>
+      <path d="M27 62 A50 14 0 0 0 60 73.6" fill="none" stroke="currentColor" stroke-width="5"/>
+      <path d="M90 73.6 A50 14 0 0 0 123 62" fill="none" stroke="currentColor" stroke-width="5"/>
+      <polygon points="75,36 93,60 75,84 57,60" fill="#9C7AFF"/>
+      <polygon points="75,36 93,60 75,62" fill="#ECE8FF"/>
+      <polygon points="58,18 75,6 92,18 86,28 64,28" fill="#C5C9D4"/>
+      <polygon points="75,6 92,18 86,28 75,22" fill="#989FB0"/>
+      <rect x="62" y="28" width="26" height="5" fill="currentColor"/>
+      <rect x="60" y="80" width="30" height="6" fill="#262938"/>
+    </g>
+    <g id="node-m">
+      <g stroke="#000" stroke-width="4" stroke-linecap="round" fill="none">
+        <path d="M75 80 L40 108 L18 144"/><path d="M75 80 L110 108 L132 144"/><path d="M75 84 L78 116 L80 148"/>
+      </g>
+      <ellipse cx="75" cy="60" rx="50" ry="14" fill="none" stroke="#000" stroke-width="5"/>
+      <path d="M27 62 A50 14 0 0 0 60 73.6" fill="none" stroke="#FFF" stroke-width="5"/>
+      <path d="M90 73.6 A50 14 0 0 0 123 62" fill="none" stroke="#FFF" stroke-width="5"/>
+      <polygon points="75,36 93,60 75,84 57,60" fill="#000" stroke="#333"/>
+      <polygon points="58,18 75,6 92,18 86,28 64,28" fill="#000" stroke="#333"/>
+      <rect x="62" y="28" width="26" height="5" fill="#FFF"/>
+    </g>
+  </defs>
+
+  <rect width="1600" height="1320" fill="#0E0D17"/>
+  <text x="40" y="60" class="h1">THE LATTICE</text>
+  <text x="40" y="90" class="sub">Concept sheet · original faction for farust · nodes stand on tensegrity legs with rings, drones float as split faceted shells · CC-BY-SA 4.0 · rules: docs/ART_STYLE.md §4</text>
+
+  <!-- 1. Palette -->
+  <rect x="40" y="118" width="500" height="404" rx="10" class="panel"/>
+  <text x="60" y="150" class="h2">Palette</text>
+  <g>
+    <rect x="60" y="170" width="64" height="44" fill="#C5C9D4"/><text x="136" y="188" class="lab">Ceramic (outer shells)</text><text x="136" y="206" class="hex">#C5C9D4</text>
+    <rect x="60" y="236" width="64" height="44" fill="#262938" stroke="#3E4359"/><text x="136" y="254" class="lab">Basalt (channels)</text><text x="136" y="272" class="hex">#262938</text>
+    <rect x="60" y="302" width="64" height="44" fill="#7E86A3"/><text x="136" y="320" class="lab">Palladium (rods, rings)</text><text x="136" y="338" class="hex">#7E86A3</text>
+    <rect x="60" y="368" width="64" height="44" fill="#3E4359"/><text x="136" y="386" class="lab">Slate indigo (shadow)</text><text x="136" y="404" class="hex">#3E4359</text>
+    <rect x="60" y="434" width="64" height="44" fill="#8464FF" stroke="#E4E1F2" stroke-width="2"/><text x="136" y="452" class="lab">Astral violet (army)</text><text x="136" y="470" class="hex">#8464FF default</text>
+    <rect x="300" y="170" width="64" height="44" fill="#9C7AFF"/><text x="376" y="188" class="lab">Harmonic violet (glow)</text><text x="376" y="206" class="hex">#9C7AFF</text>
+    <rect x="300" y="236" width="64" height="44" fill="#ECE8FF"/><text x="376" y="254" class="lab">Core white (glow)</text><text x="376" y="272" class="hex">#ECE8FF</text>
+    <rect x="300" y="302" width="64" height="44" fill="#4C4A5E"/><text x="376" y="320" class="lab">Cold static (unpowered)</text><text x="376" y="338" class="hex">#4C4A5E</text>
+    <rect x="300" y="368" width="64" height="44" fill="#A68CFF"/><text x="376" y="386" class="lab">Field edge (overlay)</text><text x="376" y="404" class="hex">#A68CFF</text>
+    <rect x="300" y="434" width="64" height="44" fill="#0D0C18" stroke="#A68CFF" stroke-width="1"/><text x="376" y="452" class="lab">UI panel / hairline</text><text x="376" y="470" class="hex">#0D0C18 / #A68CFF</text>
+  </g>
+  <text x="60" y="506" class="sm">Glow caps: drones ≤ 6 % of surface, nodes and gates ≤ 12 %.</text>
+
+  <!-- 2. Team colour zones -->
+  <rect x="560" y="118" width="560" height="404" rx="10" class="panel"/>
+  <text x="580" y="150" class="h2">Team-colour zones — Walker Node (T1 node)</text>
+  <g transform="translate(608,190)"><rect x="-20" y="-4" width="166" height="164" fill="#1F1E34"/><use xlink:href="#node-m"/></g>
+  <g transform="translate(788,190)" style="color:#8464FF"><rect x="-20" y="-4" width="166" height="164" fill="#1F1E34"/><use xlink:href="#node-c"/></g>
+  <g transform="translate(968,190)" style="color:#E69F00"><rect x="-20" y="-4" width="166" height="164" fill="#1F1E34"/><use xlink:href="#node-c"/></g>
+  <text x="590" y="378" class="lab">A channel (mask)</text>
+  <text x="770" y="378" class="lab">army #8464FF</text>
+  <text x="950" y="378" class="lab">army #E69F00</text>
+  <text x="580" y="412" class="sm">1.0  front ring segments + cap collar (≈ 20 % of top-projected area on nodes)</text>
+  <text x="580" y="432" class="sm">Drones: dorsal chevron facets only (18–22 %); the slit is never masked.</text>
+  <text x="580" y="452" class="sm">0.0 ceramic, basalt, palladium struts, glowing core.</text>
+  <text x="580" y="472" class="sm">Node read = rings around a suspended core on legs: one ring T1, two T2,</text>
+  <text x="580" y="492" class="sm">three T3. Drones have no legs and no rings.</text>
+
+  <!-- 3. Strategic icon frames -->
+  <rect x="1140" y="118" width="420" height="404" rx="10" class="panel"/>
+  <text x="1160" y="150" class="h2">Strategic icon frames</text>
+  <g transform="translate(1166,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="fr"/><use xlink:href="#g-tank" class="gl"/></g><use xlink:href="#pips1"/></g>
+  <g transform="translate(1246,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-air" class="fr"/><path d="M13.8 22 L13.8 14 L15.2 11 L15.2 22 Z M18.2 22 L18.2 14 L16.8 11 L16.8 22 Z" class="gl"/></g></g>
+  <g transform="translate(1326,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-naval" class="fr"/><path d="M10 11 Q13 8.5 16 11 T22 11 M11 15.5 Q13.5 13 16 15.5 T21 15.5" class="glS"/></g><use xlink:href="#pips1"/></g>
+  <g transform="translate(1406,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-struct" class="fr"/><use xlink:href="#g-fac" class="gl"/></g><use xlink:href="#pips1"/></g>
+  <text x="1170" y="262" class="sm">drone</text><text x="1252" y="262" class="sm">air</text><text x="1328" y="262" class="sm">naval</text><text x="1400" y="262" class="sm">structure</text>
+  <g transform="translate(1166,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-node" class="fr"/><circle cx="14.7" cy="16" r="1.7" class="glS" stroke-width="1"/><circle cx="17.3" cy="16" r="1.7" class="glS" stroke-width="1"/></g></g>
+  <g transform="translate(1246,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="frs"/><path d="M11 19 L16 11 L21 19 L18.6 19 L16 15 L13.4 19 Z" fill="#FFE060"/></g></g>
+  <g transform="translate(1326,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="fr"/><use xlink:href="#g-tank" class="gl"/></g><use xlink:href="#pips1"/></g>
+  <g transform="translate(1406,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#la-land" class="froff"/><path d="M11 19 L16 11 L21 19 Z" fill="none" stroke="#12161E" stroke-width="1.2"/></g><use xlink:href="#pips1"/></g>
+  <text x="1160" y="372" class="sm">node / gate</text><text x="1252" y="372" class="sm">:sel</text><text x="1322" y="372" class="sm">powered</text><text x="1400" y="372" class="sm">:off</text>
+  <text x="1160" y="408" class="sm">Split-waist rhombus drones · origami-dart air</text>
+  <text x="1160" y="428" class="sm">Hydro-prism naval · stacked octahedron structures</text>
+  <text x="1160" y="448" class="sm">Hollow double diamond for every node, mobile or</text>
+  <text x="1160" y="468" class="sm">static, and Phase Gates. Unpowered: dashed :off.</text>
+  <text x="1160" y="488" class="sm">Full grid: docs/art/icons.svg</text>
+
+  <!-- 4. Silhouettes -->
+  <rect x="40" y="542" width="1520" height="500" rx="10" class="panel"/>
+  <text x="60" y="574" class="h2">Silhouettes — 3/4 view, solid fill test</text>
+  <text x="560" y="574" class="sm">Drones hover (gap above the shadow). Tier = hull segments: 1 dart, 2 split shells, 3 tri-hull with prism.</text>
+
+  <!-- card 1: Ping -->
+  <g transform="translate(60,590)">
+    <rect width="362" height="210" class="card"/>
+    <ellipse cx="185" cy="150" rx="70" ry="5" class="sil" opacity="0.15"/>
+    <polygon points="106,94 270,82 252,94 120,104" class="sil"/>
+    <path d="M128 96 L250 87" class="cut" stroke-width="1.5"/>
+    <circle cx="196" cy="91" r="9" fill="none" stroke="#17162A" stroke-width="2.5"/>
+    <text x="16" y="182" class="cn">Ping</text>
+    <text x="16" y="200" class="cd">T1 scout · needle dart, core-cell ring (works outside fields)</text>
+  </g>
+  <!-- card 2: Prism Drone -->
+  <g transform="translate(432,590)">
+    <rect width="362" height="210" class="card"/>
+    <ellipse cx="185" cy="150" rx="90" ry="6" class="sil" opacity="0.15"/>
+    <polygon points="104,90 180,60 272,84 184,94" class="sil"/>
+    <polygon points="104,97 184,100 272,92 188,120" class="sil"/>
+    <polygon points="80,88 100,80 106,98 86,104" class="sil"/>
+    <text x="16" y="182" class="cn">Prism Drone</text>
+    <text x="16" y="200" class="cd">T1 main tank · split-diamond wedge, forward prism</text>
+  </g>
+  <!-- card 3: Overwatch -->
+  <g transform="translate(804,590)">
+    <rect width="362" height="210" class="card"/>
+    <ellipse cx="190" cy="152" rx="100" ry="6" class="sil" opacity="0.18"/>
+    <polygon points="110,152 150,124 230,124 270,152" class="sil"/>
+    <g class="silS" stroke-width="5"><path d="M160 124 L178 60"/><path d="M220 124 L202 60"/><path d="M190 124 L190 56"/></g>
+    <g class="silS" stroke-width="1.5"><path d="M150 124 L202 60 M230 124 L178 60"/></g>
+    <polygon points="172,60 190,44 208,60 190,72" class="sil"/>
+    <g transform="rotate(-24 190 56)" class="sil"><rect x="190" y="50" width="118" height="5"/><rect x="190" y="59" width="118" height="5"/></g>
+    <text x="16" y="182" class="cn">Overwatch</text>
+    <text x="16" y="200" class="cd">static artillery (tier set as T2 here) · tall frame, long rail</text>
+  </g>
+  <!-- card 4: Monolith Drone -->
+  <g transform="translate(1176,590)">
+    <rect width="362" height="210" class="card"/>
+    <ellipse cx="185" cy="152" rx="125" ry="7" class="sil" opacity="0.15"/>
+    <polygon points="60,104 150,84 172,108 120,122" class="sil"/>
+    <polygon points="310,104 220,84 198,108 250,122" class="sil"/>
+    <polygon points="140,96 185,70 230,96 185,126" class="sil"/>
+    <polygon points="185,26 200,46 185,62 170,46" class="sil"/>
+    <path d="M185 62 L185 70" class="silS" stroke-width="1.5"/>
+    <text x="16" y="182" class="cn">Monolith Drone</text>
+    <text x="16" y="200" class="cd">T3 assault · low tri-hull blade, suspended prism</text>
+  </g>
+  <!-- card 5: Halo -->
+  <g transform="translate(60,814)">
+    <rect width="362" height="210" class="card"/>
+    <ellipse cx="185" cy="156" rx="80" ry="5" class="sil" opacity="0.15"/>
+    <ellipse cx="185" cy="66" rx="92" ry="24" fill="none" stroke="#17162A" stroke-width="14"/>
+    <g class="silS" stroke-width="2"><path d="M110 76 L185 104 M260 76 L185 104 M185 88 L185 104"/></g>
+    <polygon points="185,98 198,112 185,130 172,112" class="sil"/>
+    <text x="16" y="182" class="cn">Halo</text>
+    <text x="16" y="200" class="cd">T2 gunship · annular ring wing, hanging emitter prism</text>
+  </g>
+  <!-- card 6: Factory Matrix T1 -->
+  <g transform="translate(432,814)">
+    <rect width="362" height="210" class="card"/>
+    <ellipse cx="185" cy="152" rx="140" ry="7" class="sil" opacity="0.18"/>
+    <polygon points="60,150 100,126 270,126 310,150" class="sil"/>
+    <g class="silS" stroke-width="6"><path d="M84 136 L104 32"/><path d="M286 136 L266 32"/><path d="M130 126 L138 46"/><path d="M240 126 L232 46"/></g>
+    <polygon points="98,36 272,36 262,26 108,26" class="sil"/>
+    <g class="silS" stroke-width="1.5"><path d="M104 32 L138 46 M266 32 L232 46 M138 46 L232 46"/></g>
+    <polygon points="120,112 250,112 236,100 134,100" class="sil"/>
+    <text x="16" y="182" class="cn">Factory Matrix T1</text>
+    <text x="16" y="200" class="cd">factory · open frame round a build plane; tier = frame tiers</text>
+  </g>
+  <!-- card 7: Siphon T1 -->
+  <g transform="translate(804,814)">
+    <rect width="362" height="210" class="card"/>
+    <ellipse cx="185" cy="150" rx="70" ry="10" fill="none" stroke="#17162A" stroke-width="2" stroke-dasharray="6 4"/>
+    <ellipse cx="185" cy="48" rx="70" ry="14" fill="none" stroke="#17162A" stroke-width="6"/>
+    <polygon points="120,52 150,58 182,134" class="sil"/>
+    <polygon points="250,52 220,58 188,134" class="sil"/>
+    <polygon points="170,62 200,62 185,140" class="sil"/>
+    <polygon points="185,20 196,34 185,44 174,34" class="sil"/>
+    <text x="16" y="182" class="cn">Siphon T1</text>
+    <text x="16" y="200" class="cd">extractor · inverted three-prong pyramid over the mass point</text>
+  </g>
+  <!-- card 8: The Conduit -->
+  <g transform="translate(1176,814)">
+    <rect width="362" height="210" class="card"/>
+    <ellipse cx="180" cy="150" rx="150" ry="11" fill="none" stroke="#17162A" stroke-width="3"/>
+    <ellipse cx="180" cy="150" rx="60" ry="5" class="sil" opacity="0.2"/>
+    <polygon points="180,34 238,84 180,134 122,84" fill="none" stroke="#17162A" stroke-width="9" stroke-linejoin="miter"/>
+    <polygon points="180,56 212,84 180,112 148,84" class="sil"/>
+    <path d="M122 84 L238 84" class="silS" stroke-width="3"/>
+    <rect x="176" y="8" width="8" height="28" class="sil"/>
+    <polygon points="180,0 188,10 180,16 172,10" class="sil"/>
+    <path d="M186 10 L352 26" class="silS" stroke-width="2" stroke-dasharray="10 5"/>
+    <g class="silS" stroke-width="2"><path d="M120 92 L110 102 M240 92 L250 102 M150 118 L144 128 M210 118 L216 128"/></g>
+    <text x="16" y="182" class="cn">The Conduit</text>
+    <text x="16" y="200" class="cd">experimental · nested octahedron cradle, tether mast</text>
+  </g>
+
+  <!-- 5. Mechanics -->
+  <rect x="40" y="1062" width="1520" height="236" rx="10" class="panel"/>
+  <text x="60" y="1094" class="h2">Mechanic visuals</text>
+
+  <!-- field coverage -->
+  <text x="60" y="1120" class="lab">Field coverage (4.7.1), overlay view</text>
+  <rect x="60" y="1130" width="390" height="156" fill="#24232B"/>
+  <g fill="url(#tess)" opacity="0.9"><rect x="94" y="1174" width="10" height="10"/><rect x="94" y="1184" width="10" height="10"/><rect x="94" y="1194" width="10" height="10"/><rect x="94" y="1204" width="10" height="10"/><rect x="94" y="1214" width="10" height="10"/><rect x="94" y="1224" width="10" height="10"/><rect x="104" y="1164" width="10" height="10"/><rect x="104" y="1174" width="10" height="10"/><rect x="104" y="1184" width="10" height="10"/><rect x="104" y="1194" width="10" height="10"/><rect x="104" y="1204" width="10" height="10"/><rect x="104" y="1214" width="10" height="10"/><rect x="104" y="1224" width="10" height="10"/><rect x="104" y="1234" width="10" height="10"/><rect x="114" y="1154" width="10" height="10"/><rect x="114" y="1164" width="10" height="10"/><rect x="114" y="1174" width="10" height="10"/><rect x="114" y="1184" width="10" height="10"/><rect x="114" y="1194" width="10" height="10"/><rect x="114" y="1204" width="10" height="10"/><rect x="114" y="1214" width="10" height="10"/><rect x="114" y="1224" width="10" height="10"/><rect x="114" y="1234" width="10" height="10"/><rect x="114" y="1244" width="10" height="10"/><rect x="124" y="1154" width="10" height="10"/><rect x="124" y="1164" width="10" height="10"/><rect x="124" y="1174" width="10" height="10"/><rect x="124" y="1184" width="10" height="10"/><rect x="124" y="1194" width="10" height="10"/><rect x="124" y="1204" width="10" height="10"/><rect x="124" y="1214" width="10" height="10"/><rect x="124" y="1224" width="10" height="10"/><rect x="124" y="1234" width="10" height="10"/><rect x="124" y="1244" width="10" height="10"/><rect x="124" y="1254" width="10" height="10"/><rect x="134" y="1144" width="10" height="10"/><rect x="134" y="1154" width="10" height="10"/><rect x="134" y="1164" width="10" height="10"/><rect x="134" y="1174" width="10" height="10"/><rect x="134" y="1184" width="10" height="10"/><rect x="134" y="1194" width="10" height="10"/><rect x="134" y="1204" width="10" height="10"/><rect x="134" y="1214" width="10" height="10"/><rect x="134" y="1224" width="10" height="10"/><rect x="134" y="1234" width="10" height="10"/><rect x="134" y="1244" width="10" height="10"/><rect x="134" y="1254" width="10" height="10"/><rect x="144" y="1144" width="10" height="10"/><rect x="144" y="1154" width="10" height="10"/><rect x="144" y="1164" width="10" height="10"/><rect x="144" y="1174" width="10" height="10"/><rect x="144" y="1184" width="10" height="10"/><rect x="144" y="1194" width="10" height="10"/><rect x="144" y="1204" width="10" height="10"/><rect x="144" y="1214" width="10" height="10"/><rect x="144" y="1224" width="10" height="10"/><rect x="144" y="1234" width="10" height="10"/><rect x="144" y="1244" width="10" height="10"/><rect x="144" y="1254" width="10" height="10"/><rect x="154" y="1144" width="10" height="10"/><rect x="154" y="1154" width="10" height="10"/><rect x="154" y="1164" width="10" height="10"/><rect x="154" y="1174" width="10" height="10"/><rect x="154" y="1184" width="10" height="10"/><rect x="154" y="1194" width="10" height="10"/><rect x="154" y="1204" width="10" height="10"/><rect x="154" y="1214" width="10" height="10"/><rect x="154" y="1224" width="10" height="10"/><rect x="154" y="1234" width="10" height="10"/><rect x="154" y="1244" width="10" height="10"/><rect x="154" y="1254" width="10" height="10"/><rect x="164" y="1154" width="10" height="10"/><rect x="164" y="1164" width="10" height="10"/><rect x="164" y="1174" width="10" height="10"/><rect x="164" y="1184" width="10" height="10"/><rect x="164" y="1194" width="10" height="10"/><rect x="164" y="1204" width="10" height="10"/><rect x="164" y="1214" width="10" height="10"/><rect x="164" y="1224" width="10" height="10"/><rect x="164" y="1234" width="10" height="10"/><rect x="164" y="1244" width="10" height="10"/><rect x="164" y="1254" width="10" height="10"/><rect x="174" y="1154" width="10" height="10"/><rect x="174" y="1164" width="10" height="10"/><rect x="174" y="1174" width="10" height="10"/><rect x="174" y="1184" width="10" height="10"/><rect x="174" y="1194" width="10" height="10"/><rect x="174" y="1204" width="10" height="10"/><rect x="174" y="1214" width="10" height="10"/><rect x="174" y="1224" width="10" height="10"/><rect x="174" y="1234" width="10" height="10"/><rect x="174" y="1244" width="10" height="10"/><rect x="184" y="1164" width="10" height="10"/><rect x="184" y="1174" width="10" height="10"/><rect x="184" y="1184" width="10" height="10"/><rect x="184" y="1194" width="10" height="10"/><rect x="184" y="1204" width="10" height="10"/><rect x="184" y="1214" width="10" height="10"/><rect x="184" y="1224" width="10" height="10"/><rect x="184" y="1234" width="10" height="10"/><rect x="194" y="1174" width="10" height="10"/><rect x="194" y="1184" width="10" height="10"/><rect x="194" y="1194" width="10" height="10"/><rect x="194" y="1204" width="10" height="10"/><rect x="194" y="1214" width="10" height="10"/><rect x="194" y="1224" width="10" height="10"/><rect x="204" y="1184" width="10" height="10"/><rect x="204" y="1194" width="10" height="10"/><rect x="204" y="1204" width="10" height="10"/><rect x="204" y="1214" width="10" height="10"/><rect x="204" y="1224" width="10" height="10"/><rect x="214" y="1174" width="10" height="10"/><rect x="214" y="1184" width="10" height="10"/><rect x="214" y="1194" width="10" height="10"/><rect x="214" y="1204" width="10" height="10"/><rect x="214" y="1214" width="10" height="10"/><rect x="214" y="1224" width="10" height="10"/><rect x="214" y="1234" width="10" height="10"/><rect x="224" y="1164" width="10" height="10"/><rect x="224" y="1174" width="10" height="10"/><rect x="224" y="1184" width="10" height="10"/><rect x="224" y="1194" width="10" height="10"/><rect x="224" y="1204" width="10" height="10"/><rect x="224" y="1214" width="10" height="10"/><rect x="224" y="1224" width="10" height="10"/><rect x="224" y="1234" width="10" height="10"/><rect x="224" y="1244" width="10" height="10"/><rect x="234" y="1164" width="10" height="10"/><rect x="234" y="1174" width="10" height="10"/><rect x="234" y="1184" width="10" height="10"/><rect x="234" y="1194" width="10" height="10"/><rect x="234" y="1204" width="10" height="10"/><rect x="234" y="1214" width="10" height="10"/><rect x="234" y="1224" width="10" height="10"/><rect x="234" y="1234" width="10" height="10"/><rect x="234" y="1244" width="10" height="10"/><rect x="244" y="1154" width="10" height="10"/><rect x="244" y="1164" width="10" height="10"/><rect x="244" y="1174" width="10" height="10"/><rect x="244" y="1184" width="10" height="10"/><rect x="244" y="1194" width="10" height="10"/><rect x="244" y="1204" width="10" height="10"/><rect x="244" y="1214" width="10" height="10"/><rect x="244" y="1224" width="10" height="10"/><rect x="244" y="1234" width="10" height="10"/><rect x="244" y="1244" width="10" height="10"/><rect x="254" y="1154" width="10" height="10"/><rect x="254" y="1164" width="10" height="10"/><rect x="254" y="1174" width="10" height="10"/><rect x="254" y="1184" width="10" height="10"/><rect x="254" y="1194" width="10" height="10"/><rect x="254" y="1204" width="10" height="10"/><rect x="254" y="1214" width="10" height="10"/><rect x="254" y="1224" width="10" height="10"/><rect x="254" y="1234" width="10" height="10"/><rect x="254" y="1244" width="10" height="10"/><rect x="264" y="1164" width="10" height="10"/><rect x="264" y="1174" width="10" height="10"/><rect x="264" y="1184" width="10" height="10"/><rect x="264" y="1194" width="10" height="10"/><rect x="264" y="1204" width="10" height="10"/><rect x="264" y="1214" width="10" height="10"/><rect x="264" y="1224" width="10" height="10"/><rect x="264" y="1234" width="10" height="10"/><rect x="264" y="1244" width="10" height="10"/><rect x="274" y="1164" width="10" height="10"/><rect x="274" y="1174" width="10" height="10"/><rect x="274" y="1184" width="10" height="10"/><rect x="274" y="1194" width="10" height="10"/><rect x="274" y="1204" width="10" height="10"/><rect x="274" y="1214" width="10" height="10"/><rect x="274" y="1224" width="10" height="10"/><rect x="274" y="1234" width="10" height="10"/><rect x="274" y="1244" width="10" height="10"/><rect x="284" y="1174" width="10" height="10"/><rect x="284" y="1184" width="10" height="10"/><rect x="284" y="1194" width="10" height="10"/><rect x="284" y="1204" width="10" height="10"/><rect x="284" y="1214" width="10" height="10"/><rect x="284" y="1224" width="10" height="10"/><rect x="284" y="1234" width="10" height="10"/><rect x="294" y="1194" width="10" height="10"/><rect x="294" y="1204" width="10" height="10"/><rect x="294" y="1214" width="10" height="10"/></g>
+<path d="M104 1164h10M104 1164v10M104 1234v10M104 1244h10M114 1154h10M114 1154v10M114 1244v10M114 1254h10M124 1154h10M124 1254v10M124 1264h10M134 1144h10M134 1144v10M134 1264h10M144 1144h10M144 1264h10M154 1144h10M154 1264h10M164 1144v10M164 1154h10M164 1264h10M174 1154h10M174 1254h10M174 1254v10M184 1154v10M184 1164h10M184 1244h10M184 1244v10M194 1164v10M194 1174h10M194 1234h10M194 1234v10M204 1174v10M204 1184h10M204 1234h10M214 1174h10M214 1174v10M214 1234v10M214 1244h10M224 1164h10M224 1164v10M224 1244v10M224 1254h10M234 1164h10M234 1254h10M244 1154h10M244 1154v10M244 1254h10M254 1154h10M254 1254h10M264 1154v10M264 1164h10M264 1254h10M274 1164h10M274 1254h10M284 1164v10M284 1174h10M284 1244h10M284 1244v10M294 1174v10M294 1184v10M294 1194h10M294 1224h10M294 1224v10M294 1234v10M304 1194v10M304 1204v10M304 1214v10M94 1174h10M94 1174v10M94 1184v10M94 1194v10M94 1204v10M94 1214v10M94 1224v10M94 1234h10" fill="none" stroke="#A68CFF" stroke-width="2" stroke-linecap="square"/>
+  <circle cx="150" cy="1205" r="58" fill="none" stroke="#A68CFF" stroke-width="1" stroke-dasharray="2 4"/>
+  <circle cx="252" cy="1208" r="50" fill="none" stroke="#A68CFF" stroke-width="1" stroke-dasharray="2 4"/>
+  <polygon points="150,1197 158,1205 150,1213 142,1205" fill="#ECE8FF"/>
+  <polygon points="252,1200 260,1208 252,1216 244,1208" fill="#ECE8FF"/>
+  <path d="M150 1205 L252 1208" stroke="#ECE8FF" stroke-width="1" opacity="0.8"/>
+  <polygon points="190,1160 204,1165 190,1170" fill="#C5C9D4"/><path d="M192 1165 L202 1165" stroke="#9C7AFF" stroke-width="1.5"/>
+  <polygon points="396,1222 410,1229 396,1232" fill="#4C4A5E"/>
+  <text x="372" y="1252" class="sm">decaying</text>
+  <text x="66" y="1280" class="sm">two nodes, one network · dotted = node radius · solid = edge</text>
+
+  <!-- supply meter -->
+  <text x="480" y="1120" class="lab">Supply meter (4.7.3), HUD per network</text>
+  <g transform="translate(480,1140)">
+    <rect x="0" y="0" width="240" height="22" fill="#0D0C18" stroke="#A68CFF" stroke-width="1"/>
+    <rect x="1" y="1" width="238" height="20" fill="#8464FF"/>
+    <g stroke="#0D0C18" stroke-width="2"><line x1="40" y1="0" x2="40" y2="22"/><line x1="80" y1="0" x2="80" y2="22"/><line x1="120" y1="0" x2="120" y2="22"/><line x1="160" y1="0" x2="160" y2="22"/><line x1="200" y1="0" x2="200" y2="22"/></g>
+    <rect x="240" y="-4" width="4" height="30" fill="#ECE8FF"/>
+    <rect x="246" y="1" width="46" height="20" fill="url(#hatch)" stroke="#A5A1BE" stroke-width="1"/>
+    <text x="300" y="16" class="hex">72 / 60</text>
+    <text x="0" y="44" class="sm">segment = 10 supply · bar length = capacity · end cap blinks</text>
+    <text x="0" y="60" class="sm">over capacity: hatched overflow, drone slits pulse 2 Hz (½ fire rate)</text>
+  </g>
+
+  <!-- gate transit -->
+  <text x="480" y="1228" class="lab">Phase Gate transit (4.7.4)</text>
+  <g transform="translate(486,1238)">
+    <polygon points="0,44 8,0 16,0 14,44" fill="#C5C9D4"/><polygon points="56,44 48,0 40,0 42,44" fill="#C5C9D4"/>
+    <polygon points="28,6 40,14 40,30 28,38 16,30 16,14" fill="none" stroke="#ECE8FF" stroke-width="2"/>
+    <g stroke="#9C7AFF" stroke-width="2"><line x1="28" y1="2" x2="28" y2="8"/><line x1="44" y1="22" x2="38" y2="22"/></g>
+    <rect x="22" y="16" width="12" height="12" fill="#ECE8FF" opacity="0.6"/>
+  </g>
+  <path d="M560 1260 L640 1260" stroke="#A68CFF" stroke-width="1" stroke-dasharray="3 3"/>
+  <g transform="translate(646,1238)">
+    <polygon points="0,44 8,0 16,0 14,44" fill="#C5C9D4"/><polygon points="56,44 48,0 40,0 42,44" fill="#C5C9D4"/>
+    <polygon points="28,6 40,14 40,30 28,38 16,30 16,14" fill="none" stroke="#ECE8FF" stroke-width="2"/>
+    <g stroke="#9C7AFF" stroke-width="2"><line x1="28" y1="2" x2="28" y2="8"/><line x1="44" y1="22" x2="38" y2="22"/></g>
+  </g>
+  <text x="712" y="1256" class="sm">2 s charge: both irises</text>
+  <text x="712" y="1272" class="sm">show matching ticks</text>
+
+  <!-- drone decay -->
+  <text x="900" y="1120" class="lab">Drone inside vs outside the field (4.7.5), side view</text>
+  <rect x="900" y="1130" width="640" height="156" fill="#24232B"/>
+  <line x1="900" y1="1250" x2="1540" y2="1250" stroke="#4A4862" stroke-width="2"/>
+  <line x1="1150" y1="1236" x2="1150" y2="1260" stroke="#A68CFF" stroke-width="3"/>
+  <text x="1110" y="1278" class="sm">field edge</text>
+  <g transform="translate(980,1196)">
+    <polygon points="0,6 50,-8 100,4 52,10" fill="#C5C9D4"/><polygon points="0,10 52,13 100,8 54,26" fill="#989FB0"/>
+    <path d="M4 9 L98 6" stroke="#9C7AFF" stroke-width="3"/>
+    <ellipse cx="50" cy="54" rx="40" ry="4" fill="#000" opacity="0.4"/>
+    <text x="0" y="-18" class="sm">powered: +0.15 m, level, lit slit</text>
+  </g>
+  <g transform="translate(1240,1222) rotate(14 50 10)">
+    <polygon points="0,6 50,-8 100,4 52,10" fill="#9EA2AE"/><polygon points="0,10 52,13 100,8 54,26" fill="#7A7F8E"/>
+    <path d="M4 9 L98 6" stroke="#4C4A5E" stroke-width="3"/>
+  </g>
+  <g stroke="#E4E1F2" stroke-width="1.5"><path d="M1262 1212 l-6 -8 M1300 1214 l2 -10 M1330 1222 l8 -6"/></g>
+  <text x="1230" y="1168" class="sm">outside: slit off (#4C4A5E), +0.04 m,</text>
+  <text x="1230" y="1184" class="sm">14° nose-down, static sparks, 1 %/s decay</text>
+  <path d="M1400 1146 Q1470 1150 1520 1200" fill="none" stroke="#A68CFF" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="1400" y="1276" class="sm">dashed edge contracts</text>
+  <text x="1400" y="1290" class="sm">= residual field (5 s)</text>
+</svg>
