@@ -2326,7 +2326,8 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         let m = mission::Mission::parse(&source)?;
         m.ensure_catalog_types(&mut catalog, &game_dir)?;
         let map = skirmish::MapContext::load(&game_dir, &m.map)?;
-        let hs = net::coop_handshake(&source, &catalog, &map, seed, if interactive { 0 } else { ticks })?;
+        let hs = net::coop_handshake(&source, &catalog, &map, seed, if interactive { 0 } else { ticks })?
+            .with_map_files(&scenario::find_map(&game_dir, &m.map)?)?;
         println!(
             "Co-op operation \"{}\" ({}, difficulty {}): players are armies 0..{}",
             m.name,
@@ -2381,7 +2382,9 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         mission: None,
         map_hash: 0,
         map_dir: None,
-    };
+    }
+    // Phase 88: clients without this exact map receive it during the handshake.
+    .with_map_files(&scenario::find_map(&game_dir, map_name)?)?;
     let opts = HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai };
     host_handshake(args, opts, &game_dir, catalog, map, hs)
 }
@@ -2561,7 +2564,7 @@ fn cmd_watch(args: &[String]) -> Result<(), String> {
     );
     let mut catalog = skirmish::Catalog::load(&game_dir)?;
     net::ensure_handshake_types(&mut catalog, &game_dir, &hs)?;
-    let map = skirmish::MapContext::load(&game_dir, &hs.map_id)?;
+    let map = skirmish::MapContext::load_for_handshake(&game_dir, &hs)?;
     let meshes = has_flag(args, "--play").then(|| play::UnitMeshCache::load(Some(&game_dir), &catalog));
     let mut world = net::world_from_handshake(catalog, &map, &hs)?;
     if let Some(meshes) = meshes {
@@ -2645,6 +2648,8 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     };
     let game_dir = pos.get(dir_idx).map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
     let interactive = has_flag(args, "--play");
+    // Phase 88: the handshake looks for the host's map (by content hash) in this install.
+    map_pack::set_game_dir(&game_dir);
 
     // Phase 45/64: `--rejoin ARMY|observer` reconnects to a running match (TCP, UDP or code).
     let rejoin = flag_str(args, "--rejoin")
@@ -2739,7 +2744,7 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     if let Some(m) = net::handshake_mission(&hs)? {
         println!("Co-op operation \"{}\" ({}, difficulty {})", m.name, m.map, m.difficulty.label());
     }
-    let map = skirmish::MapContext::load(&game_dir, &hs.map_id)?;
+    let map = skirmish::MapContext::load_for_handshake(&game_dir, &hs)?;
     let meshes = interactive.then(|| play::UnitMeshCache::load(Some(&game_dir), &catalog));
     let world = net::world_from_handshake(catalog, &map, &hs)?;
     if let Some(meshes) = meshes {

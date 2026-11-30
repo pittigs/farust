@@ -3089,7 +3089,17 @@ impl MapContext {
                     .ok_or_else(|| format!("map folder {} has no _scenario.lua", dir.display()))?;
                 Self::load_files(game_dir, &files)
             }
-            None => Self::load(game_dir, &hs.map_id),
+            // A rejoin / relay handshake carries no folder: look the hash up locally.
+            None => match hs.map_identity().and_then(|w| {
+                crate::map_pack::find_local_map(game_dir, &crate::map_pack::synced_maps_dir(), &w)
+            }) {
+                Some(dir) => {
+                    let mut h = hs.clone();
+                    h.map_dir = Some(dir);
+                    Self::load_for_handshake(game_dir, &h)
+                }
+                None => Self::load(game_dir, &hs.map_id),
+            },
         }
     }
 
