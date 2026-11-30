@@ -27,6 +27,7 @@ mod hud;
 mod jobs;
 mod keymap;
 mod lobby;
+mod lobby_ii;
 mod loc;
 mod map_author;
 mod menu;
@@ -182,6 +183,9 @@ fn print_usage() {
     );
     eprintln!("  farust ratings [1v1|2v2] [--name NAME] [--top N] [--rendezvous ADDR]");
     eprintln!("  farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]");
+    eprintln!(
+        "  farust lobbies [--rendezvous ADDR] [--map M] [--mode 3v3|ffa|..] [--free N] [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]"
+    );
     eprintln!("  global: +connect_lobby <CODE|ADDR:PORT>           (Steam-compatible lobby auto-join arg)");
     eprintln!();
     eprintln!("env:");
@@ -411,6 +415,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "queue" => ranked::cmd_queue(args),
         "ratings" => ranked::cmd_ratings(args),
         "profile" => profiles::cmd_profile(args),
+        "lobbies" => lobby_ii::cmd_lobbies(args),
         cmd => Err(format!("unknown command: {cmd}")),
     }
 }
