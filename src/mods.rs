@@ -253,10 +253,14 @@ impl Mod {
         ModIdentity { name: self.name.clone(), uid: self.uid.clone(), version: self.version.clone(), hash: self.hash }
     }
 
-    /// Parsed `(blueprint id, root)` pairs of this mod.
+    /// Parsed `(blueprint id, root)` pairs of this mod (`BuffBlueprint` files excluded, see
+    /// [`Mod::buff_blueprints`]).
     pub fn blueprints(&self) -> Result<Vec<(String, Value)>, String> {
         let mut out = Vec::new();
         for (path, text) in &self.files {
+            if is_buff_file(text) {
+                continue;
+            }
             let root = blueprint::parse_blueprint(text).map_err(|e| format!("mod '{}': {path}: {e}", self.name))?;
             let id = root
                 .get_str("BlueprintId")
@@ -297,6 +301,43 @@ fn collect_bp(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) -> Result<
         }
     }
     Ok(())
+}
+
+/// Phase 89: whether a mod `.bp` file holds a `BuffBlueprint { .. }` (not a unit).
+fn is_buff_file(text: &str) -> bool {
+    text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}').starts_with("BuffBlueprint")
+}
+
+impl Mod {
+    /// Phase 89: the mod's `BuffBlueprint { Name = .., Affects = {..} }` files (one buff per
+    /// `.bp` file anywhere under `units/`), as `(name, root)`.
+    pub fn buff_blueprints(&self) -> Result<Vec<(String, Value)>, String> {
+        let mut out = Vec::new();
+        for (path, text) in self.files.iter().filter(|(_, t)| is_buff_file(t)) {
+            let (_, root) =
+                blueprint::parse_any_blueprint(text).map_err(|e| format!("mod '{}': {path}: {e}", self.name))?;
+            let name = root
+                .get_str("Name")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("mod '{}': {path}: BuffBlueprint without a Name", self.name))?
+                .to_string();
+            out.push((name, root));
+        }
+        Ok(out)
+    }
+}
+
+/// Phase 89: every `BuffBlueprint` of `mods` by name; a later mod's buff replaces an earlier
+/// one of the same name.
+pub fn buff_blueprints(mods: &[Mod]) -> Result<BTreeMap<String, std::sync::Arc<crate::skirmish::BuffDef>>, String> {
+    let mut out = BTreeMap::new();
+    for m in mods {
+        for (name, root) in m.buff_blueprints()? {
+            let def = crate::skirmish::BuffDef::from_value(&name, &root);
+            out.insert(name, std::sync::Arc::new(def));
+        }
+    }
+    Ok(out)
 }
 
 /// Applies `mods` in order to `roots` (keyed by upper-case blueprint id).

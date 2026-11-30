@@ -308,6 +308,7 @@ fn order_cue(cmd: &Command) -> &'static str {
         Command::Enhance { .. } => UI_ORDER_BUILD,
         Command::SetRepeat { .. } | Command::CancelProduce { .. } => UI_ORDER_PRODUCE,
         Command::GiveUnits { .. } => UI_ORDER_STOP,
+        Command::Teleport { .. } => UI_ORDER_MOVE,
     }
 }
 
@@ -2275,6 +2276,9 @@ impl GameAudio {
             }
             SimEvent::UpgradeComplete { pos, .. } => {
                 self.play("GLB_Enhance_Stop", SPEC_ENHANCE, Some(to_world(pos.0, pos.1, pos.2)), 1.0);
+            }
+            SimEvent::Teleported { to, .. } => {
+                self.play("GLB_Enhance_Stop", SPEC_ENHANCE, Some(to_world(to.0, to.1, to.2)), 1.0);
             }
             // Construction is voiced from the unit lifecycle diff (start / activate).
             SimEvent::BuildSpark { .. } => {}

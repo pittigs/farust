@@ -102,7 +102,8 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// v23 (Phase 88): the handshake carries the map's content hash; the sync request asks for the
 /// map too and the host streams it as a `FARMP1` bundle (chunk index [`MAP_CHUNK_INDEX`]).
 /// Lobby state: map hash / size, the host's map vote pool, per-peer map status.
-pub const PROTOCOL_VERSION: u32 = 23;
+/// v24 (Phase 89): `Command::Teleport` (command tag 31); sim rules v16.
+pub const PROTOCOL_VERSION: u32 = 24;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).

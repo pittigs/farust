@@ -31,7 +31,12 @@ use crate::sim::{SCALE, TICK_HZ, Vec2};
 use crate::spatial::{SPATIAL_CELL_MILLI, SpatialGrid};
 use crate::terrain::HeightField;
 
+mod abilities;
 mod state_dump;
+pub use abilities::{
+    ActiveBuff, AuraSpec, BuffAffect, BuffDef, BuffMod, BuffRef, BuffStacks, MissileSpec, ShieldSpec, ShieldTiming,
+    TeleportSpec, buff_calc,
+};
 #[cfg(test)]
 pub use state_dump::DebugPerturb;
 pub use state_dump::{FieldDiff, StateDump};
@@ -61,8 +66,6 @@ pub const OVERCHARGE_DAMAGE: i64 = 12_000 * SCALE;
 pub const OVERCHARGE_SPLASH: i64 = 2_500;
 /// ACU Overcharge range.
 pub const OVERCHARGE_RANGE: i64 = 22 * SCALE;
-/// Shield downtime after collapse or energy stall (50 ticks = 5s).
-pub const SHIELD_RECHARGE_DELAY: u32 = 50;
 /// Phase 18: Forged Alliance default per-army unit cap.
 pub const DEFAULT_UNIT_CAP: u32 = 1000;
 /// Phase 18: anti-nuke interceptor cost (projectile blueprint `TIMMissileIntercerptor01`).
@@ -210,27 +213,28 @@ pub struct EnhancementSpec {
     pub cost_mass: i64,
     pub cost_energy: i64,
     pub build_work: i64,
-    /// Effects (0 / false = none).
-    pub new_build_rate: i64,
-    pub add_health: i64,
-    pub regen_per_tick: i64,
+    /// Engineering tech level granted (`BuildableCategoryAdds` TIER2 / TIER3).
     pub engineering_tier: u8,
-    pub new_max_radius: i64,
-    pub new_rate_of_fire_milli: i64,
-    pub damage_add: i64,
-    pub new_damage_radius: i64,
-    pub vision_radius: i64,
-    pub omni_radius: i64,
-    pub mass_per_tick: i64,
-    pub energy_per_tick: i64,
+    /// Phase 89: buffs while installed — FA enhancement keys (`NewHealth`, `NewRegenRate`,
+    /// `NewBuildRate`, `NewMaxRadius`, `NewRateOfFire`, `ZephyrDamageMod`, `NewVisionRadius`,
+    /// `ProductionPerSecond*`, ...) translated to one inline buff, plus the farust `Buffs` list.
+    pub buffs: Vec<BuffRef>,
+    /// Energy upkeep per tick of a maintained non-shield effect (stealth, cloak, jammer,
+    /// fields, or `MaintenanceActive = true`); FA's teleporter has none.
     pub upkeep_per_tick: i64,
-    pub shield_max_hp: i64,
-    pub shield_radius: i64,
-    pub shield_regen_per_tick: i64,
-    pub personal_shield: bool,
+    /// Phase 89: shield installed by this enhancement (personal or bubble, FA timing keys).
+    pub shield: Option<ShieldSpec>,
     pub radar_stealth: bool,
     pub cloak: bool,
     pub jammer_radius: i64,
+    /// Phase 89: stealth / cloak field around the unit (`RadarStealthFieldRadius` /
+    /// `CloakFieldRadius`), milli.
+    pub stealth_field_radius: i64,
+    pub cloak_field_radius: i64,
+    /// Phase 89: grants `RULEUCC_Teleport` (FA `Teleporter`, or `CommandCaps`).
+    pub teleport: bool,
+    /// Phase 89: periodic area buffs (FA Restoration Field, farust `Aura` / `Auras`).
+    pub auras: Vec<AuraSpec>,
 }
 
 impl EnhancementSpec {
@@ -283,6 +287,28 @@ pub struct UnitTypeExt {
     pub untargetable: bool,
     /// Phase 33: satellite an orbital launch centre keeps in orbit (resolved by the catalog).
     pub satellite: Option<String>,
+    /// Phase 89: blueprint categories (upper-case), for aura filters.
+    pub categories: Vec<String>,
+    /// Phase 89: `Defense.RegenRate` (milli-health per second).
+    pub regen_per_sec: i64,
+    /// Phase 89: blueprint shield timing (`Defense.Shield`).
+    pub shield_timing: ShieldTiming,
+    /// Phase 89: teleport costs (`Economy.Teleport*Mod`) and whether the blueprint itself
+    /// allows it (`General.CommandCaps.RULEUCC_Teleport`).
+    pub teleport: TeleportSpec,
+    pub teleport_cap: bool,
+    /// Phase 89: auras of the unit itself (farust `Aura` / `Auras`).
+    pub auras: Vec<AuraSpec>,
+    /// Phase 89: weapons switched on by an installed enhancement, `(enhancement, weapon)`:
+    /// `EnabledByEnhancement`, or a `ManualFire` weapon labelled like an enhancement (FA's
+    /// Seraphim `Missile`, enabled from the unit script).
+    pub enh_weapons: Vec<(String, WeaponType)>,
+    /// Phase 89: enhancement-enabled manual-fire missile launchers, `(enhancement, launcher)`;
+    /// they fire on `Command::LaunchMissile` only.
+    pub enh_missiles: Vec<(String, MissileSpec)>,
+    /// Phase 89: `(weapon label, projectile blueprint path)` of launchers whose missile cost
+    /// is read from the projectile's `Economy` when the catalog loads.
+    pub missile_projectiles: Vec<(String, String)>,
 }
 
 /// Phase 30: air staging platform data (`Transport.DockingSlots`, `AI.Refueling*`,
@@ -310,10 +336,11 @@ pub struct EnhancementState {
     pub build_rate: i64,
     /// Engineering tech level granted (0/1 = T1).
     pub engineering_tier: u8,
+    /// Health regenerated per tick (blueprint `Defense.RegenRate` plus buffs).
     pub regen_per_tick: i64,
     pub mass_per_tick: i64,
     pub energy_per_tick: i64,
-    /// Non-shield maintenance (stealth, cloak, jammer, teleporter) per tick.
+    /// Non-shield maintenance (stealth, cloak, jammer, fields) per tick.
     pub upkeep_per_tick: i64,
     pub radar_stealth: bool,
     pub cloak: bool,
@@ -322,6 +349,12 @@ pub struct EnhancementState {
     pub health_bonus: i64,
     /// Upkeep could not be paid this tick: intel effects are offline.
     pub stalled: bool,
+    /// Phase 89: fields, teleport, missile launcher and auras from installed enhancements.
+    pub stealth_field_radius: i64,
+    pub cloak_field_radius: i64,
+    pub teleport: bool,
+    pub missile: Option<MissileSpec>,
+    pub auras: Vec<AuraSpec>,
 }
 
 /// Strips a `<LOC key>` prefix from a blueprint display string.
@@ -338,7 +371,8 @@ const EXCLUDED_WEAPONS: &[&str] =
 
 /// Weapons that FA only switches on once an ACU/SCU enhancement is installed
 /// (`EnabledByEnhancement`, e.g. Cybran `Torpedo` / `NMissile` / `MLG`, UEF `TacMissile`).
-/// The sim does not model enhancement-enabled weapons, so they never fire.
+/// They are not auto weapons of the type; Phase 89 lists them in `UnitTypeExt::enh_weapons`
+/// / `enh_missiles` and switches them on with the enhancement.
 fn weapon_enhancement_gated(w: &Value) -> bool {
     w.get_str("EnabledByEnhancement").is_some_and(|e| !e.is_empty())
 }
@@ -467,6 +501,11 @@ pub struct WeaponType {
     pub stun: Option<(u32, i64)>,
     /// Phase 59: forward firing cone half-angle (mrad) for winged aircraft weapons; 0 = 360°.
     pub forward_arc_mrad: i64,
+    /// Phase 89: blueprint `RateOfFire` (milli shots/s), for rate-of-fire buffs.
+    pub rof_milli: i64,
+    /// Phase 89: only fires at naval units (target layers without `Land` / `Air`, e.g. the
+    /// Cybran ACU torpedo). Set on enhancement weapons only (see Phase 89 leftovers).
+    pub naval_only: bool,
 }
 
 /// Phase 33: the first `BuffType = 'STUN'` entry of a weapon's `Buffs` list that applies
@@ -511,7 +550,12 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// 14 = Phase 71 campaign AI base managers (rebuild, factory waves, base defence, base economy).
 /// 15 = `ManualFire` / `EnabledByEnhancement` weapons never auto-fire (Seraphim ACU/SCU
 ///      Laanse missile, Cybran ACU torpedo, Cybran SCU nanite missile).
-pub const RULES_VERSION: u32 = 15;
+/// 16 = Phase 89 data-driven abilities: buffs (FA `BuffCalculate`) from enhancements and
+///      auras, blueprint `Defense.RegenRate`, enhancement weapons and missile launchers,
+///      teleport (`Command::Teleport`), enhancement stealth / cloak fields, FA shield timing
+///      (recharge / drain recharge / regen start, full refill, no overkill pass-through) and
+///      no continuous teleporter upkeep.
+pub const RULES_VERSION: u32 = 16;
 
 /// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
 /// operations that already declare 8 armies).
@@ -960,6 +1004,94 @@ impl MotionSpec {
     }
 }
 
+/// Phase 89: one auto weapon from its blueprint table (shared by always-on and
+/// enhancement-enabled weapons).
+fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_winged_air: bool) -> Option<WeaponType> {
+    let q = |v: f64| (v * SCALE as f64).round() as i64;
+    let per_tick = |v: f64| q(v) / TICK_HZ as i64;
+    let mut d = t.get_f64("Damage").unwrap_or(0.0);
+    if d <= 0.0 && role != Role::PointDefense && role != Role::AntiAir && tier >= 2 {
+        // Fallback for salvo weapons without inline Damage parsed cleanly
+        d = if tier == 4 { 400.0 } else { 80.0 };
+    }
+    let rof = t.get_f64("RateOfFire").unwrap_or(1.0);
+    if d <= 0.0 || r <= 0.0 || rof <= 0.0 {
+        return None;
+    }
+
+    let layers_str = t
+        .get("FireTargetLayerCapsTable")
+        .map(|tbl| {
+            ["Land", "Air", "Water", "Seabed"].iter().filter_map(|k| tbl.get_str(k)).collect::<Vec<_>>().join("|")
+        })
+        .unwrap_or_default();
+    let range_cat = t.get_str("RangeCategory").unwrap_or("");
+    let explicit_aa =
+        role == Role::AntiAir || range_cat == "UWRC_AntiAir" || label.contains("AA") || layers_str.contains("Air");
+    let only_aa = role == Role::AntiAir
+        || range_cat == "UWRC_AntiAir"
+        || (layers_str.contains("Air")
+            && !layers_str.contains("Land")
+            && !layers_str.contains("Water")
+            && !layers_str.contains("Seabed"));
+    let anti_air = explicit_aa;
+    let anti_surface = !only_aa;
+
+    let splash_radius = t.get_f64("DamageRadius").map(q).unwrap_or(0).max(0);
+    let muzzle_velocity = t.get_f64("MuzzleVelocity").map(per_tick).unwrap_or(0).max(0);
+    let turret_yaw_bone = t.get_str("TurretBoneYaw").map(ToOwned::to_owned);
+    let turret_pitch_bone = t.get_str("TurretBonePitch").map(ToOwned::to_owned);
+    let deg_to_mrad = |deg: f64| ((deg * MRAD_PER_DEG_MILLI as f64) / 1000.0).round() as i64;
+    let turreted = t.get_bool("Turreted").unwrap_or(turret_yaw_bone.is_some()) && turret_yaw_bone.is_some();
+    let turret_yaw_speed = if turreted {
+        (deg_to_mrad(t.get_f64("TurretYawSpeed").unwrap_or(90.0).max(1.0)) / TICK_HZ as i64).max(1)
+    } else {
+        0
+    };
+    let firing_tolerance = deg_to_mrad(t.get_f64("FiringTolerance").unwrap_or(2.0).clamp(0.0, 180.0)).max(5);
+    let beam = t.get("BeamLifetime").is_some() || t.get_bool("ContinuousBeam").unwrap_or(false) || muzzle_velocity <= 0;
+    let lead_target = t.get_bool("LeadTarget").unwrap_or(true);
+    let emp = t.get_str("DamageType") == Some("EMP");
+    let stun = weapon_stun(t);
+    let kamikaze = t.get_str("WeaponCategory") == Some("Kamikaze");
+    let forward_arc_mrad = if is_winged_air {
+        let yaw_range = t.get_f64("TurretYawRange");
+        let is_bomb =
+            t.get_bool("NeedToComputeBombDrop").unwrap_or(false) || t.get_str("WeaponCategory") == Some("Bomb");
+        if let Some(yr) = yaw_range.filter(|&r| (10.0..179.0).contains(&r)) {
+            deg_to_mrad(yr)
+        } else if is_bomb || !t.get_bool("Turreted").unwrap_or(turret_yaw_bone.is_some()) {
+            785 // ±45° forward pass cone for bombs / fixed-wing nose mounts
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    Some(WeaponType {
+        label,
+        damage: q(d),
+        range: q(r),
+        reset: combat::cooldown_reset_ticks(TICK_HZ, q(rof)),
+        splash_radius,
+        muzzle_velocity,
+        anti_air,
+        anti_surface,
+        turret_yaw_bone,
+        turret_pitch_bone,
+        turret_yaw_speed,
+        firing_tolerance,
+        beam: beam && !kamikaze,
+        lead_target,
+        emp,
+        kamikaze,
+        stun,
+        forward_arc_mrad,
+        rof_milli: q(rof),
+        naval_only: false,
+    })
+}
+
 /// Quantized unit type derived once from a blueprint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitType {
@@ -1193,94 +1325,7 @@ impl UnitType {
                     return None;
                 }
 
-                let mut d = t.get_f64("Damage").unwrap_or(0.0);
-                if d <= 0.0 && role != Role::PointDefense && role != Role::AntiAir && tier >= 2 {
-                    // Fallback for salvo weapons without inline Damage parsed cleanly
-                    d = if tier == 4 { 400.0 } else { 80.0 };
-                }
-                let rof = t.get_f64("RateOfFire").unwrap_or(1.0);
-                if d <= 0.0 || r <= 0.0 || rof <= 0.0 {
-                    return None;
-                }
-
-                let layers_str = t
-                    .get("FireTargetLayerCapsTable")
-                    .map(|tbl| {
-                        ["Land", "Air", "Water", "Seabed"]
-                            .iter()
-                            .filter_map(|k| tbl.get_str(k))
-                            .collect::<Vec<_>>()
-                            .join("|")
-                    })
-                    .unwrap_or_default();
-                let range_cat = t.get_str("RangeCategory").unwrap_or("");
-                let explicit_aa = role == Role::AntiAir
-                    || range_cat == "UWRC_AntiAir"
-                    || label.contains("AA")
-                    || layers_str.contains("Air");
-                let only_aa = role == Role::AntiAir
-                    || range_cat == "UWRC_AntiAir"
-                    || (layers_str.contains("Air")
-                        && !layers_str.contains("Land")
-                        && !layers_str.contains("Water")
-                        && !layers_str.contains("Seabed"));
-                let anti_air = explicit_aa;
-                let anti_surface = !only_aa;
-
-                let splash_radius = t.get_f64("DamageRadius").map(q).unwrap_or(0).max(0);
-                let muzzle_velocity = t.get_f64("MuzzleVelocity").map(per_tick).unwrap_or(0).max(0);
-                let turret_yaw_bone = t.get_str("TurretBoneYaw").map(ToOwned::to_owned);
-                let turret_pitch_bone = t.get_str("TurretBonePitch").map(ToOwned::to_owned);
-                let deg_to_mrad = |deg: f64| ((deg * MRAD_PER_DEG_MILLI as f64) / 1000.0).round() as i64;
-                let turreted = t.get_bool("Turreted").unwrap_or(turret_yaw_bone.is_some()) && turret_yaw_bone.is_some();
-                let turret_yaw_speed = if turreted {
-                    (deg_to_mrad(t.get_f64("TurretYawSpeed").unwrap_or(90.0).max(1.0)) / TICK_HZ as i64).max(1)
-                } else {
-                    0
-                };
-                let firing_tolerance =
-                    deg_to_mrad(t.get_f64("FiringTolerance").unwrap_or(2.0).clamp(0.0, 180.0)).max(5);
-                let beam = t.get("BeamLifetime").is_some()
-                    || t.get_bool("ContinuousBeam").unwrap_or(false)
-                    || muzzle_velocity <= 0;
-                let lead_target = t.get_bool("LeadTarget").unwrap_or(true);
-                let emp = t.get_str("DamageType") == Some("EMP");
-                let stun = weapon_stun(t);
-                let kamikaze = t.get_str("WeaponCategory") == Some("Kamikaze");
-                let forward_arc_mrad = if is_winged_air {
-                    let yaw_range = t.get_f64("TurretYawRange");
-                    let is_bomb = t.get_bool("NeedToComputeBombDrop").unwrap_or(false)
-                        || t.get_str("WeaponCategory") == Some("Bomb");
-                    if let Some(yr) = yaw_range.filter(|&r| (10.0..179.0).contains(&r)) {
-                        deg_to_mrad(yr)
-                    } else if is_bomb || !t.get_bool("Turreted").unwrap_or(turret_yaw_bone.is_some()) {
-                        785 // ±45° forward pass cone for bombs / fixed-wing nose mounts
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                };
-                Some(WeaponType {
-                    label,
-                    damage: q(d),
-                    range: q(r),
-                    reset: combat::cooldown_reset_ticks(TICK_HZ, q(rof)),
-                    splash_radius,
-                    muzzle_velocity,
-                    anti_air,
-                    anti_surface,
-                    turret_yaw_bone,
-                    turret_pitch_bone,
-                    turret_yaw_speed,
-                    firing_tolerance,
-                    beam: beam && !kamikaze,
-                    lead_target,
-                    emp,
-                    kamikaze,
-                    stun,
-                    forward_arc_mrad,
-                })
+                weapon_type_from(t, label, r, role, tier, is_winged_air)
             })
             .collect();
 
@@ -1388,7 +1433,8 @@ impl UnitType {
             if role == Role::MissileSilo { if tier >= 3 { 12_000 * SCALE } else { 250 * SCALE } } else { 0 };
         let missile_cost_energy =
             if role == Role::MissileSilo { if tier >= 3 { 1_350_000 * SCALE } else { 5_000 * SCALE } } else { 0 };
-        let ext = UnitTypeExt::from_blueprint(role, tier, domain, root, &cats, &raw_weapons);
+        let vision_radius = q(intel_f("VisionRadius").max(vision_default));
+        let ext = UnitTypeExt::from_blueprint(id, role, tier, domain, root, &cats, &raw_weapons, vision_radius);
         // Phase 59: all non-structure aircraft fly at `Air.MaxAirspeed` (`Physics.MaxSpeed`
         // is a ground placeholder for aircraft); mobile non-structures (including mobile
         // sonars) read `Physics.MaxSpeed`.
@@ -1433,7 +1479,7 @@ impl UnitType {
             energy_per_tick: per_tick(econ_f("ProductionPerSecondEnergy")),
             storage_mass: q(econ_f("StorageMass")),
             storage_energy: q(econ_f("StorageEnergy")),
-            vision_radius: q(intel_f("VisionRadius").max(vision_default)),
+            vision_radius,
             radar_radius: q(intel_f("RadarRadius").max(0.0)),
             shield_max_hp,
             shield_radius,
@@ -1460,13 +1506,16 @@ impl UnitTypeExt {
     /// Phase 18 blueprint extraction: `Intel`, `Transport`, `Enhancements` and missile
     /// countermeasure data. Pure; mesh-derived transport capacity is filled in by
     /// [`Catalog::load`].
+    #[allow(clippy::too_many_arguments)]
     pub fn from_blueprint(
+        id: &str,
         role: Role,
         tier: u8,
         domain: NavDomain,
         root: &Value,
         cats: &[String],
         raw_weapons: &[&Value],
+        vision_radius: i64,
     ) -> Self {
         let q = |v: f64| (v * SCALE as f64).round() as i64;
         let per_tick = |v: f64| q(v) / TICK_HZ as i64;
@@ -1624,19 +1673,131 @@ impl UnitTypeExt {
             }
         }
 
+        // Phase 89: data-driven abilities.
+        out.categories = cats.iter().map(|c| c.to_ascii_uppercase()).collect();
+        let defense = root.get("Defense");
+        out.regen_per_sec = q(defense.and_then(|d| d.get_f64("RegenRate")).unwrap_or(0.0).max(0.0));
+        if let Some(sh) = defense.and_then(|d| d.get("Shield")) {
+            out.shield_timing = ShieldTiming::from_value(sh);
+        }
+        out.teleport = TeleportSpec::from_economy(root.get("Economy"));
+        out.teleport_cap = root
+            .get("General")
+            .and_then(|g| g.get("CommandCaps"))
+            .and_then(|c| c.get_bool("RULEUCC_Teleport"))
+            .unwrap_or(false);
+        out.auras = AuraSpec::list_from(id, root);
+
+        let enh_names: Vec<&str> = root
+            .get("Enhancements")
+            .map(|e| e.keyed_tables().into_iter().map(|(n, _)| n).filter(|n| *n != "Slots").collect())
+            .unwrap_or_default();
+        let is_winged_air =
+            domain == NavDomain::Air && root.get("Air").and_then(|a| a.get_bool("Winged")).unwrap_or(false);
+        for w in raw_weapons {
+            let label = w.get_str("Label").unwrap_or("");
+            let manual = w.get_bool("ManualFire").unwrap_or(false);
+            let Some(enh) = w
+                .get_str("EnabledByEnhancement")
+                .filter(|e| !e.is_empty())
+                .map(str::to_string)
+                .or_else(|| (manual && enh_names.contains(&label)).then(|| label.to_string()))
+            else {
+                continue;
+            };
+            let counted = w.get_bool("CountedProjectile").unwrap_or(false)
+                || w.get("MaxProjectileStorage").is_some()
+                || w.get_str("WeaponCategory") == Some("Missile");
+            if manual {
+                // Manual-fire launchers (UEF TML / Billy, Seraphim Laanse) fire on explicit
+                // `LaunchMissile` orders; other manual weapons have no order and stay off.
+                if counted && let Some(m) = MissileSpec::from_weapon(label, w, None) {
+                    if w.get("ProjectileEconomy").is_none()
+                        && let Some(p) = w.get_str("ProjectileId")
+                    {
+                        out.missile_projectiles.push((label.to_string(), p.to_string()));
+                    }
+                    out.enh_missiles.push((enh, m));
+                }
+                continue;
+            }
+            let Some(r) = w.get_f64("MaxRadius") else {
+                continue;
+            };
+            if let Some(mut wt) = weapon_type_from(w, label.to_string(), r, role, tier, is_winged_air) {
+                let layers = w
+                    .get("FireTargetLayerCapsTable")
+                    .map(|tbl| {
+                        ["Land", "Air", "Water", "Seabed"]
+                            .iter()
+                            .filter_map(|k| tbl.get_str(k))
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    })
+                    .unwrap_or_default();
+                wt.naval_only = !layers.is_empty() && !layers.contains("Land") && !layers.contains("Air");
+                out.enh_weapons.push((enh, wt));
+            }
+        }
+
         if let Some(enh) = root.get("Enhancements") {
+            let primary = raw_weapons.first().and_then(|w| {
+                Some((
+                    w.get_str("Label")?.to_string(),
+                    w.get_f64("MaxRadius").unwrap_or(0.0),
+                    w.get_f64("RateOfFire").unwrap_or(1.0),
+                ))
+            });
+            let radii = raw_weapons
+                .iter()
+                .filter_map(|w| Some((w.get_str("Label")?.to_string(), w.get_f64("MaxRadius")?)))
+                .collect();
+            let ctx = abilities::EnhCtx {
+                unit_id: id,
+                build_rate: root.get("Economy").and_then(|e| e.get_f64("BuildRate")).unwrap_or(0.0),
+                vision: vision_radius,
+                omni: out.intel.omni_radius,
+                primary,
+                radii,
+            };
             for (name, e) in enh.keyed_tables() {
                 if name == "Slots" {
                     continue;
                 }
                 let f = |k: &str| e.get_f64(k).unwrap_or(0.0);
-                let shield_hp = q(f("ShieldMaxHealth").max(0.0));
-                let shield_size = e.get_f64("ShieldSize");
-                let personal = e.get_bool("PersonalShield").unwrap_or(false)
-                    || (shield_hp > 0 && shield_size.is_none_or(|s| s <= 4.0));
                 let cat_adds = e.get_str("BuildableCategoryAdds").unwrap_or("").to_ascii_uppercase();
-                let cloak_enh = name.contains("Cloak");
-                let stealth_enh = name.contains("Stealth") || cloak_enh;
+                // FA's Cybran scripts switch personal stealth / cloak on by enhancement name;
+                // mods use the Intel-style `RadarStealth` / `Cloak` keys.
+                let cloak = e.get_bool("Cloak").unwrap_or(false) || name.contains("Cloak");
+                let radar_stealth = e.get_bool("RadarStealth").unwrap_or(false) || name.contains("Stealth") || cloak;
+                let (mut fa_mods, mut auras) = abilities::fa_enhancement_buffs(name, e, &ctx);
+                auras.extend(AuraSpec::list_from(&format!("{id}.{name}"), e));
+                let mut buffs = abilities::parse_buff_refs(&format!("{id}.{name}"), e.get("Buffs"));
+                if !fa_mods.is_empty() {
+                    fa_mods.sort_by_key(|m| m.affect);
+                    buffs.insert(
+                        0,
+                        BuffRef::Inline(Arc::new(BuffDef {
+                            name: format!("{id}.{name}"),
+                            buff_type: format!("{id}.{name}"),
+                            stacks: BuffStacks::Replace,
+                            duration_ticks: 0,
+                            mods: fa_mods,
+                        })),
+                    );
+                }
+                let shield = ShieldSpec::from_enhancement(e);
+                let jammer_radius = q(f("NewJammerRadius").max(0.0));
+                let stealth_field_radius = q(f("RadarStealthFieldRadius").max(0.0));
+                let cloak_field_radius = q(f("CloakFieldRadius").max(0.0));
+                let maintained = radar_stealth
+                    || cloak
+                    || jammer_radius > 0
+                    || stealth_field_radius > 0
+                    || cloak_field_radius > 0
+                    || e.get_bool("MaintenanceActive").unwrap_or(false);
+                let teleport = name == "Teleporter"
+                    || e.get("CommandCaps").and_then(|c| c.get_bool("RULEUCC_Teleport")).unwrap_or(false);
                 out.enhancements.push(EnhancementSpec {
                     name: name.to_string(),
                     display: strip_loc(e.get_str("Name").unwrap_or(name)),
@@ -1646,9 +1807,6 @@ impl UnitTypeExt {
                     cost_mass: q(f("BuildCostMass")).max(1),
                     cost_energy: q(f("BuildCostEnergy")).max(1),
                     build_work: (f("BuildTime").max(0.1) * TICK_HZ as f64).round().max(1.0) as i64,
-                    new_build_rate: f("NewBuildRate").round().max(0.0) as i64,
-                    add_health: q(f("NewHealth").max(0.0)),
-                    regen_per_tick: per_tick(f("NewRegenRate").max(0.0)),
                     engineering_tier: if cat_adds.contains("TIER3") {
                         3
                     } else if cat_adds.contains("TIER2") {
@@ -1656,26 +1814,20 @@ impl UnitTypeExt {
                     } else {
                         0
                     },
-                    new_max_radius: q(f("NewMaxRadius").max(0.0)),
-                    new_rate_of_fire_milli: q(f("NewRateOfFire").max(0.0)),
-                    damage_add: q(f("ZephyrDamageMod") + f("NewDamageMod") + f("AdditionalDamage")),
-                    new_damage_radius: q(f("NewDamageRadius").max(0.0)),
-                    vision_radius: q(f("NewVisionRadius").max(0.0)),
-                    omni_radius: q(f("NewOmniRadius").max(0.0)),
-                    mass_per_tick: per_tick(f("ProductionPerSecondMass").max(0.0)),
-                    energy_per_tick: per_tick(f("ProductionPerSecondEnergy").max(0.0)),
-                    upkeep_per_tick: per_tick(f("MaintenanceConsumptionPerSecondEnergy").max(0.0)),
-                    shield_max_hp: shield_hp,
-                    shield_radius: if shield_hp > 0 { q((shield_size.unwrap_or(3.0) * 0.5).max(1.5)) } else { 0 },
-                    shield_regen_per_tick: if shield_hp > 0 {
-                        per_tick(e.get_f64("ShieldRegenRate").unwrap_or(40.0)).max(1)
+                    buffs,
+                    upkeep_per_tick: if shield.is_none() && maintained {
+                        per_tick(f("MaintenanceConsumptionPerSecondEnergy").max(0.0))
                     } else {
                         0
                     },
-                    personal_shield: personal,
-                    radar_stealth: stealth_enh,
-                    cloak: cloak_enh,
-                    jammer_radius: q(f("NewJammerRadius").max(0.0)),
+                    shield,
+                    radar_stealth,
+                    cloak,
+                    jammer_radius,
+                    stealth_field_radius,
+                    cloak_field_radius,
+                    teleport,
+                    auras,
                 });
             }
         }
@@ -1993,9 +2145,44 @@ pub struct Catalog {
     pub roster: Arc<roster::Roster>,
     /// Phase 24: enabled blueprint mods (recorded in replay / save / handshake headers).
     pub mods: Vec<mods::ModIdentity>,
+    /// Phase 89: `BuffBlueprint` definitions by name (from mods), for named buff references.
+    pub buffs: BTreeMap<String, Arc<BuffDef>>,
 }
 
 impl Catalog {
+    /// Phase 89: a buff reference's definition (inline, or a `BuffBlueprint` by name).
+    pub fn resolve_buff(&self, r: &BuffRef) -> Option<Arc<BuffDef>> {
+        match r {
+            BuffRef::Inline(d) => Some(Arc::clone(d)),
+            BuffRef::Named(n) => self.buffs.get(n).cloned(),
+        }
+    }
+
+    /// Phase 89: reads the missile cost of enhancement launchers from their projectile
+    /// blueprints (`projectiles.scd`, `Economy`); launchers keep the FA defaults when the
+    /// projectile is missing.
+    fn fill_missile_costs(&mut self, game_dir: &Path) {
+        let scd_path = scd::gamedata_dir(game_dir).join("projectiles.scd");
+        let mut cache: BTreeMap<String, Option<Value>> = BTreeMap::new();
+        for t in self.types.values_mut() {
+            for (label, proj) in t.ext.missile_projectiles.clone() {
+                let econ = cache
+                    .entry(proj.to_ascii_lowercase())
+                    .or_insert_with(|| {
+                        let inner = proj.trim_start_matches('/');
+                        let (_, bytes) = scd::read_scd_file_ci(&scd_path, inner).ok()?;
+                        let (_, root) = blueprint::parse_any_blueprint(&String::from_utf8_lossy(&bytes)).ok()?;
+                        root.get("Economy").cloned()
+                    })
+                    .clone();
+                let Some(econ) = econ else { continue };
+                if let Some((_, m)) = t.ext.enh_missiles.iter_mut().find(|(_, m)| m.label == label) {
+                    m.set_economy(&econ);
+                }
+            }
+        }
+    }
+
     /// [`Faction::can_build`] plus Phase 18 extras.
     pub fn faction_can_build(&self, faction: usize, unit_type: &str) -> bool {
         self.factions.get(faction).is_some_and(|f| f.can_build(unit_type))
@@ -2204,6 +2391,7 @@ impl Catalog {
         mods::apply(&mut roots, mod_list)?;
         let mut cat = Self::from_roots(game_dir, &roots)?;
         cat.mods = mod_list.iter().map(mods::Mod::identity).collect();
+        cat.buffs = mods::buff_blueprints(mod_list)?;
         Ok(cat)
     }
 
@@ -2349,6 +2537,7 @@ impl Catalog {
                 spec.large = l;
             }
         }
+        cat.fill_missile_costs(game_dir);
         Ok(cat)
     }
 }
@@ -2435,6 +2624,11 @@ pub enum UnitOrder {
     Ferry {
         from: (i64, i64),
         to: (i64, i64),
+    },
+    /// Phase 89: charge the teleporter in place, then warp to `(x, y)`.
+    Teleport {
+        x: i64,
+        y: i64,
     },
 }
 
@@ -2629,6 +2823,12 @@ pub enum Command {
         units: Vec<UnitId>,
         to: ArmyId,
     },
+    /// Phase 89: units with a teleporter (`RULEUCC_Teleport`) charge it and warp to `(x, y)`.
+    Teleport {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+    },
     /// Phase 18: `transports` fly to `(x, y)` and drop their cargo.
     Unload {
         transports: Vec<UnitId>,
@@ -2691,6 +2891,8 @@ pub struct WeaponState {
     pub stun: Option<(u32, i64)>,
     /// Phase 59: forward firing cone half-angle (mrad) for winged aircraft weapons; 0 = 360°.
     pub forward_arc_mrad: i64,
+    /// Phase 89: fires at naval targets only.
+    pub naval_only: bool,
     /// Phase 29: current turret yaw (mrad, `atan2(dx, dz)` convention).
     pub yaw: i64,
 }
@@ -2714,6 +2916,7 @@ impl WeaponState {
             kamikaze: w.kamikaze,
             stun: w.stun,
             forward_arc_mrad: w.forward_arc_mrad,
+            naval_only: w.naval_only,
             yaw: 0,
         }
     }
@@ -2822,6 +3025,17 @@ pub struct Unit {
     air_breakoff_ticks: u16,
     /// Phase 59: cached blueprint motion/flight parameters (refreshed on upgrade).
     pub motion: MotionSpec,
+    /// Phase 89: timed buffs (auras), in application order.
+    pub buffs: Vec<ActiveBuff>,
+    /// Phase 89: ticks charged towards the queued teleport.
+    pub teleport_progress: u32,
+    /// Phase 89: shield timing of the active shield (blueprint or enhancement).
+    pub shield_timing: ShieldTiming,
+    /// Phase 89: ticks until shield regeneration resumes after a hit.
+    pub shield_regen_wait: u32,
+    /// Phase 89: the running recharge refills the shield (collapse) rather than keeping its
+    /// health (energy stall).
+    pub shield_refill: bool,
 }
 
 impl Unit {
@@ -2924,14 +3138,47 @@ pub struct Projectile {
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum SimEvent {
-    WeaponFired { from: (i64, i64, i64), to: (i64, i64, i64), army: ArmyId, heavy: bool, anti_air: bool },
-    Explosion { pos: (i64, i64, i64), radius: i64, is_nuke: bool },
-    AcuDied { pos: (i64, i64, i64), army: ArmyId },
-    BuildSpark { pos: (i64, i64, i64), army: ArmyId },
-    ShieldHit { pos: (i64, i64, i64), army: ArmyId },
-    MissileLaunched { pos: (i64, i64, i64), is_nuke: bool },
-    MissileIntercepted { pos: (i64, i64, i64) },
-    UpgradeComplete { pos: (i64, i64, i64), army: ArmyId },
+    WeaponFired {
+        from: (i64, i64, i64),
+        to: (i64, i64, i64),
+        army: ArmyId,
+        heavy: bool,
+        anti_air: bool,
+    },
+    Explosion {
+        pos: (i64, i64, i64),
+        radius: i64,
+        is_nuke: bool,
+    },
+    AcuDied {
+        pos: (i64, i64, i64),
+        army: ArmyId,
+    },
+    BuildSpark {
+        pos: (i64, i64, i64),
+        army: ArmyId,
+    },
+    ShieldHit {
+        pos: (i64, i64, i64),
+        army: ArmyId,
+    },
+    MissileLaunched {
+        pos: (i64, i64, i64),
+        is_nuke: bool,
+    },
+    MissileIntercepted {
+        pos: (i64, i64, i64),
+    },
+    UpgradeComplete {
+        pos: (i64, i64, i64),
+        army: ArmyId,
+    },
+    /// Phase 89: a unit warped from `from` to `to`.
+    Teleported {
+        from: (i64, i64, i64),
+        to: (i64, i64, i64),
+        army: ArmyId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3237,6 +3484,12 @@ pub struct Skirmish {
 pub const APM_WINDOW_TICKS: u64 = 60 * TICK_HZ;
 
 /// Integer square root (floor) for non-negative `i128`.
+/// Phase 89: ACU Overcharge range — FA scripts re-range Overcharge with the primary gun's
+/// range enhancements (`ChangeMaxRadius` on both), so it is never below the gun.
+fn overcharge_range(u: &Unit) -> i64 {
+    u.weapons.first().map(|w| isqrt(w.range_sq)).unwrap_or(0).max(OVERCHARGE_RANGE)
+}
+
 pub fn isqrt(v: i128) -> i64 {
     if v <= 0 {
         return 0;
@@ -4878,14 +5131,47 @@ impl Skirmish {
                 let Some(u) = self.unit(unit) else {
                     return false;
                 };
-                if u.army != army || u.role != Role::MissileSilo || u.silo_missiles == 0 {
+                if u.army != army || u.silo_missiles == 0 || u.carried_by.is_some() {
                     return false;
                 }
                 let p = self.clamp_cmd(x, y);
-                if let Some(u_mut) = self.units.get_mut(&unit) {
-                    u_mut.orders.push_back(UnitOrder::LaunchMissile { x: p.0, y: p.1 });
+                if u.role == Role::MissileSilo {
+                    if let Some(u_mut) = self.units.get_mut(&unit) {
+                        u_mut.orders.push_back(UnitOrder::LaunchMissile { x: p.0, y: p.1 });
+                    }
+                    return true;
                 }
+                // Phase 89: an enhancement launcher (ACU / SCU) fires at targets in its range.
+                let Some(m) = u.enh.missile.as_ref() else {
+                    return false;
+                };
+                if dist_sq((u.pos.x, u.pos.y), p) > (m.range as i128) * (m.range as i128) {
+                    return false;
+                }
+                self.push_order(unit, UnitOrder::LaunchMissile { x: p.0, y: p.1 }, false);
                 true
+            }
+            Command::Teleport { units, x, y } => {
+                let p = self.clamp_cmd(x, y);
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                let mut any = false;
+                for id in ids {
+                    let Some(u) = self.unit(id) else {
+                        continue;
+                    };
+                    if u.army != army || u.carried_by.is_some() || !self.can_teleport(u) {
+                        continue;
+                    }
+                    let max = self.catalog.get(&u.type_id).map(|t| t.ext.teleport.max_range).unwrap_or(0);
+                    if max > 0 && dist_sq((u.pos.x, u.pos.y), p) > (max as i128) * (max as i128) {
+                        continue;
+                    }
+                    self.push_order(id, UnitOrder::Teleport { x: p.0, y: p.1 }, false);
+                    any = true;
+                }
+                any
             }
             Command::ToggleShield { units, enabled } => {
                 let mut any = false;
@@ -5252,7 +5538,11 @@ impl Skirmish {
                 carried_by: None,
                 cargo: Vec::new(),
                 repeat_queue: false,
-                enh: EnhancementState::default(),
+                enh: EnhancementState {
+                    regen_per_tick: t.ext.regen_per_sec / TICK_HZ as i64,
+                    auras: t.ext.auras.clone(),
+                    ..EnhancementState::default()
+                },
                 radar_stealth: false,
                 cloaked: false,
                 omni_radius: t.ext.intel.omni_radius,
@@ -5279,6 +5569,11 @@ impl Skirmish {
                 bank_mrad: 0,
                 air_breakoff_ticks: 0,
                 motion: t.motion,
+                buffs: Vec::new(),
+                teleport_progress: 0,
+                shield_timing: t.ext.shield_timing,
+                shield_regen_wait: 0,
+                shield_refill: false,
             },
         );
         // Phase 31: a finished engineering station comes with its pod drones.
@@ -5512,6 +5807,7 @@ impl Skirmish {
             self.step_income();
             self.step_shields();
             self.step_enhancements();
+            self.step_abilities();
             self.step_silos();
         }
         {
@@ -5673,47 +5969,52 @@ impl Skirmish {
         }
     }
 
+    /// Shield upkeep, regeneration and recharge (Phase 89: FA `shield.lua` timing from the
+    /// blueprint). A shield collapsed by damage recharges for `ShieldRechargeTime` and comes
+    /// back full; an energy stall takes it down for `ShieldEnergyDrainRechargeTime` with its
+    /// health kept; regeneration waits `ShieldRegenStartTime` after each hit. Upkeep is paid
+    /// while recharging too, and a stall pauses the recharge.
     fn step_shields(&mut self) {
         let ids: Vec<UnitId> = self.units.values().filter(|u| u.shield_max_hp > 0).map(|u| u.id).collect();
         for id in ids {
-            let (army, max_sh, upkeep, regen, on, cur_sh, cd) = match self.units.get(&id) {
-                Some(u) if u.alive && u.shield_max_hp > 0 => (
-                    u.army,
-                    u.shield_max_hp,
-                    u.shield_upkeep,
-                    u.shield_regen,
-                    u.shield_on,
-                    u.shield_hp,
-                    u.shield_recharge_cd,
-                ),
+            let (army, max_sh, upkeep, on, cd) = match self.units.get(&id) {
+                Some(u) if u.alive && u.shield_max_hp > 0 => {
+                    (u.army, u.shield_max_hp, u.shield_upkeep, u.shield_on, u.shield_recharge_cd)
+                }
                 _ => continue,
             };
             if !on {
                 continue;
             }
+            let a = &mut self.armies[army as usize];
+            let paid = upkeep <= 0 || a.energy >= upkeep;
+            if paid {
+                a.energy -= upkeep.max(0);
+            }
+            let Some(u) = self.units.get_mut(&id) else { continue };
             if cd > 0 {
-                if let Some(u) = self.units.get_mut(&id) {
+                if paid {
                     u.shield_recharge_cd -= 1;
                     if u.shield_recharge_cd == 0 {
-                        u.shield_hp = (max_sh / 5).max(1);
+                        if u.shield_refill {
+                            u.shield_hp = max_sh;
+                        }
+                        u.shield_hp = u.shield_hp.max(1);
+                        u.shield_refill = false;
                     }
                 }
                 continue;
             }
-            let a = &mut self.armies[army as usize];
-            if upkeep > 0 && a.energy < upkeep {
-                // Energy stall collapses shield
-                if let Some(u) = self.units.get_mut(&id) {
-                    u.shield_hp = 0;
-                    u.shield_recharge_cd = SHIELD_RECHARGE_DELAY;
-                }
+            if !paid {
+                // Energy stall: down until recharged, health kept.
+                u.shield_recharge_cd = u.shield_timing.drain_recharge_ticks.max(1);
+                u.shield_refill = false;
                 continue;
             }
-            a.energy -= upkeep;
-            if cur_sh < max_sh
-                && let Some(u) = self.units.get_mut(&id)
-            {
-                u.shield_hp = (u.shield_hp + regen).min(max_sh);
+            if u.shield_regen_wait > 0 {
+                u.shield_regen_wait -= 1;
+            } else if u.shield_hp < max_sh {
+                u.shield_hp = (u.shield_hp + u.shield_regen).min(max_sh);
             }
         }
     }
@@ -5869,6 +6170,185 @@ impl Skirmish {
         }
     }
 
+    /// Phase 89: teleport charging and warping, enhancement missile launchers building
+    /// their missiles, auras applying their buffs, and timed buffs wearing off. Ascending
+    /// unit ids; inert for units without these abilities.
+    fn step_abilities(&mut self) {
+        let tick = self.tick;
+        let mut teleporting = Vec::new();
+        let mut launchers = Vec::new();
+        let mut aura_units = Vec::new();
+        let mut expiring = Vec::new();
+        for u in self.units.values().filter(|u| u.alive) {
+            if matches!(u.orders.front(), Some(UnitOrder::Teleport { .. })) {
+                teleporting.push(u.id);
+            } else if u.teleport_progress > 0 {
+                expiring.push(u.id);
+            }
+            if u.enh.missile.as_ref().is_some_and(|m| u.silo_missiles < m.storage) {
+                launchers.push(u.id);
+            }
+            if u.enh.auras.iter().any(|a| tick.is_multiple_of(a.period_ticks.max(1) as u64)) {
+                aura_units.push(u.id);
+            }
+            if u.buffs.iter().any(|b| b.expires <= tick) {
+                expiring.push(u.id);
+            }
+        }
+
+        // Teleport: FA drains `energy` evenly over `ticks` (an energy stall pauses the
+        // charge), then warps the unit; it cannot move meanwhile.
+        for id in teleporting {
+            let Some(u) = self.units.get(&id) else { continue };
+            let Some(UnitOrder::Teleport { x, y }) = u.orders.front().cloned() else { continue };
+            let spec = self.catalog.get(&u.type_id).map(|t| t.ext.teleport).unwrap_or_default();
+            if !self.can_teleport(u) || u.carried_by.is_some() {
+                let u = self.units.get_mut(&id).unwrap();
+                u.orders.pop_front();
+                u.teleport_progress = 0;
+                continue;
+            }
+            let (army, p, ticks) = (u.army, u.teleport_progress as i64, spec.ticks.max(1) as i64);
+            let cost = spec.energy * (p + 1) / ticks - spec.energy * p / ticks;
+            let a = &mut self.armies[army as usize];
+            if a.energy < cost {
+                continue;
+            }
+            a.energy -= cost;
+            let u = self.units.get_mut(&id).unwrap();
+            u.teleport_progress += 1;
+            if (u.teleport_progress as i64) < ticks {
+                continue;
+            }
+            let from = (u.pos.x, u.pos.y, u.altitude);
+            let dest = self.walkable_near(id, (x, y));
+            let u = self.units.get_mut(&id).unwrap();
+            u.orders.pop_front();
+            u.teleport_progress = 0;
+            u.pos = Vec2 { x: dest.0, y: dest.1 };
+            u.path.clear();
+            u.path_goal = None;
+            u.cur_speed = 0;
+            u.moving = false;
+            let to = (dest.0, dest.1, u.altitude);
+            self.emit_event(SimEvent::Teleported { from, to, army });
+        }
+
+        // Enhancement launchers build missiles at the unit's build rate (FA silo build).
+        for id in launchers {
+            let Some(u) = self.units.get(&id) else { continue };
+            if u.stunned > 0 || u.build_paused || u.carried_by.is_some() {
+                continue;
+            }
+            let Some(m) = u.enh.missile.clone() else { continue };
+            let rate = self.unit_build_stats(u).map(|r| r.0).unwrap_or(0).max(1);
+            let (army, p) = (u.army, u.silo_progress.min(m.work));
+            let next = (p + rate).min(m.work);
+            let work = m.work.max(1);
+            let cm = m.cost_mass * next / work - m.cost_mass * p / work;
+            let ce = m.cost_energy * next / work - m.cost_energy * p / work;
+            let a = &mut self.armies[army as usize];
+            if a.mass < cm || a.energy < ce {
+                continue;
+            }
+            a.mass -= cm;
+            a.energy -= ce;
+            let u = self.units.get_mut(&id).unwrap();
+            if next >= m.work {
+                u.silo_missiles += 1;
+                u.silo_progress = 0;
+            } else {
+                u.silo_progress = next;
+            }
+        }
+
+        // Auras: own (or allied) units in range matching the category filter get the buffs.
+        let mut refresh: Vec<UnitId> = Vec::new();
+        for src in aura_units {
+            let Some(u) = self.units.get(&src) else { continue };
+            if u.carried_by.is_some() {
+                continue;
+            }
+            let (army, sp) = (u.army, (u.pos.x, u.pos.y));
+            let auras: Vec<AuraSpec> =
+                u.enh.auras.iter().filter(|a| tick.is_multiple_of(a.period_ticks.max(1) as u64)).cloned().collect();
+            for aura in auras {
+                let defs: Vec<Arc<BuffDef>> = aura.buffs.iter().filter_map(|r| self.catalog.resolve_buff(r)).collect();
+                let r2 = (aura.radius as i128) * (aura.radius as i128);
+                let targets: Vec<UnitId> =
+                    self.units
+                        .values()
+                        .filter(|t| {
+                            t.alive
+                                && t.carried_by.is_none()
+                                && (t.id != src || aura.include_self)
+                                && (t.army == army || (aura.allies && self.are_allies(army, t.army)))
+                                && dist_sq(sp, (t.pos.x, t.pos.y)) <= r2
+                                && (aura.categories.is_empty()
+                                    || self.catalog.get(&t.type_id).is_some_and(|ty| {
+                                        ty.ext.categories.iter().any(|c| aura.categories.contains(c))
+                                    }))
+                        })
+                        .map(|t| t.id)
+                        .collect();
+                for tid in targets {
+                    for d in &defs {
+                        if self.apply_buff(tid, d) {
+                            refresh.push(tid);
+                        }
+                    }
+                }
+            }
+        }
+        for id in expiring {
+            if let Some(u) = self.units.get_mut(&id) {
+                let before = u.buffs.len();
+                u.buffs.retain(|b| b.expires > tick);
+                if !matches!(u.orders.front(), Some(UnitOrder::Teleport { .. })) {
+                    u.teleport_progress = 0;
+                }
+                if u.buffs.len() != before {
+                    refresh.push(id);
+                }
+            }
+        }
+        refresh.sort_unstable();
+        refresh.dedup();
+        for id in refresh {
+            self.refresh_abilities(id);
+        }
+    }
+
+    /// Phase 89: puts timed buff `def` on unit `id` following its `Stacks` rule. Returns
+    /// whether the unit's stats need recomputing (a re-applied buff only extends its time).
+    fn apply_buff(&mut self, id: UnitId, def: &Arc<BuffDef>) -> bool {
+        let tick = self.tick;
+        let Some(u) = self.units.get_mut(&id) else {
+            return false;
+        };
+        let expires = if def.duration_ticks == 0 { u64::MAX } else { tick + def.duration_ticks as u64 };
+        let same_type = |b: &ActiveBuff| b.def.buff_type == def.buff_type;
+        match def.stacks {
+            BuffStacks::Ignore if u.buffs.iter().any(same_type) => false,
+            BuffStacks::Stack | BuffStacks::Ignore => {
+                u.buffs.push(ActiveBuff { def: Arc::clone(def), expires });
+                true
+            }
+            BuffStacks::Replace => {
+                let n_same = u.buffs.iter().filter(|b| same_type(b)).count();
+                if n_same == 1
+                    && let Some(b) = u.buffs.iter_mut().find(|b| b.def.name == def.name && same_type(b))
+                {
+                    b.expires = expires;
+                    return false;
+                }
+                u.buffs.retain(|b| !same_type(b));
+                u.buffs.push(ActiveBuff { def: Arc::clone(def), expires });
+                true
+            }
+        }
+    }
+
     /// Phase 18: finish enhancement `name` on unit `id` (install or remove), then refold
     /// every installed enhancement's effects into the unit.
     fn complete_enhancement(&mut self, id: UnitId, name: &str) {
@@ -5893,51 +6373,68 @@ impl Skirmish {
         u.enh.installed.sort();
         let ev = (u.pos.x, u.pos.y, u.altitude + 2 * SCALE);
         let army = u.army;
-        self.refresh_enhancement_effects(id);
+        self.refresh_abilities(id);
         self.emit_event(SimEvent::UpgradeComplete { pos: ev, army });
     }
 
-    /// Recomputes enhancement-derived stats (build rate, tech level, HP bonus, regen,
-    /// production, upkeep, intel, primary-weapon mods, vision/omni, shields) from the
-    /// installed set. HP bonuses apply as deltas so veterancy bonuses survive.
-    fn refresh_enhancement_effects(&mut self, id: UnitId) {
-        let Some(t) = self.units.get(&id).and_then(|u| self.catalog.get(&u.type_id)).cloned() else {
+    /// Phase 89: whether unit `u` may teleport (blueprint `RULEUCC_Teleport` or an installed
+    /// teleporter enhancement).
+    pub fn can_teleport(&self, u: &Unit) -> bool {
+        u.enh.teleport || self.catalog.get(&u.type_id).is_some_and(|t| t.ext.teleport_cap)
+    }
+
+    /// Phase 89: recomputes every ability-derived stat of unit `id` from its blueprint, its
+    /// installed enhancements and its timed buffs: buffs (FA `BuffCalculate` over max health,
+    /// regen, build rate, vision / omni / radar, production, speed and per-weapon damage /
+    /// splash / range / rate of fire), enhancement weapons and missile launcher, shield,
+    /// intel, fields, teleport and auras. HP bonuses apply as deltas so veterancy survives.
+    fn refresh_abilities(&mut self, id: UnitId) {
+        let catalog = &self.catalog;
+        let Some(u) = self.units.get_mut(&id) else {
             return;
         };
-        let u = self.units.get_mut(&id).unwrap();
+        let Some(t) = catalog.get(&u.type_id) else {
+            return;
+        };
+        let installed = |name: &str| u.enh.installed.iter().any(|(_, n)| n == name);
         let specs: Vec<&EnhancementSpec> = u.enh.installed.iter().filter_map(|(_, n)| t.ext.enhancement(n)).collect();
+        let mut defs: Vec<Arc<BuffDef>> = Vec::new();
+        for r in specs.iter().flat_map(|s| s.buffs.iter()) {
+            if let Some(d) = catalog.resolve_buff(r) {
+                defs.push(d);
+            }
+        }
+        defs.extend(u.buffs.iter().map(|b| Arc::clone(&b.def)));
+        let mods: Vec<&BuffMod> = defs.iter().flat_map(|d| d.mods.iter()).collect();
+        let of = |a: BuffAffect| mods.iter().copied().filter(move |m| m.affect == a);
+
         let mut st = EnhancementState {
             installed: u.enh.installed.clone(),
             stalled: u.enh.stalled,
+            auras: t.ext.auras.clone(),
             ..EnhancementState::default()
         };
-        let (mut range, mut rof, mut dmg_add, mut dmg_radius) = (0i64, 0i64, 0i64, 0i64);
-        let mut vision = t.vision_radius;
-        let mut omni = t.ext.intel.omni_radius;
-        let mut shield: Option<&EnhancementSpec> = None;
-        let mut health_bonus = 0i64;
+        let build_rate = (buff_calc(t.build_rate * SCALE, of(BuffAffect::BuildRate)) + SCALE / 2).div_euclid(SCALE);
+        st.build_rate = if build_rate != t.build_rate { build_rate.max(0) } else { 0 };
         for s in &specs {
-            st.build_rate = st.build_rate.max(s.new_build_rate);
             st.engineering_tier = st.engineering_tier.max(s.engineering_tier);
-            health_bonus += s.add_health;
-            st.regen_per_tick += s.regen_per_tick;
-            st.mass_per_tick += s.mass_per_tick;
-            st.energy_per_tick += s.energy_per_tick;
-            if s.shield_max_hp > 0 {
-                shield = Some(s);
-            } else {
-                st.upkeep_per_tick += s.upkeep_per_tick;
-            }
+            st.upkeep_per_tick += s.upkeep_per_tick;
             st.radar_stealth |= s.radar_stealth;
             st.cloak |= s.cloak;
             st.jammer_radius = st.jammer_radius.max(s.jammer_radius);
-            range = range.max(s.new_max_radius);
-            rof = rof.max(s.new_rate_of_fire_milli);
-            dmg_add += s.damage_add;
-            dmg_radius = dmg_radius.max(s.new_damage_radius);
-            vision = vision.max(s.vision_radius);
-            omni = omni.max(s.omni_radius);
+            st.stealth_field_radius = st.stealth_field_radius.max(s.stealth_field_radius);
+            st.cloak_field_radius = st.cloak_field_radius.max(s.cloak_field_radius);
+            st.teleport |= s.teleport;
+            st.auras.extend(s.auras.iter().cloned());
         }
+        st.missile = t.ext.enh_missiles.iter().find(|(e, _)| installed(e)).map(|(_, m)| m.clone());
+        if st.missile.as_ref().map(|m| &m.label) != u.enh.missile.as_ref().map(|m| &m.label) {
+            // FA empties the silo when the launcher changes (TML → Billy) or is removed.
+            u.silo_missiles = 0;
+            u.silo_progress = 0;
+        }
+
+        let health_bonus = buff_calc(t.max_hp, of(BuffAffect::MaxHealth)) - t.max_hp;
         let delta = health_bonus - u.enh.health_bonus;
         u.max_hp = (u.max_hp + delta).max(1);
         if delta > 0 {
@@ -5945,26 +6442,43 @@ impl Skirmish {
         }
         u.hp = u.hp.clamp(1, u.max_hp);
         st.health_bonus = health_bonus;
+        let regen_per_sec = if of(BuffAffect::RegenPercent).next().is_some() {
+            // FA `RegenPercent` replaces the regen rate with a share of max health.
+            buff_calc(u.max_hp, of(BuffAffect::RegenPercent))
+        } else {
+            buff_calc(t.ext.regen_per_sec, of(BuffAffect::Regen))
+        };
+        st.regen_per_tick = regen_per_sec.max(0) / TICK_HZ as i64;
+        let per_sec = |v: i64| v * TICK_HZ as i64;
+        st.mass_per_tick = (buff_calc(per_sec(t.mass_per_tick), of(BuffAffect::MassProduction))
+            - per_sec(t.mass_per_tick))
+            / TICK_HZ as i64;
+        st.energy_per_tick = (buff_calc(per_sec(t.energy_per_tick), of(BuffAffect::EnergyProduction))
+            - per_sec(t.energy_per_tick))
+            / TICK_HZ as i64;
+        u.vision_radius = buff_calc(t.vision_radius, of(BuffAffect::VisionRadius)).max(0);
+        u.omni_radius = buff_calc(t.ext.intel.omni_radius, of(BuffAffect::OmniRadius)).max(0);
+        u.radar_radius = buff_calc(t.radar_radius, of(BuffAffect::RadarRadius)).max(0);
+        let move_mult = buff_calc(SCALE, of(BuffAffect::MoveMult)).max(0);
+        u.speed = t.speed_per_tick * move_mult / SCALE;
 
         let old_cd: Vec<u32> = u.weapons.iter().map(|w| w.cooldown).collect();
         let old_yaw: Vec<i64> = u.weapons.iter().map(|w| w.yaw).collect();
-        u.weapons = t
-            .weapons
-            .iter()
+        let enabled = t.weapons.iter().chain(t.ext.enh_weapons.iter().filter(|(e, _)| installed(e)).map(|(_, w)| w));
+        u.weapons = enabled
             .enumerate()
             .map(|(i, w)| {
-                let mut r = w.range;
-                let mut reset = w.reset;
-                let mut damage = w.damage;
-                let mut splash = w.splash_radius;
-                if i == 0 {
-                    r = r.max(range);
-                    if rof > 0 {
-                        reset = combat::cooldown_reset_ticks(TICK_HZ, rof);
-                    }
-                    damage = (damage + dmg_add).max(1);
-                    splash = splash.max(dmg_radius);
-                }
+                let on = |a: BuffAffect| mods.iter().copied().filter(move |m| m.affect == a && m.applies_to(&w.label));
+                let damage = buff_calc(w.damage, on(BuffAffect::Damage)).max(1);
+                let splash = buff_calc(w.splash_radius, on(BuffAffect::DamageRadius)).max(0);
+                let r = buff_calc(w.range, on(BuffAffect::MaxRadius)).max(0);
+                let rof_val = buff_calc(SCALE, on(BuffAffect::RateOfFire));
+                let reset = if rof_val != SCALE && rof_val > 0 {
+                    let rof = if w.rof_milli > 0 { w.rof_milli } else { 10 * SCALE / w.reset.max(1) as i64 };
+                    combat::cooldown_reset_ticks(TICK_HZ, (rof * SCALE / rof_val).max(1))
+                } else {
+                    w.reset
+                };
                 WeaponState {
                     damage,
                     range_sq: (r as i128) * (r as i128),
@@ -5976,34 +6490,39 @@ impl Skirmish {
                 }
             })
             .collect();
-        u.max_range = u.weapons.iter().map(|w| isqrt(w.range_sq)).max().unwrap_or(0);
+        u.max_range = u.weapons.iter().filter(|w| !w.naval_only).map(|w| isqrt(w.range_sq)).max().unwrap_or(0);
         u.can_fire_aa = u.weapons.iter().any(|w| w.anti_air);
         u.can_fire_surface = u.weapons.iter().any(|w| w.anti_surface);
-        u.vision_radius = vision;
-        u.omni_radius = omni;
 
-        match shield {
+        match specs.iter().rev().find_map(|s| s.shield.as_ref()) {
             Some(s) => {
-                let fresh = u.shield_max_hp != s.shield_max_hp;
-                u.shield_max_hp = s.shield_max_hp;
-                u.shield_radius = s.shield_radius;
-                u.shield_regen = s.shield_regen_per_tick;
+                let fresh = u.shield_max_hp != s.max_hp;
+                u.shield_max_hp = s.max_hp;
+                u.shield_radius = s.radius;
+                u.shield_regen = s.regen_per_tick;
                 u.shield_upkeep = s.upkeep_per_tick;
-                u.shield_personal = s.personal_shield;
+                u.shield_personal = s.personal;
+                u.shield_timing = s.timing;
                 if fresh {
                     u.shield_on = true;
-                    u.shield_hp = s.shield_max_hp;
+                    u.shield_hp = s.max_hp;
                     u.shield_recharge_cd = 0;
+                    u.shield_regen_wait = 0;
                 }
             }
             None => {
-                u.shield_max_hp = t.shield_max_hp;
-                u.shield_radius = t.shield_radius;
+                if u.shield_max_hp != t.shield_max_hp || u.shield_radius != t.shield_radius {
+                    // An enhancement shield was removed: back to the blueprint's.
+                    u.shield_max_hp = t.shield_max_hp;
+                    u.shield_radius = t.shield_radius;
+                    u.shield_hp = u.shield_hp.min(t.shield_max_hp);
+                    u.shield_on = t.shield_max_hp > 0;
+                    u.shield_recharge_cd = 0;
+                }
                 u.shield_regen = t.shield_regen_per_tick;
                 u.shield_upkeep = t.shield_energy_upkeep;
                 u.shield_personal = false;
-                u.shield_hp = u.shield_hp.min(t.shield_max_hp);
-                u.shield_on = t.shield_max_hp > 0;
+                u.shield_timing = t.ext.shield_timing;
             }
         }
         u.enh = st;
@@ -6062,6 +6581,7 @@ impl Skirmish {
                                 | UnitOrder::Reclaim { .. }
                                 | UnitOrder::Upgrade(_)
                                 | UnitOrder::Enhance(_)
+                                | UnitOrder::LaunchMissile { .. }
                         )
                     )
             }) {
@@ -6086,18 +6606,24 @@ impl Skirmish {
                 continue;
             }
 
-            // Missile launch execution for MissileSilo
-            if role == Role::MissileSilo
+            // Missile launch execution for MissileSilo (Phase 89: and enhancement launchers).
+            let launcher = self.units[&id].enh.missile.clone();
+            if (role == Role::MissileSilo || launcher.is_some())
                 && let Some(UnitOrder::LaunchMissile { x, y }) = head
             {
                 self.units.get_mut(&id).unwrap().orders.pop_front();
                 if silocnt > 0 {
                     self.units.get_mut(&id).unwrap().silo_missiles -= 1;
                     let ut = self.catalog.get(&type_id);
-                    let is_nuke = ut.is_some_and(|t| t.tier >= 3);
-                    let dmg = ut.map(|t| t.missile_damage).unwrap_or(6_000 * SCALE);
-                    let spl = ut.map(|t| t.missile_splash).unwrap_or(4 * SCALE);
-                    let missile_stun = ut.and_then(|t| t.missile_stun);
+                    let (is_nuke, dmg, spl, missile_stun) = match &launcher {
+                        Some(m) if role != Role::MissileSilo => (m.nuke, m.damage, m.splash, None),
+                        _ => (
+                            ut.is_some_and(|t| t.tier >= 3),
+                            ut.map(|t| t.missile_damage).unwrap_or(6_000 * SCALE),
+                            ut.map(|t| t.missile_splash).unwrap_or(4 * SCALE),
+                            ut.and_then(|t| t.missile_stun),
+                        ),
+                    };
                     self.spawn_projectile_full(
                         army,
                         Vec2 { x: pos.0, y: pos.1 },
@@ -6995,7 +7521,7 @@ impl Skirmish {
                         continue;
                     };
                     let in_r = if matches!(head, UnitOrder::Overcharge(_)) {
-                        let reach = (OVERCHARGE_RANGE + trad) as i128;
+                        let reach = (overcharge_range(&self.units[&id]) + trad) as i128;
                         dist_sq(pos, tp) <= reach * reach
                     } else {
                         self.in_weapon_range(&self.units[&id], t)
@@ -7048,7 +7574,10 @@ impl Skirmish {
                         MoveIntent::Waypoint { goal: tp }
                     });
                 }
-                UnitOrder::Upgrade(_) | UnitOrder::LaunchMissile { .. } | UnitOrder::Enhance(_) => return None,
+                UnitOrder::Upgrade(_)
+                | UnitOrder::LaunchMissile { .. }
+                | UnitOrder::Enhance(_)
+                | UnitOrder::Teleport { .. } => return None,
                 UnitOrder::Board(tid) => {
                     if !self.can_board(id, tid) {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
@@ -7776,6 +8305,13 @@ impl Skirmish {
                     fields.push((u.army, u.pos.x, u.pos.y, i.cloak_field_radius, true));
                 }
             }
+            // Phase 89: fields from enhancements (offline while their upkeep stalls).
+            if enh_on && u.enh.stealth_field_radius > 0 {
+                fields.push((u.army, u.pos.x, u.pos.y, u.enh.stealth_field_radius, false));
+            }
+            if enh_on && u.enh.cloak_field_radius > 0 {
+                fields.push((u.army, u.pos.x, u.pos.y, u.enh.cloak_field_radius, true));
+            }
             if u.omni_radius > 0 {
                 omni.push((u.army, u.pos.x, u.pos.y, u.omni_radius));
             }
@@ -7909,6 +8445,7 @@ impl Skirmish {
                 s.alive
                     && s.shield_on
                     && s.shield_hp > 0
+                    && s.shield_recharge_cd == 0
                     && s.shield_radius > 0
                     && (!s.shield_personal || s.id == target_id)
                     && self.are_allies(s.army, t_army)
@@ -7922,10 +8459,13 @@ impl Skirmish {
         {
             let absorbed = sh.shield_hp.min(remaining);
             sh.shield_hp -= absorbed;
-            remaining -= absorbed;
+            // Phase 89: FA shields swallow the whole shot unless `PassOverkillDamage`.
+            remaining = if sh.shield_timing.pass_overkill { remaining - absorbed } else { 0 };
+            sh.shield_regen_wait = sh.shield_timing.regen_start_ticks;
             if sh.shield_hp <= 0 {
                 sh.shield_hp = 0;
-                sh.shield_recharge_cd = SHIELD_RECHARGE_DELAY;
+                sh.shield_recharge_cd = sh.shield_timing.recharge_ticks.max(1);
+                sh.shield_refill = true;
             }
             let sh_army = sh.army;
             let sh_pos = (tx, ty, t_alt + 2 * SCALE);
@@ -8044,7 +8584,7 @@ impl Skirmish {
             {
                 let tp = (t.pos.x, t.pos.y);
                 let t_alt = t.altitude;
-                let reach = (OVERCHARGE_RANGE + t.radius) as i128;
+                let reach = (overcharge_range(&self.units[&id]) + t.radius) as i128;
                 if dist_sq(pos, tp) <= reach * reach && self.armies[army as usize].energy >= OVERCHARGE_ENERGY_COST {
                     self.armies[army as usize].energy -= OVERCHARGE_ENERGY_COST;
                     let tick = self.tick;
@@ -8101,6 +8641,7 @@ impl Skirmish {
                 self.unit(t)
                     .map(|u| (t, (u.pos.x, u.pos.y), u.radius, u.altitude, u.domain == NavDomain::Air, u.height, u.vel))
             });
+            let t_naval = target.and_then(|t| self.unit(t)).is_some_and(|u| u.domain == NavDomain::Naval);
             let (my_height, my_heading, my_heading_init, my_breakoff, my_bomber) = {
                 let me = &self.units[&id];
                 (me.height, me.heading_mrad, me.heading_init, me.air_breakoff_ticks, me.motion.bomber)
@@ -8143,7 +8684,7 @@ impl Skirmish {
                 let Some((tid, tp, tr, t_alt, t_air, t_height, t_vel)) = tinfo else {
                     continue;
                 };
-                if (t_air && !w.anti_air) || (!t_air && !w.anti_surface) || !aimed {
+                if (t_air && !w.anti_air) || (!t_air && !w.anti_surface) || !aimed || (w.naval_only && !t_naval) {
                     continue;
                 }
                 let alive = self.units.get(&tid).is_some_and(|t| t.alive);
@@ -8281,7 +8822,7 @@ impl Skirmish {
                 self.units.get_mut(&id).unwrap().weapons[wi].cooldown -= 1;
                 continue;
             }
-            if !w.anti_surface || w.kamikaze || dist_sq(pos, g) > w.range_sq {
+            if !w.anti_surface || w.kamikaze || w.naval_only || dist_sq(pos, g) > w.range_sq {
                 continue;
             }
             let tick = self.tick;
@@ -9001,6 +9542,16 @@ impl Skirmish {
                     m(&mut h, &v.to_le_bytes());
                 }
             }
+            // Phase 89 ability state, mixed only when non-default (pre-Phase-89 hashes kept).
+            if !u.buffs.is_empty() || u.teleport_progress > 0 || u.enh.missile.is_some() {
+                m(&mut h, b"P89U");
+                for b in &u.buffs {
+                    m(&mut h, b.def.name.as_bytes());
+                    m(&mut h, &b.expires.to_le_bytes());
+                }
+                m(&mut h, &u.teleport_progress.to_le_bytes());
+                m(&mut h, &u.silo_progress.to_le_bytes());
+            }
         }
         if self.options != GameOptions::default() {
             m(&mut h, b"P18O");
@@ -9074,6 +9625,8 @@ pub(crate) mod tests {
                     kamikaze: false,
                     stun: None,
                     forward_arc_mrad: 0,
+                    rof_milli: 1000,
+                    naval_only: false,
                 }]
             } else {
                 vec![]
