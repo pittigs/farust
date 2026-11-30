@@ -3010,4 +3010,154 @@ mod tests {
         try_join(&mut host, "Griefer", 0xbad, "hunter2").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Phase 88 exit: the host offers a map only it has (`PACK_88`) in the map vote; both
+    /// clients vote it in. Kim has an identical copy, Pat has none — only a different map with
+    /// the same id. Pat reports MISSING, the host STARTs, the handshake streams the map to Pat
+    /// only (progress reported, hash verified, cached by hash), and all three peers simulate
+    /// the match on the map Pat received with one hash every turn.
+    #[test]
+    fn client_without_the_host_map_receives_it_and_the_match_starts_synced() {
+        use crate::map_pack::{MapSyncCfg, TempDir, hash_map_dir, write_test_map};
+        use crate::skirmish::MapContext;
+        let host_game = TempDir::new("exit_host");
+        write_test_map(&host_game.0.join("maps"), "PACK_START", 0);
+        let host_map_dir = write_test_map(&host_game.0.join("maps"), "PACK_88", 7);
+        let kim_game = TempDir::new("exit_kim");
+        write_test_map(&kim_game.0.join("maps"), "PACK_START", 0);
+        write_test_map(&kim_game.0.join("maps"), "PACK_88", 7);
+        let pat_game = TempDir::new("exit_pat");
+        write_test_map(&pat_game.0.join("maps"), "PACK_START", 0);
+        let pat_other = write_test_map(&pat_game.0.join("maps"), "PACK_88", 99);
+        let caches = TempDir::new("exit_caches");
+        let want = hash_map_dir(&host_map_dir).unwrap();
+        assert_ne!(hash_map_dir(&pat_other).unwrap().hash, want.hash, "Pat's PACK_88 is another map");
+
+        let identify = |game: &std::path::Path, id: &str| {
+            let files = crate::scenario::find_map(game, id).unwrap();
+            let d = hash_map_dir(&files.dir).unwrap();
+            (d, files.dir)
+        };
+        let mut st = NetLobbyState::new("PACK_START", "Pack Test PACK_START", 4, 8888, 3, "Host", 0);
+        st.mods.clear();
+        let (d0, dir0) = identify(&host_game.0, "PACK_START");
+        st.set_map_identity(d0.hash, d0.bytes, Some(dir0));
+        st.map_pool = vec![PoolMap { id: "PACK_88".into(), name: "Pack Test PACK_88".into(), armies: 4 }];
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        let addr = host.local_addr.to_string();
+        let progress: crate::map_pack::SyncProgress = Default::default();
+        let opts = |game: &TempDir, who: &str, progress: Option<crate::map_pack::SyncProgress>| ClientOptions {
+            mod_sync: Some(crate::net::LobbyModSync {
+                local: Vec::new(),
+                cache_dir: caches.0.join(who).join("mods"),
+                search_mods_dir: false,
+            }),
+            map_sync: Some(MapSyncCfg {
+                game_dir: game.0.clone(),
+                cache_dir: caches.0.join(who).join("maps"),
+                progress,
+            }),
+            ..ClientOptions::default()
+        };
+        let mut kim = NetLobbyClient::connect_with(&addr, "Kim", opts(&kim_game, "kim", None));
+        let mut pat = NetLobbyClient::connect_with(&addr, "Pat", opts(&pat_game, "pat", Some(progress.clone())));
+        pump(&mut host, &mut [&mut kim, &mut pat], |h, cs| {
+            h.state.peers.len() == 3
+                && h.state.peers.iter().all(|p| p.map_state == PeerMapState::Have)
+                && cs.iter().all(|c| c.map_local == Some(true))
+        });
+        assert_eq!(pat.state.as_ref().unwrap().map_pool[0].id, "PACK_88", "clients see the host's pool");
+
+        // Both clients vote for the pool map; Pat does not have it.
+        kim.vote_map("PACK_88");
+        pat.vote_map("PACK_88");
+        pump(&mut host, &mut [&mut kim, &mut pat], |h, _| {
+            h.state.map_vote_winner().is_some_and(|(id, n)| id == "PACK_88" && n == 2)
+        });
+        let (map, _) = host.apply_votes(|id| (id == "PACK_88").then(|| ("Pack Test PACK_88".to_string(), 4)));
+        assert_eq!(map.as_deref(), Some("PACK_88"));
+        assert_eq!(host.state.map_hash, 0, "a switched map is unidentified until the host hashes it");
+        let (d, dir) = identify(&host_game.0, "PACK_88");
+        host.edit(|s| {
+            s.set_map_identity(d.hash, d.bytes, Some(dir));
+            Vec::new()
+        });
+        let (kim_id, pat_id) = (kim.peer_id.unwrap(), pat.peer_id.unwrap());
+        pump(&mut host, &mut [&mut kim, &mut pat], |h, _| {
+            h.state.peer(kim_id).is_some_and(|p| p.map_state == PeerMapState::Have)
+                && h.state.peer(pat_id).is_some_and(|p| p.map_state == PeerMapState::Missing)
+        });
+        assert_eq!(pat.map_local, Some(false));
+        assert_eq!(kim.map_local, Some(true));
+        assert_eq!(host.state.peers_missing_map(), vec!["Pat".to_string()]);
+        assert_eq!(host.state.map_bytes, want.bytes);
+        // Pat's lobby view shows the same: Pat downloads at START.
+        pump(&mut host, &mut [&mut kim, &mut pat], |h, cs| cs.iter().all(|c| c.state.as_ref() == Some(&{
+            let mut v = h.state.clone();
+            v.map_dir = None;
+            v
+        })));
+
+        // The test catalog has two factions (UEF and Cybran).
+        kim.set_faction(2);
+        pat.set_faction(0);
+        kim.set_ready(true);
+        pat.set_ready(true);
+        pump(&mut host, &mut [&mut kim, &mut pat], |h, _| {
+            h.state.start_check().is_ok()
+                && h.state.slots.iter().filter(|s| matches!(s.kind, NetSlotKind::Peer(_))).all(|s| s.faction == 0 || s.faction == 2)
+        });
+        host.begin_start().unwrap();
+        let t0 = Instant::now();
+        let launch = loop {
+            assert!(t0.elapsed() < Duration::from_secs(15));
+            match host.poll() {
+                HostPoll::Launch(l) => break l,
+                HostPoll::Failed(e) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        let host_files = crate::scenario::find_map(&host_game.0, "PACK_88").unwrap();
+        let map_host = MapContext::load_files(&host_game.0, &host_files).unwrap();
+        let (hs_host, mut t_host) = launch.into_transport(&map_host.starts).unwrap();
+        assert_eq!((hs_host.map_id.as_str(), hs_host.map_hash), ("PACK_88", want.hash));
+        let (hs_kim, t_kim) = wait_launch(&mut kim);
+        let (hs_pat, t_pat) = wait_launch(&mut pat);
+
+        // Pat received the host's folder into the hash-keyed cache; Kim used her own copy.
+        let pat_dir = hs_pat.map_dir.clone().unwrap();
+        assert_eq!(pat_dir, caches.0.join("pat").join("maps").join(format!("{:016x}", want.hash)).join("PACK_88"));
+        assert_eq!(hash_map_dir(&pat_dir).unwrap(), want);
+        assert_eq!(hs_kim.map_dir.as_deref(), Some(kim_game.0.join("maps").join("PACK_88").as_path()));
+        assert!(!caches.0.join("kim").join("maps").exists(), "nothing downloaded for Kim");
+        let t = progress.lock().unwrap().clone().unwrap();
+        assert_eq!(t.finished, Some(Ok(())));
+        assert!(t.total > want.bytes && t.done == t.total, "{t:?}");
+        assert!(t.label().contains("HASH VERIFIED"), "{}", t.label());
+        assert!(hash_map_dir(&pat_other).unwrap().hash != want.hash, "Pat's own map is untouched");
+
+        // Every peer builds the world from the map it has, and they stay in sync.
+        let ticks = 240;
+        let mut peers = Vec::new();
+        for (hs, game, t) in [(hs_kim, kim_game.0.clone(), t_kim), (hs_pat, pat_game.0.clone(), t_pat)] {
+            let mut t = t;
+            peers.push(std::thread::spawn(move || {
+                let map = MapContext::load_for_handshake(&game, &hs).unwrap();
+                let mut w =
+                    crate::net::world_from_handshake(crate::skirmish::tests::test_catalog(), &map, &hs).unwrap();
+                let mut core = crate::net::LockstepCore::from_handshake(&w, &hs);
+                let h = crate::net::run_headless(&mut t, &mut core, &mut w, ticks).unwrap();
+                (h, map.starts.clone(), map.mass_points.clone())
+            }));
+        }
+        let mut w = crate::net::world_from_handshake(crate::skirmish::tests::test_catalog(), &map_host, &hs_host).unwrap();
+        let mut core = crate::net::LockstepCore::from_handshake(&w, &hs_host);
+        let h = crate::net::run_headless(&mut t_host, &mut core, &mut w, ticks).unwrap();
+        assert_eq!(w.tick(), ticks);
+        for p in peers {
+            let (hp, starts, mass) = p.join().unwrap();
+            assert_eq!(hp, h, "{hp:016x} vs {h:016x}");
+            assert_eq!((starts, mass), (map_host.starts.clone(), map_host.mass_points.clone()));
+        }
+    }
 }

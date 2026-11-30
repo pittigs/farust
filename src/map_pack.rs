@@ -361,29 +361,23 @@ pub fn synced_maps_dir() -> PathBuf {
     crate::platform::cache_home().join("farust").join("synced-maps")
 }
 
-/// Maps in a synced cache root (`<root>/<hash>/<ID>/`), as `(listed id, folder)`.
-pub fn synced_map_dirs(root: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(rd) = std::fs::read_dir(root) else {
+/// Map folders directly inside `dir`, as `(folder name, folder)` (hidden entries skipped).
+fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut slots: Vec<PathBuf> = rd
+    let mut out: Vec<(String, PathBuf)> = rd
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir() && !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')))
+        .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
         .collect();
-    slots.sort();
-    let mut out = Vec::new();
-    for s in slots {
-        let Ok(rd) = std::fs::read_dir(&s) else { continue };
-        let mut maps: Vec<(String, PathBuf)> = rd
-            .flatten()
-            .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
-            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-            .collect();
-        maps.sort();
-        out.extend(maps);
-    }
+    out.sort();
     out
+}
+
+/// Maps in a synced cache root (`<root>/<hash>/<ID>/`), as `(listed id, folder)`.
+pub fn synced_map_dirs(root: &Path) -> Vec<(String, PathBuf)> {
+    subdirs(root).into_iter().flat_map(|(_, slot)| subdirs(&slot)).collect()
 }
 
 static GAME_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
@@ -459,7 +453,7 @@ impl MapSyncCfg {
 pub fn find_local_map(game_dir: &Path, cache_root: &Path, want: &MapIdentity) -> Option<PathBuf> {
     let base = base_id(&want.id);
     let slot = cache_root.join(format!("{:016x}", want.hash));
-    let mut cands: Vec<PathBuf> = synced_map_dirs(&slot)
+    let mut cands: Vec<PathBuf> = subdirs(&slot)
         .into_iter()
         .filter(|(id, _)| id.eq_ignore_ascii_case(base))
         .map(|(_, d)| d)
@@ -570,7 +564,7 @@ pub fn custom_missions() -> (Vec<MissionEntry>, Vec<String>) {
 // ---------------------------------------------------------------------------
 
 /// A small synthetic skirmish map folder `<root>/<id>/` (16×16 heightmap on a 256 × 256 map,
-/// two starts, mass points, named markers / areas for missions). `variant` changes the
+/// four starts, mass points, named markers / areas for missions). `variant` changes the
 /// terrain bytes (same id, different content hash). Returns the folder.
 #[cfg(test)]
 pub(crate) fn write_test_map(root: &Path, id: &str, variant: u16) -> PathBuf {
@@ -610,7 +604,7 @@ pub(crate) fn write_test_map(root: &Path, id: &str, variant: u16) -> PathBuf {
     };
     scmap.write_file(&dir.join(format!("{id}.scmap"))).unwrap();
     let scenario = format!(
-        "version = 3\nScenarioInfo = {{\n    name = 'Pack Test {id}',\n    type = 'skirmish',\n    size = {{256, 256}},\n    map = '/maps/{id}/{id}.scmap',\n    save = '/maps/{id}/{id}_save.lua',\n    script = '/maps/{id}/{id}_script.lua',\n    Configurations = {{\n        ['standard'] = {{\n            teams = {{ {{ name = 'FFA', armies = {{'ARMY_1', 'ARMY_2'}} }} }},\n        }},\n    }},\n}}\n"
+        "version = 3\nScenarioInfo = {{\n    name = 'Pack Test {id}',\n    type = 'skirmish',\n    size = {{256, 256}},\n    map = '/maps/{id}/{id}.scmap',\n    save = '/maps/{id}/{id}_save.lua',\n    script = '/maps/{id}/{id}_script.lua',\n    Configurations = {{\n        ['standard'] = {{\n            teams = {{ {{ name = 'FFA', armies = {{'ARMY_1', 'ARMY_2', 'ARMY_3', 'ARMY_4'}} }} }},\n        }},\n    }},\n}}\n"
     );
     let marker = |name: &str, ty: &str, x: f32, z: f32| {
         format!(
@@ -620,6 +614,8 @@ pub(crate) fn write_test_map(root: &Path, id: &str, variant: u16) -> PathBuf {
     let mut markers = String::new();
     markers += &marker("ARMY_1", "Blank Marker", 40.0, 40.0);
     markers += &marker("ARMY_2", "Blank Marker", 216.0, 216.0);
+    markers += &marker("ARMY_3", "Blank Marker", 216.0, 40.0);
+    markers += &marker("ARMY_4", "Blank Marker", 40.0, 216.0);
     markers += &marker("Mass 01", "Mass", 56.0, 40.0);
     markers += &marker("Mass 02", "Mass", 200.0, 216.0);
     markers += &marker("Outpost", "Blank Marker", 128.0, 128.0);
