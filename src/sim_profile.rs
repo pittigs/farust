@@ -700,14 +700,15 @@ pub fn cmd_perf_gate(args: &[String]) -> Result<(), String> {
     } else {
         print!("{}", format_gate(&g));
     }
-    if g.pass {
-        Ok(())
-    } else {
-        Err(format!(
-            "perf gate failed: head is {:.1}% slower than base (limit {:.0}%)",
+    if !g.pass {
+        // A verdict, not a usage error: no usage dump, just the failure and exit code 1.
+        eprintln!(
+            "error: perf gate failed: head is {:.1}% slower than base (limit {:.0}%)",
             -g.change_pct, g.max_regression_pct
-        ))
+        );
+        std::process::exit(1);
     }
+    Ok(())
 }
 
 /// Loads a profile summary file (used by tests and scripts).
