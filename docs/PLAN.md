@@ -3155,13 +3155,100 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
 
 ### Arc W — Faction framework & content pipeline (122–123)
 
-### Phase 122 — Faction framework (planned)
+### Phase 122 — Faction framework (done)
 - A faction becomes data: roster, build trees per factory/engineer tier, ACU and
   enhancement set, faction mechanic hooks (economy, construction, movement rules),
   UI theme, announcer/voice set, AI build-order tables. The four FA factions move
   onto it unchanged; mods can declare a faction (Phase 89 abilities as building blocks).
 - Exit: all FA goldens unchanged after the move; a test mod adds a fifth faction made of
   re-skinned FA units purely as data and it plays a full AI-vs-AI skirmish.
+- `src/faction.rs`: `FactionDef` parsed from `FactionBlueprint { .. }` files (engine blueprint
+  syntax): stable `Key`, `Name`, blueprint `Category`, wire id, content hash (FNV of the file, plus
+  the mod's uid and content hash), roster slots, `Reskin` rules / `Units` picks / `Names`,
+  `Mechanics`, `Theme`, `Voice`, `Effects`, `Ai` opening tables, optional `Base` FA faction to
+  inherit unset parts from. File format: `docs/FACTIONS.md` "Faction definition files".
+  - FA factions: `data/factions/{uef,cybran,aeon,seraphim}.bp`, compiled in (`include_str!`).
+    They replace `FACTION_TABLE` / `EXTENDED_FACTIONS` / `PHASE18_EXTRAS` (skirmish.rs), the Phase
+    19 opening constants (ai_build.rs) and the HUD theme colours (`scene::faction_theme`); a test
+    pins the data to the old tables (ids, roles, load order, extras, openings, colours).
+  - Registry (`faction::registry(mods)`): FA four with wire ids 0..4 for ever (UEF, Cybran, Aeon,
+    Seraphim — the replay / handshake army faction index), then mod factions in mod order; keys
+    unique. Mods carry factions in `factions/**/*.bp` (only `FactionBlueprint` files are read
+    there, so content packages' `factions/<f>/units/` stay out) or anywhere under `units/`;
+    they are part of the mod's file list, so the mod hash, streaming and conflict checks cover
+    them.
+  - Catalog: `Catalog::load_with_mods` → `from_roots_with_mods` (blueprint mods → faction
+    re-skins → `from_roots_with_factions(defs)`); each def's `RosterSlots::load_plan` loads
+    exactly what the old tables loaded (same roles; core slots required). `Faction` gains
+    `category` and `def` (theme / voice / mechanics / content hash accessors). The Phase 24 roster
+    assigns blueprints to the first registry category they carry (`BpInfo::with_faction_cats`;
+    FA order first, so FA indices are unchanged) and its playable sets follow catalog faction
+    order; factions sharing a category share its set. `Catalog::art_source` maps re-skinned ids
+    to their source unit (`art_id`), used by transport attach-point meshes and `UnitMeshCache`.
+  - Re-skins (`apply_reskins`): clones source blueprints under new ids; in every string token the
+    source faction category becomes the faction's `Category` and sibling ids become their new
+    ids (BuildableCategory, UpgradesTo, enhancement BuildableCategoryAdds), so the derived build
+    trees per factory / engineer tier come out as the source faction's; `Units` picks win over
+    the prefix rename (an Aeon ACU as `VNL0001`), with an enhancement whitelist (`XRemove` kept
+    with `X`); name overrides set `Description` / `General.UnitName`; clashing ids are refused.
+  - Mechanic hooks (`Mechanics`): `EconomyRule`, `ConstructionRule`, `MovementRule`, each
+    `Standard` (FA, the default) or `Scaled { pct }`; the catalog applies non-standard variants to
+    the faction's own unit types (production, build rate, surface speed), and `Command::Build`
+    asks `ConstructionRule::allows_site` (true for every current variant: site rules such as root
+    reach arrive with Phase 124 as new variants).
+  - AI: `ai_build::opening_for(faction)` reads the definition's tables (FA keys / hand-made test
+    factions fall back to the built-in data, unknown keys to UEF's as before); the two call sites
+    in `skirmish_ai.rs` changed by one line each. Unit picks already went through the `Faction`
+    slots and the derived roster.
+  - Presentation: `ClassicPalette::for_faction` (HUD) recolours the base FA palette with a mod
+    faction's `Theme` (FA palettes unchanged); the announcer / voice set follows `Voice`
+    (`audio_play`); `scene::faction_theme` reads the data.
+  - Lobbies: the skirmish lobby's faction cycler and `faction_label`, the net lobby's slot
+    factions (`net_lobby::faction_keys`) and `vault::sim_faction_label` list the FA four in lobby
+    order, then the enabled mods' factions; `--factions` accepts any registry key. The persisted
+    default faction and ranked (incl. `random`) stay FA-only.
+  - Handshake: protocol v25 appends a faction table (wire id, key, content hash) for every non-FA
+    faction in the setups (`Handshake::with_factions`, net lobby), checked by
+    `net::world_from_handshake` after mod sync (`faction mismatch: ...` names both sides). Replays
+    and saves are unchanged: their mod identities (content hashes) pin the registry.
+  - `farust factions [GAME_DIR] [--mod DIR]` lists the registry with roster sizes and ACUs.
+- RULES_VERSION stays 16 (no sim rule changed: the scaled hooks are catalog data, the build hook
+  allows every FA site); PROTOCOL_VERSION 24 → 25.
+- Exit met:
+  - FA goldens unchanged: `sim-run --ticks 10000` = 35db8f2bd7a6faf2, `golden_hashes_pin_cross_
+    platform_determinism` and the full suite with and without FA data pass; against a build of
+    235c553 on real FA data, hard-AI skirmishes are bit-identical (`skirmish --ai hard,hard`, to
+    victory: SCMP_007 uef/seraphim 15 089 ticks #3b07b44b10a3548a, SCMP_015 cybran/aeon 18 112
+    #97b1ddcdae549771, SCMP_002 aeon/uef 15 389 #321946aeb1a4869a, SCMP_009 seraphim/cybran 16 602
+    #2316d6c470966389; plus 6 000-tick runs), and `roster --json` / `roster --verify` match.
+  - Test mod "Vanguard Compact" (`faction_tests.rs`, data only): UEF tree re-skinned to `VN` /
+    `VX` / `VD` ids under category `VANGUARD`, the Aeon ACU as commander with two enhancements,
+    own colours, Cybran announcer, Economy (energy 110 %) and Construction (build rate 110 %)
+    hook variants. It shows up as the fifth lobby faction (wire id 4); its derived build tree is
+    its own (the re-skinned ACU builds `VNB0101`, not `UEB0101`).
+  - `phase122_exit_fifth_faction_plays_ai_vs_ai_synthetic` (always runs): synthetic FA
+    blueprints for the four factions + the mod; hard-AI Vanguard vs easy-AI Cybran on a 512 m
+    synthetic map ends in Victory(0) at tick 9 163, identical on 1 and 4 threads (hard vs hard
+    on the T1-only synthetic roster stalemates for 60 000 ticks, hence the easy opponent).
+  - `phase122_exit_fifth_faction_plays_ai_vs_ai_fa_data` (FA data): the real UEF tree
+    re-skinned (95 playable units, like UEF) with the real Aeon ACU, hard AI vs hard-AI Cybran
+    on SCMP_013 plays to Victory(1) at tick 8 121 (#70bb26103add96c9), 1 thread == 4 threads.
+    `farust skirmish SCMP_013 --mod DIR --factions vanguard,cybran --ai hard,hard` shows the
+    Vanguard AI out-expanding (8 mex / 21 pgen / 7 factories, T2 units by 15:00).
+  - Tests also cover parse errors (duplicate key, missing slots / category, unknown `Base`,
+    slot, rule, opening step, voice set), re-skin details (categories, build lists, names,
+    enhancement whitelist, id clash), the wire table codec and mismatch errors, and that FA
+    factions in a catalog with a mod faction are unchanged.
+- Leftovers: only meshes follow `art_id`; per-unit sounds (weapon / construct cues), weapon-effect
+  style, strategic icons and animation rigs of re-skinned units are still looked up by the new
+  id (they fall back to defaults) — Phase 128 presentation work; `Effects` is parsed but the VFX
+  path still derives style from id prefixes. Mod factions' names are not localized; the faction
+  select screen / lore is Phase 128. The settings' default faction and ranked queues stay FA-only.
+  Mechanic hooks are scaling variants only (catalog transforms); sim-layer rules (root network,
+  biomass, fields) are Phases 124–126 and will bump RULES_VERSION. The content package's own
+  units (`factions/bloom/units/*.bp`, Phase 123) are not loaded as a faction yet (Phase 124
+  declares the Bloom faction file and loads its units). The net lobby's faction list is the local
+  enabled mods (peers see a mod faction after mod sync); the handshake table is the hard check.
 
 ### Phase 123 — Original asset pipeline (done)
 - glTF 2.0 → engine meshes/skeletons/animations, PNG/KTX2 → engine textures with team
@@ -3283,7 +3370,7 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
     error, textures / KTX2 / icon / WAV / OGG), package (TOML subset, globs, pack → check →
     bundle → install, tamper / unlisted / uncredited / licence / hand-made-folder refusals).
 - Leftovers: the skirmish catalogue does not spawn content units yet (Phase 122's faction
-  framework consumes `units/<id>.bp`); engine skinning stays rigid (blended weights are baked to
+  framework can now declare a faction; loading the package's `units/<id>.bp` is Phase 124); engine skinning stays rigid (blended weights are baked to
   the dominant bone); shipping textures are uncompressed BGRA8 DDS (BC7/BC5 KTX2 encoding is not
   written; KTX2 input is uncompressed only); normal maps are imported but the unit shader does
   not sample them yet; `_cutout` second material slots are not supported; scale keys

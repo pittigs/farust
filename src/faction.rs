@@ -794,7 +794,8 @@ pub fn active_lobby_entries() -> Vec<(String, String)> {
 pub fn cached_lobby_entries() -> Vec<(String, String)> {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    static CACHE: Mutex<Option<(Instant, Vec<(String, String)>)>> = Mutex::new(None);
+    type Entries = Vec<(String, String)>;
+    static CACHE: Mutex<Option<(Instant, Entries)>> = Mutex::new(None);
     let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((t, v)) = g.as_ref()
         && t.elapsed() < Duration::from_secs(2)

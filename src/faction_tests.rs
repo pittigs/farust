@@ -424,9 +424,9 @@ fn synthetic_fa_catalog_and_fifth_faction_catalog() {
     let fa = Catalog::from_roots_with_mods(Path::new("/nonexistent"), synthetic_fa_roots(), &[]).unwrap();
     let keys: Vec<&str> = fa.factions.iter().map(|f| f.key.as_str()).collect();
     assert_eq!(keys, ["uef", "cybran", "aeon", "seraphim"]);
-    for fi in 0..4 {
+    for (fi, key) in keys.iter().enumerate() {
         let ids: Vec<&str> = fa.faction_roster(fi).iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids.len(), 10, "{}: {ids:?}", keys[fi]);
+        assert_eq!(ids.len(), 10, "{key}: {ids:?}");
     }
     let cat =
         Catalog::from_roots_with_mods(Path::new("/nonexistent"), synthetic_fa_roots(), &[vanguard_mod()]).unwrap();
@@ -478,15 +478,6 @@ fn play_out(mut w: Skirmish, diffs: &[Difficulty], threads: usize, cap: u64) -> 
             ai.think(&mut w);
         }
         w.step();
-        if std::env::var("FARUST_DEBUG_P122").is_ok() && w.tick() % 3000 == 0 {
-            for a in w.armies() {
-                let mut by: BTreeMap<String, u32> = BTreeMap::new();
-                for u in w.units().filter(|u| u.army == a.id && u.alive) {
-                    *by.entry(u.type_id.clone()).or_default() += 1;
-                }
-                eprintln!("t={} army {} m={} e={} {:?}", w.tick(), a.id, a.mass / SCALE, a.energy / SCALE, by);
-            }
-        }
     }
     (w.result(), w.tick(), w.state_hash())
 }
