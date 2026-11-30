@@ -272,7 +272,12 @@ pub fn list_maps_in(
 
 /// Phase 88: the map in folder `dir` listed as `id` (`None` when it holds no `*_scenario.lua`).
 /// Non-stock maps prefer their own folder's files over same-named stock paths.
-pub fn map_files_from_dir(id: &str, dir: &Path, game_dir: &Path, source: MapSource) -> Result<Option<MapFiles>, String> {
+pub fn map_files_from_dir(
+    id: &str,
+    dir: &Path,
+    game_dir: &Path,
+    source: MapSource,
+) -> Result<Option<MapFiles>, String> {
     let files = list_dir_files_sorted(dir)?;
     let Some(scenario_path) = find_file_by_suffix(&files, "_scenario.lua") else {
         return Ok(None);
@@ -293,7 +298,9 @@ pub fn map_files_from_dir(id: &str, dir: &Path, game_dir: &Path, source: MapSour
     } else {
         // User maps: prefer the map's own folder over same-named stock paths.
         (
-            local(&meta.map_vfs_path).or_else(|| find_file_by_suffix(&files, ".scmap")).or_else(|| vfs(&meta.map_vfs_path)),
+            local(&meta.map_vfs_path)
+                .or_else(|| find_file_by_suffix(&files, ".scmap"))
+                .or_else(|| vfs(&meta.map_vfs_path)),
             local(&meta.save_vfs_path)
                 .or_else(|| find_file_by_suffix(&files, "_save.lua"))
                 .or_else(|| vfs(&meta.save_vfs_path)),

@@ -553,6 +553,7 @@ pub enum ClientRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // lobby frames are rare; the state is the common one
 pub enum LobbyMsg {
     Welcome {
         version: u32,
@@ -865,6 +866,7 @@ fn push_chat(log: &mut Vec<ChatLine>, line: ChatLine) {
 // Host
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::large_enum_variant)]
 enum HostEvent {
     Accepted {
         stream: TcpStream,
@@ -2915,7 +2917,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("farust_lobby2_bans_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bans = dir.join("bans.txt");
-        let opts = |install: u64, pw: &str| ClientOptions { password: pw.into(), install, mod_sync: None, map_sync: None };
+        let opts =
+            |install: u64, pw: &str| ClientOptions { password: pw.into(), install, mod_sync: None, map_sync: None };
         let st = NetLobbyState::new("LOOP", "Loop", 4, 1, 4, "Host", 0);
         let mut host = NetLobbyHost::bind("127.0.0.1:0", st.clone()).unwrap();
         host.set_ban_list(crate::lobby_ii::BanList::load(&bans).unwrap());
@@ -3092,11 +3095,16 @@ mod tests {
         assert_eq!(host.state.peers_missing_map(), vec!["Pat".to_string()]);
         assert_eq!(host.state.map_bytes, want.bytes);
         // Pat's lobby view shows the same: Pat downloads at START.
-        pump(&mut host, &mut [&mut kim, &mut pat], |h, cs| cs.iter().all(|c| c.state.as_ref() == Some(&{
-            let mut v = h.state.clone();
-            v.map_dir = None;
-            v
-        })));
+        pump(&mut host, &mut [&mut kim, &mut pat], |h, cs| {
+            cs.iter().all(|c| {
+                c.state.as_ref()
+                    == Some(&{
+                        let mut v = h.state.clone();
+                        v.map_dir = None;
+                        v
+                    })
+            })
+        });
 
         // The test catalog has two factions (UEF and Cybran).
         kim.set_faction(2);
@@ -3105,7 +3113,11 @@ mod tests {
         pat.set_ready(true);
         pump(&mut host, &mut [&mut kim, &mut pat], |h, _| {
             h.state.start_check().is_ok()
-                && h.state.slots.iter().filter(|s| matches!(s.kind, NetSlotKind::Peer(_))).all(|s| s.faction == 0 || s.faction == 2)
+                && h.state
+                    .slots
+                    .iter()
+                    .filter(|s| matches!(s.kind, NetSlotKind::Peer(_)))
+                    .all(|s| s.faction == 0 || s.faction == 2)
         });
         host.begin_start().unwrap();
         let t0 = Instant::now();
@@ -3150,7 +3162,8 @@ mod tests {
                 (h, map.starts.clone(), map.mass_points.clone())
             }));
         }
-        let mut w = crate::net::world_from_handshake(crate::skirmish::tests::test_catalog(), &map_host, &hs_host).unwrap();
+        let mut w =
+            crate::net::world_from_handshake(crate::skirmish::tests::test_catalog(), &map_host, &hs_host).unwrap();
         let mut core = crate::net::LockstepCore::from_handshake(&w, &hs_host);
         let h = crate::net::run_headless(&mut t_host, &mut core, &mut w, ticks).unwrap();
         assert_eq!(w.tick(), ticks);

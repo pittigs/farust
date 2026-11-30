@@ -77,6 +77,7 @@ impl Report {
         self.issues.iter().filter(|i| i.level == Level::Warning).count()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn has(&self, needle: &str) -> bool {
         self.issues.iter().any(|i| i.msg.contains(needle))
     }
@@ -317,7 +318,8 @@ pub fn lint_map(dir: &Path, game_dir: &Path) -> Report {
         if found.is_none() {
             let lvl = if what == "script" { Level::Warning } else { Level::Error };
             r.push(lvl, &scen_name, line, format!("{what} = '{vfs}' not found (folder or game data)"));
-        } else if !vfs.to_ascii_lowercase().contains(&format!("/maps/{}/", id.to_ascii_lowercase())) && local(&vfs).is_some()
+        } else if !vfs.to_ascii_lowercase().contains(&format!("/maps/{}/", id.to_ascii_lowercase()))
+            && local(&vfs).is_some()
         {
             r.push(Level::Warning, &scen_name, line, format!("{what} path '{vfs}' names another folder than '{id}'"));
         }
@@ -381,14 +383,24 @@ pub fn lint_map(dir: &Path, game_dir: &Path) -> Report {
         }
         for (name, a) in &data.areas {
             if a[0] < 0.0 || a[1] < 0.0 || a[2] > w || a[3] > h || a[2] <= a[0] || a[3] <= a[1] {
-                r.push(Level::Warning, &save_name, line_of(&save_text, name), format!("area '{name}' is degenerate or off the map"));
+                r.push(
+                    Level::Warning,
+                    &save_name,
+                    line_of(&save_text, name),
+                    format!("area '{name}' is degenerate or off the map"),
+                );
             }
         }
         let water = s.water.has_water.then_some(s.water.elevation);
         for (kind, list) in [("mass", &markers.mass_points), ("hydrocarbon", &markers.hydro_points)] {
             for (i, m) in list.iter().enumerate() {
                 if water.is_some_and(|wl| m.position[1] <= wl) {
-                    r.push(Level::Warning, &save_name, line_of(&save_text, &m.name), format!("{kind} '{}' is under water", m.name));
+                    r.push(
+                        Level::Warning,
+                        &save_name,
+                        line_of(&save_text, &m.name),
+                        format!("{kind} '{}' is under water", m.name),
+                    );
                 }
                 if let Some(o) = list[..i].iter().find(|o| {
                     (o.position[0] - m.position[0]).abs() < 1.0 && (o.position[2] - m.position[2]).abs() < 1.0
@@ -414,7 +426,8 @@ pub fn lint_map(dir: &Path, game_dir: &Path) -> Report {
                 let (x, z) = (q(sp.position[0]), q(sp.position[2]));
                 let rect = (x - 2 * SCALE, z - 2 * SCALE, x + 2 * SCALE, z + 2 * SCALE);
                 if !rect_reached(&land, &lr, rect) {
-                    let how = if rect_reached(&amphib, &ar, rect) { "amphibious units only" } else { "air / naval only" };
+                    let how =
+                        if rect_reached(&amphib, &ar, rect) { "amphibious units only" } else { "air / naval only" };
                     r.push(
                         Level::Warning,
                         &save_name,
@@ -602,12 +615,7 @@ fn completing_triggers(m: &Mission, id: &str) -> Vec<usize> {
 
 /// 1-based line of trigger `i` (the `i`-th `when` statement).
 fn trigger_line(source: &str, i: usize) -> Option<usize> {
-    source
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| l.split_whitespace().next() == Some("when"))
-        .nth(i)
-        .map(|(n, _)| n + 1)
+    source.lines().enumerate().filter(|(_, l)| l.split_whitespace().next() == Some("when")).nth(i).map(|(n, _)| n + 1)
 }
 
 /// Target rectangles of objective `o` in a resolved mission: its marker (±16 units) or area,
@@ -688,7 +696,12 @@ pub fn lint_mission_with(
         }
     }
     if !m.objectives.iter().any(|o| o.primary) && m.victory == crate::skirmish::VictoryCondition::Sandbox {
-        r.push(Level::Warning, file, None, "no primary objective and `victory sandbox`: the mission never ends by itself");
+        r.push(
+            Level::Warning,
+            file,
+            None,
+            "no primary objective and `victory sandbox`: the mission never ends by itself",
+        );
     }
     // Unit ids.
     if let Some(cat) = catalog {
@@ -703,7 +716,12 @@ pub fn lint_mission_with(
         return r;
     };
     if !crate::map_pack::base_id(&map.map_id).eq_ignore_ascii_case(&m.map) {
-        r.push(Level::Warning, file, line_of(source, "map"), format!("mission is for '{}' but runs on '{}'", m.map, map.map_id));
+        r.push(
+            Level::Warning,
+            file,
+            line_of(source, "map"),
+            format!("mission is for '{}' but runs on '{}'", m.map, map.map_id),
+        );
     }
     // Markers and areas.
     let mut bad_refs = false;
@@ -712,23 +730,28 @@ pub fn lint_mission_with(
             && map.marker(name).is_none()
         {
             bad_refs = true;
-            r.push(Level::Error, file, line_of(source, name), format!("{what}: map '{}' has no marker '{name}'", map.map_id));
+            r.push(
+                Level::Error,
+                file,
+                line_of(source, name),
+                format!("{what}: map '{}' has no marker '{name}'", map.map_id),
+            );
         }
         if let Ok((x, z)) = p.resolve(map)
             && (x < 0 || z < 0 || x > map.size.0 || z > map.size.1)
         {
-            r.push(
-                Level::Error,
-                file,
-                None,
-                format!("{what}: {},{} is outside the map", x / SCALE, z / SCALE),
-            );
+            r.push(Level::Error, file, None, format!("{what}: {},{} is outside the map", x / SCALE, z / SCALE));
         }
     }
     for (what, name) in areas_of(&m) {
         if map.area(&name).is_none() {
             bad_refs = true;
-            r.push(Level::Error, file, line_of(source, &name), format!("{what}: map '{}' has no area '{name}'", map.map_id));
+            r.push(
+                Level::Error,
+                file,
+                line_of(source, &name),
+                format!("{what}: map '{}' has no area '{name}'", map.map_id),
+            );
         }
     }
     if bad_refs {
@@ -752,8 +775,10 @@ pub fn lint_mission_with(
             None => map.starts.get(a.spot).map(|s| s.1),
         })
         .or_else(|| map.starts.first().map(|s| s.1));
-    let playable: Vec<(i64, i64, i64, i64)> = resolved.phases.iter().filter_map(|p| p.area.as_ref().and_then(PlayArea::rect)).collect();
-    let full_map = resolved.phases.is_empty() || resolved.phases.iter().any(|p| p.area.is_none() || p.area == Some(PlayArea::Full));
+    let playable: Vec<(i64, i64, i64, i64)> =
+        resolved.phases.iter().filter_map(|p| p.area.as_ref().and_then(PlayArea::rect)).collect();
+    let full_map = resolved.phases.is_empty()
+        || resolved.phases.iter().any(|p| p.area.is_none() || p.area == Some(PlayArea::Full));
     if let Some(start) = start {
         let land = reachable_cells(&map.grid, start);
         let amphib = reachable_cells(&map.amphib_grid, start);
@@ -772,7 +797,9 @@ pub fn lint_mission_with(
                 r.unreachable.insert(o.id.clone());
                 continue;
             }
-            let overlaps = |a: &(i64, i64, i64, i64), b: &(i64, i64, i64, i64)| a.0 <= b.2 && b.0 <= a.2 && a.1 <= b.3 && b.1 <= a.3;
+            let overlaps = |a: &(i64, i64, i64, i64), b: &(i64, i64, i64, i64)| {
+                a.0 <= b.2 && b.0 <= a.2 && a.1 <= b.3 && b.1 <= a.3
+            };
             if !full_map && !targets.iter().any(|t| playable.iter().any(|p| overlaps(t, p))) {
                 r.push(
                     Level::Error,
@@ -877,7 +904,8 @@ fn flag<'a>(args: &'a [String], k: &str) -> Option<&'a str> {
 
 /// `farust map-lint PATH|MAP_ID [GAME_DIR]`.
 pub fn cmd_map_lint(args: &[String]) -> Result<(), String> {
-    let target = args.get(2).filter(|a| !a.starts_with("--")).ok_or("usage: farust map-lint <MAP_DIR | MAP_ID> [GAME_DIR]")?;
+    let target =
+        args.get(2).filter(|a| !a.starts_with("--")).ok_or("usage: farust map-lint <MAP_DIR | MAP_ID> [GAME_DIR]")?;
     let game_dir =
         args.get(3).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
     let files = resolve_map(target, &game_dir)?;
@@ -900,7 +928,10 @@ pub fn cmd_mission_lint(args: &[String]) -> Result<(), String> {
         .and_then(|s| s.parse::<f64>().ok())
         .map(|m| (m * 60.0 * crate::sim::TICK_HZ as f64).round() as u64)
         .filter(|t| *t > 0);
-    let seed = flag(args, "--seed").map(|v| v.parse::<u64>().map_err(|_| "bad --seed")).transpose()?.unwrap_or(crate::sim::DEFAULT_SEED);
+    let seed = flag(args, "--seed")
+        .map(|v| v.parse::<u64>().map_err(|_| "bad --seed"))
+        .transpose()?
+        .unwrap_or(crate::sim::DEFAULT_SEED);
     let opts = MissionLintOpts { run_ticks, human_ai: flag(args, "--human-ai"), trace, seed };
     let parsed = Mission::parse(&source).ok();
     let map_id = flag(args, "--map").map(str::to_string).or_else(|| parsed.as_ref().map(|m| m.map.clone()));
@@ -923,7 +954,10 @@ pub fn cmd_mission_lint(args: &[String]) -> Result<(), String> {
         }
     };
     let name = Path::new(file).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone());
-    println!("mission-lint {name}{}", map.as_ref().map(|m| format!(" on {} ({})", m.map_id, m.map_name)).unwrap_or_default());
+    println!(
+        "mission-lint {name}{}",
+        map.as_ref().map(|m| format!(" on {} ({})", m.map_id, m.map_name)).unwrap_or_default()
+    );
     let r = lint_mission_with(&name, &source, map.as_ref(), catalog.as_ref(), &opts);
     print_report("mission-lint", &r);
     if r.errors() > 0 { Err(format!("{} error(s)", r.errors())) } else { Ok(()) }
@@ -966,7 +1000,12 @@ mod tests {
         let text: Vec<String> = r.issues.iter().map(ToString::to_string).collect();
         assert!(r.has("map = '/maps/LINT_BAD/LINT_BAD.scmap' not found"), "{text:#?}");
         assert!(r.has("army ARMY_4 has no start marker"), "{text:#?}");
-        assert!(r.issues.iter().any(|i| i.file == "LINT_BAD_save.lua" && i.line.is_some() && i.msg.contains("never closed")), "{text:#?}");
+        assert!(
+            r.issues
+                .iter()
+                .any(|i| i.file == "LINT_BAD_save.lua" && i.line.is_some() && i.msg.contains("never closed")),
+            "{text:#?}"
+        );
         assert!(r.errors() >= 3);
     }
 
@@ -975,7 +1014,8 @@ mod tests {
         let dir = write_test_map_with(root, "LINT_PLATEAU", 256, |x, z| {
             if (92..=164).contains(&x) && (92..=164).contains(&z) { 2000 } else { 80 }
         });
-        let files = scenario::map_files_from_dir("LINT_PLATEAU", &dir, root, scenario::MapSource::Env).unwrap().unwrap();
+        let files =
+            scenario::map_files_from_dir("LINT_PLATEAU", &dir, root, scenario::MapSource::Env).unwrap().unwrap();
         MapContext::load_files(root, &files).unwrap()
     }
 
@@ -1020,7 +1060,9 @@ when at 0:02 do spawn 1 BT x1 at Outpost
         let r = lint_mission_with("broken.farust-mission", &fixed, Some(&map), Some(&cat), &opts);
         let text: Vec<String> = r.issues.iter().map(ToString::to_string).collect();
         assert!(
-            r.issues.iter().any(|i| i.msg.contains("objective 'plateau' is not reachable by land") && i.line == Some(7)),
+            r.issues
+                .iter()
+                .any(|i| i.msg.contains("objective 'plateau' is not reachable by land") && i.line == Some(7)),
             "{text:#?}"
         );
         assert!(r.has("objective 'plateau' never became complete in 900 ticks (primary): its completing trigger(s) (line 11) never fired"), "{text:#?}");

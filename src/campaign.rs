@@ -511,9 +511,7 @@ impl CampaignFlow {
 
     pub fn unlocked(&self, i: usize) -> bool {
         i < self.ops.len()
-            && (i == 0
-                || self.ops[i].custom.is_some()
-                || self.progress.op(&self.ops[i - 1].id).completed.is_some())
+            && (i == 0 || self.ops[i].custom.is_some() || self.progress.op(&self.ops[i - 1].id).completed.is_some())
     }
 
     pub fn op(&self) -> Option<&Operation> {

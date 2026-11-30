@@ -693,9 +693,13 @@ fn client_finish_handshake_and_sync(
             });
         };
         report(0, 0, None);
-        let got = recv_chunks(stream, MAP_CHUNK_INDEX, &what, crate::map_pack::MAX_MAP_BUNDLE_BYTES + 64 * 1024, &mut |d, t| {
-            report(d, t, None)
-        })
+        let got = recv_chunks(
+            stream,
+            MAP_CHUNK_INDEX,
+            &what,
+            crate::map_pack::MAX_MAP_BUNDLE_BYTES + 64 * 1024,
+            &mut |d, t| report(d, t, None),
+        )
         .and_then(|buf| {
             let n = buf.len();
             crate::map_pack::decode_map_bundle(&buf, &want).map(|b| (b, n))
@@ -1778,13 +1782,13 @@ impl LockstepClient {
         let cache_dir = crate::mods::downloaded_mods_dir();
         let mut ps = PeerStream::Udp(channel);
         let (hs, synced, dl) = client_finish_handshake_and_sync(
-                &mut ps,
-                &raw,
-                &local_mods,
-                &cache_dir,
-                true,
-                &crate::map_pack::MapSyncCfg::user_default(),
-            )?;
+            &mut ps,
+            &raw,
+            &local_mods,
+            &cache_dir,
+            true,
+            &crate::map_pack::MapSyncCfg::user_default(),
+        )?;
         activate_synced_mods(&hs, synced, dl);
         let client =
             Self { stream: ps, local_army: hs.assigned_army, next_turn: 0, silent_until: 0, backlog: VecDeque::new() };

@@ -182,6 +182,7 @@ pub fn hash_map_dir(dir: &Path) -> Result<MapDigest, String> {
 }
 
 /// The identity of the map folder `dir` listed as `id`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn identify(id: &str, dir: &Path) -> Result<MapIdentity, String> {
     Ok(MapIdentity { id: base_id(id).to_string(), hash: hash_map_dir(dir)?.hash })
 }
@@ -200,6 +201,7 @@ pub struct MapBundle {
 }
 
 impl MapBundle {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn identity(&self) -> MapIdentity {
         MapIdentity { id: self.id.clone(), hash: self.hash }
     }
@@ -453,11 +455,8 @@ impl MapSyncCfg {
 pub fn find_local_map(game_dir: &Path, cache_root: &Path, want: &MapIdentity) -> Option<PathBuf> {
     let base = base_id(&want.id);
     let slot = cache_root.join(format!("{:016x}", want.hash));
-    let mut cands: Vec<PathBuf> = subdirs(&slot)
-        .into_iter()
-        .filter(|(id, _)| id.eq_ignore_ascii_case(base))
-        .map(|(_, d)| d)
-        .collect();
+    let mut cands: Vec<PathBuf> =
+        subdirs(&slot).into_iter().filter(|(id, _)| id.eq_ignore_ascii_case(base)).map(|(_, d)| d).collect();
     if let Ok(all) = crate::scenario::list_maps_all(game_dir) {
         cands.extend(all.into_iter().filter(|m| base_id(&m.id).eq_ignore_ascii_case(base)).map(|m| m.dir));
     }
@@ -765,13 +764,7 @@ mod tests {
         assert!(flow.unlocked(n) && !flow.unlocked(1), "custom missions skip the campaign lock");
         assert_eq!(flow.selected, 0, "the campaign still opens on its first operation");
         // The mod's maps are listed (as a `Mod` source) next to the stock maps.
-        let listed = crate::scenario::list_maps_in(
-            &roots[0],
-            &root.0,
-            crate::scenario::MapSource::Mod,
-            None,
-        )
-        .unwrap();
+        let listed = crate::scenario::list_maps_in(&roots[0], &root.0, crate::scenario::MapSource::Mod, None).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "DESERT_01");
     }
