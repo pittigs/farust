@@ -568,12 +568,18 @@ pub fn custom_missions() -> (Vec<MissionEntry>, Vec<String>) {
 /// terrain bytes (same id, different content hash). Returns the folder.
 #[cfg(test)]
 pub(crate) fn write_test_map(root: &Path, id: &str, variant: u16) -> PathBuf {
+    write_test_map_with(root, id, 16, |x, z| if (x, z) == (0, 0) { 80 + variant } else { 80 })
+}
+
+/// [`write_test_map`] with an `hm`×`hm` heightmap (`hm + 1` samples a side) whose samples are
+/// `height(x, z)` (×0.25 units; `hm = 256` gives one sample per world unit like FA maps).
+#[cfg(test)]
+pub(crate) fn write_test_map_with(root: &Path, id: &str, hm: u32, height: impl Fn(u32, u32) -> u16) -> PathBuf {
     use crate::scmap::{ScMap, ScMapLighting, WaterInfo};
     let dir = root.join(id);
     std::fs::create_dir_all(&dir).unwrap();
-    let (w, h) = (16u32, 16u32);
-    let mut heightmap = vec![80u16; ((w + 1) * (h + 1)) as usize];
-    heightmap[0] = 80 + variant;
+    let (w, h) = (hm, hm);
+    let heightmap: Vec<u16> = (0..=h).flat_map(|z| (0..=w).map(move |x| (x, z))).map(|(x, z)| height(x, z)).collect();
     let scmap = ScMap {
         version_major: 2,
         version_minor: 60,

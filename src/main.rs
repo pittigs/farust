@@ -32,6 +32,7 @@ mod lobby_ii;
 mod loc;
 mod map_author;
 mod map_pack;
+mod pack_lint;
 mod menu;
 mod mesh_lod;
 mod mission;
@@ -115,6 +116,10 @@ fn print_usage() {
     eprintln!("  global: --mod <DIR|NAME> (repeatable) enables a blueprint mod for any subcommand");
     eprintln!("  farust map <NAME> [GAME_DIR] [--preview-png OUT.png]");
     eprintln!("  farust map-roundtrip [--all | <MAP>] [GAME_DIR]   (.scmap v2.60 byte-exact round-trip check)");
+    eprintln!("  farust map-lint <MAP_DIR | MAP_ID> [GAME_DIR]     (Phase 88: map pack validation)");
+    eprintln!(
+        "  farust mission-lint <FILE> [GAME_DIR] [--map DIR|ID] [--run TICKS] [--human-ai D] [--trace MIN]   (Phase 88: mission validation, unreachable objectives)"
+    );
     eprintln!(
         "  farust map-edit <SRC_MAP> <NEW_ID> [GAME_DIR] [--name TITLE] [--raise X,Z,R,H] [--lower X,Z,R,H] [--smooth X,Z,R,S] [--add-mass X,Z] [--del-mass X,Z,R] [--add-hydro X,Z] [--move-start N,X,Z] [--add-prop BP,X,Z[,S]] [--del-prop X,Z,R]"
     );
@@ -404,6 +409,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "campaign" => menu::cmd_campaign(args),
         "map-roundtrip" => map_author::cmd_map_roundtrip(args),
         "map-edit" => map_author::cmd_map_edit(args),
+        "map-lint" => pack_lint::cmd_map_lint(args),
+        "mission-lint" => pack_lint::cmd_mission_lint(args),
         "map-editor" => map_author::cmd_map_editor(args),
         "meshes" => cmd_meshes(args),
         "mesh" => cmd_mesh(args),

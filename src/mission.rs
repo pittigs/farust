@@ -1563,7 +1563,19 @@ pub fn run_headless(
     let mut catalog = Catalog::load(game_dir)?;
     m.ensure_catalog_types(&mut catalog, game_dir)?;
     let map = MapContext::load(game_dir, &m.map)?;
-    let mut w = build_world(&m, catalog, &map, o.seed)?;
+    run_headless_on(m, catalog, &map, o, out)
+}
+
+/// Phase 88: [`run_headless`] of a parsed mission on an explicit catalog and map (mission lint
+/// runs it on synthetic data too).
+pub fn run_headless_on(
+    m: Mission,
+    catalog: Catalog,
+    map: &MapContext,
+    o: &HeadlessOpts,
+    out: &mut dyn FnMut(String),
+) -> Result<HeadlessRun, String> {
+    let mut w = build_world(&m, catalog, map, o.seed)?;
     let mut ais: Vec<crate::skirmish_ai::ScriptedAi> = ai_armies(&m, o.human_ai)?;
     let mut rec = o.record.then(|| {
         let mut r = crate::replay::ReplayRecorder::new(&map.map_id, o.seed, crate::savegame::setups_of(&w));
@@ -1948,6 +1960,11 @@ pub struct MissionRuntime {
 }
 
 impl MissionRuntime {
+    /// Phase 88: whether trigger `i` (declaration order) has fired at least once.
+    pub fn trigger_fired(&self, i: usize) -> bool {
+        self.fired.get(i).copied().unwrap_or(false)
+    }
+
     pub fn new(mission: Mission) -> Self {
         let objectives = mission.objectives.iter().map(|o| (o.id.clone(), ObjectiveState::Active)).collect();
         let phase_idx = |id: &String| mission.phases.iter().position(|p| &p.id == id);
