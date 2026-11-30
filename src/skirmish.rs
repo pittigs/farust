@@ -3077,6 +3077,35 @@ impl MapContext {
 
     pub fn load(game_dir: &Path, map: &str) -> Result<Self, String> {
         let files = scenario::find_map(game_dir, map)?;
+        Self::load_files(game_dir, &files)
+    }
+
+    /// Phase 88: loads the map a lockstep handshake names — the folder the map sync found or
+    /// downloaded (`hs.map_dir`, matching `hs.map_hash`) when set, else by id.
+    pub fn load_for_handshake(game_dir: &Path, hs: &crate::net::Handshake) -> Result<Self, String> {
+        match &hs.map_dir {
+            Some(dir) => {
+                let files = scenario::map_files_from_dir(&hs.map_id, dir, game_dir, scenario::MapSource::Synced)?
+                    .ok_or_else(|| format!("map folder {} has no _scenario.lua", dir.display()))?;
+                Self::load_files(game_dir, &files)
+            }
+            // A rejoin / relay handshake carries no folder: look the hash up locally.
+            None => match hs
+                .map_identity()
+                .and_then(|w| crate::map_pack::find_local_map(game_dir, &crate::map_pack::synced_maps_dir(), &w))
+            {
+                Some(dir) => {
+                    let mut h = hs.clone();
+                    h.map_dir = Some(dir);
+                    Self::load_for_handshake(game_dir, &h)
+                }
+                None => Self::load(game_dir, &hs.map_id),
+            },
+        }
+    }
+
+    /// Phase 88: loads a discovered map.
+    pub fn load_files(game_dir: &Path, files: &scenario::MapFiles) -> Result<Self, String> {
         let meta = scenario::parse_scenario_file(&files.scenario_path, &files.id)?;
         let save = files.save_path.as_deref().ok_or_else(|| format!("map '{}' has no _save.lua", files.id))?;
         let markers = scenario::parse_save_markers_file(save, &meta.armies)?;

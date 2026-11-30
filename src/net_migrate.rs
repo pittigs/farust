@@ -1005,6 +1005,8 @@ mod tests {
             assigned_army: 0,
             mods: Vec::new(),
             mission: None,
+            map_hash: 0,
+            map_dir: None,
         }
     }
 

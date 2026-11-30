@@ -106,6 +106,8 @@ pub struct MenuOptions {
 }
 
 pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
+    // Phase 88: lobby map sync looks for the host's map in this install.
+    crate::map_pack::set_game_dir(game_dir);
     let mut state = MenuState::new(game_dir, &opts)?;
 
     if let Some(ref out_path) = opts.snapshot {
@@ -439,7 +441,8 @@ impl MenuState {
             status_err: false,
             map_count,
             campaign: crate::campaign::CampaignFlow::new(
-                crate::campaign::builtin_operations(),
+                // Phase 88: mods' and the user's missions follow the campaign.
+                if cfg!(test) { crate::campaign::builtin_operations() } else { crate::campaign::all_operations() },
                 if cfg!(test) { None } else { Some(crate::campaign::default_progress_path()) },
             ),
             campaign_view: None,
@@ -578,7 +581,38 @@ impl MenuState {
         self.open_host_lobby(&addr, st)
     }
 
-    fn open_host_lobby(&mut self, addr: &str, st: NetLobbyState) -> Result<(), String> {
+    /// Phase 88: identifies the host lobby's current map (content hash, size, folder) so peers
+    /// without it receive it at START (no-op when the map cannot be found / hashed).
+    pub(crate) fn identify_host_map(&mut self) {
+        let MpSession::Host(host) = &mut self.mp_session else {
+            return;
+        };
+        match crate::map_pack::local_identity(&self.game_dir, &host.state.map_id) {
+            Ok((_, dir, d)) => host.edit(|s| {
+                s.set_map_identity(d.hash, d.bytes, Some(dir));
+                Vec::new()
+            }),
+            Err(e) => {
+                if !cfg!(test) {
+                    eprintln!("lobby: map {} not identified for map sync: {e}", host.state.map_id);
+                }
+                host.edit(|s| {
+                    s.set_map_identity(0, 0, None);
+                    Vec::new()
+                });
+            }
+        }
+    }
+
+    fn open_host_lobby(&mut self, addr: &str, mut st: NetLobbyState) -> Result<(), String> {
+        // Phase 88: maps beyond the stock set are offered for the vote (peers may lack them).
+        if st.coop.is_none() {
+            st.map_pool = crate::lobby::pool_maps(&self.game_dir)
+                .into_iter()
+                .take(crate::net_lobby::MAX_MAP_POOL)
+                .map(|m| crate::net_lobby::PoolMap { id: m.id, name: m.name, armies: m.armies.min(255) as u8 })
+                .collect();
+        }
         let mut host = NetLobbyHost::bind(addr, st)?;
         self.mp_host_addr = host.local_addr.to_string();
         // Phase 85: password, persistent ban list, installed mods offered for the vote.
@@ -606,6 +640,7 @@ impl MenuState {
             }
         }
         self.mp_session = MpSession::Host(Box::new(host));
+        self.identify_host_map();
         self.screen = ScreenId::MpLobby;
         self.focus = FocusField::MpChat;
         self.ensure_lobby_preview_image();
@@ -2560,6 +2595,7 @@ impl MenuState {
                 if let MpSession::Host(ref mut host) = self.mp_session {
                     host.edit(|s| s.set_map(&m.id, &m.name, m.armies));
                 }
+                self.identify_host_map();
                 self.ensure_lobby_preview_image();
             }
             Action::MpHostSeedRandom => {
@@ -3315,6 +3351,8 @@ impl ShellApp {
                 }
             },
             MpSession::Client(client) => match client.poll() {
+                // Phase 88: the start handshake's map download progress.
+                ClientPoll::Idle if client.starting && client.map_transfer().is_some() => dirty = true,
                 ClientPoll::Idle => {}
                 ClientPoll::Changed => dirty = true,
                 ClientPoll::Launch(hs, transport) => {
@@ -3912,7 +3950,7 @@ fn start_net_client_match(
     let mut catalog = Catalog::load(game_dir)?;
     // Phase 70: a co-op operation brings its script; load its campaign blueprints first.
     crate::net::ensure_handshake_types(&mut catalog, game_dir, &hs)?;
-    let map = MapContext::load(game_dir, &hs.map_id)?;
+    let map = MapContext::load_for_handshake(game_dir, &hs)?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let world = world_from_handshake(catalog, &map, &hs)?;
     let mut session = PlaySession::new(world, hs.assigned_army, false, 1);

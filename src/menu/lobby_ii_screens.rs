@@ -77,6 +77,37 @@ pub(super) fn room_layout(w: f32, h: f32, st: &NetLobbyState, is_host: bool, me:
     RoomLayout { ratings_at: (c.x + 14.0, y0), map_vote, mod_rows, mods_hidden, balance, apply, public, peer_buttons }
 }
 
+/// Phase 88: the map sync line for a lobby state (pure; see `MenuState::map_sync_line`).
+pub(super) fn map_sync_text(
+    st: &NetLobbyState,
+    is_host: bool,
+    local: Option<bool>,
+    transfer: Option<&crate::map_pack::Transfer>,
+) -> String {
+    if let Some(t) = transfer {
+        return t.label();
+    }
+    if st.map_hash == 0 {
+        return String::new();
+    }
+    let mib = st.map_bytes as f64 / (1024.0 * 1024.0);
+    if is_host {
+        let missing = st.peers_missing_map();
+        if !missing.is_empty() {
+            return format!("MAP SENT AT START TO {} ({mib:.1} MIB)", missing.join(", ").to_uppercase());
+        }
+        if st.peers.iter().any(|p| p.map_state == crate::net_lobby::PeerMapState::Unknown) {
+            return "MAP: CHECKING PLAYERS".into();
+        }
+        return "MAP: EVERYONE HAS IT".into();
+    }
+    match local {
+        Some(true) => "MAP: INSTALLED".into(),
+        Some(false) => format!("MAP: NOT INSTALLED - FROM HOST AT START ({mib:.1} MIB)"),
+        None => String::new(),
+    }
+}
+
 /// "T1 4400 (3) · T2 4500 (3)" (empty for a co-op lobby).
 pub(super) fn team_ratings_line(st: &NetLobbyState) -> String {
     if st.coop.is_some() {
@@ -96,6 +127,38 @@ impl MenuState {
             MpSession::Client(c) => c.state.as_ref().map(|s| (s, false, c.peer_id)),
             MpSession::None => None,
         }
+    }
+
+    /// Phase 88: maps this player can vote for — its own plus the host's offered pool.
+    pub(super) fn vote_maps(&self) -> Vec<crate::lobby::LobbyMap> {
+        let mut maps = self.available_maps();
+        if let Some((st, _, _)) = self.room() {
+            for p in &st.map_pool {
+                if !maps.iter().any(|m| m.id.eq_ignore_ascii_case(&p.id)) {
+                    maps.push(crate::lobby::LobbyMap {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                        size: (0, 0),
+                        armies: p.armies as usize,
+                    });
+                }
+            }
+        }
+        maps
+    }
+
+    /// Phase 88: the lobby's map sync line (host: who receives the map at START; client:
+    /// installed / downloads at START / live download progress).
+    pub(super) fn map_sync_line(&self) -> String {
+        let (st, is_host, _) = match self.room() {
+            Some(r) => r,
+            None => return String::new(),
+        };
+        let (local, transfer) = match &self.mp_session {
+            MpSession::Client(c) => (c.map_local, c.map_transfer()),
+            _ => (None, None),
+        };
+        map_sync_text(st, is_host, local, transfer.as_ref())
     }
 
     fn my_peer(&self) -> Option<&NetPeer> {
@@ -137,9 +200,17 @@ impl MenuState {
         let l = room_layout(c.w, c.h, st, is_host, me);
         let left_w = (Frame::new(c.w, c.h).content.w * 0.56).max(380.0);
         let line = team_ratings_line(st);
+        let sync = self.map_sync_line();
+        let split = if sync.is_empty() { left_w - 28.0 } else { (left_w - 28.0) * 0.5 };
         if !line.is_empty() {
-            let fit = c.fonts.fit(bold(12.5), &line, left_w - 28.0);
+            let fit = c.fonts.fit(bold(12.5), &line, split);
             c.text(l.ratings_at.0, l.ratings_at.1, bold(12.5), &fit, theme::ACCENT);
+        }
+        if !sync.is_empty() {
+            let x = if line.is_empty() { l.ratings_at.0 } else { l.ratings_at.0 + split + 10.0 };
+            let fit = c.fonts.fit(body(12.5), &sync, (l.ratings_at.0 + left_w - 28.0 - x).max(40.0));
+            let color = if sync.contains("FAILED") { theme::BAD } else { theme::GOOD };
+            c.text(x, l.ratings_at.1, body(12.5), &fit, color);
         }
         if st.coop.is_none() {
             c.text(l.ratings_at.0, l.map_vote.y + 5.0, bold(12.5), "MAP VOTE", theme::DIM);
@@ -184,7 +255,7 @@ impl MenuState {
                 let v = mine.map(|p| p.map_vote.as_str()).filter(|v| !v.is_empty());
                 let label = match v {
                     Some(id) => {
-                        let name = self.available_maps().into_iter().find(|m| m.id == id).map(|m| m.name);
+                        let name = self.vote_maps().into_iter().find(|m| m.id == id).map(|m| m.name);
                         format!("Vote: {}", name.unwrap_or_else(|| id.to_string()))
                     }
                     None => "Vote: (none)".into(),
@@ -217,7 +288,7 @@ impl MenuState {
 
     /// Handles a click on one of the room's Phase 85 widgets.
     pub(super) fn room_click(&mut self, act: Action) {
-        let maps = self.available_maps();
+        let maps = self.vote_maps();
         match act {
             Action::MpVoteMap => {
                 let Some((st, _, _)) = self.room() else {
@@ -273,9 +344,13 @@ impl MenuState {
                         known.iter().find(|(k, _, _)| k.eq_ignore_ascii_case(id)).map(|(_, n, s)| (n.clone(), *s))
                     });
                     if let Some(id) = &map
-                        && let Some(i) = maps.iter().position(|m| m.id == *id)
+                        && let Some(i) = self.available_maps().iter().position(|m| m.id == *id)
                     {
                         self.mp_map_idx = i;
+                    }
+                    if map.is_some() {
+                        // Phase 88: peers without the new map get it at START.
+                        self.identify_host_map();
                     }
                     let msg = match (map, mods) {
                         (None, false) => "Votes applied: nothing changed".to_string(),
@@ -334,6 +409,7 @@ impl MenuState {
             password: self.mp_password.trim().to_string(),
             install: if cfg!(test) { 0 } else { crate::lobby_ii::install_id() },
             mod_sync: None,
+            map_sync: None,
         }
     }
 }
@@ -838,6 +914,55 @@ mod tests {
         if let MpSession::Host(h) = &st.mp_session {
             assert!(h.bans.find("birch", 0).is_some());
         }
+        st.close_mp_session();
+    }
+
+    /// Phase 88: the host offers a map only it has; a player can vote for it, and the room
+    /// line says who receives the map at START (client side: installed / download / progress).
+    #[test]
+    fn lobby_room_shows_map_sync_and_votes_pool_maps() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.lobby = Some(LobbyState::with_maps(
+            Path::new("/nonexistent"),
+            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 4 }],
+            "SCMP_001",
+            42,
+            "Tester",
+            0,
+        ));
+        st.start_host_lobby("127.0.0.1:0").unwrap();
+        if let MpSession::Host(h) = &mut st.mp_session {
+            assert_eq!(h.state.map_hash, 0, "no such map installed: not identified");
+            h.state.map_pool =
+                vec![crate::net_lobby::PoolMap { id: "PACK_88".into(), name: "Desert Pack".into(), armies: 4 }];
+            h.state.add_peer(10, "Birch").unwrap();
+            h.state.set_map_identity(0xfeed, 3 * 1024 * 1024 / 2, None);
+        }
+        assert_eq!(st.map_sync_line(), "MAP: CHECKING PLAYERS");
+        if let MpSession::Host(h) = &mut st.mp_session {
+            h.state.set_peer_map_state(10, false);
+        }
+        assert_eq!(st.map_sync_line(), "MAP SENT AT START TO BIRCH (1.5 MIB)");
+        let ids: Vec<String> = st.vote_maps().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["SCMP_001", "PACK_88"]);
+        let r = st.widgets(1280.0, 800.0).into_iter().find(|(_, a)| *a == Action::MpVoteMap).unwrap().0;
+        st.click(1280.0, 800.0, r.center().0, r.center().1);
+        let MpSession::Host(h) = &st.mp_session else { unreachable!() };
+        assert_eq!(h.state.peer(HOST_ID).unwrap().map_vote, "PACK_88", "the pool map can be voted for");
+        for (w, hh) in [(1024.0, 768.0), (1280.0, 800.0), (1920.0, 1080.0)] {
+            let mut c = Canvas::new(w, hh, &st.fonts, &st.images, None);
+            st.draw(&mut c);
+        }
+        let s = h.state.clone();
+        assert_eq!(map_sync_text(&s, false, Some(true), None), "MAP: INSTALLED");
+        assert_eq!(map_sync_text(&s, false, Some(false), None), "MAP: NOT INSTALLED - FROM HOST AT START (1.5 MIB)");
+        let mut t = crate::map_pack::Transfer { map: "PACK_88".into(), done: 1 << 20, total: 4 << 20, finished: None };
+        assert_eq!(map_sync_text(&s, false, Some(false), Some(&t)), "DOWNLOADING MAP PACK_88: 25% (1.0/4.0 MIB)");
+        t.finished = Some(Err("hash mismatch".into()));
+        assert!(map_sync_text(&s, false, None, Some(&t)).contains("FAILED: hash mismatch"));
+        let mut unidentified = s.clone();
+        unidentified.set_map_identity(0, 0, None);
+        assert_eq!(map_sync_text(&unidentified, true, None, None), "");
         st.close_mp_session();
     }
 }

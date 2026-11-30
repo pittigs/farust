@@ -2308,10 +2308,116 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   the index; no pre-release semver tags; no dependency-aware "enable" in the Mod Manager
   (enabling a mod with missing dependencies only reports them).
 
-### Phase 88 — Map & mission packs (planned)
+### Phase 88 — Map & mission packs (done)
 - Mods may ship maps and missions; lobby sync transfers maps too; map/mission
   validation (mission DSL lint, unreachable objectives detector via `--trace`).
 - Exit: a client without the host's map receives it and the match starts.
+- **Map identity** (`src/map_pack.rs`): folder id + content hash = SHA-256 (first 8 bytes LE;
+  `src/sha256.rs` gained an incremental hasher) over every file of the map folder (relative `/`
+  paths in byte order, hidden `.` entries skipped, domain-separated `path \0 len bytes`),
+  streamed file by file and cached per folder by (file list, sizes, mtimes). Byte-identical
+  installs agree, so stock maps never travel; a modified map with the same id does.
+- **Packs in mods**: an enabled mod's `maps/<NAME>/` folders (FA layout; loose or `.scd`/`.zip`)
+  and `missions/*.farust-mission` scripts. `scenario::list_maps` now merges stock → FA user
+  folders → `$XDG_DATA_HOME/farust/maps` → `$FARUST_MAPS_DIR` → enabled mods' maps (`MapSource::Mod`)
+  → the synced-map cache (`MapSource::Synced`); stock/user duplicates keep first-wins, a mod or
+  synced map whose id is taken is listed as `ID@hash8` unless it is byte-identical
+  (`merge_map_listing`). `find_map` resolves `ID@hash8` (any source, hash prefix) and map folder
+  paths. The menu map picker / lobby map list / `farust maps` show them (source column `mod` /
+  `synced`). The mod's own identity hash is unchanged (blueprints only), so a mod's maps never
+  change its lockstep identity — maps are identified and synced by their own hash.
+  Custom missions (enabled mods + `<data>/farust/missions/`) follow the six operations in the
+  CAMPAIGN list (`campaign::all_operations`, `Operation::custom`), always unlocked, shown as
+  `ORIGIN · MAP`, progress key `MOD_<origin>_<file>`; scripts that fail to parse are skipped
+  with a warning.
+- **Map sync** (protocol v23): the lockstep `Handshake` carries `map_hash` (0 = not identified →
+  old load-by-id behaviour) plus a host-only `map_dir`; the Phase 51 sync request gained a
+  "want map" byte; the host streams a `FARMP1` bundle (id, hash, ≤ 1024 files, ≤ 64 MiB) in the
+  same 512 KiB chunk frames (index `u32::MAX`) before the ack. The client first looks for a
+  local copy with that hash (all listed maps with the base id + `<cache>/<hash>/`), else
+  requests it, checks the size cap per chunk, decodes (path safety via the Phase 51 validator,
+  no hidden / duplicate paths, header id = host id, recomputed content hash = header = host hash,
+  top-level `*_scenario.lua`), installs into `$FARUST_MAPS_CACHE_DIR` or
+  `<cache>/farust/synced-maps/<hash>/<ID>/` (temp folder + rename, re-hashed from disk) and
+  loads the match from there (`MapContext::load_for_handshake`; rejoin / relay handshakes look the
+  hash up locally). Any failure nacks the host with the reason and aborts before a byte is cached.
+  Works for CLI `host`/`join` (TCP, UDP, code) and menu lobbies; the lobby START → handshake is
+  the gate, exactly like mods. Live progress: `MapSyncCfg::progress` (`Transfer`, label
+  `DOWNLOADING MAP X: 45% (3.2/7.1 MIB)` → `... RECEIVED (HASH VERIFIED)` / `... FAILED: reason`).
+- **Lobby** (v23 wire): state carries `map_hash` / `map_bytes`, the host's **map vote pool**
+  (≤ 64 non-stock maps: user / mod / synced) and per-peer `map_state` (unknown / have / missing,
+  request kind 5 `MapStatus`, sent by each client whenever the map or its hash changes). The menu
+  host identifies its map on open, map change and APPLY VOTES; a client's vote cycler offers its
+  own maps plus the host's pool, so a vote can pick a map only the host has (the host still only
+  switches to maps it has). The room shows `MAP SENT AT START TO PAT (9.4 MIB)` /
+  `MAP: EVERYONE HAS IT` (host) or `MAP: INSTALLED` / `MAP: NOT INSTALLED - FROM HOST AT START`
+  and the download progress (client).
+- **Validation** (`src/pack_lint.rs`): `farust map-lint <DIR|ID> [GAME_DIR]` — scenario / save /
+  script present and resolvable (folder or game data), Lua bracket / string / long-comment
+  balance with line numbers, `.scmap` parses and matches the scenario size, a start marker per
+  army, ≥ 2 armies on skirmish maps, markers / areas on the map, mass / hydro under water or
+  stacked, start spots in one land domain (else "amphibious only" / "air / naval only"), the
+  sync caps, the content identity. `farust mission-lint FILE [GAME_DIR] [--map DIR|ID] [--run
+  TICKS] [--human-ai D] [--trace MIN] [--seed S]` — every syntax error with its line (the bad
+  line is blanked and parsing resumes; whole-script errors locate the quoted name), `map`
+  installed, every referenced marker / area present, unit ids against the catalog (+ mission
+  blueprints from `units.scd`), objectives no trigger completes, then the **unreachable
+  objectives detector**: statically each objective's targets (its marker ±16 / area and the
+  `count … >= N` regions of its completing triggers) must be on the map, inside some phase's
+  playable area and in the land (else amphibious) flood of the player's start (the AI's
+  8-neighbour `Reach`, same as the A*); dynamically `--run` plays it headless
+  (`mission::run_headless_on`, `--trace` lines kept) and reports every objective that never
+  completed and whether its completing triggers (by line) ever fired (`MissionRuntime::trigger_fired`).
+  Exit code ≠ 0 on errors.
+- `PROTOCOL_VERSION` 22 → 23 (handshake + sync request + lobby state/request). `RULES_VERSION` 15
+  and golden hashes unchanged (no sim change; `sim-run --ticks 10000` still `35db8f2bd7a6faf2`).
+- Exit met. `client_without_the_host_map_receives_it_and_the_match_starts_synced` (loopback lobby,
+  synthetic 4-start maps written by `map_pack::write_test_map`, no FA data): the host offers
+  `PACK_88` (only it and Kim have it; Pat has another map with the same id) in its pool, both
+  clients vote it in, APPLY VOTES switches and the host identifies it; Kim reports HAVE, Pat
+  MISSING (host line `peers_missing_map = [Pat]`); START → Pat receives the folder into
+  `<cache>/<hash>/PACK_88` (progress finished `Ok`, label HASH VERIFIED, re-hash equal), Kim
+  downloads nothing and uses her copy, Pat's own map is untouched; all three peers load the map
+  they have, build the world from the handshake and play 240 ticks on one hash with identical
+  starts / mass points. `map_sync_over_the_handshake_and_tamper_or_oversize_refusal` (CLI host
+  path: received + loadable; a second join reuses the cache and requests nothing; a malicious host
+  sending a flipped byte, forged content under the advertised hash, or an oversize total is
+  refused with `hash mismatch` / `exceeds`, the host is nacked, nothing is cached, progress shows
+  FAILED). Also `map_hash_is_content_addressed_and_bundle_round_trips`,
+  `tampered_or_unsafe_map_bundles_are_refused` (flip, forged, self-consistent-but-other,
+  wrong id, `..` / absolute / hidden / duplicate paths, no scenario, oversize, bad ids),
+  `mods_ship_maps_and_missions` (mod maps listed as `Mod`, missions parsed with errors reported by
+  line, custom operations unlocked, campaign still opens on op 1),
+  `mod_and_synced_maps_merge_with_qualified_ids`, `lobby_room_shows_map_sync_and_votes_pool_maps`
+  (3 window sizes, pool vote click, all status texts), `lua_check_reports_lines`,
+  `map_lint_passes_a_good_map_and_flags_a_broken_one`,
+  `mission_lint_finds_syntax_errors_bad_refs_and_unreachable_objectives` (a deliberately broken
+  mission on a map whose centre is walled in by cliffs: syntax lines 3/6, missing marker on line 8,
+  unknown unit id, orphan objective, centre objectives not reachable by land and never completed
+  in a 900-tick run with their trigger lines, the timed objective completes, a clean mission has no
+  issues), SHA-256 incremental vectors. 564/564 release tests pass (two full runs in parallel).
+- Real binary (FA data): `farust map-edit SCMP_009 P88_RIDGE --raise … --add-mass 300,300` in a
+  host-only `XDG_DATA_HOME`; `farust map-lint P88_RIDGE` → identity `#66ffd10eaccfca82`, 1 warning
+  (the added mass is under water). `farust host 127.0.0.1:47388 P88_RIDGE --headless-ticks 3000` +
+  `farust join` from a client with empty data / cache dirs → `synced map P88_RIDGE
+  #66ffd10eaccfca82 from host into …/synced-maps/66ffd10eaccfca82/P88_RIDGE`, both peers end on
+  `71fd6eb42efb8acb` (idle armies, so equal to stock SCMP_009); a second join reuses the cache
+  (no transfer, both `d3c9654985f697f5` at 600 ticks) and `farust maps` lists it as `synced`.
+  `map-lint` on stock maps: SCMP_002 / SCMP_009 clean, SCMP_001 / SCMP_005 warn that some starts
+  are only amphibiously connected on farust's grid. `mission-lint` of all eight bundled missions:
+  0 errors (land-reachability warnings on the island / coastal operations X1CA_001/003/006);
+  `mission-lint missions/hold_the_line.farust-mission --run 3000 --trace 2` prints the trace and
+  reports the 10-minute objectives as not completed in 3000 ticks with their trigger lines.
+- Leftovers: the host streams the map synchronously at START (menu host UI blocks for the
+  transfer; peers are served one after another) and shows no per-peer progress; no pre-START
+  background download; the 3D renderer resolves a synced map by plain id, so with an id clash
+  (`ID@hash8`) the scene may draw the other copy while the sim uses the synced one; the synced
+  cache is never pruned; peers can only vote for maps in their own list or the host's ≤ 64-map
+  pool, and the host cannot fetch a map it lacks from a peer; the land-reachability heuristic
+  ignores structures / walls and pathing of amphibious-only maps is a warning only; custom
+  missions do not travel in co-op lobbies by themselves (the script does, but the partner's
+  briefing list only has the built-in operations); the campaign list does not scroll beyond the
+  rows that fit.
 
 ### Phase 89 — Data-driven abilities II (planned)
 - Remaining unit abilities as blueprint data (teleport, cloak fields, buffs from

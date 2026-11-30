@@ -61,6 +61,10 @@ pub enum MapSource {
     Farust,
     /// `$FARUST_MAPS_DIR`.
     Env,
+    /// Phase 88: an enabled mod's `maps/` folder.
+    Mod,
+    /// Phase 88: downloaded from a lobby host (`map_pack::synced_maps_dir()/<hash>/<ID>`).
+    Synced,
 }
 
 impl MapSource {
@@ -70,6 +74,8 @@ impl MapSource {
             MapSource::FaUser => "fa-user",
             MapSource::Farust => "farust",
             MapSource::Env => "env",
+            MapSource::Mod => "mod",
+            MapSource::Synced => "synced",
         }
     }
 }
@@ -105,15 +111,61 @@ pub fn resolve_vfs_path(game_dir: &Path, vfs_path: &str) -> Option<PathBuf> {
 }
 
 /// Discovers all maps: stock maps under `<game_dir>/maps` first, then the user map
-/// folders of [`user_map_dirs`] (loose folders and `.scd` / `.zip` archives). Ids are unique
-/// case-insensitively; the first source wins. Sorted by id.
+/// folders of [`user_map_dirs`] (loose folders and `.scd` / `.zip` archives), then (Phase 88)
+/// the enabled mods' `maps/` folders and the synced-map cache. Ids are unique
+/// case-insensitively: among stock / user maps the first source wins; a mod or synced map whose
+/// id is taken is listed as `ID@hash8` ([`crate::map_pack::qualified_id`]) unless it is the very
+/// same content. Sorted by id.
 pub fn list_maps(game_dir: &Path) -> Result<Vec<MapFiles>, String> {
+    Ok(merge_map_listing(list_maps_all(game_dir)?))
+}
+
+/// Phase 88: the id rules of [`list_maps`] applied to maps in source order.
+pub fn merge_map_listing(all: Vec<MapFiles>) -> Vec<MapFiles> {
+    let mut seen: Vec<(String, PathBuf)> = Vec::new();
+    let mut maps: Vec<MapFiles> = Vec::with_capacity(all.len());
+    for mut m in all {
+        let key = m.id.to_ascii_lowercase();
+        let clash: Vec<PathBuf> = seen.iter().filter(|(k, _)| *k == key).map(|(_, d)| d.clone()).collect();
+        if clash.is_empty() {
+            seen.push((key, m.dir.clone()));
+            maps.push(m);
+            continue;
+        }
+        if !matches!(m.source, MapSource::Mod | MapSource::Synced) {
+            continue;
+        }
+        let Ok(h) = crate::map_pack::hash_map_dir(&m.dir) else {
+            continue;
+        };
+        if clash.iter().any(|d| crate::map_pack::hash_map_dir(d).is_ok_and(|x| x.hash == h.hash)) {
+            continue;
+        }
+        m.id = crate::map_pack::qualified_id(&m.id, h.hash);
+        if seen.iter().any(|(k, _)| *k == m.id.to_ascii_lowercase()) {
+            continue;
+        }
+        seen.push((key, m.dir.clone()));
+        seen.push((m.id.to_ascii_lowercase(), m.dir.clone()));
+        maps.push(m);
+    }
+    maps.sort_by(|a, b| a.id.cmp(&b.id));
+    maps
+}
+
+/// Phase 88: every discovered map in source order (stock, user folders, enabled mods' maps,
+/// synced cache), without removing duplicate ids. Unit tests only see the stock folder.
+pub fn list_maps_all(game_dir: &Path) -> Result<Vec<MapFiles>, String> {
     let maps_dir = resolve_vfs_path(game_dir, "maps").filter(|p| p.is_dir()).unwrap_or_else(|| game_dir.join("maps"));
-    let mut maps = list_maps_in(&maps_dir, game_dir, MapSource::Stock, None)?;
+    // A missing install (`FA_PATH` elsewhere) still lists mod and synced maps.
+    let mut maps =
+        if maps_dir.is_dir() { list_maps_in(&maps_dir, game_dir, MapSource::Stock, None)? } else { Vec::new() };
+    // Unit tests must not see the developer's real user map folders, mods or caches.
+    if cfg!(test) {
+        return Ok(maps);
+    }
     let cache = map_cache_dir();
-    // Unit tests must not see the developer's real user map folders.
-    let user_dirs = if cfg!(test) { Vec::new() } else { user_map_dirs(game_dir) };
-    for (source, dir) in user_dirs {
+    for (source, dir) in user_map_dirs(game_dir) {
         if dir == maps_dir || !dir.is_dir() {
             continue;
         }
@@ -121,9 +173,16 @@ pub fn list_maps(game_dir: &Path) -> Result<Vec<MapFiles>, String> {
             maps.extend(found);
         }
     }
-    let mut seen = HashSet::new();
-    maps.retain(|m| seen.insert(m.id.to_ascii_lowercase()));
-    maps.sort_by(|a, b| a.id.cmp(&b.id));
+    for dir in crate::map_pack::enabled_mod_map_roots() {
+        if let Ok(found) = list_maps_in(&dir, game_dir, MapSource::Mod, Some(&cache)) {
+            maps.extend(found);
+        }
+    }
+    for (id, dir) in crate::map_pack::synced_map_dirs(&crate::map_pack::synced_maps_dir()) {
+        if let Ok(Some(m)) = map_files_from_dir(&id, &dir, game_dir, MapSource::Synced) {
+            maps.push(m);
+        }
+    }
     Ok(maps)
 }
 
@@ -199,48 +258,55 @@ pub fn list_maps_in(
 
     let mut maps = Vec::with_capacity(subdirs.len());
     for (id, dir) in subdirs {
-        let files = list_dir_files_sorted(&dir)?;
-        let Some(scenario_path) = find_file_by_suffix(&files, "_scenario.lua") else {
-            continue;
-        };
-
-        let meta = match parse_scenario_file(&scenario_path, &id) {
-            Ok(m) => m,
+        match map_files_from_dir(&id, &dir, game_dir, source) {
+            Ok(Some(m)) => maps.push(m),
+            Ok(None) => {}
             Err(e) if source == MapSource::Stock => return Err(e),
-            Err(e) => {
-                eprintln!("warning: skipping user map {}: {e}", dir.display());
-                continue;
-            }
-        };
-        let local = |vfs: &str| -> Option<PathBuf> {
-            let base = vfs.replace('\\', "/");
-            let base = base.rsplit('/').next().unwrap_or("");
-            files.iter().find(|(n, _)| !base.is_empty() && n.eq_ignore_ascii_case(base)).map(|(_, p)| p.clone())
-        };
-        let vfs = |vfs: &str| resolve_vfs_path(game_dir, vfs).filter(|p| p.is_file());
-
-        let (scmap_path, save_path) = if source == MapSource::Stock {
-            (
-                vfs(&meta.map_vfs_path).or_else(|| find_file_by_suffix(&files, ".scmap")),
-                vfs(&meta.save_vfs_path).or_else(|| find_file_by_suffix(&files, "_save.lua")),
-            )
-        } else {
-            // User maps: prefer the map's own folder over same-named stock paths.
-            (
-                local(&meta.map_vfs_path)
-                    .or_else(|| find_file_by_suffix(&files, ".scmap"))
-                    .or_else(|| vfs(&meta.map_vfs_path)),
-                local(&meta.save_vfs_path)
-                    .or_else(|| find_file_by_suffix(&files, "_save.lua"))
-                    .or_else(|| vfs(&meta.save_vfs_path)),
-            )
-        };
-
-        maps.push(MapFiles { id, dir, scenario_path, save_path, scmap_path, source });
+            Err(e) => eprintln!("warning: skipping user map {}: {e}", dir.display()),
+        }
     }
 
     maps.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(maps)
+}
+
+/// Phase 88: the map in folder `dir` listed as `id` (`None` when it holds no `*_scenario.lua`).
+/// Non-stock maps prefer their own folder's files over same-named stock paths.
+pub fn map_files_from_dir(
+    id: &str,
+    dir: &Path,
+    game_dir: &Path,
+    source: MapSource,
+) -> Result<Option<MapFiles>, String> {
+    let files = list_dir_files_sorted(dir)?;
+    let Some(scenario_path) = find_file_by_suffix(&files, "_scenario.lua") else {
+        return Ok(None);
+    };
+    let meta = parse_scenario_file(&scenario_path, id)?;
+    let local = |vfs: &str| -> Option<PathBuf> {
+        let base = vfs.replace('\\', "/");
+        let base = base.rsplit('/').next().unwrap_or("");
+        files.iter().find(|(n, _)| !base.is_empty() && n.eq_ignore_ascii_case(base)).map(|(_, p)| p.clone())
+    };
+    let vfs = |vfs: &str| resolve_vfs_path(game_dir, vfs).filter(|p| p.is_file());
+
+    let (scmap_path, save_path) = if source == MapSource::Stock {
+        (
+            vfs(&meta.map_vfs_path).or_else(|| find_file_by_suffix(&files, ".scmap")),
+            vfs(&meta.save_vfs_path).or_else(|| find_file_by_suffix(&files, "_save.lua")),
+        )
+    } else {
+        // User maps: prefer the map's own folder over same-named stock paths.
+        (
+            local(&meta.map_vfs_path)
+                .or_else(|| find_file_by_suffix(&files, ".scmap"))
+                .or_else(|| vfs(&meta.map_vfs_path)),
+            local(&meta.save_vfs_path)
+                .or_else(|| find_file_by_suffix(&files, "_save.lua"))
+                .or_else(|| vfs(&meta.save_vfs_path)),
+        )
+    };
+    Ok(Some(MapFiles { id: id.to_string(), dir: dir.to_path_buf(), scenario_path, save_path, scmap_path, source }))
 }
 
 /// Extracts a zipped map (`.scd` / `.zip`) into `cache/<archive stem>/` (re-extracting when
@@ -317,12 +383,34 @@ fn collect_scenario_dirs(dir: &Path, name: &str, depth: usize, out: &mut Vec<(St
     }
 }
 
-/// Finds a map by folder id (case-insensitive) among all discovered maps.
+/// Finds a map by folder id (case-insensitive) among all discovered maps. Phase 88: also
+/// `ID@hash8` (the map with that id whose content hash starts with `hash8`, from any source)
+/// and a path to a map folder.
 pub fn find_map(game_dir: &Path, name: &str) -> Result<MapFiles, String> {
+    if let Some((base, prefix)) = name.split_once('@') {
+        let prefix = prefix.to_ascii_lowercase();
+        let found = list_maps_all(game_dir)?.into_iter().find(|m| {
+            crate::map_pack::base_id(&m.id).eq_ignore_ascii_case(base)
+                && crate::map_pack::hash_map_dir(&m.dir).is_ok_and(|h| format!("{:016x}", h.hash).starts_with(&prefix))
+        });
+        if let Some(mut m) = found {
+            m.id = name.to_string();
+            return Ok(m);
+        }
+        return Err(format!("map '{name}' (id {base}, hash {prefix}) not found"));
+    }
     let maps = list_maps(game_dir)?;
-    maps.into_iter()
-        .find(|m| m.id.eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("map '{name}' not found in {} or the user map folders", game_dir.display()))
+    if let Some(m) = maps.into_iter().find(|m| m.id.eq_ignore_ascii_case(name)) {
+        return Ok(m);
+    }
+    let p = Path::new(name);
+    if p.is_dir() {
+        let id = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Some(m) = map_files_from_dir(&id, p, game_dir, MapSource::Env)? {
+            return Ok(m);
+        }
+    }
+    Err(format!("map '{name}' not found in {} or the user map folders", game_dir.display()))
 }
 
 pub fn parse_scenario_file(path: &Path, id: &str) -> Result<ScenarioMeta, String> {
@@ -2104,5 +2192,44 @@ Scenario = {
         let data = parse_save_mission_data(save).unwrap();
         assert_eq!(data.areas.get("M1_North_Base_Area"), Some(&[215.5, 605.5, 277.5, 667.5]));
         assert_eq!(data.markers.get("CDRWarp"), Some(&[76.5, 18.0, 960.5]));
+    }
+
+    /// Phase 88: a mod map that clashes with an installed id is listed as `ID@hash8` (unless it
+    /// is byte-identical); stock / user duplicates keep first-wins; `find_map` resolves
+    /// qualified ids and folder paths.
+    #[test]
+    fn mod_and_synced_maps_merge_with_qualified_ids() {
+        use crate::map_pack::{TempDir, hash_map_dir, write_test_map};
+        let game = TempDir::new("merge_game");
+        let stock = write_test_map(&game.0.join("maps"), "MERGE_01", 0);
+        let mods = TempDir::new("merge_mod");
+        let same = write_test_map(&mods.0.join("a"), "MERGE_01", 0);
+        let other = write_test_map(&mods.0.join("b"), "MERGE_01", 5);
+        let user_dup = write_test_map(&mods.0.join("c"), "MERGE_01", 6);
+        let fresh = write_test_map(&mods.0.join("d"), "MERGE_02", 0);
+        let f = |id: &str, dir: &Path, source| map_files_from_dir(id, dir, &game.0, source).unwrap().unwrap();
+        let all = vec![
+            f("MERGE_01", &stock, MapSource::Stock),
+            f("MERGE_01", &user_dup, MapSource::Farust),
+            f("MERGE_01", &same, MapSource::Mod),
+            f("MERGE_01", &other, MapSource::Mod),
+            f("MERGE_02", &fresh, MapSource::Synced),
+        ];
+        let merged = merge_map_listing(all);
+        let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
+        let h = hash_map_dir(&other).unwrap().hash;
+        let q = crate::map_pack::qualified_id("MERGE_01", h);
+        assert_eq!(ids, vec!["MERGE_01", q.as_str(), "MERGE_02"]);
+        assert_eq!(merged[0].dir, stock, "stock wins the plain id");
+        assert_eq!(merged[1].dir, other);
+        // Qualified lookup by hash prefix (stock folder here), and a folder path.
+        let hs = hash_map_dir(&stock).unwrap().hash;
+        let found = find_map(&game.0, &crate::map_pack::qualified_id("MERGE_01", hs)).unwrap();
+        assert_eq!(found.dir, stock);
+        assert!(find_map(&game.0, "MERGE_01@00000000").is_err());
+        let by_path = find_map(&game.0, &other.to_string_lossy()).unwrap();
+        assert_eq!((by_path.id.as_str(), by_path.dir.as_path()), ("MERGE_01", other.as_path()));
+        let ctx = crate::skirmish::MapContext::load(&game.0, &other.to_string_lossy()).unwrap();
+        assert_eq!(ctx.starts.len(), 4);
     }
 }

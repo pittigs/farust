@@ -179,8 +179,13 @@ impl MenuState {
 
     pub(super) fn draw_campaign(&self, c: &mut Canvas) {
         let f = Frame::new(c.w, c.h);
-        let done = (0..self.campaign.ops.len()).filter(|&i| self.campaign.op_progress(i).completed.is_some()).count();
-        c.chrome(&f, "CAMPAIGN", &format!("Forged Alliance · {done}/{} operations complete", self.campaign.ops.len()));
+        let campaign_ops = self.campaign.ops.iter().filter(|o| o.custom.is_none()).count();
+        let done = (0..self.campaign.ops.len())
+            .filter(|&i| self.campaign.ops[i].custom.is_none() && self.campaign.op_progress(i).completed.is_some())
+            .count();
+        let custom = self.campaign.ops.len() - campaign_ops;
+        let extra = if custom > 0 { format!(" · {custom} custom mission(s)") } else { String::new() };
+        c.chrome(&f, "CAMPAIGN", &format!("Forged Alliance · {done}/{campaign_ops} operations complete{extra}"));
         let cnt = f.content;
         let lw = (cnt.w * 0.42).clamp(320.0, 520.0);
         c.titled_panel(Rect::new(cnt.x, cnt.y, lw, cnt.h), "OPERATIONS");
@@ -207,7 +212,12 @@ impl MenuState {
             } else {
                 ("Not attempted".to_string(), theme::DIM)
             };
-            c.text(r.x + 12.0, r.y + 36.0, body(13.0), &format!("{} · {}", op.id, status), scol);
+            // Phase 88: custom missions show where they come from and their map.
+            let what = match &op.custom {
+                Some(origin) => format!("{} · {}", origin.to_uppercase(), op.mission.map),
+                None => op.id.clone(),
+            };
+            c.text(r.x + 12.0, r.y + 36.0, body(13.0), &format!("{what} · {status}"), scol);
         }
 
         let d = self.campaign_detail(cnt);

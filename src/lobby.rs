@@ -80,8 +80,22 @@ pub struct LobbyLaunch {
 
 /// Installed skirmish maps (with `_save.lua`, `.scmap` and at least 2 armies).
 pub fn scan_maps(game_dir: &Path) -> Result<Vec<LobbyMap>, String> {
+    let maps = scan_maps_where(game_dir, |_| true)?;
+    if maps.is_empty() {
+        return Err(format!("no skirmish maps found under {}", game_dir.display()));
+    }
+    Ok(maps)
+}
+
+/// Phase 88: the non-stock skirmish maps (user folders, mods, synced) a lobby host offers for
+/// the map vote.
+pub fn pool_maps(game_dir: &Path) -> Vec<LobbyMap> {
+    scan_maps_where(game_dir, |f| f.source != scenario::MapSource::Stock).unwrap_or_default()
+}
+
+fn scan_maps_where(game_dir: &Path, keep: impl Fn(&scenario::MapFiles) -> bool) -> Result<Vec<LobbyMap>, String> {
     let mut maps = Vec::new();
-    for files in scenario::list_maps(game_dir)? {
+    for files in scenario::list_maps(game_dir)?.into_iter().filter(|f| keep(f)) {
         let Ok(meta) = scenario::parse_scenario_file(&files.scenario_path, &files.id) else {
             continue;
         };
@@ -93,9 +107,6 @@ pub fn scan_maps(game_dir: &Path) -> Result<Vec<LobbyMap>, String> {
             continue;
         }
         maps.push(LobbyMap { id: files.id, name: meta.name, size: meta.size, armies: meta.armies.len() });
-    }
-    if maps.is_empty() {
-        return Err(format!("no skirmish maps found under {}", game_dir.display()));
     }
     Ok(maps)
 }
