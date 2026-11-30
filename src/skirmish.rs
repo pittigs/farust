@@ -3341,7 +3341,9 @@ impl MapContext {
             // A rejoin / relay handshake carries no folder: look the hash up locally.
             None => match hs
                 .map_identity()
-                .and_then(|w| crate::map_pack::find_local_map(game_dir, &crate::map_pack::synced_maps_dir(), &w))
+                .and_then(|w| {
+                    crate::map_pack::find_or_generate_local_map(game_dir, &crate::map_pack::synced_maps_dir(), &w)
+                })
             {
                 Some(dir) => {
                     let mut h = hs.clone();

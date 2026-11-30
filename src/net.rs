@@ -654,7 +654,9 @@ fn client_finish_handshake_and_sync(
     }
     let want_map = hs.map_identity();
     if let Some(w) = &want_map {
-        hs.map_dir = crate::map_pack::find_local_map(&maps.game_dir, &maps.cache_dir, w);
+        // Phase 102: a generated map is regenerated from its seed (hash-verified) instead of
+        // being transferred.
+        hs.map_dir = crate::map_pack::find_or_generate_local_map(&maps.game_dir, &maps.cache_dir, w);
     }
     let need_map = want_map.is_some() && hs.map_dir.is_none();
     stream.write_frame(&encode_mod_sync_req(&missing, need_map))?;
@@ -4710,6 +4712,66 @@ pub(crate) mod tests {
         assert!(host_ack.is_err(), "host should receive mod sync rejection");
         assert!(!cache_dir.exists() || std::fs::read_dir(&cache_dir).unwrap().count() == 0);
         let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    /// Phase 102: a client without a generated map regenerates it from the seed in its id and
+    /// requests no transfer; when the host's folder differs from the regenerated one (hash
+    /// mismatch) the client falls back to the Phase 88 transfer and gets the host's bytes.
+    #[test]
+    fn generated_map_syncs_by_seed_and_falls_back_to_transfer() {
+        use crate::map_pack::{MapSyncCfg, TempDir, hash_map_dir};
+        let g = crate::mapgen::generate(&crate::mapgen::Spec::new(77, 5, 2).unwrap(), 2).unwrap();
+        let host_game = TempDir::new("gen_host");
+        let host_dir = g.write_to(&host_game.0).unwrap();
+        let client_game = TempDir::new("gen_client");
+        let cache = TempDir::new("gen_cache");
+        let cfg = MapSyncCfg {
+            game_dir: client_game.0.clone(),
+            cache_dir: cache.0.join("maps"),
+            progress: Some(Default::default()),
+        };
+        let mut hs = handshake(2, 2, 88, 30);
+        hs.map_id = g.id.clone();
+        hs.map_hash = g.hash;
+        hs.map_dir = Some(host_dir.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host_t = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ps = PeerStream::Tcp(stream);
+            ps.write_frame(&encode_handshake(&hs_host)).unwrap();
+            decode_mod_sync_req(&ps.read_frame().unwrap()).unwrap()
+        });
+        let (_c, chs, _) = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &cfg).unwrap();
+        assert_eq!(host_t.join().unwrap(), (vec![], false), "no map transfer requested");
+        let got = chs.map_dir.clone().expect("regenerated");
+        assert!(got.starts_with(cache.0.join("maps")));
+        assert_eq!(hash_map_dir(&got).unwrap().hash, g.hash);
+        assert!(cfg.progress.as_ref().unwrap().lock().unwrap().is_none(), "no download");
+        let ctx = crate::skirmish::MapContext::load_for_handshake(&client_game.0, &chs).unwrap();
+        assert_eq!(ctx.starts.len(), 2);
+
+        // A host whose folder differs (edited after generation): regeneration gives another hash,
+        // so the client requests the map and installs the host's bytes.
+        let save = host_dir.join(format!("{}_save.lua", g.id));
+        let mut text = std::fs::read_to_string(&save).unwrap();
+        text.push_str("-- edited\n");
+        std::fs::write(&save, text).unwrap();
+        let edited = hash_map_dir(&host_dir).unwrap();
+        assert_ne!(edited.hash, g.hash);
+        hs.map_hash = edited.hash;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host_t = std::thread::spawn(move || {
+            LockstepHost::accept_players_with_mods(listener, &hs_host, &[], &mut |_, _| {}).map(|_| ())
+        });
+        let (_c, chs, _) = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &cfg).unwrap();
+        host_t.join().unwrap().unwrap();
+        assert_eq!(hash_map_dir(&chs.map_dir.unwrap()).unwrap(), edited);
+        let t = cfg.progress.as_ref().unwrap().lock().unwrap().clone().expect("transfer");
+        assert_eq!(t.finished, Some(Ok(())));
     }
 
     /// Phase 88: the CLI host path streams the map to a client without it; a host that sends a

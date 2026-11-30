@@ -404,6 +404,16 @@ pub fn find_map(game_dir: &Path, name: &str) -> Result<MapFiles, String> {
     if let Some(m) = maps.into_iter().find(|m| m.id.eq_ignore_ascii_case(name)) {
         return Ok(m);
     }
+    // Phase 102: a generated map id that is not installed is generated into the synced-map cache.
+    if !cfg!(test)
+        && crate::mapgen::Spec::from_map_id(name).is_some()
+        && let Ok(Some(dir)) = crate::mapgen::regenerate_verified(name, None, &crate::map_pack::synced_maps_dir())
+    {
+        let id = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Some(m) = map_files_from_dir(&id, &dir, game_dir, MapSource::Synced)? {
+            return Ok(m);
+        }
+    }
     let p = Path::new(name);
     if p.is_dir() {
         let id = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
