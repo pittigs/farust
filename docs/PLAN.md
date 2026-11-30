@@ -2109,6 +2109,23 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Other known gaps
 - FAF network/replay compatibility stays out of scope (see Risks).
+- Fixed (rules v15): Seraphim ACUs sniped enemy ACUs from ~207 units at 0:13 on the
+  256×256 duels (SCMP_013/016; Seraphim mirror drew at tick 131). XSL0001/XSL0301 carry a
+  `Missile` weapon (Laanse TML, 6000 damage, `MaxRadius` 256, `ManualFire`, enabled only by
+  the `Missile` enhancement in the unit script) without `EnabledByEnhancement`, and it was
+  neither excluded by label nor gated, so it became an always-on auto weapon. Weapon
+  extraction now drops every `ManualFire` weapon (after the silo/nuke path, which still reads
+  them) and every `EnabledByEnhancement` weapon. Same class, also fixed: the Cybran ACU
+  `Torpedo` (250 dmg, range 60, hit land targets from spawn) and Cybran SCU `NMissile`; the UEF
+  ACU no longer reports a 256 "missile range" from its gated `TacNukeMissile`. Duels on
+  SCMP_013/016 now last 11–31 min for every pairing. Golden hashes: `sim-run`
+  `35db8f2bd7a6faf2` and the test-catalog AI matches unchanged; `hold_the_line --human-ai
+  normal` `9d6d7d5e0d135125` → `550c23fc71b56355` (its Cybran commander loses the torpedo).
+  Tests: `manual_fire_and_enhancement_weapons_are_not_auto_weapons` (inline blueprint) and
+  `fa_seraphim_acu_cannot_snipe_on_scmp_013` (FA data only: every ACU's auto range is 22, no
+  commander dies in 2 min of AI play, Seraphim vs each faction). Still open: enhancement
+  weapons (UEF/Seraphim TML, Cybran MLG/torpedo, Aeon Chrono Dampener) and manual
+  Overcharge are not modelled at all.
 - Fixed: UDP net test flakes under load (`src/udp_transport.rs`, wire format unchanged,
   protocol v20). (1) The mux checked "anything left to send?" before draining a frame queued
   right before the last handle was dropped, so the FIN overtook the final turn bundle
