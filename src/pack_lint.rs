@@ -17,9 +17,10 @@
 //!   `--human-ai`, `--trace MIN` prints the Phase 49 trace) and every objective that never
 //!   completed is reported with whether its completing triggers ever fired.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::ai_threat::Reach;
 use crate::mission::{Action, Cond, Mission, ObjectiveMarker, ObjectiveState, Place, PlayArea, Region, UnitGoal};
 use crate::pathfinding::PathGrid;
 use crate::scenario::{self, MapFiles};
@@ -203,46 +204,17 @@ fn file_name(p: &Path) -> String {
 // Pathing domains
 // ---------------------------------------------------------------------------
 
-/// Connected passable region of `grid` around `start` (4-neighbour flood fill; a blocked start
-/// cell uses its nearest passable cell within 3 cells).
-pub fn reachable_cells(grid: &PathGrid, start: (i64, i64)) -> Vec<bool> {
-    let (w, h) = (grid.width, grid.height);
-    let mut seen = vec![false; (w * h) as usize];
-    let (sx, sz) = grid.world_to_cell(start.0, start.1);
-    let mut first = None;
-    'find: for r in 0..=3i64 {
-        for dz in -r..=r {
-            for dx in -r..=r {
-                let (x, z) = (sx as i64 + dx, sz as i64 + dz);
-                if x >= 0 && z >= 0 && x < w as i64 && z < h as i64 && !grid.is_blocked(x as u32, z as u32) {
-                    first = Some((x as u32, z as u32));
-                    break 'find;
-                }
-            }
-        }
-    }
-    let Some(first) = first else {
-        return seen;
-    };
-    let mut q = VecDeque::from([first]);
-    seen[(first.1 * w + first.0) as usize] = true;
-    while let Some((x, z)) = q.pop_front() {
-        let n = [(x.wrapping_sub(1), z), (x + 1, z), (x, z.wrapping_sub(1)), (x, z + 1)];
-        for (nx, nz) in n {
-            if nx < w && nz < h && !seen[(nz * w + nx) as usize] && !grid.is_blocked(nx, nz) {
-                seen[(nz * w + nx) as usize] = true;
-                q.push_back((nx, nz));
-            }
-        }
-    }
-    seen
+/// Connected passable region of `grid` around `start` (the AI's 8-neighbour
+/// [`crate::ai_threat::Reach`] flood, matching the A* of [`crate::pathfinding::find_path`]).
+pub fn reachable_cells(grid: &PathGrid, start: (i64, i64)) -> Reach {
+    Reach::flood(grid, start)
 }
 
 /// Whether any cell of the rectangle `(x0, z0, x1, z1)` (milli) is in `region` of `grid`.
-fn rect_reached(grid: &PathGrid, region: &[bool], r: (i64, i64, i64, i64)) -> bool {
+fn rect_reached(grid: &PathGrid, region: &Reach, r: (i64, i64, i64, i64)) -> bool {
     let (ax, az) = grid.world_to_cell(r.0.min(r.2), r.1.min(r.3));
     let (bx, bz) = grid.world_to_cell(r.0.max(r.2), r.1.max(r.3));
-    (az..=bz).any(|z| (ax..=bx).any(|x| region.get((z * grid.width + x) as usize).copied().unwrap_or(false)))
+    (az..=bz).any(|z| (ax..=bx).any(|x| region.get(x, z)))
 }
 
 // ---------------------------------------------------------------------------
@@ -301,8 +273,9 @@ pub fn lint_map(dir: &Path, game_dir: &Path) -> Report {
         let base = vfs.replace('\\', "/").rsplit('/').next().unwrap_or("").to_ascii_lowercase();
         files.iter().find(|p| !base.is_empty() && file_name(p).to_ascii_lowercase() == base).cloned()
     };
-    let script_vfs = line_of(&scen_text, "script")
-        .and_then(|l| scen_text.lines().nth(l - 1))
+    let script_vfs = scen_text
+        .lines()
+        .find(|l| l.trim_start().strip_prefix("script").is_some_and(|r| r.trim_start().starts_with('=')))
         .and_then(|l| l.split(['\'', '"']).nth(1))
         .map(str::to_string);
     for (what, vfs) in
