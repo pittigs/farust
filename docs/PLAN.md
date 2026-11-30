@@ -2885,7 +2885,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   sampler writes RSS / threads (`/proc/self/status`) and open files (`/proc/self/fd`) every
   minute to `soak-*.csv`; the verdict compares the median RSS of the first and last 30 minutes
   after a 30-minute warm-up (fails on > 5 % or any crash / failed check).
-- Soak: SOAK_RESULT_PLACEHOLDER (8-hour run in progress since 18:16; at 1.5 h: 63 cycles, 0 crashes, RSS 1.1–1.2 GiB, 6 fds, 2 threads)
+- Soak (in progress): (8-hour run in progress since 18:16; at 1.5 h: 63 cycles, 0 crashes, RSS 1.1–1.2 GiB, 6 fds, 2 threads)
 - Sim untouched: rules 15, protocol 23, golden hashes unchanged (626 tests pass with
   `FA_PATH=/nonexistent`).
 - Leftovers: the soak's network workload is TCP only (UDP / relay rejoins are covered by the
