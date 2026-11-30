@@ -2264,7 +2264,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 .selected
                 .iter()
                 .filter_map(|id| session.world.unit(*id))
-                .filter(|u| u.role == Role::MissileSilo)
+                .filter(|u| u.role == Role::MissileSilo || u.enh.missile.is_some())
                 .map(|u| u.silo_missiles)
                 .sum();
             format!("{}:{n}", trunc(&kind.short_label(), 6))

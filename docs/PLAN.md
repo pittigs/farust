@@ -2495,12 +2495,99 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   briefing list only has the built-in operations); the campaign list does not scroll beyond the
   rows that fit.
 
-### Phase 89 — Data-driven abilities II (planned)
-- Remaining unit abilities as blueprint data (teleport, cloak fields, buffs from
+### Phase 89 — Data-driven abilities II (done)
+- Goal: remaining unit abilities as blueprint data (teleport, cloak fields, buffs from
   enhancements, shield variants) so mods can add them without code.
-- Exit: a mod adds a new ability via blueprint only; sim test covers it.
-
-### Arc P — Quality & reach (90–91)
+- `src/skirmish/abilities.rs`: one data model for everything a unit gains from its blueprint
+  or an ACU/SCU enhancement; `Skirmish::refresh_abilities` refolds it whenever an
+  enhancement finishes or a timed buff starts / ends (replaces the per-field
+  `refresh_enhancement_effects`).
+  - **Buffs**: FA `BuffBlueprint` semantics (`BuffCalculate`: `(base + ΣAdd) × ΠMult`, lowest
+    `Floor` / highest `Ceil`; `Stacks` REPLACE / IGNORE / ALWAYS by `BuffType`; `Duration`).
+    Affects: `MaxHealth` (delta, veterancy kept), `Regen`, `RegenPercent`, `BuildRate`,
+    `VisionRadius`, `OmniRadius`, `RadarRadius`, `Damage`, `DamageRadius`, `MaxRadius`,
+    `RateOfFire` (FA rule: rate / value), `MoveMult`, `EnergyProduction`, `MassProduction`.
+    farust extension: `Weapons = { 'Label' }` on an affect limits it to those weapons.
+  - **FA enhancements without per-unit code**: the keys FA's unit scripts read are translated
+    to one permanent buff per enhancement — `NewHealth`, `NewRegenRate`, `NewBuildRate`,
+    `NewVisionRadius`, `NewOmniRadius`, `ProductionPerSecond*`, and on the primary weapon
+    `NewMaxRadius` (also re-ranges Overcharge and, from one data row, the Cybran MLG for
+    `CoolingUpgrade`), `NewRateOfFire`, `ZephyrDamageMod` / `NewDamageMod` /
+    `AdditionalDamage`, `NewDamageRadius`. Seraphim `RegenAura` / `AdvancedRegenAura`
+    (`Radius`, `RegenPerSecond`, `RegenCeiling`, `RegenFloor`, `MaxHealthFactor`) become a 5 s
+    aura on own `BUILTBYTIER3FACTORY / BUILTBYQUANTUMGATE / NEEDMOBILEBUILD` units, like
+    `RegenBuffThread`. Blueprint `Defense.RegenRate` is now modelled (ACUs 10 hp/s, SCUs,
+    experimentals) and is the `Regen` base.
+  - **Enhancement weapons**: `EnabledByEnhancement` weapons (and `ManualFire` weapons labelled
+    like an enhancement — FA's Seraphim `Missile`, enabled from the script) switch on with
+    their enhancement: Cybran MLG / torpedo (naval targets only), Aeon Chrono Dampener (stun),
+    Cybran SCU nanite AA missiles. `ManualFire` counted weapons are **missile launchers**
+    (UEF TML / Billy, Seraphim Laanse): missiles built at the unit's build rate with the cost
+    of the projectile blueprint's `Economy` (or the weapon's farust `ProjectileEconomy`),
+    `MaxProjectileStorage` stored, fired only by `Command::LaunchMissile` (reused; range
+    checked); switching / removing the launcher empties it, as in FA.
+  - **Teleport**: `General.CommandCaps.RULEUCC_Teleport`, an FA `Teleporter` enhancement, or an
+    enhancement `CommandCaps = { RULEUCC_Teleport = true }`. FA `InitiateTeleportThread` costs:
+    `BuildCostMass × TeleportMassMod + BuildCostEnergy × TeleportEnergyMod` energy (mods
+    default 0.01) drained evenly over `energy × TeleportTimeMod` s (an energy stall pauses
+    the charge), immobile meanwhile, then warp (snapped to walkable ground). FA has no range
+    limit; farust `Economy.TeleportMaxRange` adds one. ACUs: 150,000 E over 15 s; Aeon SCU
+    369,000 E / Seraphim SCU 292,500 E. New `Command::Teleport { units, x, y }` (tag 31) and
+    `UnitOrder::Teleport`; the teleporter no longer drains its 10,000 E/s "maintenance"
+    continuously (FA only uses it for display).
+  - **Cloak / stealth fields** from enhancements (`RadarStealthFieldRadius`,
+    `CloakFieldRadius`), plus `RadarStealth` / `Cloak` keys (FA Cybran names still work);
+    upkeep is only charged for maintained effects (shield, stealth, cloak, jammer, fields, or
+    `MaintenanceActive = true`).
+  - **Auras** (farust `Aura = {..}` / `Auras = { {..} }` on a unit or enhancement): `Radius`,
+    `Period`, `Categories` (any-of), `Allies`, `IncludeSelf`, `Buffs`.
+  - **Shields** (blueprint and enhancement, personal or bubble, upgrades via slot +
+    prerequisite): FA `shield.lua` timing — collapse → `ShieldRechargeTime` then back **full**;
+    energy stall → `ShieldEnergyDrainRechargeTime` with health kept (upkeep is paid while
+    recharging; a stall pauses it); regen resumes `ShieldRegenStartTime` after a hit; a shot
+    bigger than the remaining shield is swallowed unless `PassOverkillDamage = true`. Before:
+    fixed 5 s, back at 20 %, overkill passed through, regen never paused.
+  - Any unit with blueprint `Enhancements` can install them (no longer only commanders /
+    engineers).
+- Data format for modders: unit `.bp` files as before; enhancement tables take every key
+  above (`Buffs = { 'Name', { Affects = {..} } }`, `Aura`, `CommandCaps`, field radii, shield
+  keys); weapons take `EnabledByEnhancement`, `ManualFire`, `MaxProjectileStorage`,
+  `ProjectileEconomy`; buffs referenced by name live in `BuffBlueprint { Name = .. }` files
+  anywhere under the mod's `units/` (one per file; `mods::buff_blueprints`, skipped as
+  units).
+- UI hooks only: order card TELEPORT button (targeted, any unit that can teleport) and the
+  MISSILE button / counter also for enhancement launchers; pending-order marker, audio cue.
+- Exit met: `mod_adds_a_new_ability_combination_via_blueprint_only` — a synthetic mod (no FA
+  data: two new units + a `BuffBlueprint` file, through `mods::apply`) gives a new unit three
+  enhancements: a named buff (gun damage ×2 on `Gun` only, +1000 hp, Lance rate ×2) that also
+  enables a beam and a 2-missile launcher (built at build rate, range-checked launch kills the
+  target); a bubble shield with FA timing (swallows a 1000-damage shot, full again after 2 s)
+  plus a rally aura (+30 hp/s, ×1.5 speed on own LAND units, wears off out of range); a
+  teleporter (10,000 E over exactly 40 ticks, then warp) with a cloak field. Run twice: same
+  hash. FA data (`fa_acu_enhancements_enable_weapons_launchers_and_teleport`): UEF ACU regen
+  10 hp/s; Cybran MLG enabled at 22, Cooling Upgrade re-ranges gun and MLG to 30, torpedo
+  naval-only 60; UEF Zephyr Amplifier → range 30, +100 damage, Overcharge 30; UEF TML 6000
+  damage / 256 range / 180 mass 3600 E 300 build time from `TIFMissileCruiseCDR`; remove →
+  teleporter → warp after exactly 150 ticks at 1000 E per tick; Seraphim `Missile` launcher
+  and Restoration Field aura; Aeon Chrono Dampener (3.5 s stun) and Heavy Shield (44,000 hp,
+  200 s recharge). Plus buff stacking / expiry and parsing unit tests.
+- Rules v15 → v16; protocol v23 → v24 (`Command::Teleport`, replay / lockstep tag 31; the
+  decoder only gains one arm). Golden hashes: `sim-run --ticks 10000` `35db8f2bd7a6faf2`,
+  AI match `0x5476_d7ca_cdbf_3aab` and hard52 `0x7f12_b2d3_2c96_8cc9` unchanged (test catalog:
+  no regen, enhancements or shield hits; new state is hashed only when non-default),
+  `hold_the_line --human-ai normal` `550c23fc71b56355` unchanged (no regenerating unit or
+  shield takes damage in it). Changed, on purpose: X1CA_001 `--human-ai hard`
+  `3bea6e8c279faa79` (Victory at 11772 ticks) → `85f81ba00a7c1ea5` (Victory at 11445) —
+  both blueprint regen and the FA shield rules change it (with regen disabled it is
+  `cac787d407245556`). `ai-arena --seeds 2` (SCMP_001): same winners and standings as before,
+  game lengths within 1.3 %. `1t == Nt` unchanged (`parallel_skirmish_matches_single_thread_hash`).
+- Leftovers: manual Overcharge; `naval_only` targeting is set on enhancement weapons only
+  (base torpedo weapons still hit surface units) and naval-only weapons do not drive target
+  acquisition; Chrono Dampener stuns around its target, not around the ACU (FA `OnFire`), and
+  ignores `TargetAllow/Disallow`; the UEF Nano-Repair `SetRegenRate` is modelled as an Add
+  (210 instead of 200 hp/s); ACU / SCU shoulder pods, Sacrifice, EMP charge and RemoteViewing
+  are not modelled; shield recharge does not slow with partial energy (only pauses on a
+  stall); AIs do not buy enhancements or teleport; no teleport charge visual.
 
 ### Phase 90 — Accessibility & UI II (done)
 - Goal: UI scale setting, controller/gamepad camera, full key rebinding coverage,
@@ -2694,9 +2781,9 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   normal` `9d6d7d5e0d135125` → `550c23fc71b56355` (its Cybran commander loses the torpedo).
   Tests: `manual_fire_and_enhancement_weapons_are_not_auto_weapons` (inline blueprint) and
   `fa_seraphim_acu_cannot_snipe_on_scmp_013` (FA data only: every ACU's auto range is 22, no
-  commander dies in 2 min of AI play, Seraphim vs each faction). Still open: enhancement
-  weapons (UEF/Seraphim TML, Cybran MLG/torpedo, Aeon Chrono Dampener) and manual
-  Overcharge are not modelled at all.
+  commander dies in 2 min of AI play, Seraphim vs each faction). Enhancement weapons (UEF/
+  Seraphim TML, Cybran MLG/torpedo, Aeon Chrono Dampener) are modelled since Phase 89;
+  manual Overcharge is still open.
 - Fixed: UDP net test flakes under load (`src/udp_transport.rs`, wire format unchanged,
   protocol v20). (1) The mux checked "anything left to send?" before draining a frame queued
   right before the last handle was dropped, so the FIN overtook the final turn bundle

@@ -1539,6 +1539,8 @@ mod tests {
             kamikaze: false,
             stun: None,
             forward_arc_mrad: 0,
+            rof_milli: 1000,
+            naval_only: false,
             turret_yaw_bone: None,
             turret_pitch_bone: None,
         }];

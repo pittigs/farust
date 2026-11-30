@@ -960,6 +960,8 @@ pub fn synthetic_probe_map_and_catalog() -> (MapContext, Catalog) {
                 kamikaze: false,
                 stun: None,
                 forward_arc_mrad: 0,
+                rof_milli: 1000,
+                naval_only: false,
             }]
         } else {
             Vec::new()
