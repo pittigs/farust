@@ -892,7 +892,17 @@ fn build_hud_geometry_impl(
 
             let mx0 = econ[0] + 10.0;
             push_rect(&mut v, &mut i, mx0, econ[1] + 10.0, bw, 11.0, [0.08, 0.12, 0.10, 0.96], w, h);
-            push_rect(&mut v, &mut i, mx0, econ[1] + 10.0, bw * m_fill, 11.0, [0.24, 0.88, 0.44, 0.96], w, h);
+            push_rect(
+                &mut v,
+                &mut i,
+                mx0,
+                econ[1] + 10.0,
+                bw * m_fill,
+                11.0,
+                crate::colorblind::rgba(crate::colorblind::hud_palette().mass, 0.96),
+                w,
+                h,
+            );
             push_rect_outline(&mut fg_v, &mut fg_i, mx0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
             let m_txt = format!(
                 "M {}/{} (+{:.1})",
@@ -904,7 +914,17 @@ fn build_hud_geometry_impl(
 
             let ex0 = div_x + 10.0;
             push_rect(&mut v, &mut i, ex0, econ[1] + 10.0, bw, 11.0, [0.14, 0.12, 0.06, 0.96], w, h);
-            push_rect(&mut v, &mut i, ex0, econ[1] + 10.0, bw * e_fill, 11.0, [0.96, 0.80, 0.22, 0.96], w, h);
+            push_rect(
+                &mut v,
+                &mut i,
+                ex0,
+                econ[1] + 10.0,
+                bw * e_fill,
+                11.0,
+                crate::colorblind::rgba(crate::colorblind::hud_palette().energy, 0.96),
+                w,
+                h,
+            );
             push_rect_outline(&mut fg_v, &mut fg_i, ex0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
             let e_txt = format!(
                 "E {}/{} (+{:.0})",
@@ -975,7 +995,17 @@ fn build_hud_geometry_impl(
 
             // Mass gauge
             push_rect(&mut v, &mut i, 14.0, 10.0, 180.0, 11.0, [0.12, 0.15, 0.18, 0.95], w, h);
-            push_rect(&mut v, &mut i, 14.0, 10.0, 180.0 * m_fill, 11.0, [0.24, 0.86, 0.44, 0.95], w, h);
+            push_rect(
+                &mut v,
+                &mut i,
+                14.0,
+                10.0,
+                180.0 * m_fill,
+                11.0,
+                crate::colorblind::rgba(crate::colorblind::hud_palette().mass, 0.95),
+                w,
+                h,
+            );
             let m_txt = format!(
                 "M {}/{} (+{:.1})",
                 a.mass / SCALE,
@@ -986,7 +1016,17 @@ fn build_hud_geometry_impl(
 
             // Energy gauge
             push_rect(&mut v, &mut i, 214.0, 10.0, 180.0, 11.0, [0.12, 0.15, 0.18, 0.95], w, h);
-            push_rect(&mut v, &mut i, 214.0, 10.0, 180.0 * e_fill, 11.0, [0.96, 0.80, 0.22, 0.95], w, h);
+            push_rect(
+                &mut v,
+                &mut i,
+                214.0,
+                10.0,
+                180.0 * e_fill,
+                11.0,
+                crate::colorblind::rgba(crate::colorblind::hud_palette().energy, 0.95),
+                w,
+                h,
+            );
             let e_txt = format!(
                 "E {}/{} (+{:.0})",
                 a.energy / SCALE,
@@ -1818,7 +1858,13 @@ fn build_minimap_units(
                 IntelVisibility::RadarBlip => {
                     let (ux, uy) = at(u.pos.x, u.pos.y);
                     let d = 4.0 * dot_scale;
-                    push_rect(fg_v, fg_i, ux - d * 0.5, uy - d * 0.5, d, d, [0.96, 0.30, 0.25, 0.85], w, h);
+                    let blip = crate::colorblind::hud_palette().radar_blip;
+                    push_rect(fg_v, fg_i, ux - d * 0.5, uy - d * 0.5, d, d, crate::colorblind::rgba(blip, 0.85), w, h);
+                    if crate::settings::colorblind() {
+                        // Phase 90: the dark colour-blind blip gets a white rim against terrain.
+                        let o = d + 2.0;
+                        push_rect_outline(fg_v, fg_i, ux - o * 0.5, uy - o * 0.5, o, o, 1.0, [1.0; 4], w, h);
+                    }
                     continue;
                 }
                 IntelVisibility::Visible => {}

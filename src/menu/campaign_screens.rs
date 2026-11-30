@@ -37,17 +37,17 @@ pub(super) fn wrap(
 
 fn state_label(s: ObjectiveState) -> (&'static str, [f32; 4]) {
     match s {
-        ObjectiveState::Complete => ("COMPLETE", theme::GOOD),
-        ObjectiveState::Failed => ("FAILED", theme::BAD),
+        ObjectiveState::Complete => ("COMPLETE", theme::good()),
+        ObjectiveState::Failed => ("FAILED", theme::bad()),
         ObjectiveState::Active => ("INCOMPLETE", theme::DIM),
     }
 }
 
 fn difficulty_color(d: MissionDifficulty) -> [f32; 4] {
     match d {
-        MissionDifficulty::Easy => theme::GOOD,
+        MissionDifficulty::Easy => theme::good(),
         MissionDifficulty::Normal => theme::ACCENT,
-        MissionDifficulty::Hard => theme::BAD,
+        MissionDifficulty::Hard => theme::bad(),
     }
 }
 
@@ -205,7 +205,7 @@ impl MenuState {
                         d.label(),
                         pr.best_ticks.map(campaign::fmt_ticks).unwrap_or_default()
                     ),
-                    theme::GOOD,
+                    theme::good(),
                 )
             } else if pr.attempts > 0 {
                 (format!("{} attempt(s) · not yet completed", pr.attempts), theme::GOLD)
@@ -280,7 +280,7 @@ impl MenuState {
         }
         let path = self.campaign.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "memory".into());
         let status = if self.status.is_empty() { format!("Progress: {path}") } else { self.status.clone() };
-        c.footer_status(&f, &status, if self.status_err { theme::BAD } else { theme::DIM });
+        c.footer_status(&f, &status, if self.status_err { theme::bad() } else { theme::DIM });
     }
 
     // ---- Briefing --------------------------------------------------------------
@@ -407,7 +407,7 @@ impl MenuState {
             };
             c.button(r, label, st);
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::DIM });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
 
     // ---- Debrief ---------------------------------------------------------------
@@ -431,8 +431,8 @@ impl MenuState {
         let rep = &d.report;
         c.chrome(&f, "DEBRIEF", &format!("{} · {}", d.op_title, d.op_id));
         let col = match rep.outcome {
-            Outcome::Victory => theme::GOOD,
-            Outcome::Defeat => theme::BAD,
+            Outcome::Victory => theme::good(),
+            Outcome::Defeat => theme::bad(),
             Outcome::Aborted => theme::GOLD,
         };
         c.text_in(Rect::new(cnt.x, cnt.y, cnt.w, 50.0), title(40.0), rep.outcome.title(), col, Align::Center);
@@ -492,11 +492,11 @@ impl MenuState {
             y += 26.0;
         }
         if d.first_completion && y + 40.0 < inner.bottom() {
-            c.text(inner.x, y + 12.0, bold(14.0), "Operation completed for the first time", theme::GOOD);
+            c.text(inner.x, y + 12.0, bold(14.0), "Operation completed for the first time", theme::good());
         }
         for (r, _) in self.debrief_widgets(c.w, c.h) {
             c.button(r, "CONTINUE", WState { hover: c.is_hover(r), primary: true, ..Default::default() });
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::DIM });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
 }

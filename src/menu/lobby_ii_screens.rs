@@ -209,7 +209,7 @@ impl MenuState {
         if !sync.is_empty() {
             let x = if line.is_empty() { l.ratings_at.0 } else { l.ratings_at.0 + split + 10.0 };
             let fit = c.fonts.fit(body(12.5), &sync, (l.ratings_at.0 + left_w - 28.0 - x).max(40.0));
-            let color = if sync.contains("FAILED") { theme::BAD } else { theme::GOOD };
+            let color = if sync.contains("FAILED") { theme::bad() } else { theme::good() };
             c.text(x, l.ratings_at.1, body(12.5), &fit, color);
         }
         if st.coop.is_none() {
@@ -236,7 +236,7 @@ impl MenuState {
                 if on { "  [ENABLED]" } else { "" }
             );
             let fit = c.fonts.fit(body(12.5), &text, left_w - 100.0);
-            c.text(r.right() + 10.0, r.y + 3.0, body(12.5), &fit, if on { theme::GOOD } else { theme::TEXT });
+            c.text(r.right() + 10.0, r.y + 3.0, body(12.5), &fit, if on { theme::good() } else { theme::TEXT });
         }
         if l.mods_hidden > 0 {
             let y = l.mod_rows.last().map_or(l.map_vote.bottom() + 6.0, |r| r.bottom() + 2.0);
@@ -739,7 +739,7 @@ impl MenuState {
                 _ => {}
             }
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::DIM });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
 }
 

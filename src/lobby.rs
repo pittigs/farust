@@ -464,7 +464,7 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             let cy = p.y + sy.clamp(0.0, 1.0) * p.h;
             let slot = state.slots.get(i);
             let open = slot.is_none_or(|s| s.kind == SlotKind::Open);
-            let col = if open { [0.55, 0.55, 0.55, 0.9] } else { theme::SLOT_COLORS[i % 8] };
+            let col = if open { [0.55, 0.55, 0.55, 0.9] } else { theme::slot_color(i) };
             c.rect(Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0), [0.0, 0.0, 0.0, 0.85]);
             c.rect(Rect::new(cx - 7.0, cy - 7.0, 14.0, 14.0), col);
             c.text_in(
@@ -511,7 +511,7 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     c.text(cols[2], hy, bold(13.0), "TEAM", theme::DIM);
     for i in 0..state.slots.len() {
         let y = lay.slots.y + 52.0 + i as f32 * SLOT_H;
-        c.rect(Rect::new(lay.slots.x + 16.0, y + 5.0, 16.0, 16.0), theme::SLOT_COLORS[i % 8]);
+        c.rect(Rect::new(lay.slots.x + 16.0, y + 5.0, 16.0, 16.0), theme::slot_color(i));
         c.text_in(
             Rect::new(lay.slots.x + 38.0, y, 24.0, SLOT_H - 4.0),
             bold(15.0),
@@ -549,7 +549,7 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
         }
     }
     let err = state.status.starts_with("Cannot");
-    c.footer_status(&f, &state.status, if err { theme::BAD } else { theme::DIM });
+    c.footer_status(&f, &state.status, if err { theme::bad() } else { theme::DIM });
 }
 
 pub fn faction_label(i: usize) -> String {

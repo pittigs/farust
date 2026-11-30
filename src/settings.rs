@@ -221,6 +221,95 @@ pub struct Settings {
     pub mods: Vec<String>,
     /// Phase 23: remappable key bindings (`key.<action>=Ctrl+Shift+K`).
     pub keys: crate::keymap::KeyMap,
+    /// Phase 90: UI scale for menu, lobby, HUD, tooltips and minimap (`auto` or a percentage).
+    pub ui_scale: UiScale,
+    /// Phase 90 gamepad camera: enabled, stick deadzone (percent of full deflection),
+    /// cursor / camera speed (percent) and inverted vertical look.
+    pub gamepad: bool,
+    pub pad_deadzone: u8,
+    pub pad_speed: u16,
+    pub pad_invert_y: bool,
+    /// Phase 90: gamepad button bindings (`pad.<button>=select|command|<key action id>`).
+    pub pad: crate::gamepad::PadMap,
+}
+
+/// Phase 90 UI scale setting: `auto` picks a scale from the window size and the display's DPI
+/// factor; a fixed percentage (`75..=200`) is honoured as far as the window fits it (see
+/// [`effective_ui_scale`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiScale {
+    Auto,
+    Percent(u16),
+}
+
+/// Options presets for [`UiScale`] (the file accepts any `75..=200`).
+pub const UI_SCALE_PRESETS: [UiScale; 9] = [
+    UiScale::Auto,
+    UiScale::Percent(75),
+    UiScale::Percent(90),
+    UiScale::Percent(100),
+    UiScale::Percent(110),
+    UiScale::Percent(125),
+    UiScale::Percent(150),
+    UiScale::Percent(175),
+    UiScale::Percent(200),
+];
+pub const UI_SCALE_MIN: u16 = 75;
+pub const UI_SCALE_MAX: u16 = 200;
+/// Smallest logical canvas every menu screen and the match HUD are laid out for: a fixed
+/// scale is reduced until the window holds at least this many logical pixels.
+pub const UI_MIN_LOGICAL: (f32, f32) = (1280.0, 720.0);
+
+impl UiScale {
+    pub fn key(self) -> String {
+        match self {
+            UiScale::Auto => "auto".to_string(),
+            UiScale::Percent(p) => p.to_string(),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            UiScale::Auto => "AUTO".to_string(),
+            UiScale::Percent(p) => format!("{p}%"),
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<Self> {
+        let t = v.trim().trim_end_matches('%').trim();
+        if t.eq_ignore_ascii_case("auto") {
+            return Some(UiScale::Auto);
+        }
+        let p: u16 = t.parse().ok()?;
+        (UI_SCALE_MIN..=UI_SCALE_MAX).contains(&p).then_some(UiScale::Percent(p))
+    }
+
+    /// Next options preset after `self` (wrapping).
+    pub fn next_preset(self) -> Self {
+        let i = UI_SCALE_PRESETS.iter().position(|p| *p == self).map_or(0, |i| i + 1);
+        UI_SCALE_PRESETS[i % UI_SCALE_PRESETS.len()]
+    }
+}
+
+/// Scale `auto` picks: the display's DPI factor or the window height against a 1080p layout,
+/// whichever is larger, snapped down to a quarter step, never below 100 %.
+pub fn auto_ui_scale(w: u32, h: u32, dpi: f32) -> f32 {
+    let by_size = (w as f32 / 1920.0).min(h as f32 / 1080.0);
+    let want = by_size.max(if dpi.is_finite() { dpi } else { 1.0 }).max(1.0);
+    ((want * 4.0 + 1e-3).floor() / 4.0).min(UI_SCALE_MAX as f32 / 100.0)
+}
+
+/// Phase 90: the UI scale actually applied to a `w`×`h` window. A fixed or automatic scale is
+/// capped so the logical canvas (`w / scale` × `h / scale`) stays at least
+/// [`UI_MIN_LOGICAL`]; windows smaller than that shrink the UI below 100 % (down to 50 %)
+/// instead of letting it run off-screen.
+pub fn effective_ui_scale(setting: UiScale, w: u32, h: u32, dpi: f32) -> f32 {
+    let want = match setting {
+        UiScale::Auto => auto_ui_scale(w, h, dpi),
+        UiScale::Percent(p) => p.clamp(UI_SCALE_MIN, UI_SCALE_MAX) as f32 / 100.0,
+    };
+    let fit = (w.max(1) as f32 / UI_MIN_LOGICAL.0).min(h.max(1) as f32 / UI_MIN_LOGICAL.1);
+    want.min(fit.max(0.5)).max(0.5)
 }
 
 impl Default for Settings {
@@ -250,13 +339,24 @@ impl Default for Settings {
             gamma_x100: GAMMA_DEFAULT_X100,
             mods: Vec::new(),
             keys: crate::keymap::KeyMap::default(),
+            ui_scale: UiScale::Auto,
+            gamepad: true,
+            pad_deadzone: PAD_DEADZONE_DEFAULT,
+            pad_speed: 100,
+            pad_invert_y: false,
+            pad: crate::gamepad::PadMap::default(),
         }
     }
 }
 
+pub const PAD_DEADZONE_DEFAULT: u8 = 18;
+pub const PAD_DEADZONE_MAX: u8 = 60;
+pub const PAD_SPEED_MIN: u16 = 25;
+pub const PAD_SPEED_MAX: u16 = 300;
+
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 23] = [
+pub const KEYS: [&str; 28] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -280,6 +380,11 @@ pub const KEYS: [&str; 23] = [
     "mouse_swap",
     "subtitles",
     "mods",
+    "ui_scale",
+    "gamepad",
+    "pad_deadzone",
+    "pad_speed",
+    "pad_invert_y",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -420,10 +525,35 @@ impl Settings {
             "aa" => self.aa = AaMode::parse(v).ok_or_else(|| format!("'{v}' is not off/fxaa/msaa4"))?,
             "gamma" => self.gamma_x100 = parse_gamma_x100(v)?,
             "mods" => self.mods = parse_mod_list(v)?,
-            other => match other.strip_prefix("key.") {
-                Some(id) => self.keys.set_from_setting(id, v)?,
-                None => return Err(format!("unknown key '{other}'")),
-            },
+            "ui_scale" => {
+                self.ui_scale =
+                    UiScale::parse(v).ok_or_else(|| format!("'{v}' is not auto or {UI_SCALE_MIN}..={UI_SCALE_MAX}"))?
+            }
+            "gamepad" => self.gamepad = parse_bool(v)?,
+            "pad_deadzone" => {
+                let p = parse_percent(v)?;
+                if p > PAD_DEADZONE_MAX {
+                    return Err(format!("'{v}' is not 0..={PAD_DEADZONE_MAX}"));
+                }
+                self.pad_deadzone = p;
+            }
+            "pad_speed" => {
+                self.pad_speed = v
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| (PAD_SPEED_MIN..=PAD_SPEED_MAX).contains(p))
+                    .ok_or_else(|| format!("'{v}' is not {PAD_SPEED_MIN}..={PAD_SPEED_MAX}"))?
+            }
+            "pad_invert_y" => self.pad_invert_y = parse_bool(v)?,
+            other => {
+                if let Some(id) = other.strip_prefix("key.") {
+                    self.keys.set_from_setting(id, v)?
+                } else if let Some(id) = other.strip_prefix("pad.") {
+                    self.pad.set_from_setting(id, v)?
+                } else {
+                    return Err(format!("unknown key '{other}'"));
+                }
+            }
         }
         Ok(())
     }
@@ -455,7 +585,15 @@ impl Settings {
             "aa" => self.aa.key().to_string(),
             "gamma" => format_gamma_x100(self.gamma_x100),
             "mods" => self.mods.join(","),
+            "ui_scale" => self.ui_scale.key(),
+            "gamepad" => b(self.gamepad),
+            "pad_deadzone" => self.pad_deadzone.to_string(),
+            "pad_speed" => self.pad_speed.to_string(),
+            "pad_invert_y" => b(self.pad_invert_y),
             other => {
+                if let Some(id) = other.strip_prefix("pad.") {
+                    return self.pad.get_setting(id);
+                }
                 let id = other.strip_prefix("key.")?;
                 let action = crate::keymap::action_by_id(id)?;
                 crate::keymap::chords_to_string(self.keys.get(action))
@@ -494,6 +632,13 @@ impl Settings {
         }
         out.push_str("# Key bindings: key.<action>=Ctrl+Shift+K (comma-separated alternatives, empty = unbound)\n");
         for (k, v) in self.keys.to_settings() {
+            out.push_str(&k);
+            out.push('=');
+            out.push_str(&v);
+            out.push('\n');
+        }
+        out.push_str("# Gamepad buttons: pad.<button>=select|command|<key action id> (empty = unbound)\n");
+        for (k, v) in self.pad.to_settings() {
             out.push_str(&k);
             out.push('=');
             out.push_str(&v);
@@ -562,6 +707,49 @@ pub fn set_active(s: Option<Settings>) {
     }
     ACCESS_FLAGS.store(0, std::sync::atomic::Ordering::Relaxed);
     RENDER_POST_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
+    UI_SCALE_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Phase 90: cached UI scale setting (bit 31 = known, low 16 bits = percent, 0 = auto).
+static UI_SCALE_CACHE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Phase 90: DPI factor of the window the UI is drawn in (`f32` bits; 0 = unknown = 1.0).
+static UI_DPI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The UI scale setting in effect: `FARUST_UI_SCALE=auto|75..200` overrides the active /
+/// file settings. Cached; [`set_active`] resets it.
+pub fn ui_scale_setting() -> UiScale {
+    use std::sync::atomic::Ordering::Relaxed;
+    let c = UI_SCALE_CACHE.load(Relaxed);
+    if c & (1 << 31) != 0 {
+        let p = (c & 0xFFFF) as u16;
+        return if p == 0 { UiScale::Auto } else { UiScale::Percent(p) };
+    }
+    let s = std::env::var("FARUST_UI_SCALE")
+        .ok()
+        .and_then(|v| UiScale::parse(&v))
+        .unwrap_or_else(|| active().map(|s| s.ui_scale).unwrap_or_else(|| input_settings().ui_scale));
+    let p = match s {
+        UiScale::Auto => 0,
+        UiScale::Percent(p) => u32::from(p),
+    };
+    UI_SCALE_CACHE.store((1 << 31) | p, Relaxed);
+    s
+}
+
+/// Records the DPI factor of the window the UI is drawn in (winit `scale_factor`).
+pub fn set_ui_dpi(dpi: f64) {
+    let v = if dpi.is_finite() && dpi > 0.0 { dpi as f32 } else { 1.0 };
+    UI_DPI.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn ui_dpi() -> f32 {
+    let b = UI_DPI.load(std::sync::atomic::Ordering::Relaxed);
+    if b == 0 { 1.0 } else { f32::from_bits(b) }
+}
+
+/// Phase 90: UI scale for a `w`×`h` physical-pixel window under the active settings.
+pub fn ui_scale_for(w: u32, h: u32) -> f32 {
+    effective_ui_scale(ui_scale_setting(), w, h, ui_dpi())
 }
 
 /// Phase 39: cached accessibility flags (bit 0 = known, 1 = colour-blind, 2 = mouse swap,
@@ -789,6 +977,17 @@ mod tests {
                 k.set_from_setting("build_factory", "Ctrl+Shift+K").unwrap();
                 k.set_from_setting("toggle_repeat", "").unwrap();
                 k
+            },
+            ui_scale: UiScale::Percent(150),
+            gamepad: false,
+            pad_deadzone: 30,
+            pad_speed: 175,
+            pad_invert_y: true,
+            pad: {
+                let mut p = crate::gamepad::PadMap::default();
+                p.set_from_setting("a", "command").unwrap();
+                p.set_from_setting("dpad_left", "").unwrap();
+                p
             },
         };
         let text = s.to_ini();

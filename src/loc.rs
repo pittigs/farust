@@ -1971,3 +1971,8 @@ mod tests {
         assert!(db.unit_description_lang("de", "UEL0001").is_some());
     }
 }
+
+/// `farust loc-coverage` (Phase 90): filled in below.
+pub fn cmd_loc_coverage(_args: &[String]) -> Result<(), String> {
+    Err("not yet".into())
+}

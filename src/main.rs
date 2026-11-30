@@ -9,6 +9,7 @@ mod camera;
 mod campaign;
 mod caster;
 mod chat;
+mod colorblind;
 mod combat;
 mod command_card;
 mod controls;
@@ -21,6 +22,7 @@ mod economy;
 mod effects;
 mod flowfield;
 mod fuzz;
+mod gamepad;
 mod gpu_ctx;
 mod gpu_cull;
 mod gpu_particles;
@@ -110,6 +112,11 @@ fn print_usage() {
         "  farust roster [GAME_DIR] [--faction F] [--speeds|--abilities|--verify [MAP]] [--json] (data-driven unit roster & audits)"
     );
     eprintln!("  farust loc [--check | <KEY> | --unit <ID>] [--lang CODE] [GAME_DIR] (localization tables)");
+    eprintln!(
+        "  farust loc-coverage [GAME_DIR] [--json] [--min PCT] [--missing LANG] (UI string coverage per FA language)"
+    );
+    eprintln!("  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)");
+    eprintln!("  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)");
     eprintln!("  farust version                                    (build, rules & protocol versions)");
     eprintln!("  farust platform                                   (OS dirs + Forged Alliance install discovery)");
     eprintln!("  farust mods [enable <SPEC> | disable <SPEC> | conflicts] (installed & persisted blueprint mods)");
@@ -396,6 +403,9 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "maps" => cmd_maps(args),
         "roster" => roster::cmd_roster(args),
         "loc" => loc::cmd_loc(args),
+        "loc-coverage" => loc::cmd_loc_coverage(args),
+        "gamepad" => gamepad::cmd_gamepad(args),
+        "colorblind-audit" => colorblind::cmd_colorblind_audit(args),
         "mods" => mods::cmd_mods(args),
         "mod" => mod_index::cmd_mod(args),
         "platform" => platform::cmd_platform(),

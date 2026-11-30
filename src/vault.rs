@@ -648,7 +648,7 @@ pub fn render_thumbnail(
         let v = ((s.start.1 as f32 / SCALE as f32) / mh_m).clamp(0.04, 0.96);
         let cx = (u * (base.width as f32 - 1.0)).round() as i32;
         let cy = (v * (base.height as f32 - 1.0)).round() as i32;
-        let col = theme::SLOT_COLORS[i % theme::SLOT_COLORS.len()];
+        let col = theme::slot_color(i);
         let rgb = [(col[0] * 255.0).round() as u8, (col[1] * 255.0).round() as u8, (col[2] * 255.0).round() as u8, 255];
         let is_winner = winner_army == Some(i as ArmyId);
         if is_winner {

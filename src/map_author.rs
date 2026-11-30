@@ -1142,7 +1142,7 @@ impl EditorState {
         let foot = Rect::new(8.0, c.h - 34.0, (c.w - 16.0).max(320.0), 26.0);
         c.rect(foot, theme::PANEL);
         c.outline(foot, 1.0, theme::BORDER);
-        let status_col = if self.status_error { theme::BAD } else { theme::TEXT };
+        let status_col = if self.status_error { theme::bad() } else { theme::TEXT };
         let fitted = c.fonts.fit(body(13.0), &self.status, foot.w - 220.0);
         c.text_in(
             Rect::new(foot.x + 10.0, foot.y, foot.w - 220.0, foot.h),

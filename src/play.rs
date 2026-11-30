@@ -1331,17 +1331,9 @@ impl PlaySession {
 // Colors, Instanced Unit Batches & Dynamic Overlays (Tracers, Projectiles, Icons)
 // ---------------------------------------------------------------------------
 
-/// Phase 39: Okabe–Ito colour-blind safe palette, one colour per army slot.
-pub(crate) const COLORBLIND_ARMY_RGB: [[f32; 3]; 8] = [
-    [0.00, 0.45, 0.70],
-    [0.90, 0.62, 0.00],
-    [0.00, 0.62, 0.45],
-    [0.80, 0.47, 0.65],
-    [0.34, 0.71, 0.91],
-    [0.95, 0.90, 0.25],
-    [0.84, 0.37, 0.00],
-    [0.60, 0.60, 0.60],
-];
+/// Phase 39: Okabe–Ito colour-blind safe palette, one colour per army slot (Phase 90:
+/// audited, see [`crate::colorblind`]).
+pub(crate) const COLORBLIND_ARMY_RGB: [[f32; 3]; 8] = crate::colorblind::COLORBLIND_TEAMS;
 
 pub(crate) fn army_rgb(world: &Skirmish, army: ArmyId) -> [f32; 3] {
     if crate::settings::colorblind() {
@@ -1728,13 +1720,18 @@ pub(crate) fn build_skirmish_render_frame_ex(
             let bar_w = (radius_m * 1.6).clamp(2.2, 8.0);
             let bar_h = 0.45 * zoom_boost.sqrt();
             let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-            let hp_col = if frac > 0.55 {
-                [0.22, 0.92, 0.35, 0.10]
-            } else if frac > 0.25 {
-                [0.95, 0.78, 0.18, 0.10]
-            } else {
-                [0.95, 0.22, 0.20, 0.10]
-            };
+            // Phase 90: colour-blind mode swaps green / yellow / red for blue / yellow / vermillion.
+            let hp = crate::colorblind::hud_palette().hp;
+            let hp_col = crate::colorblind::rgba(
+                if frac > 0.55 {
+                    hp[0]
+                } else if frac > 0.25 {
+                    hp[1]
+                } else {
+                    hp[2]
+                },
+                0.10,
+            );
             append_bar_billboard(&mut out.verts, &mut out.indices, [wx, bar_y, wz], bar_w, bar_h, frac, hp_col);
         }
 
