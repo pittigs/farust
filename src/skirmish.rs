@@ -3218,6 +3218,10 @@ pub struct Skirmish {
     catalog: Catalog,
     shots_fired: u64,
     kills: u64,
+    /// Phase 80 stat (never hashed, not saved): naval units destroyed by enemy naval units
+    /// (ship-vs-ship kills) and naval units destroyed by anything.
+    naval_kills: u64,
+    naval_lost: u64,
     paths_solved: u64,
     commands_applied: u64,
     commands_rejected: u64,
@@ -3312,6 +3316,8 @@ impl Skirmish {
             catalog,
             shots_fired: 0,
             kills: 0,
+            naval_kills: 0,
+            naval_lost: 0,
             paths_solved: 0,
             commands_applied: 0,
             commands_rejected: 0,
@@ -3881,6 +3887,10 @@ impl Skirmish {
     }
     pub fn kills(&self) -> u64 {
         self.kills
+    }
+    /// Phase 80: `(ship-vs-ship kills, naval units lost)` so far (statistics, not hashed).
+    pub fn naval_stats(&self) -> (u64, u64) {
+        (self.naval_kills, self.naval_lost)
     }
     pub fn paths_solved(&self) -> u64 {
         self.paths_solved
@@ -8731,17 +8741,27 @@ impl Skirmish {
         let mut death_fx: Vec<DeathFx> = Vec::new();
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for id in &ids {
-            let (army, killer, killer_unit, role, pos, type_id, died) = {
+            let (army, killer, killer_unit, role, pos, type_id, died, naval) = {
                 let u = self.units.get_mut(id).unwrap();
                 if u.alive && u.hp <= 0 {
                     u.hp = 0;
                     u.alive = false;
                     self.kills += 1;
-                    (u.army, u.last_hit_by, u.last_hit_by_unit, u.role, u.pos, u.type_id.clone(), true)
+                    let naval = u.domain == NavDomain::Naval;
+                    (u.army, u.last_hit_by, u.last_hit_by_unit, u.role, u.pos, u.type_id.clone(), true, naval)
                 } else {
-                    (0, None, None, Role::Mobile, Vec2 { x: 0, y: 0 }, String::new(), false)
+                    (0, None, None, Role::Mobile, Vec2 { x: 0, y: 0 }, String::new(), false, false)
                 }
             };
+            if died && naval {
+                self.naval_lost += 1;
+                if killer_unit
+                    .and_then(|k| self.units.get(&k))
+                    .is_some_and(|k| k.domain == NavDomain::Naval && k.army != army)
+                {
+                    self.naval_kills += 1;
+                }
+            }
             if died {
                 if let Some(t) = self.catalog.get(&type_id) {
                     let stun = t.ext.stun.filter(|s| s.3).map(|s| (s.0, s.1));
