@@ -3622,6 +3622,21 @@ pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Phase 95: a frame header announcing the maximum size reserves nothing up front.
+    #[test]
+    fn announced_frame_size_is_not_allocated_before_the_bytes_arrive() {
+        let mut wire = (MAX_FRAME_BYTES as u32).to_le_bytes().to_vec();
+        wire.extend_from_slice(&[1; 10]);
+        crate::fuzz::alloc_guard::arm();
+        let e = read_frame(&mut &wire[..]).unwrap_err();
+        assert!(crate::fuzz::alloc_guard::disarm() <= 64 * 1024, "{e}");
+        assert!(e.contains("truncated"), "{e}");
+        let mut ok = 3u32.to_le_bytes().to_vec();
+        ok.extend_from_slice(b"abc");
+        assert_eq!(read_frame(&mut &ok[..]).unwrap(), b"abc");
+        assert!(read_frame(&mut &(MAX_FRAME_BYTES as u32 + 1).to_le_bytes()[..]).is_err());
+    }
     use crate::pathfinding::PathGrid;
     use crate::sim::SCALE;
     use crate::skirmish::tests::test_catalog;

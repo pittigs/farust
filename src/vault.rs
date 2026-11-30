@@ -1003,7 +1003,7 @@ impl VaultIndex {
 
     pub fn load(vault_dir: &Path) -> Result<Self, String> {
         let p = vault_dir.join(INDEX_FILE);
-        let bytes = fs::read(&p).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
+        let bytes = crate::replay::read_record_file(&p)?;
         Self::from_bytes(&bytes)
     }
 
@@ -1080,7 +1080,7 @@ impl VaultIndex {
                 }
 
                 // Upgrade cached entry with sim analysis and/or thumbnail without losing share_code.
-                if let Ok(bytes) = fs::read(&path)
+                if let Ok(bytes) = crate::replay::read_record_file(&path)
                     && let Ok(rep) = Replay::from_bytes(&bytes)
                 {
                     if need_sim
@@ -1112,7 +1112,7 @@ impl VaultIndex {
                 }
             }
 
-            let raw = match fs::read(&path) {
+            let raw = match crate::replay::read_record_file(&path) {
                 Ok(b) => b,
                 Err(e) => {
                     report.errors.push(format!("{file_name}: {e}"));
@@ -1229,7 +1229,7 @@ impl VaultIndex {
             return e.bookmarks.clone();
         }
         // Fallback: match by content hash if file was loaded from another path.
-        if let Ok(bytes) = fs::read(replay_path) {
+        if let Ok(bytes) = crate::replay::read_record_file(replay_path) {
             let h = content_hash_bytes(&bytes);
             if let Some(e) = idx.entries.iter().find(|e| e.content_hash == h) {
                 return e.bookmarks.clone();

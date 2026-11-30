@@ -22,7 +22,7 @@ pub fn read_entry_bounded(entry: &mut impl Read, size: u64, compressed: u64, nam
     if size > compressed.saturating_mul(MAX_DEFLATE_RATIO).saturating_add(4096) {
         return Err(invalid(format!("claims {size} bytes from {compressed} compressed bytes")));
     }
-    let mut buf = Vec::with_capacity(size.min(64 * 1024 * 1024) as usize);
+    let mut buf = Vec::with_capacity(size.min(8 * 1024 * 1024) as usize);
     entry.take(size + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 != size {
         return Err(invalid(format!("holds {} bytes, header says {size}", buf.len())));
@@ -148,6 +148,24 @@ pub fn maps_dir(game_dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// Phase 95: declared sizes are checked against the cap, the compressed size and the
+    /// bytes actually present; nothing is reserved beyond the bounded hint.
+    #[test]
+    fn archive_entries_are_read_oom_safely() {
+        let data = vec![7u8; 1000];
+        assert_eq!(read_entry_bounded(&mut &data[..], 1000, 1000, "a").unwrap(), data);
+        let e = read_entry_bounded(&mut &data[..], MAX_ARCHIVE_ENTRY_BYTES + 1, u64::MAX, "big").unwrap_err();
+        assert!(e.to_string().contains("limit"), "{e}");
+        let e = read_entry_bounded(&mut &data[..], 50_000_000, 10, "bomb").unwrap_err();
+        assert!(e.to_string().contains("compressed"), "{e}");
+        // The header lies in either direction: fewer or more bytes than declared.
+        assert!(read_entry_bounded(&mut &data[..], 2000, 2000, "short").is_err());
+        assert!(read_entry_bounded(&mut &data[..], 500, 500, "long").is_err());
+        crate::fuzz::alloc_guard::arm();
+        let _ = read_entry_bounded(&mut &data[..10], 200_000_000, 200_000_000, "liar");
+        assert!(crate::fuzz::alloc_guard::disarm() <= 8 << 20);
+    }
 
     fn make_test_zip(path: &Path) {
         let file = File::create(path).unwrap();

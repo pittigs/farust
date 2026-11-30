@@ -322,8 +322,7 @@ mod tests {
 
     #[test]
     fn damaged_settings_keep_their_readable_lines() {
-        let mut s = crate::settings::Settings::default();
-        s.game_dir = "/games/fa".into();
+        let s = crate::settings::Settings { game_dir: "/games/fa".into(), ..Default::default() };
         let ini = s.to_ini();
         // Every prefix parses (missing keys fall back to defaults) without panicking.
         for cut in (0..ini.len()).filter(|&c| ini.is_char_boundary(c)) {

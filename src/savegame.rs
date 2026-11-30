@@ -305,7 +305,7 @@ impl SaveGame {
     }
 
     pub fn read(path: &Path) -> Result<Self, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let bytes = crate::replay::read_record_file(path)?;
         Self::from_bytes(&bytes)
     }
 

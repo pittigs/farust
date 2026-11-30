@@ -187,6 +187,25 @@ pub(crate) fn read_str(data: &[u8], pos: &mut usize) -> Result<String, String> {
     Ok(s)
 }
 
+/// Phase 95: largest replay / save / vault index file loaded into memory (a two-hour
+/// eight-player match records a few MB).
+pub const MAX_RECORD_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Phase 95: reads a replay-like file, refusing (with a message) files over
+/// [`MAX_RECORD_FILE_BYTES`] instead of loading an arbitrarily large file into memory.
+pub fn read_record_file(path: &Path) -> Result<Vec<u8>, String> {
+    let len = fs::metadata(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?.len();
+    if len > MAX_RECORD_FILE_BYTES {
+        return Err(format!(
+            "{} is {} MiB, more than any replay or save ({} MiB limit) - not a farust file?",
+            path.display(),
+            len >> 20,
+            MAX_RECORD_FILE_BYTES >> 20
+        ));
+    }
+    fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))
+}
+
 /// Phase 95: capacity for `n` decoded items of at least `min_item_bytes` encoded bytes each:
 /// never more than the rest of `data` can hold, so a corrupt count cannot reserve memory the
 /// input does not back.
@@ -678,7 +697,7 @@ impl Replay {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let bytes = fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let bytes = read_record_file(path)?;
         Self::from_bytes(&bytes)
     }
 
