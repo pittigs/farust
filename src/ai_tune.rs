@@ -125,9 +125,12 @@ struct StratWatch {
     /// Alive experimentals and every strategic structure already counted.
     exps: std::collections::BTreeMap<u32, u8>,
     seen: BTreeSet<u32>,
-    /// Nukes in flight: id → (side, last pos, target, speed, ticks lived, total ticks).
-    nukes: std::collections::BTreeMap<u32, (u8, (i64, i64), (i64, i64), i64, u32, u32)>,
+    /// Nukes in flight by projectile id.
+    nukes: std::collections::BTreeMap<u32, InFlight>,
 }
+
+/// A nuke in flight: (side, last pos, target, speed, ticks lived, total ticks).
+type InFlight = (u8, (i64, i64), (i64, i64), i64, u32, u32);
 
 impl StratWatch {
     fn observe(&mut self, w: &Skirmish) {
@@ -432,6 +435,18 @@ pub const SEARCH: &[Range] = &[
     r("air_ctl", 0, 2, 1),
     r("drops", 0, 3, 1),
     r("drop_size", 2, 12, 2),
+    // Phase 81 experimentals and strategic weapons.
+    r("exps", 0, 1, 1),
+    r("exp_max", 1, 5, 1),
+    r("exp_escort", 0, 16, 2),
+    r("exp_retreat", 15, 60, 5),
+    r("strat_eng", 0, 20, 2),
+    r("nukes", 0, 1, 1),
+    r("nuke_income", 80, 400, 20),
+    r("smd", 0, 1, 1),
+    r("smd_tick", 0, 36_000, 3_000),
+    r("arty", 0, 1, 1),
+    r("arty_income", 150, 500, 25),
 ];
 
 /// The search space limited to `names` (`None` = every [`SEARCH`] knob).
