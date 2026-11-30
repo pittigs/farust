@@ -1066,6 +1066,7 @@ impl NetLobbyHost {
     }
 
     /// Lifts the ban on `name`.
+    #[cfg_attr(not(test), allow(dead_code))] // the CLI (`farust lobby-bans unban`) edits the file
     pub fn unban(&mut self, name: &str) -> Result<bool, String> {
         self.bans.remove(name)
     }
@@ -1648,6 +1649,7 @@ fn connect_any(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
 
 impl NetLobbyClient {
     /// Connects in the background; progress arrives through [`Self::poll`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn connect(addr: &str, name: &str) -> Self {
         Self::connect_with(addr, name, ClientOptions::default())
     }
@@ -1771,6 +1773,7 @@ impl NetLobbyClient {
     }
 
     /// Phase 85: this client's own entry in the lobby state.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn me(&self) -> Option<&NetPeer> {
         self.state.as_ref().and_then(|s| s.peer(self.peer_id?))
     }
@@ -2533,10 +2536,10 @@ mod tests {
                 NetLobbyClient::connect_code_with(&rv_addr, &code, false, n, opts)
             })
             .collect();
-        let mut pumped = |host: &mut NetLobbyHost,
-                          clients: &mut Vec<NetLobbyClient>,
-                          what: &str,
-                          done: &dyn Fn(&NetLobbyHost, &[NetLobbyClient]) -> bool| {
+        let pumped = |host: &mut NetLobbyHost,
+                      clients: &mut Vec<NetLobbyClient>,
+                      what: &str,
+                      done: &dyn Fn(&NetLobbyHost, &[NetLobbyClient]) -> bool| {
             let t0 = Instant::now();
             while !done(host, clients) {
                 assert!(t0.elapsed() < Duration::from_secs(15), "timed out waiting for: {what}");

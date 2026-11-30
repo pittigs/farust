@@ -275,6 +275,7 @@ impl BanList {
     }
 
     /// The default list (`<data>/lobby/bans.txt`); a broken file starts empty (logged).
+    #[cfg_attr(test, allow(dead_code))] // the menu host loads it outside tests
     pub fn load_default() -> Self {
         let path = default_list_dir().join("bans.txt");
         Self::load(&path).unwrap_or_else(|e| {
@@ -352,10 +353,6 @@ impl MuteList {
 
     pub fn is_muted(&self, name: &str) -> bool {
         !name.is_empty() && self.names.iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
-    }
-
-    pub fn names(&self) -> &[String] {
-        &self.names
     }
 
     /// Mutes / unmutes `name` and saves; returns the new state.
@@ -595,6 +592,37 @@ pub fn listing_of(state: &NetLobbyState, host_name: &str, has_password: bool) ->
         rating_min: seated.iter().copied().min().unwrap_or(avg) as i32,
         rating_max: seated.iter().copied().max().unwrap_or(avg) as i32,
         age_secs: 0,
+    }
+}
+
+/// `farust lobby-bans [list | unban NAME | ban NAME]`: the menu host's persistent ban list.
+pub fn cmd_lobby_bans(args: &[String]) -> Result<(), String> {
+    let mut bans = BanList::load(&default_list_dir().join("bans.txt"))?;
+    match (args.get(2).map(String::as_str), args.get(3)) {
+        (None | Some("list"), _) => {
+            if bans.entries.is_empty() {
+                println!("no banned players");
+            }
+            for e in &bans.entries {
+                let install = if e.install == 0 { "-".to_string() } else { format!("{:016x}", e.install) };
+                println!("  {:<24} install {install}  since {}", e.name, e.when);
+            }
+            Ok(())
+        }
+        (Some("unban"), Some(name)) => {
+            if bans.remove(name)? {
+                println!("unbanned {name}");
+            } else {
+                println!("{name} was not banned");
+            }
+            Ok(())
+        }
+        (Some("ban"), Some(name)) => {
+            bans.add(name, 0)?;
+            println!("banned {name} (by name)");
+            Ok(())
+        }
+        _ => Err("usage: farust lobby-bans [list | unban NAME | ban NAME]".into()),
     }
 }
 
