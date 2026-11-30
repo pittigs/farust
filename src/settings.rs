@@ -957,20 +957,26 @@ pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String
     });
     env("FARUST_FORCE_RELAY", &mut |v| parse_bool(v).map(|b| s.force_relay = b).is_ok());
     env("FARUST_MODS", &mut |v| parse_mod_list(v).map(|m| s.mods = m).is_ok());
-    env("FARUST_MODS_DIR", &mut |v| {
-        (!v.trim().is_empty()).then(|| s.mods_dir = v.trim().to_string()).is_some()
-    });
-    env("FARUST_MAPS_DIR", &mut |v| {
-        (!v.trim().is_empty()).then(|| s.maps_dir = v.trim().to_string()).is_some()
-    });
+    env("FARUST_MODS_DIR", &mut |v| (!v.trim().is_empty()).then(|| s.mods_dir = v.trim().to_string()).is_some());
+    env("FARUST_MAPS_DIR", &mut |v| (!v.trim().is_empty()).then(|| s.maps_dir = v.trim().to_string()).is_some());
     // Multipliers (`1.5`) map onto the percentage settings, clamped to the menu's range.
     env("FARUST_FX_DENSITY", &mut |v| {
         let pct = |f: f32| (f * 100.0).round().clamp(EFFECT_DENSITY_RANGE.0 as f32, EFFECT_DENSITY_RANGE.1 as f32);
-        v.trim().parse::<f32>().ok().filter(|f| f.is_finite() && *f > 0.0).map(|f| s.effect_density = pct(f) as u16).is_some()
+        v.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .map(|f| s.effect_density = pct(f) as u16)
+            .is_some()
     });
     env("FARUST_LOD_BIAS", &mut |v| {
         let pct = |f: f32| (f * 100.0).round().clamp(LOD_DETAIL_RANGE.0 as f32, LOD_DETAIL_RANGE.1 as f32);
-        v.trim().parse::<f32>().ok().filter(|f| f.is_finite() && *f > 0.0).map(|f| s.lod_detail = pct(f) as u16).is_some()
+        v.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .map(|f| s.lod_detail = pct(f) as u16)
+            .is_some()
     });
     // Presence flags: any value (the historical behaviour).
     env("FARUST_PROFILE", &mut |v| {

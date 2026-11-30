@@ -64,7 +64,11 @@ pub const FORMATS: [Format; 11] = [
     Format { schema: 6, phase: "51", added: &["mods"] },
     Format { schema: 7, phase: "75", added: &[] },
     Format { schema: 8, phase: "76", added: &["water_quality"] },
-    Format { schema: 9, phase: "90", added: &["ui_scale", "gamepad", "pad_deadzone", "pad_speed", "pad_invert_y", "pad."] },
+    Format {
+        schema: 9,
+        phase: "90",
+        added: &["ui_scale", "gamepad", "pad_deadzone", "pad_speed", "pad_invert_y", "pad."],
+    },
     Format { schema: 10, phase: "92", added: &["game_dir", "first_run_done"] },
     Format {
         schema: 11,
@@ -180,7 +184,8 @@ pub fn step(from: u32, entries: &mut Vec<Entry>) -> Option<String> {
             let graphics = (
                 value_of(entries, "shadow_quality").unwrap_or("high").to_ascii_lowercase(),
                 value_of(entries, "water_quality").unwrap_or("high").to_ascii_lowercase(),
-                value_of(entries, "bloom").map(|b| matches!(b.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
+                value_of(entries, "bloom")
+                    .map(|b| matches!(b.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
                 value_of(entries, "aa").unwrap_or("msaa4").to_ascii_lowercase(),
             );
             let no_new = !has(entries, "effect_density") && !has(entries, "lod_detail");
@@ -354,7 +359,10 @@ mod tests {
                     // The Phase 92 LOW preset gains the new preset knobs.
                     assert_eq!(s.shadow_quality, ShadowQuality::Off);
                     assert_eq!((s.effect_density, s.lod_detail), (50, 75));
-                    assert_eq!(crate::first_run::GraphicsPreset::matching(s), Some(crate::first_run::GraphicsPreset::Low));
+                    assert_eq!(
+                        crate::first_run::GraphicsPreset::matching(s),
+                        Some(crate::first_run::GraphicsPreset::Low)
+                    );
                     // New Phase 93 keys: defaults.
                     assert_eq!((s.voice_volume, s.ambient_volume, s.ui_volume), (100, 100, 100));
                     assert!(s.record_replays && s.crash_reports && !s.force_relay);

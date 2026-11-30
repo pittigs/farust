@@ -1734,7 +1734,6 @@ impl AudioEngine {
         }
     }
 
-
     /// Offline pull: mixes `frames` interleaved stereo frames.
     pub fn render(&self, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0f32; frames * 2];

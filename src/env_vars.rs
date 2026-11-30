@@ -29,7 +29,12 @@ pub struct EnvVar {
     pub doc: &'static str,
 }
 
-const fn player(name: &'static str, key: &'static str, example: (&'static str, &'static str), doc: &'static str) -> EnvVar {
+const fn player(
+    name: &'static str,
+    key: &'static str,
+    example: (&'static str, &'static str),
+    doc: &'static str,
+) -> EnvVar {
     EnvVar { name, class: Class::Player { key, example }, doc }
 }
 
@@ -49,14 +54,24 @@ pub const ENV_VARS: &[EnvVar] = &[
     player("FARUST_GAMMA", "gamma", ("1.2", "1.20"), "0.8 .. 1.4"),
     player("FARUST_COLORBLIND", "colorblind", ("1", "true"), "colour-blind safe army palette"),
     player("FARUST_CARD_HOTKEYS", "card_hotkeys", ("1", "true"), "FA grid hotkeys on the command card"),
-    player("FARUST_RENDEZVOUS", "rendezvous_server", ("relay.example.org:15050", "relay.example.org:15050"), "rendezvous / relay server HOST:PORT"),
+    player(
+        "FARUST_RENDEZVOUS",
+        "rendezvous_server",
+        ("relay.example.org:15050", "relay.example.org:15050"),
+        "rendezvous / relay server HOST:PORT",
+    ),
     player("FARUST_FORCE_RELAY", "force_relay", ("1", "true"), "always tunnel online games through the relay"),
     player("FARUST_MODS", "mods", ("alpha,beta", "alpha,beta"), "enabled mods (comma-separated; empty = none)"),
     player("FARUST_MODS_DIR", "mods_dir", ("/srv/mods", "/srv/mods"), "mods folder"),
     player("FARUST_MAPS_DIR", "maps_dir", ("/srv/maps", "/srv/maps"), "extra maps folder"),
     player("FARUST_FX_DENSITY", "effect_density", ("1.5", "150"), "particle effect density multiplier"),
     player("FARUST_LOD_BIAS", "lod_detail", ("2", "200"), "mesh detail distance multiplier"),
-    player("FARUST_PROFILE", "perf_overlay", ("overlay", "true"), "profiler on (=overlay: F12 overlay shown from the start)"),
+    player(
+        "FARUST_PROFILE",
+        "perf_overlay",
+        ("overlay", "true"),
+        "profiler on (=overlay: F12 overlay shown from the start)",
+    ),
     player("FARUST_NO_RECORD", "record_replays", ("1", "false"), "do not write the automatic match replay"),
     player("FARUST_NO_CRASH_REPORT", "crash_reports", ("1", "false"), "do not write crash reports"),
     // --- developer / benchmarking ------------------------------------------------------
@@ -160,7 +175,10 @@ mod tests {
                 let p = e.path();
                 if p.is_dir() {
                     dirs.push(p);
-                } else if p.extension().is_some_and(|x| ["rs", "sh", "ps1", "md", "toml", "yml"].iter().any(|y| x == *y)) {
+                } else if p
+                    .extension()
+                    .is_some_and(|x| ["rs", "sh", "ps1", "md", "toml", "yml"].iter().any(|y| x == *y))
+                {
                     files.push(p);
                 }
             }
@@ -230,9 +248,9 @@ mod tests {
 
     #[test]
     fn names_in_finds_whole_names_only() {
-        assert_eq!(names_in("a FARUST_LANG=de `FARUST_NO_RECORD` XFARUST_NOPE FARUST_"), vec![
-            "FARUST_LANG".to_string(),
-            "FARUST_NO_RECORD".to_string()
-        ]);
+        assert_eq!(
+            names_in("a FARUST_LANG=de `FARUST_NO_RECORD` XFARUST_NOPE FARUST_"),
+            vec!["FARUST_LANG".to_string(), "FARUST_NO_RECORD".to_string()]
+        );
     }
 }

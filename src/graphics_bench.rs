@@ -346,7 +346,8 @@ pub fn run(
 /// `farust detect-preset [GAME_DIR] [--size WxH] [--seconds S]`: runs the Options "Detect best
 /// settings" benchmark in the terminal and prints the measured tiers and the chosen preset.
 pub fn cmd_detect_preset(args: &[String]) -> Result<(), String> {
-    let game_dir = args.get(2).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
+    let game_dir =
+        args.get(2).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
     let size = crate::parse_size_flag(args).unwrap_or((1920, 1080));
     let secs = crate::flag_str(args, "--seconds").and_then(|s| s.parse::<f64>().ok()).unwrap_or(10.0).clamp(1.0, 120.0);
     let base = crate::settings::input_settings();

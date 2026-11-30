@@ -644,14 +644,13 @@ impl MenuState {
 
     /// Leaving Options without saving: the saved settings are active again.
     pub(super) fn revert_preview(&mut self) {
-        if !std::mem::take(&mut self.options.previewing) {
-            return;
-        }
+        let was_previewing = std::mem::take(&mut self.options.previewing);
         #[cfg(not(test))]
-        {
+        if was_previewing {
             settings::set_active(Some(self.settings.clone()));
             crate::loc::set_language(&self.settings.language);
         }
+        let _ = was_previewing;
     }
 
     // ---- benchmark --------------------------------------------------------------------
@@ -726,7 +725,11 @@ impl MenuState {
         let p = run.snapshot();
         let secs = p.started.map_or(0, |t| t.elapsed().as_secs());
         let tier = p.tier.map_or_else(|| crate::loc::tr_lang(lang, "ui.opt.loading", "LOADING"), |t| t.label(lang));
-        Some(crate::loc::tr_lang(lang, "ui.opt.testing", "TESTING {p}... {s} s").replace("{p}", &tier).replace("{s}", &secs.to_string()))
+        Some(
+            crate::loc::tr_lang(lang, "ui.opt.testing", "TESTING {p}... {s} s")
+                .replace("{p}", &tier)
+                .replace("{s}", &secs.to_string()),
+        )
     }
 
     // ---- drawing ------------------------------------------------------------------------
@@ -761,7 +764,13 @@ impl MenuState {
             let Some(row) = Self::row_of(act) else { continue };
             let (k, fb) = row.label_key();
             let lbl = c.fonts.fit(bold(14.0), &tr(k, fb), l.label_w - 8.0);
-            c.text_in(Rect::new(r.x - l.label_w - 16.0, r.y, l.label_w - 8.0, r.h), bold(14.0), &lbl, theme::DIM, Align::Left);
+            c.text_in(
+                Rect::new(r.x - l.label_w - 16.0, r.y, l.label_w - 8.0, r.h),
+                bold(14.0),
+                &lbl,
+                theme::DIM,
+                Align::Left,
+            );
             self.draw_row(c, row, r, st, &lang);
             // An environment variable wins over the row (it is shown, not hidden); else when
             // the change takes effect (rows that are not live in the menu).
@@ -858,7 +867,9 @@ impl MenuState {
             }
             RowKind::Button => {
                 let txt = match row {
-                    OptRow::Detect => self.bench_progress_text(lang).unwrap_or_else(|| tr("ui.opt.detect_btn", "DETECT BEST SETTINGS")),
+                    OptRow::Detect => self
+                        .bench_progress_text(lang)
+                        .unwrap_or_else(|| tr("ui.opt.detect_btn", "DETECT BEST SETTINGS")),
                     OptRow::KeyBindings => {
                         let n = d.keys.conflicts().len();
                         let edit = tr("ui.edit_keys", "EDIT KEYS");

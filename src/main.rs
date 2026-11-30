@@ -16,19 +16,19 @@ mod controls;
 mod crash;
 mod dds;
 mod dds_decode;
-mod env_vars;
 mod decals;
 mod desync_bisect;
 mod economy;
 mod effects;
+mod env_vars;
 mod first_run;
 mod flowfield;
 mod fuzz;
 mod gamepad;
 mod gpu_ctx;
 mod gpu_cull;
-mod graphics_bench;
 mod gpu_particles;
+mod graphics_bench;
 mod hud;
 mod install_check;
 mod jobs;
@@ -96,7 +96,9 @@ fn print_usage() {
     eprintln!();
     eprintln!("usage:");
     eprintln!("  farust [GAME_DIR]                              (launch graphical front-end menu)");
-    eprintln!("  farust menu [GAME_DIR] [--screen NAME] [--tab OPTIONS_TAB] [--map MAP] [--seed S] [--size WxH] [--snapshot OUT.png]");
+    eprintln!(
+        "  farust menu [GAME_DIR] [--screen NAME] [--tab OPTIONS_TAB] [--map MAP] [--seed S] [--size WxH] [--snapshot OUT.png]"
+    );
     eprintln!(
         "  farust campaign [GAME_DIR] [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE] [--snapshots DIR]"
     );
@@ -171,7 +173,9 @@ fn print_usage() {
         "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N]"
     );
     eprintln!("  farust env-vars   (every FARUST_* variable: class, settings key, description)");
-    eprintln!("  farust detect-preset [GAME_DIR] [--size WxH] [--seconds S]   (Options \"Detect best settings\" benchmark)");
+    eprintln!(
+        "  farust detect-preset [GAME_DIR] [--size WxH] [--seconds S]   (Options \"Detect best settings\" benchmark)"
+    );
     eprintln!(
         "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]"
     );
@@ -238,6 +242,7 @@ fn print_usage() {
     eprintln!("  FARUST_SHADOWS      off | low | high (overrides settings.ini shadow_quality)");
     eprintln!("  FARUST_WATER        off | low | high (overrides settings.ini water_quality)");
     eprintln!("  FARUST_FIXED_TIME   pin the shader clock (seconds) for byte-comparable snapshots");
+    eprintln!("  (all FARUST_* variables: `farust env-vars` or docs/SETTINGS.md)");
 }
 
 fn main() {

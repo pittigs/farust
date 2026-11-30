@@ -2904,7 +2904,8 @@ impl MenuState {
                     let cur = self.lobby.as_ref().map(|l| l.map().id.clone()).unwrap_or_else(|| "SCMP_001".into());
                     let seed = self.lobby.as_ref().map(|l| l.seed).unwrap_or(crate::sim::DEFAULT_SEED);
                     let s = &self.settings;
-                    let lob = LobbyState::with_maps(&self.game_dir, maps, &cur, seed, &s.player_name, s.default_faction);
+                    let lob =
+                        LobbyState::with_maps(&self.game_dir, maps, &cur, seed, &s.player_name, s.default_faction);
                     self.map_count = lob.maps.len();
                     self.lobby = Some(lob);
                 }
@@ -3478,9 +3479,17 @@ impl ApplicationHandler for ShellApp {
                         _ => {
                             if let Some(t) = &event.text {
                                 let is_search = self.state.focus == FocusField::ReplaySearch;
+                                // Phase 93: folder fields take long, non-ASCII paths.
+                                let is_path =
+                                    matches!(self.state.focus, FocusField::OptMapsDir | FocusField::OptModsDir);
                                 if let Some(f) = self.state.active_field_mut() {
                                     for ch in t.chars() {
-                                        if (ch.is_ascii_graphic() || ch == ' ') && f.len() < 48 {
+                                        let ok = if is_path {
+                                            !ch.is_control() && f.len() < 1024
+                                        } else {
+                                            (ch.is_ascii_graphic() || ch == ' ') && f.len() < 48
+                                        };
+                                        if ok {
                                             f.push(ch);
                                         }
                                     }
