@@ -88,6 +88,8 @@ pub struct Outcome {
     pub hash: u64,
     /// Phase 80: ship-vs-ship kills and naval units lost (both sides).
     pub naval: (u64, u64),
+    /// Phase 80: per side `[fleet sorties, bomber runs, gunship raids, drops]`.
+    pub ops: [[u32; 4]; 2],
 }
 
 /// Phase 80: a game counts as having a naval battle with at least this many ship-vs-ship kills.
@@ -104,23 +106,77 @@ pub fn play_games(
     max_ticks: u64,
     make: &WorldFn<'_>,
 ) -> Result<Vec<Outcome>, String> {
+    Ok(play_traced(games, who, threads, max_ticks, 0, make)?.into_iter().map(|(o, _)| o).collect())
+}
+
+/// [`play_games`] with an optional trace every `trace` ticks (0 = none): per side the
+/// mobile land / naval / air units, naval factories, transports and Phase 80 ops.
+pub fn play_traced(
+    games: &[Game],
+    who: &[Contestant],
+    threads: usize,
+    max_ticks: u64,
+    trace: u64,
+    make: &WorldFn<'_>,
+) -> Result<Vec<(Outcome, String)>, String> {
     jobs::par_map_ordered(games, threads, |_, g| {
         let mut w = make(g)?;
         let mut a0 = who[g.left].ai(0);
         let mut a1 = who[g.right].ai(1);
+        let mut log = String::new();
         while w.tick() < max_ticks && w.result().is_none() {
             a0.think(&mut w);
             a1.think(&mut w);
             w.step();
+            if trace > 0 && w.tick().is_multiple_of(trace) {
+                log.push_str(&trace_line(&w, [a0.ops(), a1.ops()]));
+            }
         }
         let winner = match w.result() {
             Some(GameResult::Victory(a)) => Some(a),
             _ => None,
         };
-        Ok(Outcome { winner, ticks: w.tick(), hash: w.state_hash(), naval: w.naval_stats() })
+        let o = Outcome {
+            winner,
+            ticks: w.tick(),
+            hash: w.state_hash(),
+            naval: w.naval_stats(),
+            ops: [a0.ops(), a1.ops()],
+        };
+        Ok((o, log))
     })
     .into_iter()
     .collect()
+}
+
+fn trace_line(w: &Skirmish, ops: [[u32; 4]; 2]) -> String {
+    use crate::flowfield::NavDomain;
+    use crate::skirmish::Role;
+    let mut s = format!("    t{:>6}", w.tick());
+    for (a, ops) in ops.iter().enumerate() {
+        let (mut land, mut sea, mut air, mut nfac, mut tr) = (0, 0, 0, 0, 0);
+        for u in w.units().filter(|u| u.alive && u.army == a as u8) {
+            if u.role == Role::NavalFactory {
+                nfac += 1;
+            }
+            if w.catalog().get(&u.type_id).is_some_and(|t| t.ext.transport.is_some()) {
+                tr += 1;
+            } else if matches!(u.role, Role::Mobile | Role::Experimental) && !u.weapons.is_empty() {
+                match u.domain {
+                    NavDomain::Naval => sea += 1,
+                    NavDomain::Air => air += 1,
+                    _ => land += 1,
+                }
+            }
+        }
+        let inc = w.army(a as u8).map(|x| x.income_mass / 100).unwrap_or(0);
+        s.push_str(&format!(
+            " | a{a} inc {inc:>3} land {land:>3} sea {sea:>2} air {air:>2} nfac {nfac} tr {tr} ops {ops:?}"
+        ));
+    }
+    let (k, l) = w.naval_stats();
+    s.push_str(&format!(" | ship kills {k} naval lost {l}\n"));
+    s
 }
 
 /// Every (map, seed, factions) slot played from both sides between `a` and `b`.
@@ -588,6 +644,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let mut minutes: Option<f64> = None;
     let mut json: Option<PathBuf> = None;
     let mut race: Option<f64> = None;
+    let mut trace = 0u64;
     let mut names: Vec<String> = Vec::new();
     let mut i = if eval || water { 3 } else { 2 };
     while i < args.len() {
@@ -608,6 +665,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--rng" => rng = value(args, &mut i, a)?.parse().map_err(|_| "invalid --rng")?,
             "--minutes" => minutes = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --minutes")?),
             "--json" => json = Some(value(args, &mut i, a)?.into()),
+            "--trace" => trace = value(args, &mut i, a)?.parse().map_err(|_| "invalid --trace")?,
             "--race" => race = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --race")?),
             "--victory" | "--unit-cap" => i += 1,
             f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for ai-tune")),
@@ -679,7 +737,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                 "usage: farust ai-tune eval A B [--maps ..] [--seeds ..] (A/B: difficulty or profile file)".into()
             );
         }
-        return cmd_eval(&c, &names[0], &names[1], json.as_deref(), options);
+        return cmd_eval(&c, &names[0], &names[1], json.as_deref(), trace, options);
     }
     let pool: Vec<Contestant> =
         pool.split(',').map(str::trim).filter(|s| !s.is_empty()).map(Contestant::parse).collect::<Result<_, _>>()?;
@@ -789,13 +847,23 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, options: GameOptions) -> Result<(), String> {
+fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, options: GameOptions) -> Result<(), String> {
     let who = vec![Contestant::parse(a)?, Contestant::parse(b)?];
     let l = load(c)?;
     let make = world_fn(&l, options);
     let games = mirrored(&l.slots, 0, 1);
     let t0 = Instant::now();
-    let out = play_games(&games, &who, c.threads, c.max_ticks, &make)?;
+    let traced = play_traced(&games, &who, c.threads, c.max_ticks, trace, &make)?;
+    if trace > 0 {
+        for (g, (o, log)) in games.iter().zip(&traced) {
+            println!(
+                "{} seed {} {} vs {}: winner {:?} at {}",
+                l.maps[g.map].map_id, g.seed, who[g.left].name, who[g.right].name, o.winner, o.ticks
+            );
+            print!("{log}");
+        }
+    }
+    let out: Vec<Outcome> = traced.into_iter().map(|(o, _)| o).collect();
     let secs = t0.elapsed().as_secs_f64();
     let t = Tally::of(&games, &out, 0);
     println!(
@@ -821,6 +889,21 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, options: GameOpti
             String::new()
         };
         println!("  {:<9} {} {t}  ({:.0} % wins){naval}", map.map_id, who[0].name, t.win_pct());
+    }
+    for (k, c) in who.iter().enumerate() {
+        let mut ops = [0u32; 4];
+        for (g, o) in games.iter().zip(&out) {
+            let side = if g.left == k { 0 } else { 1 };
+            for (a, b) in ops.iter_mut().zip(o.ops[side]) {
+                *a += b;
+            }
+        }
+        if ops.iter().any(|x| *x > 0) {
+            println!(
+                "  {} ops: {} fleet sorties, {} bomber runs, {} gunship raids, {} drops",
+                c.name, ops[0], ops[1], ops[2], ops[3]
+            );
+        }
     }
     let battles = out.iter().filter(|x| x.naval.0 >= NAVAL_BATTLE_KILLS).count();
     if battles > 0 {

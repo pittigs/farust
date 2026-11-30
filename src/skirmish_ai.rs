@@ -764,6 +764,14 @@ impl ScriptedAi {
         }
     }
 
+    /// Phase 80 operation counts: `[fleet sorties, bomber runs, gunship raids, drops landed]`.
+    pub fn ops(&self) -> [u32; 4] {
+        match &self.brain {
+            Brain::Smart(s) => [s.fleet.sorties, s.air.runs, s.air.raids, s.air.drops_flown],
+            Brain::Legacy(_) => [0; 4],
+        }
+    }
+
     pub fn think(&mut self, w: &mut Skirmish) {
         let cmds = self.decide(w);
         for c in cmds {
@@ -2062,6 +2070,18 @@ impl Smart {
                     return Some(Work::Build(vec![(ty, s)]));
                 }
             }
+        }
+        // Phase 80: on a sea-lane map the first naval factory goes before further expansion.
+        if v.p.navy
+            && !is_acu
+            && v.want.naval > 0
+            && v.count(Role::NavalFactory) == 0
+            && !v.mass_stall()
+            && let Some(home) = self.naval_home
+            && builder_may_build(w, f, b, &f.naval_factory)
+            && let Some(s) = self.find_site(v, &f.naval_factory, home, 16)
+        {
+            return Some(Work::Build(vec![(f.naval_factory.clone(), s)]));
         }
         // 2. Mass.
         if has(w, &f.extractor)

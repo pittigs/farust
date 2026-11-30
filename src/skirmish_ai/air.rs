@@ -25,6 +25,9 @@ pub(super) struct AirOps {
     pub landed: Vec<UnitId>,
     pub landed_target: Option<(i64, i64)>,
     pub drops_flown: u32,
+    /// Bomber runs and gunship raids started (statistics).
+    pub runs: u32,
+    pub raids: u32,
 }
 
 /// One transport drop: board → fly → unload.
@@ -268,6 +271,7 @@ impl Smart {
                 }
             }
             self.air.bomb = best.map(|b| (b.1, tick));
+            self.air.runs += u32::from(self.air.bomb.is_some());
         }
         match self.air.bomb {
             Some((target, _)) => {
@@ -351,6 +355,7 @@ impl Smart {
                 }
             }
             self.air.gun = best.map(|b| b.1);
+            self.air.raids += u32::from(self.air.gun.is_some());
         }
         let goal = self.air.gun.unwrap_or(v.start);
         let mode = if self.air.gun.is_some() { 0 } else { 1 };

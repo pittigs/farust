@@ -83,6 +83,8 @@ pub(super) struct Fleet {
     pub regroup_until: u64,
     pub goal: Option<(i64, i64)>,
     pub goal_tick: u64,
+    /// Sorties launched (statistics for `ai-tune eval`).
+    pub sorties: u32,
 }
 
 /// Submarine by blueprint name (the sim has no sub layer; subs are cheap torpedo boats).
@@ -125,6 +127,17 @@ impl Smart {
             n += 1;
         }
         want.naval = n.min(p.max_naval_fac as u32);
+        if std::env::var("FARUST_DBG").is_ok() && v.tick % 500 < 10 {
+            eprintln!(
+                "DBGW a{} t{} want {} lane {:?} home {:?} have {}",
+                self.army,
+                v.tick,
+                want.naval,
+                self.sea_lane(v),
+                self.naval_home,
+                v.count(Role::NavalFactory)
+            );
+        }
     }
 
     /// Phase 80 naval production: the factory's whole roster (subs, sub hunters, AA boats),
@@ -245,6 +258,7 @@ impl Smart {
             }
             self.fleet.sortie = true;
             self.fleet.sortie_power = power;
+            self.fleet.sorties += 1;
             self.fleet.goal = None;
         }
         if self.fleet.goal.is_none() || tick >= self.fleet.goal_tick + GOAL_EVERY {
