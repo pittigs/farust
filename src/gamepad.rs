@@ -105,6 +105,7 @@ impl PadState {
         self.buttons & b.bit() != 0
     }
 
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     pub fn with_button(mut self, b: PadButton, down: bool) -> Self {
         if down {
             self.buttons |= b.bit();
@@ -332,6 +333,7 @@ fn curve_dz(x: f32, y: f32, dz: f32) -> (f32, f32) {
 }
 
 /// Normalises a raw axis value from `[min, max]` to `-1..=1` (sticks) or `0..=1` (triggers).
+#[cfg_attr(not(any(target_os = "linux", windows, test)), allow(dead_code))]
 pub fn normalize_axis(v: i32, min: i32, max: i32, trigger: bool) -> f32 {
     if max <= min {
         return 0.0;
@@ -698,7 +700,7 @@ mod backend {
                     if m.is_null() {
                         continue;
                     }
-                    let p = GetProcAddress(m, b"XInputGetState\0".as_ptr());
+                    let p = GetProcAddress(m, c"XInputGetState".as_ptr().cast());
                     if !p.is_null() {
                         get_state = Some(std::mem::transmute::<*mut c_void, GetState>(p));
                         break;

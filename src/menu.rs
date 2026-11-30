@@ -1191,9 +1191,9 @@ impl MenuState {
         let info_w = (c.right() - preview_right - 32.0).max(100.0);
         let info_y = c.y + 12.0;
         let seed_y = info_y + size - 34.0;
-        let mut cy = (info_y + 142.0).min(seed_y - 98.0);
+        let mut cy = lobby::info_options_top(info_y, size);
         let cw = (info_w - 110.0).max(90.0);
-        if info_w >= 210.0 && cy + 88.0 <= seed_y {
+        if info_w >= 210.0 && cy + 90.0 <= seed_y - 4.0 {
             for act in [Action::CycleAiDiff, Action::CycleVictory, Action::CycleUnitCap] {
                 out.push((Rect::new(info_x + 106.0, cy, cw, 26.0), act));
                 cy += 30.0;
@@ -2469,10 +2469,11 @@ impl MenuState {
                 }
                 Action::CycleUiScale => {
                     label(&tr("ui.ui_scale", "UI Scale"));
+                    // The scale `auto` picks for this window (physical size = logical × scale).
                     let eff = settings::effective_ui_scale(
                         self.draft.ui_scale,
-                        self.draft.resolution.0,
-                        self.draft.resolution.1,
+                        (c.w * c.scale).round() as u32,
+                        (c.h * c.scale).round() as u32,
                         settings::ui_dpi(),
                     );
                     let txt = match self.draft.ui_scale {
@@ -4635,6 +4636,10 @@ mod tests {
                         st.widgets(lw, lh).into_iter().map(|(r, a)| (format!("{a:?}"), [r.x, r.y, r.w, r.h])).collect();
                     if rects.is_empty() {
                         errors.push(format!("{ctx}: no widgets"));
+                    }
+                    // The lobby's option cyclers always fit (they used to overlap the map info).
+                    if screen == ScreenId::Skirmish && !rects.iter().any(|(n, _)| n == "CycleUnitCap") {
+                        errors.push(format!("{ctx}: lobby option cyclers dropped"));
                     }
                     for p in problems(&rects, lw, lh, s, true) {
                         errors.push(format!("{ctx}: {p}"));

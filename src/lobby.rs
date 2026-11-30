@@ -340,6 +340,15 @@ struct LobbyLayout {
     widgets: Vec<(Rect, LobbyAction)>,
 }
 
+/// Phase 90: below this info-block height the map details collapse into one line (the menu
+/// places its option cyclers at [`info_options_top`]).
+pub const INFO_FULL_H: f32 = 274.0;
+
+/// Top of the option cyclers inside an info block at `info_y` of height `info_h`.
+pub fn info_options_top(info_y: f32, info_h: f32) -> f32 {
+    if info_h >= INFO_FULL_H { info_y + 142.0 } else { info_y + 64.0 }
+}
+
 fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
     let f = Frame::new(w, h);
     let c = f.content;
@@ -481,8 +490,17 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     let iy = lay.info.y;
     let name = c.fonts.fit(title(26.0), &m.name.to_uppercase(), lay.info.w);
     c.text(ix, iy, title(26.0), &name, theme::GOLD);
-    c.text(ix, iy + 40.0, body(15.0), &m.id, theme::DIM);
     let active = state.slots.iter().filter(|s| s.kind != SlotKind::Open).count();
+    if lay.info.h < INFO_FULL_H {
+        // Phase 90: short info block (720 logical px, 8 slots): one summary line, so the menu's
+        // AI / victory / unit-cap cyclers below it keep their room.
+        let line = format!("{}  -  {} km  -  {} spots  -  {active} in match", m.id, m.size.0 * 5 / 256, m.armies);
+        let line = c.fonts.fit(body(14.0), &line, lay.info.w);
+        c.text(ix, iy + 38.0, body(14.0), &line, theme::DIM);
+    }
+    if lay.info.h >= INFO_FULL_H {
+        c.text(ix, iy + 40.0, body(15.0), &m.id, theme::DIM);
+    }
     for (k, line) in [
         format!("Map size: {} km ({}x{})", m.size.0 * 5 / 256, m.size.0, m.size.1),
         format!("Start spots: {}", m.armies),
@@ -491,7 +509,9 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     .iter()
     .enumerate()
     {
-        c.text(ix, iy + 70.0 + k as f32 * 22.0, body(15.0), line, theme::TEXT);
+        if lay.info.h >= INFO_FULL_H {
+            c.text(ix, iy + 70.0 + k as f32 * 22.0, body(15.0), line, theme::TEXT);
+        }
     }
     c.text_in(
         Rect::new(ix, lay.info.bottom() - 34.0, 110.0, 30.0),

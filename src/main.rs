@@ -221,6 +221,7 @@ fn print_usage() {
     eprintln!("  FARUST_FORCE_RELAY  =1 forces client relay fallback through rendezvous server");
     eprintln!("  FARUST_UI_THEME     modern | classic (old-school FA console layout + faction skins)");
     eprintln!("  FARUST_LANG         localization language code override (e.g. us, de, fr)");
+    eprintln!("  FARUST_UI_SCALE     auto | 75..200 (overrides settings.ini ui_scale)");
     eprintln!("  FARUST_PROFILE      enable the scoped profiler (=overlay also shows the F12 overlay)");
     eprintln!("  FARUST_PROFILE_EXIT print the profiler span table on exit");
     eprintln!("  FARUST_SHADOWS      off | low | high (overrides settings.ini shadow_quality)");
