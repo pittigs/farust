@@ -36,6 +36,9 @@ pub struct BpInfo {
     pub name: String,
     /// Phase 33: `Display.Abilities` keys (`ability_*`, from `<LOC ability_x>` strings).
     pub abilities: Vec<String>,
+    /// Faction index: the first of the faction categories (default [`FACTION_CATS`], see
+    /// [`BpInfo::with_faction_cats`]) the blueprint carries.
+    pub faction_idx: Option<usize>,
 }
 
 impl BpInfo {
@@ -93,16 +96,24 @@ impl BpInfo {
             .filter_map(|a| a.strip_prefix("<LOC ").and_then(|r| r.split('>').next()))
             .map(str::to_string)
             .collect();
-        Self { id, cats, buildable, enh_adds, upgrades_to, domain, name, abilities }
+        let faction_idx = FACTION_CATS.iter().position(|(_, c)| cats.contains(*c));
+        Self { id, cats, buildable, enh_adds, upgrades_to, domain, name, abilities, faction_idx }
+    }
+
+    /// Phase 122: re-derives the faction index against a registry's categories (catalog
+    /// faction order; the FA four first, so FA blueprints keep their index).
+    pub fn with_faction_cats(mut self, cats: &[String]) -> Self {
+        self.faction_idx = cats.iter().position(|c| self.cats.contains(c));
+        self
     }
 
     pub fn has(&self, c: &str) -> bool {
         self.cats.contains(c)
     }
 
-    /// Faction index into [`FACTION_CATS`].
+    /// Faction index (into [`FACTION_CATS`] unless re-derived by [`BpInfo::with_faction_cats`]).
     pub fn faction(&self) -> Option<usize> {
-        FACTION_CATS.iter().position(|(_, c)| self.has(c))
+        self.faction_idx
     }
 
     /// Tech level 1..=4 (4 = experimental).
@@ -478,7 +489,8 @@ pub fn derive(bps: &BTreeMap<String, BpInfo>, fixed_roles: &BTreeMap<String, Rol
             }
         }
     }
-    let mut playable: Vec<BTreeSet<String>> = vec![BTreeSet::new(); FACTION_CATS.len()];
+    let factions = bps.values().filter_map(BpInfo::faction).max().map_or(0, |m| m + 1).max(FACTION_CATS.len());
+    let mut playable: Vec<BTreeSet<String>> = vec![BTreeSet::new(); factions];
     let mut reached: BTreeSet<String> = BTreeSet::new();
     for c in &commanders {
         let Some(fi) = bps.get(*c).and_then(BpInfo::faction) else {

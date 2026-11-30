@@ -422,9 +422,54 @@ in 25 m). Counter: kill the tether node, EMP, air (its AA is weak).
 - **Interface.** Overlays: root reach and biomass (Bloom), hold fill bars + hauler routes
   (Rustborn), field coverage and supply meter (Lattice). Each overlay is toggleable and readable
   in colour-blind mode.
-- **Data.** Each faction is a directory in the `farust-content` package: `faction.toml`
-  (mechanics config), `units/*.bp`-style blueprints using the Phase 89 ability blocks, AI build
-  tables, loc files, assets.
+- **Data.** Each faction is a directory in the `farust-content` package: a faction definition
+  (`FactionBlueprint`, see below), `units/*.bp`-style blueprints using the Phase 89 ability
+  blocks, AI build tables, loc files, assets.
+
+### Faction definition files (Phase 122)
+
+A faction is data (`src/faction.rs`). The four FA factions are built-in definitions in
+`data/factions/{uef,cybran,aeon,seraphim}.bp`; a mod adds factions with `factions/*.bp` files
+(only `FactionBlueprint` files there are read). The registry is the FA four with fixed wire ids
+UEF 0, Cybran 1, Aeon 2, Seraphim 3, then mod factions in mod order (ids 4..); keys are unique.
+
+```lua
+FactionBlueprint {
+    Key = 'vanguard',            -- stable id: lobby, --factions, handshake
+    Name = 'Vanguard Compact',   -- display name
+    Category = 'VANGUARD',       -- blueprint category that selects the faction's units
+    Base = 'uef',                -- optional FA faction: unset roster slots, AI tables, theme,
+                                 -- voice, effects and mechanics are inherited from it
+    -- Re-skin FA units as data: clone every blueprint of category Source whose id starts with
+    -- a prefix under the renamed id; the clone gets Category instead of its faction category
+    -- (also inside BuildableCategory expressions) and the renamed ids of its siblings.
+    Reskin = { { Source = 'UEF', Prefixes = { { 'UE', 'VN' }, { 'XE', 'VX' } }, Exclude = { } } },
+    -- Single picks from any faction (here: the Aeon ACU as the commander, two enhancements).
+    Units = { { Id = 'VNL0001', From = 'UAL0001', Name = 'Vanguard Warden',
+                Enhancements = { 'Shield', 'ResourceAllocation' } } },
+    Names = { VNL0201 = 'Rampart Tank' },          -- display-name overrides
+    Roster = { Commander = 'VNL0001' },            -- slot overrides (see data/factions/uef.bp)
+    Mechanics = {                                  -- hooks; 'Standard' = FA behaviour
+        Economy = { Kind = 'Scaled', MassPct = 100, EnergyPct = 110 },
+        Construction = { Kind = 'Scaled', BuildRatePct = 110 },
+        Movement = 'Standard',                     -- or { Kind = 'Scaled', SpeedPct = .. }
+    },
+    Theme = { Primary = '#C8A040', Border = '#E0C060', Accent = '#60E0C0', PanelBg = { 0.1, 0.08, 0.04, 0.86 } },
+    Voice = 'cybran',            -- announcer / unit voice banks (an FA set for now)
+    Effects = 'uef',             -- weapon-effect style
+    Ai = { OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen' }, OpeningFactory = { 'Engineer', 'Scout', 'Line' } },
+}
+```
+
+Roster slots: `Commander Factory Extractor Generator PointDefense Radar Engineer LandUnits`
+(required, directly or through `Base`), `AirFactory NavalFactory Hydro MassStorage EnergyStorage
+Shield AntiAir TacticalMissile StrategicMissile TacticalDefense StrategicDefense Experimental
+T2/T3LandFactory T2/T3AirFactory T2/T3NavalFactory T2/T3Extractor T2/T3Generator T3Shield
+T2AntiAir T2/T3Engineer T2LandUnits T3LandUnits AirUnits NavalUnits ExtraProducible
+ExtraBuildable`. Build trees per factory / engineer tier are not listed: they are derived from
+the units' `BuildableCategory` (Phase 24) within the faction's `Category`, so a mod faction's own
+unit blueprints (with Phase 89 buffs, auras, teleport, enhancement weapons) join it through their
+categories. `farust factions [--mod DIR]` lists the registry with roster sizes.
 
 ---
 

@@ -12,7 +12,7 @@
 //! - Deterministic `SpatialGrid`, bounded `FlowFieldCache` group routing, and parallel
 //!   deterministic target acquisition with bit-identical `1t == Nt` state hashes.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -1862,7 +1862,9 @@ pub fn transport_attach_counts<'a>(bones: impl IntoIterator<Item = &'a str>) -> 
 }
 
 /// One playable faction with full T1–T4 combined-arms unit and structure rosters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Phase 122: built from a [`crate::faction::FactionDef`] (`def`); the slot fields are the
+/// definition's roster, kept flat because the sim and the AI read them every tick.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Faction {
     pub key: String,
     pub commander: String,
@@ -1899,9 +1901,86 @@ pub struct Faction {
     pub t3_land_units: Vec<String>,
     pub air_units: Vec<String>,
     pub naval_units: Vec<String>,
+    /// Phase 122: blueprint category selecting the faction's units (empty in hand-made
+    /// test catalogs).
+    pub category: String,
+    /// Phase 122: the data definition (`None` in hand-made test catalogs).
+    pub def: Option<Arc<crate::faction::FactionDef>>,
 }
 
 impl Faction {
+    /// Phase 122: catalog faction from its data definition.
+    pub fn from_def(def: &crate::faction::FactionDef) -> Self {
+        let r = &def.roster;
+        Faction {
+            key: def.key.clone(),
+            commander: r.commander.clone(),
+            factory: r.factory.clone(),
+            extractor: r.extractor.clone(),
+            generator: r.generator.clone(),
+            point_defense: r.point_defense.clone(),
+            radar: r.radar.clone(),
+            engineer: r.engineer.clone(),
+            land_units: r.land_units.clone(),
+            air_factory: r.air_factory.clone(),
+            naval_factory: r.naval_factory.clone(),
+            hydro: r.hydro.clone(),
+            mass_storage: r.mass_storage.clone(),
+            energy_storage: r.energy_storage.clone(),
+            shield: r.shield.clone(),
+            anti_air: r.anti_air.clone(),
+            tac_missile: r.tac_missile.clone(),
+            strat_missile: r.strat_missile.clone(),
+            tac_defense: r.tac_defense.clone(),
+            strat_defense: r.strat_defense.clone(),
+            experimental: r.experimental.clone(),
+            t2_land_factory: r.t2_land_factory.clone(),
+            t3_land_factory: r.t3_land_factory.clone(),
+            t2_mex: r.t2_mex.clone(),
+            t3_mex: r.t3_mex.clone(),
+            t2_pgen: r.t2_pgen.clone(),
+            t3_pgen: r.t3_pgen.clone(),
+            t3_shield: r.t3_shield.clone(),
+            t2_engineer: r.t2_engineer.clone(),
+            t3_engineer: r.t3_engineer.clone(),
+            t2_land_units: r.t2_land_units.clone(),
+            t3_land_units: r.t3_land_units.clone(),
+            air_units: r.air_units.clone(),
+            naval_units: r.naval_units.clone(),
+            category: def.category.clone(),
+            def: Some(Arc::new(def.clone())),
+        }
+    }
+
+    /// Content hash of the definition (0 for hand-made test factions).
+    pub fn content_hash(&self) -> u64 {
+        self.def.as_ref().map(|d| d.content_hash).unwrap_or(0)
+    }
+
+    /// Faction mechanic hooks (FA's for hand-made test factions).
+    pub fn mechanics(&self) -> crate::faction::Mechanics {
+        self.def.as_ref().map(|d| d.mechanics).unwrap_or_default()
+    }
+
+    /// FA faction key whose announcer / unit voice banks this faction uses.
+    pub fn voice_key(&self) -> &str {
+        self.def.as_ref().map(|d| d.voice.as_str()).unwrap_or(&self.key)
+    }
+
+    /// FA faction key whose weapon-effect style this faction uses.
+    #[allow(dead_code)]
+    pub fn effects_key(&self) -> &str {
+        self.def.as_ref().map(|d| d.effects.as_str()).unwrap_or(&self.key)
+    }
+
+    /// FA faction key the HUD palette starts from (the faction itself or its `Base`).
+    pub fn theme_key(&self) -> &str {
+        match self.def.as_deref() {
+            Some(d) if !d.base.is_empty() => &d.base,
+            _ => &self.key,
+        }
+    }
+
     pub fn can_build(&self, unit_type: &str) -> bool {
         [
             &self.factory,
@@ -1941,200 +2020,6 @@ impl Faction {
     }
 }
 
-/// Core 10 T1 blueprint ids per faction `[commander, factory, mex, pgen, pd, radar, engineer, tank, bot, artillery]`.
-pub const FACTION_TABLE: &[(&str, &[&str])] = &[
-    (
-        "uef",
-        &["UEL0001", "UEB0101", "UEB1103", "UEB1101", "UEB2101", "UEB3101", "UEL0105", "UEL0201", "UEL0106", "UEL0103"],
-    ),
-    (
-        "cybran",
-        &["URL0001", "URB0101", "URB1103", "URB1101", "URB2101", "URB3101", "URL0105", "URL0107", "URL0106", "URL0103"],
-    ),
-    (
-        "aeon",
-        &["UAL0001", "UAB0101", "UAB1103", "UAB1101", "UAB2101", "UAB3101", "UAL0105", "UAL0201", "UAL0106", "UAL0103"],
-    ),
-    (
-        "seraphim",
-        &["XSL0001", "XSB0101", "XSB1103", "XSB1101", "XSB2101", "XSB3101", "XSL0105", "XSL0201", "XSL0101", "XSL0103"],
-    ),
-];
-
-struct ExtendedFactionDef {
-    air_fac: &'static str,
-    naval_fac: &'static str,
-    hydro: &'static str,
-    m_sto: &'static str,
-    e_sto: &'static str,
-    shield: &'static str,
-    aa: &'static str,
-    tac_msl: &'static str,
-    strat_msl: &'static str,
-    tmd: &'static str,
-    smd: &'static str,
-    exp: &'static str,
-    t2_fac: &'static str,
-    t3_fac: &'static str,
-    t2_air_fac: &'static str,
-    t3_air_fac: &'static str,
-    t2_nav_fac: &'static str,
-    t3_nav_fac: &'static str,
-    t2_mex: &'static str,
-    t3_mex: &'static str,
-    t2_pgen: &'static str,
-    t3_pgen: &'static str,
-    t3_shield: &'static str,
-    t2_aa: &'static str,
-    t2_eng: &'static str,
-    t3_eng: &'static str,
-    t2_land: &'static [&'static str],
-    t3_land: &'static [&'static str],
-    air: &'static [&'static str],
-    naval: &'static [&'static str],
-}
-
-const EXTENDED_FACTIONS: [ExtendedFactionDef; 4] = [
-    ExtendedFactionDef {
-        air_fac: "UEB0102",
-        naval_fac: "UEB0103",
-        hydro: "UEB1102",
-        m_sto: "UEB1106",
-        e_sto: "UEB1105",
-        shield: "UEB4202",
-        aa: "UEB2104",
-        tac_msl: "UEB2108",
-        strat_msl: "UEB2305",
-        tmd: "UEB4201",
-        smd: "UEB4302",
-        exp: "UEL0401",
-        t2_fac: "UEB0201",
-        t3_fac: "UEB0301",
-        t2_air_fac: "UEB0202",
-        t3_air_fac: "UEB0302",
-        t2_nav_fac: "UEB0203",
-        t3_nav_fac: "UEB0303",
-        t2_mex: "UEB1202",
-        t3_mex: "UEB1302",
-        t2_pgen: "UEB1201",
-        t3_pgen: "UEB1301",
-        t3_shield: "UEB4301",
-        t2_aa: "UEB2204",
-        t2_eng: "UEL0208",
-        t3_eng: "UEL0309",
-        t2_land: &["UEL0202"],
-        t3_land: &["UEL0303"],
-        air: &["UEA0102", "UEA0103", "UEA0203", "UEA0304"],
-        naval: &["UES0103", "UES0201", "UES0302"],
-    },
-    ExtendedFactionDef {
-        air_fac: "URB0102",
-        naval_fac: "URB0103",
-        hydro: "URB1102",
-        m_sto: "URB1106",
-        e_sto: "URB1105",
-        shield: "URB4202",
-        aa: "URB2104",
-        tac_msl: "URB2108",
-        strat_msl: "URB2305",
-        tmd: "URB4201",
-        smd: "URB4302",
-        exp: "URL0402",
-        t2_fac: "URB0201",
-        t3_fac: "URB0301",
-        t2_air_fac: "URB0202",
-        t3_air_fac: "URB0302",
-        t2_nav_fac: "URB0203",
-        t3_nav_fac: "URB0303",
-        t2_mex: "URB1202",
-        t3_mex: "URB1302",
-        t2_pgen: "URB1201",
-        t3_pgen: "URB1301",
-        t3_shield: "URB4204",
-        t2_aa: "URB2204",
-        t2_eng: "URL0208",
-        t3_eng: "URL0309",
-        t2_land: &["URL0202"],
-        t3_land: &["URL0303"],
-        air: &["URA0102", "URA0103", "URA0203", "URA0304"],
-        naval: &["URS0103", "URS0201", "URS0302"],
-    },
-    ExtendedFactionDef {
-        air_fac: "UAB0102",
-        naval_fac: "UAB0103",
-        hydro: "UAB1102",
-        m_sto: "UAB1106",
-        e_sto: "UAB1105",
-        shield: "UAB4202",
-        aa: "UAB2104",
-        tac_msl: "UAB2108",
-        strat_msl: "UAB2305",
-        tmd: "UAB4201",
-        smd: "UAB4302",
-        exp: "UAL0401",
-        t2_fac: "UAB0201",
-        t3_fac: "UAB0301",
-        t2_air_fac: "UAB0202",
-        t3_air_fac: "UAB0302",
-        t2_nav_fac: "UAB0203",
-        t3_nav_fac: "UAB0303",
-        t2_mex: "UAB1202",
-        t3_mex: "UAB1302",
-        t2_pgen: "UAB1201",
-        t3_pgen: "UAB1301",
-        t3_shield: "UAB4301",
-        t2_aa: "UAB2204",
-        t2_eng: "UAL0208",
-        t3_eng: "UAL0309",
-        t2_land: &["UAL0202"],
-        t3_land: &["UAL0303"],
-        air: &["UAA0102", "UAA0103", "UAA0203", "UAA0304"],
-        naval: &["UAS0103", "UAS0201", "UAS0302"],
-    },
-    ExtendedFactionDef {
-        air_fac: "XSB0102",
-        naval_fac: "XSB0103",
-        hydro: "XSB1102",
-        m_sto: "XSB1106",
-        e_sto: "XSB1105",
-        shield: "XSB4202",
-        aa: "XSB2104",
-        tac_msl: "XSB2108",
-        strat_msl: "XSB2305",
-        tmd: "XSB4201",
-        smd: "XSB4302",
-        exp: "XSL0401",
-        t2_fac: "XSB0201",
-        t3_fac: "XSB0301",
-        t2_air_fac: "XSB0202",
-        t3_air_fac: "XSB0302",
-        t2_nav_fac: "XSB0203",
-        t3_nav_fac: "XSB0303",
-        t2_mex: "XSB1202",
-        t3_mex: "XSB1302",
-        t2_pgen: "XSB1201",
-        t3_pgen: "XSB1301",
-        t3_shield: "XSB4301",
-        t2_aa: "XSB2204",
-        t2_eng: "XSL0208",
-        t3_eng: "XSL0309",
-        t2_land: &["XSL0202"],
-        t3_land: &["XSL0303"],
-        air: &["XSA0102", "XSA0103", "XSA0203", "XSA0304"],
-        naval: &["XSS0103", "XSS0201", "XSS0302"],
-    },
-];
-
-/// Phase 18 per-faction additions (same order as [`FACTION_TABLE`]):
-/// `(factory-producible units, engineer-buildable structures)`.
-/// T1/T2 air transports, the Cybran mobile stealth field and stealth field generators.
-const PHASE18_EXTRAS: [(&[&str], &[&str]); 4] = [
-    (&["UEA0107", "UEA0104"], &["UEB4203"]),
-    (&["URA0107", "URA0104", "URL0306"], &["URB4203"]),
-    (&["UAA0107", "UAA0104"], &["UAB4203"]),
-    (&["XSA0107", "XSA0104"], &["XSB4203"]),
-];
-
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     pub types: BTreeMap<String, UnitType>,
@@ -2149,6 +2034,8 @@ pub struct Catalog {
     pub mods: Vec<mods::ModIdentity>,
     /// Phase 89: `BuffBlueprint` definitions by name (from mods), for named buff references.
     pub buffs: BTreeMap<String, Arc<BuffDef>>,
+    /// Phase 122: re-skinned unit id -> source FA unit id (meshes, icons, sounds).
+    pub art_source: BTreeMap<String, String>,
 }
 
 impl Catalog {
@@ -2218,6 +2105,52 @@ impl Catalog {
         self.factions.iter().position(|f| f.key.eq_ignore_ascii_case(key))
     }
 
+    /// Phase 122: the blueprint id whose art (meshes, textures, icons, sounds) unit type
+    /// `id` uses — the source FA unit of a re-skinned unit, else `id` itself.
+    pub fn art_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.art_source.get(id).map(String::as_str).unwrap_or(id)
+    }
+
+    /// Phase 122: applies each faction's mechanic hooks to its own unit types (roster
+    /// faction). `Standard` rules (every FA faction) change nothing.
+    fn apply_mechanics(&mut self) {
+        use crate::faction::{ConstructionRule, EconomyRule, MovementRule};
+        let roster = Arc::clone(&self.roster);
+        for (fi, f) in self.factions.iter().enumerate() {
+            let m = f.mechanics();
+            if m.is_standard() {
+                continue;
+            }
+            let Some(ids) = roster.playable.get(fi) else {
+                continue;
+            };
+            for id in ids {
+                let Some(t) = self.types.get_mut(id) else {
+                    continue;
+                };
+                if let EconomyRule::Scaled { mass_pct, energy_pct } = m.economy {
+                    if t.mass_per_tick > 0 {
+                        t.mass_per_tick = t.mass_per_tick * i64::from(mass_pct) / 100;
+                    }
+                    if t.energy_per_tick > 0 {
+                        t.energy_per_tick = t.energy_per_tick * i64::from(energy_pct) / 100;
+                    }
+                }
+                if let ConstructionRule::Scaled { build_rate_pct } = m.construction
+                    && t.build_rate > 0
+                {
+                    t.build_rate = (t.build_rate * i64::from(build_rate_pct) / 100).max(1);
+                }
+                if let MovementRule::Scaled { speed_pct } = m.movement
+                    && t.domain != NavDomain::Air
+                    && t.speed_per_tick > 0
+                {
+                    t.speed_per_tick = (t.speed_per_tick * i64::from(speed_pct) / 100).max(1);
+                }
+            }
+        }
+    }
+
     pub fn get(&self, id: &str) -> Option<&UnitType> {
         self.types.get(id)
     }
@@ -2244,9 +2177,18 @@ impl Catalog {
     /// Phase 24: every playable unit type of faction index `faction`, ordered by
     /// `(tier, id)`.
     pub fn faction_roster(&self, faction: usize) -> Vec<&UnitType> {
-        let key = self.factions.get(faction).map(|f| f.key.as_str()).unwrap_or("");
-        let Some(ri) = roster::FACTION_CATS.iter().position(|(k, _)| *k == key) else {
+        let Some(f) = self.factions.get(faction) else {
             return Vec::new();
+        };
+        // Phase 122: the roster's playable sets follow the catalog's faction order (one per
+        // faction category); hand-made test factions fall back to the FA key table.
+        let ri = if !f.category.is_empty() {
+            faction
+        } else {
+            let Some(ri) = roster::FACTION_CATS.iter().position(|(k, _)| *k == f.key) else {
+                return Vec::new();
+            };
+            ri
         };
         let mut v: Vec<&UnitType> = self
             .roster
@@ -2293,11 +2235,25 @@ impl Catalog {
     /// Phase 24: derives the data-driven roster from parsed blueprints and adds every
     /// playable type that the legacy tables did not load.
     fn extend_from_roster(&mut self, roots: &BTreeMap<String, Value>) {
-        let infos: BTreeMap<String, roster::BpInfo> =
-            roots.iter().map(|(id, r)| (id.clone(), roster::BpInfo::from_blueprint(id, r))).collect();
+        // Phase 122: a blueprint's faction is the first catalog faction whose category it
+        // carries (the FA four in FA order, then mod factions).
+        let cats: Vec<String> = self.factions.iter().map(|f| f.category.to_ascii_uppercase()).collect();
+        let infos: BTreeMap<String, roster::BpInfo> = roots
+            .iter()
+            .map(|(id, r)| (id.clone(), roster::BpInfo::from_blueprint(id, r).with_faction_cats(&cats)))
+            .collect();
         let fixed: BTreeMap<String, Role> =
             self.types.iter().map(|(id, t)| (id.to_ascii_uppercase(), t.role)).collect();
-        let r = roster::derive(&infos, &fixed);
+        let mut r = roster::derive(&infos, &fixed);
+        // Factions sharing a category share its playable set.
+        r.playable.resize(r.playable.len().max(cats.len()), BTreeSet::new());
+        for (i, c) in cats.iter().enumerate() {
+            if let Some(first) = cats.iter().position(|x| x == c)
+                && first != i
+            {
+                r.playable[i] = r.playable[first].clone();
+            }
+        }
         for (id, e) in &r.entries {
             if e.status != roster::Status::Playable || self.types.contains_key(id) {
                 continue;
@@ -2364,8 +2320,8 @@ impl Catalog {
         self.roster = Arc::new(r);
     }
 
-    /// Load every faction in [`FACTION_TABLE`] and extended Phase 12 units from `units.scd`,
-    /// apply the process-wide enabled mods ([`mods::active`]) and add the Phase 24
+    /// Load every faction of the Phase 122 registry (the FA factions from `data/factions`,
+    /// then mod factions) from `units.scd`, apply the process-wide enabled mods ([`mods::active`]) and add the Phase 24
     /// data-driven roster.
     pub fn load(game_dir: &Path) -> Result<Self, String> {
         let active = mods::active()?;
@@ -2389,18 +2345,41 @@ impl Catalog {
 
     /// [`Catalog::load`] with an explicit mod list (applied in order).
     pub fn load_with_mods(game_dir: &Path, mod_list: &[mods::Mod]) -> Result<Self, String> {
-        let mut roots = Self::read_blueprints(game_dir)?;
+        let roots = Self::read_blueprints(game_dir)?;
+        Self::from_roots_with_mods(game_dir, roots, mod_list)
+    }
+
+    /// Phase 122: applies `mod_list` (blueprints, then the mod factions' re-skins) to `roots`
+    /// and builds the catalog with the faction registry of those mods.
+    pub fn from_roots_with_mods(
+        game_dir: &Path,
+        mut roots: BTreeMap<String, Value>,
+        mod_list: &[mods::Mod],
+    ) -> Result<Self, String> {
         mods::apply(&mut roots, mod_list)?;
-        let mut cat = Self::from_roots(game_dir, &roots)?;
+        let defs = crate::faction::registry(mod_list)?;
+        let art = crate::faction::apply_reskins(&mut roots, &defs)?;
+        let mut cat = Self::from_roots_with_factions(game_dir, &roots, &defs, art)?;
         cat.mods = mod_list.iter().map(mods::Mod::identity).collect();
         cat.buffs = mods::buff_blueprints(mod_list)?;
         Ok(cat)
     }
 
-    /// Builds the catalog from parsed (and possibly modded) blueprints.
+    /// Builds the catalog from parsed (and possibly modded) blueprints with the FA factions.
+    #[allow(dead_code)]
     pub fn from_roots(game_dir: &Path, roots: &BTreeMap<String, Value>) -> Result<Self, String> {
+        Self::from_roots_with_factions(game_dir, roots, crate::faction::builtin(), BTreeMap::new())
+    }
+
+    /// Phase 122: [`Catalog::from_roots`] for the faction definitions `defs` (wire-id order).
+    pub fn from_roots_with_factions(
+        game_dir: &Path,
+        roots: &BTreeMap<String, Value>,
+        defs: &[crate::faction::FactionDef],
+        art_source: BTreeMap<String, String>,
+    ) -> Result<Self, String> {
         let units_scd = scd::gamedata_dir(game_dir).join("units.scd");
-        let mut cat = Catalog::default();
+        let mut cat = Catalog { art_source, ..Catalog::default() };
 
         let load_id = |types: &mut BTreeMap<String, UnitType>, id: &str, role: Role| -> Result<(), String> {
             if types.contains_key(id) {
@@ -2413,109 +2392,33 @@ impl Catalog {
             Ok(())
         };
 
-        for (fi, (key, ids)) in FACTION_TABLE.iter().enumerate() {
-            for (i, id) in ids.iter().enumerate() {
-                let role = match i {
-                    0 => Role::Commander,
-                    1 => Role::Factory,
-                    2 => Role::Extractor,
-                    3 => Role::Generator,
-                    4 => Role::PointDefense,
-                    5 => Role::Radar,
-                    6 => Role::Engineer,
-                    _ => Role::Mobile,
-                };
-                load_id(&mut cat.types, id, role)?;
-            }
-
-            let ext = &EXTENDED_FACTIONS[fi];
-            for (id, role) in [
-                (ext.air_fac, Role::AirFactory),
-                (ext.naval_fac, Role::NavalFactory),
-                (ext.hydro, Role::Hydro),
-                (ext.m_sto, Role::MassStorage),
-                (ext.e_sto, Role::EnergyStorage),
-                (ext.shield, Role::Shield),
-                (ext.aa, Role::AntiAir),
-                (ext.tac_msl, Role::MissileSilo),
-                (ext.strat_msl, Role::MissileSilo),
-                (ext.tmd, Role::MissileDefense),
-                (ext.smd, Role::MissileDefense),
-                (ext.exp, Role::Experimental),
-                (ext.t2_fac, Role::Factory),
-                (ext.t3_fac, Role::Factory),
-                (ext.t2_air_fac, Role::AirFactory),
-                (ext.t3_air_fac, Role::AirFactory),
-                (ext.t2_nav_fac, Role::NavalFactory),
-                (ext.t3_nav_fac, Role::NavalFactory),
-                (ext.t2_mex, Role::Extractor),
-                (ext.t3_mex, Role::Extractor),
-                (ext.t2_pgen, Role::Generator),
-                (ext.t3_pgen, Role::Generator),
-                (ext.t3_shield, Role::Shield),
-                (ext.t2_aa, Role::AntiAir),
-                (ext.t2_eng, Role::Engineer),
-                (ext.t3_eng, Role::Engineer),
-            ] {
-                let _ = load_id(&mut cat.types, id, role);
-            }
-            for &id in ext.t2_land.iter().chain(ext.t3_land.iter()).chain(ext.air.iter()).chain(ext.naval.iter()) {
-                let _ = load_id(&mut cat.types, id, Role::Mobile);
-            }
-
-            cat.factions.push(Faction {
-                key: (*key).to_string(),
-                commander: ids[0].to_string(),
-                factory: ids[1].to_string(),
-                extractor: ids[2].to_string(),
-                generator: ids[3].to_string(),
-                point_defense: ids[4].to_string(),
-                radar: ids[5].to_string(),
-                engineer: ids[6].to_string(),
-                land_units: ids[7..].iter().map(|s| (*s).to_string()).collect(),
-                air_factory: ext.air_fac.into(),
-                naval_factory: ext.naval_fac.into(),
-                hydro: ext.hydro.into(),
-                mass_storage: ext.m_sto.into(),
-                energy_storage: ext.e_sto.into(),
-                shield: ext.shield.into(),
-                anti_air: ext.aa.into(),
-                tac_missile: ext.tac_msl.into(),
-                strat_missile: ext.strat_msl.into(),
-                tac_defense: ext.tmd.into(),
-                strat_defense: ext.smd.into(),
-                experimental: ext.exp.into(),
-                t2_land_factory: ext.t2_fac.into(),
-                t3_land_factory: ext.t3_fac.into(),
-                t2_mex: ext.t2_mex.into(),
-                t3_mex: ext.t3_mex.into(),
-                t2_pgen: ext.t2_pgen.into(),
-                t3_pgen: ext.t3_pgen.into(),
-                t3_shield: ext.t3_shield.into(),
-                t2_engineer: ext.t2_eng.into(),
-                t3_engineer: ext.t3_eng.into(),
-                t2_land_units: ext.t2_land.iter().map(|s| (*s).to_string()).collect(),
-                t3_land_units: ext.t3_land.iter().map(|s| (*s).to_string()).collect(),
-                air_units: ext.air.iter().map(|s| (*s).to_string()).collect(),
-                naval_units: ext.naval.iter().map(|s| (*s).to_string()).collect(),
-            });
-
-            // Phase 18 extras (missing blueprints are skipped, never fatal).
-            let (prod, build) = PHASE18_EXTRAS[fi];
-            let mut p = Vec::new();
-            for &id in prod {
-                if load_id(&mut cat.types, id, Role::Mobile).is_ok() {
-                    p.push(id.to_string());
+        for def in defs {
+            let mut prod = Vec::new();
+            let mut build = Vec::new();
+            for (id, role, kind) in def.roster.load_plan() {
+                use crate::faction::LoadKind;
+                match kind {
+                    LoadKind::Required => load_id(&mut cat.types, id, role)
+                        .map_err(|e| format!("faction '{}' ({}): {e}", def.key, def.name))?,
+                    LoadKind::Optional => {
+                        let _ = load_id(&mut cat.types, id, role);
+                    }
+                    // Phase 18 extras (missing blueprints are skipped, never fatal).
+                    LoadKind::ExtraProducible => {
+                        if load_id(&mut cat.types, id, role).is_ok() {
+                            prod.push(id.to_string());
+                        }
+                    }
+                    LoadKind::ExtraBuildable => {
+                        if load_id(&mut cat.types, id, role).is_ok() {
+                            build.push(id.to_string());
+                        }
+                    }
                 }
             }
-            let mut b = Vec::new();
-            for &id in build {
-                if load_id(&mut cat.types, id, Role::Radar).is_ok() {
-                    b.push(id.to_string());
-                }
-            }
-            cat.extra_producible.push(p);
-            cat.extra_buildable.push(b);
+            cat.factions.push(Faction::from_def(def));
+            cat.extra_producible.push(prod);
+            cat.extra_buildable.push(build);
         }
         cat.extend_from_roster(roots);
 
@@ -2523,7 +2426,8 @@ impl Catalog {
         let transport_ids: Vec<String> =
             cat.types.values().filter(|t| t.ext.transport.is_some()).map(|t| t.id.clone()).collect();
         for id in transport_ids {
-            let inner = format!("units/{id}/{id}_lod0.scm");
+            let art = cat.art_id(&id).to_string();
+            let inner = format!("units/{art}/{art}_lod0.scm");
             let Ok((_, bytes)) = scd::read_scd_file_ci(&units_scd, &inner) else {
                 continue;
             };
@@ -2540,6 +2444,7 @@ impl Catalog {
             }
         }
         cat.fill_missile_costs(game_dir);
+        cat.apply_mechanics();
         Ok(cat)
     }
 }
@@ -5004,6 +4909,10 @@ impl Skirmish {
                 if !self.catalog.faction_can_build(fi, &unit_type)
                     && !self.catalog.builder_can_build(&b.type_id, &unit_type)
                 {
+                    return false;
+                }
+                // Phase 122: the faction's construction rule hook (FA: every legal site).
+                if !self.catalog.factions.get(fi).is_none_or(|f| f.mechanics().construction.allows_site()) {
                     return false;
                 }
                 // Phase 18: Commanders build up to their engineering-suite tech level.
@@ -9821,6 +9730,7 @@ pub(crate) mod tests {
                 t3_land_units: vec![],
                 air_units: vec![air_id.into()],
                 naval_units: vec![],
+                ..Faction::default()
             });
         }
         c

@@ -1532,6 +1532,7 @@ mod tests {
             assigned_army: 0,
             mods: a_active.iter().map(Mod::identity).collect(),
             mission: None,
+            factions: Vec::new(),
             map_hash: 0,
             map_dir: None,
         };

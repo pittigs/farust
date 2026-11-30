@@ -2409,7 +2409,7 @@ impl Smart {
             return;
         }
         // Opening build order, then dynamic eco.
-        let op = ai_build::opening(&v.f.key, p.sloppy_opening);
+        let op = ai_build::opening_for(v.f, p.sloppy_opening);
         let counts = Self::step_counts(v);
         let steps = {
             let vr: &View = v;
@@ -2653,7 +2653,7 @@ impl Smart {
     fn plan_factories(&mut self, v: &mut View, out: &mut Out) {
         let tick = v.tick;
         let p = v.p;
-        let op = ai_build::opening(&v.f.key, p.sloppy_opening);
+        let op = ai_build::opening_for(v.f, p.sloppy_opening);
         let mut upgrade = self.pick_factory_upgrade(v);
         if p.tech_push {
             // Keep one reserved factory until it has upgraded (or died).

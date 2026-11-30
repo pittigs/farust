@@ -3230,12 +3230,10 @@ impl ShellApp {
         if let Some(launch) = host_launch {
             self.state.mp_session = MpSession::None;
             // Phase 70: a co-op lobby starts the briefed operation with the seated partners.
+            let partners = launch.state.coop_partner_factions();
+            let partners: Vec<&str> = partners.iter().map(String::as_str).collect();
             let coop = match launch.state.coop.as_ref() {
-                Some(_) => match self
-                    .state
-                    .campaign
-                    .coop_launch(launch.state.peer_armies().len(), &launch.state.coop_partner_factions())
-                {
+                Some(_) => match self.state.campaign.coop_launch(launch.state.peer_armies().len(), &partners) {
                     Ok(l) => Some(l),
                     Err(e) => {
                         self.state.screen = ScreenId::Multiplayer;
@@ -4803,7 +4801,7 @@ mod tests {
             let launch = crate::lobby::LobbyLaunch {
                 map_id: "SCMP_001".into(),
                 seed: 1,
-                armies: vec![(0, "uef", 1), (1, "cybran", 2)],
+                armies: vec![(0, "uef".into(), 1), (1, "cybran".into(), 2)],
                 human: Some(0),
             };
             let _ = build_skirmish_from_menu(dir, &launch, Difficulty::Easy, GameOptions::default()).err();

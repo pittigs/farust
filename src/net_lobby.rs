@@ -39,8 +39,7 @@ use crate::net::{
     lobby_finish_handshake, lobby_finish_handshake_with, lobby_is_handshake, lobby_read_frame, lobby_write_frame,
 };
 use crate::replay::{read_str, read_u8, read_u32, read_u64, write_str};
-use crate::settings::FACTION_KEYS;
-use crate::skirmish::{ArmyId, ArmySetup, FACTION_TABLE};
+use crate::skirmish::{ArmyId, ArmySetup};
 
 pub const MSG_WELCOME: u8 = 10;
 pub const MSG_HELLO: u8 = 11;
@@ -80,10 +79,27 @@ pub enum NetSlotKind {
     Peer(u8),
 }
 
+/// Phase 122: faction keys a lobby slot index selects — the FA factions in lobby order
+/// (UEF, Aeon, Cybran, Seraphim), then the enabled mods' factions.
+pub fn faction_keys() -> Vec<String> {
+    crate::faction::active_lobby_entries().into_iter().map(|(k, _)| k).collect()
+}
+
+/// Number of selectable factions (wraps slot faction cycling).
+pub fn faction_count() -> u8 {
+    faction_keys().len().clamp(1, 255) as u8
+}
+
+/// Faction key of lobby slot faction index `i` (wrapping).
+pub fn slot_faction_key(i: u8) -> String {
+    let keys = faction_keys();
+    keys[i as usize % keys.len()].clone()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetSlot {
     pub kind: NetSlotKind,
-    /// Index into [`FACTION_KEYS`].
+    /// Index into [`faction_keys`] (the FA factions in lobby order, then mod factions).
     pub faction: u8,
     pub team: u8,
 }
@@ -333,7 +349,7 @@ impl NetLobbyState {
 
     pub fn cycle_faction(&mut self, slot: usize) {
         if let Some(s) = self.slots.get_mut(slot) {
-            s.faction = (s.faction + 1) % FACTION_KEYS.len() as u8;
+            s.faction = (s.faction + 1) % faction_count();
         }
     }
 
@@ -370,7 +386,7 @@ impl NetLobbyState {
 
     pub fn set_peer_faction(&mut self, id: u8, faction: u8) {
         if let Some(i) = self.slot_of(id) {
-            self.slots[i].faction = faction % FACTION_KEYS.len() as u8;
+            self.slots[i].faction = faction % faction_count();
         }
     }
 
@@ -472,12 +488,12 @@ impl NetLobbyState {
     }
 
     /// Phase 70: partner faction keys of a co-op lobby (armies 1.. in seat order).
-    pub fn coop_partner_factions(&self) -> Vec<&'static str> {
+    pub fn coop_partner_factions(&self) -> Vec<String> {
         self.peer_armies()
             .into_iter()
             .skip(1)
             .filter_map(|(id, _)| self.slot_of(id))
-            .map(|i| FACTION_KEYS[self.slots[i].faction as usize % FACTION_KEYS.len()])
+            .map(|i| slot_faction_key(self.slots[i].faction))
             .collect()
     }
 
@@ -496,22 +512,24 @@ impl NetLobbyState {
         }
         let player_count = order.len();
         order.extend(self.slots.iter().enumerate().filter(|(_, s)| s.kind == NetSlotKind::Ai).map(|(i, _)| i));
+        let registry = crate::faction::active_registry();
         let mut setups = Vec::with_capacity(order.len());
         let mut peers = Vec::new();
         for (army, &slot) in order.iter().enumerate() {
             let s = self.slots[slot];
             let (name, start) =
                 starts.get(slot).cloned().ok_or_else(|| format!("map has no start spot {}", slot + 1))?;
-            let key = FACTION_KEYS[s.faction as usize % FACTION_KEYS.len()];
-            let faction = FACTION_TABLE
+            let key = slot_faction_key(s.faction);
+            let faction = registry
                 .iter()
-                .position(|(k, _)| k.eq_ignore_ascii_case(key))
+                .position(|d| d.key.eq_ignore_ascii_case(&key))
                 .ok_or_else(|| format!("unknown faction {key}"))?;
             setups.push(ArmySetup { name, faction, start, team: s.team });
             if let NetSlotKind::Peer(id) = s.kind {
                 peers.push((id, army as ArmyId));
             }
         }
+        let factions = crate::faction::wire_entries(&registry, setups.iter().map(|s| s.faction));
         Ok((
             Handshake {
                 observers: 0,
@@ -526,6 +544,7 @@ impl NetLobbyState {
                 assigned_army: 0,
                 mods: self.mods.clone(),
                 mission: None,
+                factions,
                 // Phase 88: peers without this exact map receive it during the handshake.
                 map_hash: self.map_hash,
                 map_dir: self.map_dir.clone(),

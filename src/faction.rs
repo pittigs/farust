@@ -1,0 +1,1091 @@
+//! Phase 122 faction framework: a faction is data.
+//!
+//! A [`FactionDef`] is read from a `FactionBlueprint { .. }` file (the engine's blueprint
+//! syntax) and carries everything that used to be hard-coded per faction:
+//!
+//! * identity: stable string `Key`, display `Name`, blueprint `Category` (the category
+//!   that selects the faction's units in every `BuildableCategory` expression), the
+//!   wire id (index into the catalog's faction list; UEF 0, Cybran 1, Aeon 2, Seraphim 3
+//!   for ever) and a content hash;
+//! * roster: the named slots the AI / scripted openings use (`Commander`, `Factory`, ...,
+//!   `LandUnits`, ...). Build trees per factory / engineer tier are *derived* (Phase 24)
+//!   from the blueprints' `BuildableCategory` restricted to the faction's `Category`;
+//! * the ACU and its enhancement set (a reskinned ACU may whitelist enhancements);
+//! * faction mechanic hooks ([`Mechanics`]: economy, construction, movement rules), each a
+//!   data-selected variant whose default `Standard` is the FA behaviour;
+//! * presentation: HUD theme colours, announcer / unit voice set, weapon-effect style;
+//! * AI build-order tables (the Phase 19 openings).
+//!
+//! The four FA factions are built-in definitions in `data/factions/*.bp` (compiled in).
+//! A mod declares more factions with `factions/*.bp` files (or `FactionBlueprint` files
+//! anywhere under `units/`), so they are covered by the mod's content hash, streamed with
+//! the mod and checked by the handshake / replay mod identities. A mod faction can be built
+//! from re-skinned FA units purely as data (`Reskin` rules and `Units` picks clone FA
+//! blueprints under new ids and the faction's category), and from the mod's own unit
+//! blueprints, which use Phase 89 abilities (buffs, auras, teleport, enhancement weapons)
+//! as their building blocks.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+use crate::ai_build::{FactoryStep, Step};
+use crate::blueprint::{self, Entry, Value};
+use crate::mods::Mod;
+use crate::skirmish::Role;
+
+/// Number of FA factions; their wire ids `0..4` are fixed.
+pub const FA_FACTION_COUNT: usize = 4;
+
+/// Built-in definitions, in wire-id order.
+const BUILTIN_FILES: [(&str, &str); FA_FACTION_COUNT] = [
+    ("data/factions/uef.bp", include_str!("../data/factions/uef.bp")),
+    ("data/factions/cybran.bp", include_str!("../data/factions/cybran.bp")),
+    ("data/factions/aeon.bp", include_str!("../data/factions/aeon.bp")),
+    ("data/factions/seraphim.bp", include_str!("../data/factions/seraphim.bp")),
+];
+
+/// Where a faction definition comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FactionSource {
+    BuiltIn,
+    Mod { name: String, uid: String },
+}
+
+/// Economy rule hook. Applied by the catalog to the faction's own unit types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EconomyRule {
+    /// FA economy.
+    #[default]
+    Standard,
+    /// Resource production of the faction's units scaled (percent).
+    Scaled { mass_pct: u32, energy_pct: u32 },
+}
+
+/// Construction rule hook (where / how fast the faction builds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConstructionRule {
+    /// FA construction: any legal site, blueprint build rates.
+    #[default]
+    Standard,
+    /// Build rate of the faction's builders scaled (percent); sites as FA.
+    Scaled { build_rate_pct: u32 },
+}
+
+/// Movement rule hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MovementRule {
+    /// FA movement.
+    #[default]
+    Standard,
+    /// Speed of the faction's surface (non-air) mobile units scaled (percent).
+    Scaled { speed_pct: u32 },
+}
+
+impl ConstructionRule {
+    /// Sim hook for `Command::Build`: whether the faction may start a structure at a site.
+    /// Every current variant allows FA's legal sites (site rules such as the Bloom root
+    /// network arrive as new variants together with a `RULES_VERSION` bump).
+    pub fn allows_site(self) -> bool {
+        match self {
+            ConstructionRule::Standard | ConstructionRule::Scaled { .. } => true,
+        }
+    }
+}
+
+/// The faction mechanic hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Mechanics {
+    pub economy: EconomyRule,
+    pub construction: ConstructionRule,
+    pub movement: MovementRule,
+}
+
+impl Mechanics {
+    pub fn is_standard(&self) -> bool {
+        *self == Mechanics::default()
+    }
+}
+
+/// HUD / menu theme colours (RGBA, linear 0..1).
+#[derive(Debug, Clone, Copy)]
+pub struct Theme {
+    pub primary: [f32; 4],
+    pub border: [f32; 4],
+    pub accent: [f32; 4],
+    pub panel_bg: [f32; 4],
+}
+
+impl PartialEq for Theme {
+    fn eq(&self, o: &Self) -> bool {
+        let bits = |t: &Theme| -> [u32; 16] {
+            let mut out = [0u32; 16];
+            for (i, v) in t.primary.iter().chain(&t.border).chain(&t.accent).chain(&t.panel_bg).enumerate() {
+                out[i] = v.to_bits();
+            }
+            out
+        };
+        bits(self) == bits(o)
+    }
+}
+impl Eq for Theme {}
+
+/// Named roster slots (blueprint ids; empty = the faction has none).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RosterSlots {
+    pub commander: String,
+    pub factory: String,
+    pub extractor: String,
+    pub generator: String,
+    pub point_defense: String,
+    pub radar: String,
+    pub engineer: String,
+    pub land_units: Vec<String>,
+    pub air_factory: String,
+    pub naval_factory: String,
+    pub hydro: String,
+    pub mass_storage: String,
+    pub energy_storage: String,
+    pub shield: String,
+    pub anti_air: String,
+    pub tac_missile: String,
+    pub strat_missile: String,
+    pub tac_defense: String,
+    pub strat_defense: String,
+    pub experimental: String,
+    pub t2_land_factory: String,
+    pub t3_land_factory: String,
+    pub t2_air_factory: String,
+    pub t3_air_factory: String,
+    pub t2_naval_factory: String,
+    pub t3_naval_factory: String,
+    pub t2_mex: String,
+    pub t3_mex: String,
+    pub t2_pgen: String,
+    pub t3_pgen: String,
+    pub t3_shield: String,
+    pub t2_anti_air: String,
+    pub t2_engineer: String,
+    pub t3_engineer: String,
+    pub t2_land_units: Vec<String>,
+    pub t3_land_units: Vec<String>,
+    pub air_units: Vec<String>,
+    pub naval_units: Vec<String>,
+    /// Phase 18 extras: factory-producible ids outside the slots (transports, ...).
+    pub extra_producible: Vec<String>,
+    /// Phase 18 extras: engineer-buildable ids outside the slots (stealth fields).
+    pub extra_buildable: Vec<String>,
+}
+
+/// How the catalog loads one slot id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadKind {
+    /// Missing blueprint is an error (the ten core T1 slots).
+    Required,
+    /// Missing blueprint is skipped.
+    Optional,
+    /// Phase 18 extra producible (kept only when loaded).
+    ExtraProducible,
+    /// Phase 18 extra buildable (kept only when loaded).
+    ExtraBuildable,
+}
+
+macro_rules! single_slots {
+    ($m:ident) => {
+        $m!(
+            ("Commander", commander, Commander, Required),
+            ("Factory", factory, Factory, Required),
+            ("Extractor", extractor, Extractor, Required),
+            ("Generator", generator, Generator, Required),
+            ("PointDefense", point_defense, PointDefense, Required),
+            ("Radar", radar, Radar, Required),
+            ("Engineer", engineer, Engineer, Required),
+            ("AirFactory", air_factory, AirFactory, Optional),
+            ("NavalFactory", naval_factory, NavalFactory, Optional),
+            ("Hydro", hydro, Hydro, Optional),
+            ("MassStorage", mass_storage, MassStorage, Optional),
+            ("EnergyStorage", energy_storage, EnergyStorage, Optional),
+            ("Shield", shield, Shield, Optional),
+            ("AntiAir", anti_air, AntiAir, Optional),
+            ("TacticalMissile", tac_missile, MissileSilo, Optional),
+            ("StrategicMissile", strat_missile, MissileSilo, Optional),
+            ("TacticalDefense", tac_defense, MissileDefense, Optional),
+            ("StrategicDefense", strat_defense, MissileDefense, Optional),
+            ("Experimental", experimental, Experimental, Optional),
+            ("T2LandFactory", t2_land_factory, Factory, Optional),
+            ("T3LandFactory", t3_land_factory, Factory, Optional),
+            ("T2AirFactory", t2_air_factory, AirFactory, Optional),
+            ("T3AirFactory", t3_air_factory, AirFactory, Optional),
+            ("T2NavalFactory", t2_naval_factory, NavalFactory, Optional),
+            ("T3NavalFactory", t3_naval_factory, NavalFactory, Optional),
+            ("T2Extractor", t2_mex, Extractor, Optional),
+            ("T3Extractor", t3_mex, Extractor, Optional),
+            ("T2Generator", t2_pgen, Generator, Optional),
+            ("T3Generator", t3_pgen, Generator, Optional),
+            ("T3Shield", t3_shield, Shield, Optional),
+            ("T2AntiAir", t2_anti_air, AntiAir, Optional),
+            ("T2Engineer", t2_engineer, Engineer, Optional),
+            ("T3Engineer", t3_engineer, Engineer, Optional)
+        )
+    };
+}
+
+macro_rules! list_slots {
+    ($m:ident) => {
+        $m!(
+            ("LandUnits", land_units),
+            ("T2LandUnits", t2_land_units),
+            ("T3LandUnits", t3_land_units),
+            ("AirUnits", air_units),
+            ("NavalUnits", naval_units),
+            ("ExtraProducible", extra_producible),
+            ("ExtraBuildable", extra_buildable)
+        )
+    };
+}
+
+impl RosterSlots {
+    /// The ids the catalog loads, with role and load kind, in the pre-Phase-122 order:
+    /// core T1 (commander .. engineer, then `LandUnits`, required), the extended slots,
+    /// the unit lists, then the Phase 18 extras.
+    pub fn load_plan(&self) -> Vec<(&str, Role, LoadKind)> {
+        let mut out: Vec<(&str, Role, LoadKind)> = Vec::new();
+        let core = [
+            (&self.commander, Role::Commander),
+            (&self.factory, Role::Factory),
+            (&self.extractor, Role::Extractor),
+            (&self.generator, Role::Generator),
+            (&self.point_defense, Role::PointDefense),
+            (&self.radar, Role::Radar),
+            (&self.engineer, Role::Engineer),
+        ];
+        for (id, role) in core {
+            out.push((id.as_str(), role, LoadKind::Required));
+        }
+        for id in &self.land_units {
+            out.push((id.as_str(), Role::Mobile, LoadKind::Required));
+        }
+        macro_rules! ext {
+            ($(($name:literal, $field:ident, $role:ident, $kind:ident)),*) => {
+                $(
+                    if LoadKind::$kind == LoadKind::Optional {
+                        out.push((self.$field.as_str(), Role::$role, LoadKind::Optional));
+                    }
+                )*
+            };
+        }
+        single_slots!(ext);
+        for id in self.t2_land_units.iter().chain(&self.t3_land_units).chain(&self.air_units).chain(&self.naval_units) {
+            out.push((id.as_str(), Role::Mobile, LoadKind::Optional));
+        }
+        for id in &self.extra_producible {
+            out.push((id.as_str(), Role::Mobile, LoadKind::ExtraProducible));
+        }
+        for id in &self.extra_buildable {
+            out.push((id.as_str(), Role::Radar, LoadKind::ExtraBuildable));
+        }
+        out.retain(|(id, _, _)| !id.is_empty());
+        out
+    }
+
+    fn parse(v: &Value, into: &mut RosterSlots) -> Result<(), String> {
+        let Value::Table { entries, .. } = v else {
+            return Err("Roster must be a table".into());
+        };
+        for e in entries {
+            let Some(k) = e.key.as_deref() else {
+                continue;
+            };
+            let mut known = false;
+            macro_rules! single {
+                ($(($name:literal, $field:ident, $role:ident, $kind:ident)),*) => {
+                    $(
+                        if k == $name {
+                            known = true;
+                            into.$field = match &e.value {
+                                Value::Str(s) => s.to_ascii_uppercase(),
+                                _ => return Err(format!("Roster.{k} must be a blueprint id string")),
+                            };
+                        }
+                    )*
+                };
+            }
+            single_slots!(single);
+            macro_rules! list {
+                ($(($name:literal, $field:ident)),*) => {
+                    $(
+                        if k == $name {
+                            known = true;
+                            into.$field = e.value.string_list().iter().map(|s| s.to_ascii_uppercase()).collect();
+                        }
+                    )*
+                };
+            }
+            list_slots!(list);
+            if !known {
+                return Err(format!("unknown Roster slot '{k}'"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every slot id rewritten through `map` (ids `map` does not know stay).
+    fn mapped(&self, map: &BTreeMap<String, String>) -> RosterSlots {
+        let m = |s: &String| map.get(s).cloned().unwrap_or_else(|| s.clone());
+        let ml = |v: &Vec<String>| v.iter().map(m).collect::<Vec<_>>();
+        let mut out = self.clone();
+        macro_rules! single {
+            ($(($name:literal, $field:ident, $role:ident, $kind:ident)),*) => {
+                $( out.$field = m(&self.$field); )*
+            };
+        }
+        single_slots!(single);
+        macro_rules! list {
+            ($(($name:literal, $field:ident)),*) => {
+                $( out.$field = ml(&self.$field); )*
+            };
+        }
+        list_slots!(list);
+        out
+    }
+}
+
+/// `Reskin` rule: clone every blueprint of category `source` whose id starts with one of
+/// `prefixes[i].0` under the id with that prefix replaced by `prefixes[i].1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReskinRule {
+    pub source: String,
+    pub prefixes: Vec<(String, String)>,
+    pub exclude: BTreeSet<String>,
+}
+
+/// `Units` pick: clone blueprint `from` (any faction) as `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitPick {
+    pub id: String,
+    pub from: String,
+    pub name: Option<String>,
+    /// ACU / SACU enhancement whitelist (`None` = keep the source's full set).
+    pub enhancements: Option<Vec<String>>,
+}
+
+/// One faction, as data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactionDef {
+    pub key: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    /// Index into the catalog's faction list (replay / handshake faction id).
+    pub wire_id: u32,
+    pub lobby_order: i32,
+    pub source: FactionSource,
+    /// FA faction key the definition inherits unset presentation / AI tables from.
+    pub base: String,
+    pub roster: RosterSlots,
+    pub reskin: Vec<ReskinRule>,
+    pub units: Vec<UnitPick>,
+    /// Display-name overrides by (new) blueprint id.
+    pub names: BTreeMap<String, String>,
+    pub mechanics: Mechanics,
+    pub theme: Option<Theme>,
+    /// Announcer / unit voice set (an FA faction key: the FA banks are per faction).
+    pub voice: String,
+    /// Weapon-effect style (an FA faction key).
+    pub effects: String,
+    pub opening_acu: Vec<Step>,
+    pub opening_factory: Vec<FactoryStep>,
+    /// FNV-1a of the definition's source (and its mod's content hash).
+    pub content_hash: u64,
+}
+
+impl FactionDef {
+    pub fn is_builtin(&self) -> bool {
+        self.source == FactionSource::BuiltIn
+    }
+}
+
+fn fnv(h: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *h ^= u64::from(b);
+        *h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+}
+
+fn parse_step(s: &str) -> Result<Step, String> {
+    Ok(match s.to_ascii_lowercase().as_str() {
+        "mex" | "extractor" => Step::Mex,
+        "pgen" | "generator" => Step::Pgen,
+        "hydro" => Step::Hydro,
+        "landfactory" => Step::LandFactory,
+        "airfactory" => Step::AirFactory,
+        "navalfactory" => Step::NavalFactory,
+        "energystorage" => Step::EnergyStorage,
+        "radar" => Step::Radar,
+        "pointdefense" => Step::PointDefense,
+        _ => return Err(format!("unknown AI opening step '{s}'")),
+    })
+}
+
+fn parse_factory_step(s: &str) -> Result<FactoryStep, String> {
+    Ok(match s.to_ascii_lowercase().as_str() {
+        "engineer" => FactoryStep::Engineer,
+        "scout" => FactoryStep::Scout,
+        "line" => FactoryStep::Line,
+        _ => return Err(format!("unknown AI factory step '{s}'")),
+    })
+}
+
+fn parse_color(v: Option<&Value>, what: &str) -> Result<[f32; 4], String> {
+    let Some(v) = v else {
+        return Err(format!("Theme.{what} missing"));
+    };
+    let nums: Vec<f32> = match v {
+        Value::Table { entries, .. } => entries
+            .iter()
+            .filter(|e| e.key.is_none())
+            .filter_map(|e| if let Value::Number(n) = e.value { Some(n as f32) } else { None })
+            .collect(),
+        Value::Str(s) => {
+            let h = s.trim_start_matches('#');
+            if h.len() != 6 && h.len() != 8 {
+                return Err(format!("Theme.{what}: bad colour '{s}'"));
+            }
+            (0..h.len() / 2)
+                .map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).map(|b| f32::from(b) / 255.0))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| format!("Theme.{what}: bad colour '{s}'"))?
+        }
+        _ => return Err(format!("Theme.{what} must be {{r, g, b, a}} or '#RRGGBB'")),
+    };
+    match nums.as_slice() {
+        [r, g, b] => Ok([*r, *g, *b, 1.0]),
+        [r, g, b, a] => Ok([*r, *g, *b, *a]),
+        _ => Err(format!("Theme.{what} needs 3 or 4 components")),
+    }
+}
+
+fn pct(v: &Value, key: &str) -> Result<u32, String> {
+    match v.get_f64(key) {
+        Some(p) if (10.0..=1000.0).contains(&p) => Ok(p.round() as u32),
+        Some(p) => Err(format!("Mechanics {key} = {p} outside 10..1000")),
+        None => Ok(100),
+    }
+}
+
+fn parse_mechanics(v: &Value) -> Result<Mechanics, String> {
+    // Each rule is a name (`'Standard'`) or a table `{ Kind = 'Scaled', ... }`.
+    let kind = |k: &str| -> (String, Option<&Value>) {
+        match v.get(k) {
+            Some(Value::Str(s)) => (s.to_ascii_lowercase(), None),
+            Some(t @ Value::Table { .. }) => (t.get_str("Kind").unwrap_or("standard").to_ascii_lowercase(), Some(t)),
+            _ => ("standard".into(), None),
+        }
+    };
+    let economy = match kind("Economy") {
+        (k, _) if k == "standard" => EconomyRule::Standard,
+        (k, Some(t)) if k == "scaled" => {
+            EconomyRule::Scaled { mass_pct: pct(t, "MassPct")?, energy_pct: pct(t, "EnergyPct")? }
+        }
+        (k, _) => {
+            return Err(format!("unknown Economy rule '{k}' (Standard, {{ Kind = 'Scaled', MassPct, EnergyPct }})"));
+        }
+    };
+    let construction = match kind("Construction") {
+        (k, _) if k == "standard" => ConstructionRule::Standard,
+        (k, Some(t)) if k == "scaled" => ConstructionRule::Scaled { build_rate_pct: pct(t, "BuildRatePct")? },
+        (k, _) => {
+            return Err(format!("unknown Construction rule '{k}' (Standard, {{ Kind = 'Scaled', BuildRatePct }})"));
+        }
+    };
+    let movement = match kind("Movement") {
+        (k, _) if k == "standard" => MovementRule::Standard,
+        (k, Some(t)) if k == "scaled" => MovementRule::Scaled { speed_pct: pct(t, "SpeedPct")? },
+        (k, _) => return Err(format!("unknown Movement rule '{k}' (Standard, {{ Kind = 'Scaled', SpeedPct }})")),
+    };
+    Ok(Mechanics { economy, construction, movement })
+}
+
+fn up(s: &str) -> String {
+    s.trim().to_ascii_uppercase()
+}
+
+/// Parses one `FactionBlueprint` file. `builtin` supplies the FA definitions a `Base`
+/// refers to (empty while the built-ins themselves are parsed).
+pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[FactionDef]) -> Result<FactionDef, String> {
+    let (ctor, root) = blueprint::parse_any_blueprint(text).map_err(|e| format!("{path}: {e}"))?;
+    if ctor.as_deref() != Some("FactionBlueprint") {
+        return Err(format!("{path}: root constructor must be FactionBlueprint"));
+    }
+    let err = |e: String| format!("{path}: {e}");
+    let key = root
+        .get_str("Key")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .ok_or_else(|| err("Key missing or not [a-z0-9_-]".into()))?;
+    let base_key = root.get_str("Base").map(|s| s.trim().to_ascii_lowercase());
+    let base = match &base_key {
+        Some(b) => Some(
+            builtin
+                .iter()
+                .find(|d| d.key == *b)
+                .ok_or_else(|| err(format!("Base '{b}' is not an FA faction (uef, cybran, aeon, seraphim)")))?,
+        ),
+        None => None,
+    };
+    let category = root
+        .get_str("Category")
+        .map(up)
+        .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
+        .ok_or_else(|| err("Category missing (a single blueprint category)".into()))?;
+    let name = root.get_str("Name").map(str::to_string).unwrap_or_else(|| key.clone());
+
+    // Reskin rules and unit picks (mod factions).
+    let mut reskin = Vec::new();
+    for r in root.get("Reskin").map(Value::table_list).unwrap_or_default() {
+        let source = r.get_str("Source").map(up).ok_or_else(|| err("Reskin rule without Source".into()))?;
+        let mut prefixes = Vec::new();
+        for p in r.get("Prefixes").map(Value::table_list).unwrap_or_default() {
+            let l = p.string_list();
+            if l.len() != 2 || l[0].is_empty() || l[1].is_empty() {
+                return Err(err("Reskin Prefixes entries are {'FROM', 'TO'}".into()));
+            }
+            prefixes.push((up(&l[0]), up(&l[1])));
+        }
+        if prefixes.is_empty() {
+            return Err(err(format!("Reskin of {source} lists no Prefixes")));
+        }
+        let exclude = r.get("Exclude").map(Value::string_list).unwrap_or_default().iter().map(|s| up(s)).collect();
+        reskin.push(ReskinRule { source, prefixes, exclude });
+    }
+    let mut units = Vec::new();
+    for u in root.get("Units").map(Value::table_list).unwrap_or_default() {
+        let id = u.get_str("Id").map(up).ok_or_else(|| err("Units entry without Id".into()))?;
+        let from = u.get_str("From").map(up).ok_or_else(|| err(format!("Units entry {id} without From")))?;
+        units.push(UnitPick {
+            id,
+            from,
+            name: u.get_str("Name").map(str::to_string),
+            enhancements: u.get("Enhancements").map(Value::string_list),
+        });
+    }
+    let names: BTreeMap<String, String> = match root.get("Names") {
+        Some(Value::Table { entries, .. }) => entries
+            .iter()
+            .filter_map(|e| match (&e.key, &e.value) {
+                (Some(k), Value::Str(v)) => Some((up(k), v.clone())),
+                _ => None,
+            })
+            .collect(),
+        _ => BTreeMap::new(),
+    };
+
+    // Roster: the base faction's slots mapped through the reskin, then explicit slots.
+    let mut roster = RosterSlots::default();
+    if let Some(b) = base {
+        roster = b.roster.mapped(&reskin_id_map_static(&reskin, &units, &b.roster));
+    }
+    if let Some(r) = root.get("Roster") {
+        RosterSlots::parse(r, &mut roster).map_err(err)?;
+    }
+    for (slot, id) in [
+        ("Commander", &roster.commander),
+        ("Factory", &roster.factory),
+        ("Extractor", &roster.extractor),
+        ("Generator", &roster.generator),
+        ("PointDefense", &roster.point_defense),
+        ("Radar", &roster.radar),
+        ("Engineer", &roster.engineer),
+    ] {
+        if id.is_empty() {
+            return Err(err(format!("Roster.{slot} missing (no Base to inherit it from)")));
+        }
+    }
+    if roster.land_units.is_empty() {
+        return Err(err("Roster.LandUnits missing (no Base to inherit it from)".into()));
+    }
+
+    let mechanics = match root.get("Mechanics") {
+        Some(m) => parse_mechanics(m).map_err(err)?,
+        None => base.map(|b| b.mechanics).unwrap_or_default(),
+    };
+    let theme = match root.get("Theme") {
+        Some(t) => Some(Theme {
+            primary: parse_color(t.get("Primary"), "Primary").map_err(err)?,
+            border: parse_color(t.get("Border"), "Border").map_err(err)?,
+            accent: parse_color(t.get("Accent"), "Accent").map_err(err)?,
+            panel_bg: parse_color(t.get("PanelBg"), "PanelBg").map_err(err)?,
+        }),
+        None => base.and_then(|b| b.theme),
+    };
+    let fa_key = |k: Option<&str>, what: &str| -> Result<Option<String>, String> {
+        match k.map(|s| s.trim().to_ascii_lowercase()) {
+            Some(k) if ["uef", "cybran", "aeon", "seraphim"].contains(&k.as_str()) => Ok(Some(k)),
+            Some(k) => Err(err(format!("{what} '{k}' is not an FA set (uef, cybran, aeon, seraphim)"))),
+            None => Ok(None),
+        }
+    };
+    let presentation_base = base_key.clone().unwrap_or_else(|| key.clone());
+    let voice = fa_key(root.get_str("Voice"), "Voice")?.unwrap_or_else(|| presentation_base.clone());
+    let effects = fa_key(root.get_str("Effects"), "Effects")?.unwrap_or_else(|| presentation_base.clone());
+    let ai = root.get("Ai");
+    let opening_acu = match ai.and_then(|a| a.get("OpeningAcu")) {
+        Some(l) => l.string_list().iter().map(|s| parse_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
+        None => base.map(|b| b.opening_acu.clone()).unwrap_or_default(),
+    };
+    let opening_factory = match ai.and_then(|a| a.get("OpeningFactory")) {
+        Some(l) => l.string_list().iter().map(|s| parse_factory_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
+        None => base.map(|b| b.opening_factory.clone()).unwrap_or_default(),
+    };
+
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    fnv(&mut h, b"faction\0");
+    if let FactionSource::Mod { uid, .. } = &source {
+        fnv(&mut h, uid.as_bytes());
+        fnv(&mut h, b"\0");
+    }
+    fnv(&mut h, path.as_bytes());
+    fnv(&mut h, b"\0");
+    fnv(&mut h, text.as_bytes());
+    if let Some(b) = base {
+        fnv(&mut h, &b.content_hash.to_le_bytes());
+    }
+
+    Ok(FactionDef {
+        key,
+        name,
+        description: root.get_str("Description").unwrap_or_default().to_string(),
+        category,
+        wire_id: root.get_f64("WireId").map(|v| v as u32).unwrap_or(u32::MAX),
+        lobby_order: root.get_f64("LobbyOrder").map(|v| v as i32).unwrap_or(1000),
+        source,
+        base: base_key.unwrap_or_default(),
+        roster,
+        reskin,
+        units,
+        names,
+        mechanics,
+        theme,
+        voice,
+        effects,
+        opening_acu,
+        opening_factory,
+        content_hash: h,
+    })
+}
+
+/// The id map of reskin `rules` over the ids the base roster knows (used before any
+/// blueprint is available, to map a `Base` roster onto the new ids): prefix-renamed slot
+/// ids plus the `units` picks. A slot whose renamed id a pick produces from another unit
+/// (e.g. the base ACU when the pick brings another faction's ACU under that id) therefore
+/// points at the pick.
+fn reskin_id_map_static(rules: &[ReskinRule], units: &[UnitPick], roster: &RosterSlots) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for (id, _, _) in roster.load_plan() {
+        for r in rules {
+            if r.exclude.contains(id) {
+                continue;
+            }
+            if let Some((from, to)) = r.prefixes.iter().find(|(f, _)| id.starts_with(f.as_str())) {
+                map.insert(id.to_string(), format!("{to}{}", &id[from.len()..]));
+                break;
+            }
+        }
+    }
+    for p in units {
+        map.insert(p.from.clone(), p.id.clone());
+    }
+    map
+}
+
+/// The four FA faction definitions (wire ids 0..4), parsed once.
+pub fn builtin() -> &'static [FactionDef] {
+    static DEFS: OnceLock<Vec<FactionDef>> = OnceLock::new();
+    DEFS.get_or_init(|| {
+        BUILTIN_FILES
+            .iter()
+            .enumerate()
+            .map(|(i, (path, text))| {
+                let d = parse_def(path, text, FactionSource::BuiltIn, &[])
+                    .unwrap_or_else(|e| panic!("built-in faction data {path}: {e}"));
+                assert_eq!(d.wire_id as usize, i, "{path}: WireId");
+                d
+            })
+            .collect()
+    })
+}
+
+/// The built-in definition of an FA faction key.
+pub fn builtin_def(key: &str) -> Option<&'static FactionDef> {
+    builtin().iter().find(|d| d.key.eq_ignore_ascii_case(key.trim()))
+}
+
+/// Whether a mod file is a faction definition.
+pub fn is_faction_file(text: &str) -> bool {
+    text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("--") && !l.starts_with('#'))
+        .is_some_and(|l| l.starts_with("FactionBlueprint"))
+}
+
+/// Faction definitions declared by `mods` (in mod order, then file order), wire ids unset.
+pub fn mod_factions(mods: &[Mod]) -> Result<Vec<FactionDef>, String> {
+    let mut out = Vec::new();
+    for m in mods {
+        for (path, text) in m.files.iter().filter(|(_, t)| is_faction_file(t)) {
+            let src = FactionSource::Mod { name: m.name.clone(), uid: m.uid.clone() };
+            let mut d = parse_def(path, text, src, builtin()).map_err(|e| format!("mod '{}': {e}", m.name))?;
+            fnv(&mut d.content_hash, &m.hash.to_le_bytes());
+            out.push(d);
+        }
+    }
+    Ok(out)
+}
+
+/// The faction registry for `mods`: the four FA factions (wire ids 0..4) followed by the
+/// mods' factions (wire ids 4..). Keys must be unique.
+pub fn registry(mods: &[Mod]) -> Result<Vec<FactionDef>, String> {
+    let mut out: Vec<FactionDef> = builtin().to_vec();
+    for mut d in mod_factions(mods)? {
+        if let Some(prev) = out.iter().find(|p| p.key == d.key) {
+            return Err(format!(
+                "faction key '{}' declared twice ({} and {})",
+                d.key,
+                source_label(&prev.source),
+                source_label(&d.source)
+            ));
+        }
+        d.wire_id = out.len() as u32;
+        out.push(d);
+    }
+    if out.len() > 255 {
+        return Err(format!("{} factions (max 255)", out.len()));
+    }
+    Ok(out)
+}
+
+fn source_label(s: &FactionSource) -> String {
+    match s {
+        FactionSource::BuiltIn => "built-in".into(),
+        FactionSource::Mod { name, .. } => format!("mod '{name}'"),
+    }
+}
+
+/// Registry of the process-wide enabled mods (FA only when they cannot be loaded).
+pub fn active_registry() -> Vec<FactionDef> {
+    crate::mods::active().ok().and_then(|m| registry(&m).ok()).unwrap_or_else(|| builtin().to_vec())
+}
+
+/// `(key, display name)` of every selectable faction for lobbies: the FA factions in lobby
+/// order (UEF, Aeon, Cybran, Seraphim), then mod factions in registry order.
+pub fn lobby_entries(defs: &[FactionDef]) -> Vec<(String, String)> {
+    let mut v: Vec<&FactionDef> = defs.iter().collect();
+    v.sort_by_key(|d| (d.lobby_order, d.wire_id));
+    v.into_iter().map(|d| (d.key.clone(), d.name.clone())).collect()
+}
+
+/// [`lobby_entries`] of the active mods.
+pub fn active_lobby_entries() -> Vec<(String, String)> {
+    lobby_entries(&active_registry())
+}
+
+/// [`active_lobby_entries`] for per-frame UI labels: recomputed at most every two seconds
+/// (the mod list only changes through the mod manager).
+pub fn cached_lobby_entries() -> Vec<(String, String)> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    type Entries = Vec<(String, String)>;
+    static CACHE: Mutex<Option<(Instant, Entries)>> = Mutex::new(None);
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, v)) = g.as_ref()
+        && t.elapsed() < Duration::from_secs(2)
+    {
+        return v.clone();
+    }
+    let v = active_lobby_entries();
+    *g = Some((Instant::now(), v.clone()));
+    v
+}
+
+/// `farust factions [GAME_DIR]`: the faction registry of the enabled mods (`--mod` adds
+/// one), and with game data each faction's catalog roster size and ACU.
+pub fn cmd_factions(args: &[String]) -> Result<(), String> {
+    let mods = crate::mods::active()?;
+    let defs = registry(&mods)?;
+    let game_dir = args
+        .iter()
+        .skip(2)
+        .scan(false, |skip, a| {
+            let out = if *skip || a.starts_with("--") { None } else { Some(a.clone()) };
+            *skip = a.starts_with("--") && a != "--json";
+            Some(out)
+        })
+        .flatten()
+        .next()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::scd::default_game_dir);
+    let catalog = crate::skirmish::Catalog::load_with_mods(&game_dir, &mods).ok();
+    println!("{} factions ({} from mods):", defs.len(), defs.len() - FA_FACTION_COUNT);
+    for d in &defs {
+        let src = match &d.source {
+            FactionSource::BuiltIn => "built-in".to_string(),
+            FactionSource::Mod { name, .. } => format!("mod '{name}'"),
+        };
+        let roster = catalog
+            .as_ref()
+            .map(|c| {
+                format!(" | {} playable units, ACU {}", c.faction_roster(d.wire_id as usize).len(), d.roster.commander)
+            })
+            .unwrap_or_default();
+        println!(
+            "  {:>2} {:<10} {:<18} category {:<10} {src} #{:016x}{}{roster}",
+            d.wire_id,
+            d.key,
+            d.name,
+            d.category,
+            d.content_hash,
+            if d.mechanics.is_standard() { String::new() } else { format!(" | mechanics {:?}", d.mechanics) },
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Re-skinning FA units as data
+// ---------------------------------------------------------------------------
+
+/// The FA (and every registry) faction category a blueprint carries.
+fn blueprint_faction_cat(root: &Value, cats: &[String]) -> Option<String> {
+    let have: BTreeSet<String> =
+        root.get("Categories").map(Value::string_list).unwrap_or_default().iter().map(|c| up(c)).collect();
+    cats.iter().find(|c| have.contains(*c)).cloned()
+}
+
+fn rewrite_strings(v: &mut Value, tokens: &BTreeMap<String, String>) {
+    match v {
+        Value::Str(s) => {
+            if !s.split_whitespace().any(|t| tokens.contains_key(&t.to_ascii_uppercase())) {
+                return;
+            }
+            let lower = s.chars().any(|c| c.is_ascii_lowercase()) && !s.chars().any(|c| c.is_ascii_uppercase());
+            *s = s
+                .split_whitespace()
+                .map(|t| match tokens.get(&t.to_ascii_uppercase()) {
+                    Some(n) if lower => n.to_ascii_lowercase(),
+                    Some(n) => n.clone(),
+                    None => t.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        Value::Table { entries, .. } => {
+            for e in entries {
+                rewrite_strings(&mut e.value, tokens);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn set_key(v: &mut Value, key: &str, value: Value) {
+    if let Value::Table { entries, .. } = v {
+        match entries.iter_mut().find(|e| e.key.as_deref() == Some(key)) {
+            Some(e) => e.value = value,
+            None => entries.push(Entry { key: Some(key.to_string()), value }),
+        }
+    }
+}
+
+/// Clones the FA blueprints `defs`' reskin rules and unit picks ask for into `roots` (keyed
+/// by upper-case id): every clone gets the new id, the faction's `Category` in place of its
+/// source faction category (also inside `BuildableCategory` expressions), ids of other
+/// clones of the same faction in place of the source ids (upgrade chains, build lists),
+/// optional display names and an enhancement whitelist. Returns `new id -> source id` for
+/// art lookups (meshes, icons, sounds stay the source unit's).
+pub fn apply_reskins(
+    roots: &mut BTreeMap<String, Value>,
+    defs: &[FactionDef],
+) -> Result<BTreeMap<String, String>, String> {
+    let cats: Vec<String> = defs.iter().map(|d| d.category.clone()).collect();
+    let mut art = BTreeMap::new();
+    for d in defs.iter().filter(|d| !d.reskin.is_empty() || !d.units.is_empty()) {
+        // old id -> new id.
+        let mut map: BTreeMap<String, String> = BTreeMap::new();
+        for r in &d.reskin {
+            for (id, root) in roots.iter() {
+                if r.exclude.contains(id) || blueprint_faction_cat(root, &cats).as_deref() != Some(r.source.as_str()) {
+                    continue;
+                }
+                if let Some((from, to)) = r.prefixes.iter().find(|(f, _)| id.starts_with(f.as_str())) {
+                    map.insert(id.clone(), format!("{to}{}", &id[from.len()..]));
+                }
+            }
+        }
+        for p in &d.units {
+            if !roots.contains_key(&p.from) {
+                return Err(format!("faction '{}': Units pick {} from unknown blueprint {}", d.key, p.id, p.from));
+            }
+            map.retain(|_, v| *v != p.id);
+            map.insert(p.from.clone(), p.id.clone());
+        }
+        let picks: BTreeMap<&str, &UnitPick> = d.units.iter().map(|p| (p.from.as_str(), p)).collect();
+        let mut clones = Vec::with_capacity(map.len());
+        for (old, new) in &map {
+            if roots.contains_key(new) {
+                return Err(format!("faction '{}': reskin id {new} (from {old}) already exists", d.key));
+            }
+            let mut root = roots[old].clone();
+            let mut tokens: BTreeMap<String, String> = map.clone();
+            if let Some(src_cat) = blueprint_faction_cat(&root, &cats) {
+                tokens.insert(src_cat, d.category.clone());
+            }
+            rewrite_strings(&mut root, &tokens);
+            set_key(&mut root, "BlueprintId", Value::Str(new.clone()));
+            let name = picks.get(old.as_str()).and_then(|p| p.name.clone()).or_else(|| d.names.get(new).cloned());
+            if let Some(n) = name {
+                set_key(&mut root, "Description", Value::Str(n.clone()));
+                if let Some(g) = match &mut root {
+                    Value::Table { entries, .. } => {
+                        entries.iter_mut().find(|e| e.key.as_deref() == Some("General")).map(|e| &mut e.value)
+                    }
+                    _ => None,
+                } {
+                    set_key(g, "UnitName", Value::Str(n));
+                }
+            }
+            if let Some(allow) = picks.get(old.as_str()).and_then(|p| p.enhancements.as_ref())
+                && let Value::Table { entries, .. } = &mut root
+                && let Some(enh) = entries.iter_mut().find(|e| e.key.as_deref() == Some("Enhancements"))
+                && let Value::Table { entries: list, .. } = &mut enh.value
+            {
+                list.retain(|e| match e.key.as_deref() {
+                    None | Some("Slots") => true,
+                    Some(k) => {
+                        let base = k.strip_suffix("Remove").unwrap_or(k);
+                        allow.iter().any(|a| a == k || a == base)
+                    }
+                });
+            }
+            clones.push((new.clone(), root));
+            art.insert(new.clone(), old.clone());
+        }
+        for (id, root) in clones {
+            roots.insert(id, root);
+        }
+    }
+    // Chains: a clone of a clone resolves to the original art.
+    let resolved: BTreeMap<String, String> = art
+        .keys()
+        .map(|k| {
+            let mut cur = k.clone();
+            for _ in 0..8 {
+                match art.get(&cur) {
+                    Some(n) => cur = n.clone(),
+                    None => break,
+                }
+            }
+            (k.clone(), cur)
+        })
+        .collect();
+    Ok(resolved)
+}
+
+// ---------------------------------------------------------------------------
+// Wire identity (handshake)
+// ---------------------------------------------------------------------------
+
+/// A non-FA faction an army plays, as carried in the lockstep handshake: wire id, stable
+/// string key and content hash. Peers refuse a match whose local registry differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactionWire {
+    pub wire_id: u32,
+    pub key: String,
+    pub hash: u64,
+}
+
+/// Wire entries for every non-FA faction index in `faction_ids`, from `defs`.
+pub fn wire_entries(defs: &[FactionDef], faction_ids: impl IntoIterator<Item = usize>) -> Vec<FactionWire> {
+    let ids: BTreeSet<usize> = faction_ids.into_iter().filter(|&f| f >= FA_FACTION_COUNT).collect();
+    ids.into_iter()
+        .filter_map(|i| defs.get(i))
+        .map(|d| FactionWire { wire_id: d.wire_id, key: d.key.clone(), hash: d.content_hash })
+        .collect()
+}
+
+/// Wire entries for every non-FA faction index in `faction_ids`, from a built catalog.
+pub fn catalog_wire_entries(
+    catalog: &crate::skirmish::Catalog,
+    faction_ids: impl IntoIterator<Item = usize>,
+) -> Vec<FactionWire> {
+    let ids: BTreeSet<usize> = faction_ids.into_iter().filter(|&f| f >= FA_FACTION_COUNT).collect();
+    ids.into_iter()
+        .filter_map(|i| catalog.factions.get(i).map(|f| (i, f)))
+        .map(|(i, f)| FactionWire { wire_id: i as u32, key: f.key.clone(), hash: f.content_hash() })
+        .collect()
+}
+
+/// Errors unless every entry names the same faction (key + content hash) in `catalog`.
+pub fn verify_wire(catalog: &crate::skirmish::Catalog, wire: &[FactionWire]) -> Result<(), String> {
+    for w in wire {
+        let local = catalog.factions.get(w.wire_id as usize);
+        match local {
+            Some(f) if f.key == w.key && f.content_hash() == w.hash => {}
+            Some(f) => {
+                return Err(format!(
+                    "faction mismatch: host plays '{}' #{:016x} as faction {}, this game has '{}' #{:016x} there (enable the same faction mod)",
+                    w.key,
+                    w.hash,
+                    w.wire_id,
+                    f.key,
+                    f.content_hash()
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "faction mismatch: host plays '{}' #{:016x} as faction {}, which this game does not have (enable the same faction mod)",
+                    w.key, w.hash, w.wire_id
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn encode_wire(out: &mut Vec<u8>, wire: &[FactionWire]) {
+    out.push(wire.len().min(255) as u8);
+    for w in wire.iter().take(255) {
+        out.extend_from_slice(&w.wire_id.to_le_bytes());
+        let k = w.key.as_bytes();
+        out.push(k.len().min(64) as u8);
+        out.extend_from_slice(&k[..k.len().min(64)]);
+        out.extend_from_slice(&w.hash.to_le_bytes());
+    }
+}
+
+pub fn decode_wire(data: &[u8], pos: &mut usize) -> Result<Vec<FactionWire>, String> {
+    let take = |pos: &mut usize, n: usize| -> Result<&[u8], String> {
+        let s = data.get(*pos..*pos + n).ok_or("truncated faction table")?;
+        *pos += n;
+        Ok(s)
+    };
+    let n = take(pos, 1)?[0] as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let wire_id = u32::from_le_bytes(take(pos, 4)?.try_into().unwrap());
+        if (wire_id as usize) < FA_FACTION_COUNT || wire_id > 255 {
+            return Err(format!("faction table lists invalid faction id {wire_id}"));
+        }
+        let len = take(pos, 1)?[0] as usize;
+        if len == 0 || len > 64 {
+            return Err(format!("faction table key length {len}"));
+        }
+        let key = String::from_utf8(take(pos, len)?.to_vec()).map_err(|_| "faction key is not UTF-8")?;
+        let hash = u64::from_le_bytes(take(pos, 8)?.try_into().unwrap());
+        out.push(FactionWire { wire_id, key, hash });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+#[path = "faction_tests.rs"]
+mod tests;

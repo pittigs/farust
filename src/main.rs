@@ -24,6 +24,7 @@ mod desync_bisect;
 mod economy;
 mod effects;
 mod env_vars;
+mod faction;
 mod first_run;
 mod flowfield;
 mod fuzz;
@@ -122,6 +123,9 @@ fn print_usage() {
     eprintln!("  farust maps [GAME_DIR] [--limit N] [--check]      (stock + user maps, with source)");
     eprintln!(
         "  farust roster [GAME_DIR] [--faction F] [--speeds|--abilities|--verify [MAP]] [--json] (data-driven unit roster & audits)"
+    );
+    eprintln!(
+        "  farust factions [GAME_DIR] [--mod DIR|NAME] (Phase 122 faction registry: FA factions + mod factions, roster sizes)"
     );
     eprintln!("  farust loc [--check | <KEY> | --unit <ID>] [--lang CODE] [GAME_DIR] (localization tables)");
     eprintln!(
@@ -440,6 +444,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         }
         "maps" => cmd_maps(args),
         "roster" => roster::cmd_roster(args),
+        "factions" => faction::cmd_factions(args),
         "loc" => loc::cmd_loc(args),
         "loc-coverage" => loc::cmd_loc_coverage(args),
         "gamepad" => gamepad::cmd_gamepad(args),
@@ -1555,9 +1560,10 @@ fn parse_skirmish_setup(
         .enumerate()
         .map(|(i, &spot)| {
             let key = factions.get(i).copied().unwrap_or(factions[i % factions.len()]);
-            let f = catalog
-                .faction_index(key)
-                .ok_or_else(|| format!("unknown faction '{key}' (uef, cybran, aeon, seraphim)"))?;
+            let f = catalog.faction_index(key).ok_or_else(|| {
+                let keys: Vec<&str> = catalog.factions.iter().map(|f| f.key.as_str()).collect();
+                format!("unknown faction '{key}' ({})", keys.join(", "))
+            })?;
             Ok((spot, f))
         })
         .collect()
@@ -2441,9 +2447,11 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         join_turn: 0,
         mods: catalog.mods.clone(),
         mission: None,
+        factions: Vec::new(),
         map_hash: 0,
         map_dir: None,
     }
+    .with_factions(&catalog)
     // Phase 88: clients without this exact map receive it during the handshake.
     .with_map_files(&scenario::find_map(&game_dir, map_name)?)?;
     let opts = HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai };

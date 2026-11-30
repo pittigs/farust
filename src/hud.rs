@@ -639,8 +639,10 @@ pub struct HudLayout {
 }
 
 fn faction_palette(session: &PlaySession) -> crate::ui_kit::ClassicPalette {
-    let key = session.world.faction(session.human_army).map(|f| f.key.as_str()).unwrap_or("uef");
-    crate::ui_kit::ClassicPalette::for_faction_key(key)
+    match session.world.faction(session.human_army) {
+        Some(f) => crate::ui_kit::ClassicPalette::for_faction(f),
+        None => crate::ui_kit::ClassicPalette::for_faction_key("uef"),
+    }
 }
 
 impl HudLayout {

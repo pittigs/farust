@@ -1061,6 +1061,7 @@ pub fn synthetic_probe_map_and_catalog() -> (MapContext, Catalog) {
             t3_land_units: Vec::new(),
             air_units: Vec::new(),
             naval_units: Vec::new(),
+            ..Faction::default()
         });
     }
 

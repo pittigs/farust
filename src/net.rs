@@ -103,7 +103,10 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// map too and the host streams it as a `FARMP1` bundle (chunk index [`MAP_CHUNK_INDEX`]).
 /// Lobby state: map hash / size, the host's map vote pool, per-peer map status.
 /// v24 (Phase 89): `Command::Teleport` (command tag 31); sim rules v16.
-pub const PROTOCOL_VERSION: u32 = 24;
+/// v25 (Phase 122): the handshake ends with a faction table naming every non-FA faction an
+/// army plays (wire id, stable key, content hash); FA factions keep ids 0..4 and are not
+/// listed. Lobby slot faction indices cover mod factions after the FA four.
+pub const PROTOCOL_VERSION: u32 = 25;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -164,12 +167,21 @@ pub struct Handshake {
     /// Phase 88: content hash of the map folder ([`crate::map_pack`]); 0 = not identified
     /// (peers load the map by id, nothing is synced).
     pub map_hash: u64,
+    /// Phase 122: every non-FA faction an army plays (wire id >= 4, key, content hash);
+    /// peers whose catalog has a different faction there refuse the match.
+    pub factions: Vec<crate::faction::FactionWire>,
     /// Phase 88, not on the wire: this peer's folder of the map — the host's source for map
     /// sync, the client's local copy (found or downloaded) after the handshake.
     pub map_dir: Option<PathBuf>,
 }
 
 impl Handshake {
+    /// Phase 122: lists the non-FA factions of `setups` from the host's `catalog`.
+    pub fn with_factions(mut self, catalog: &crate::skirmish::Catalog) -> Self {
+        self.factions = crate::faction::catalog_wire_entries(catalog, self.setups.iter().map(|s| s.faction));
+        self
+    }
+
     /// Phase 88: identifies the match map by `files`' folder (content hash + source folder).
     pub fn with_map_files(mut self, files: &crate::scenario::MapFiles) -> Result<Self, String> {
         self.map_hash = crate::map_pack::hash_map_dir(&files.dir)?.hash;
@@ -384,6 +396,8 @@ fn encode_handshake(h: &Handshake) -> Vec<u8> {
     out.extend_from_slice(&crate::skirmish_ai::profiles_digest().to_le_bytes());
     // Protocol v23 (Phase 88): map content hash (0 = load by id, no map sync).
     out.extend_from_slice(&h.map_hash.to_le_bytes());
+    // Protocol v25 (Phase 122): non-FA faction table.
+    crate::faction::encode_wire(&mut out, &h.factions);
     out
 }
 
@@ -430,10 +444,12 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
         ));
     }
     let map_hash = read_u64(data, &mut pos)?;
+    let factions = crate::faction::decode_wire(data, &mut pos)?;
     if player_count < 2 || player_count > setups.len() {
         return Err(format!("handshake player_count {player_count} invalid for {} armies", setups.len()));
     }
     Ok(Handshake {
+        factions,
         map_hash,
         map_dir: None,
         observers: 0,
@@ -3401,6 +3417,8 @@ pub fn world_from_handshake(
     if !map.map_id.eq_ignore_ascii_case(&hs.map_id) {
         return Err(format!("map mismatch: host {} local {}", hs.map_id, map.map_id));
     }
+    // Phase 122: mod factions must be the same definitions on every peer.
+    crate::faction::verify_wire(&catalog, &hs.factions)?;
     let mut world = Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &hs.setups, hs.seed)?;
     world.attach_map(map);
     // Phase 70: a co-op operation installs its script (victory condition, starting units,
@@ -3459,6 +3477,7 @@ pub fn coop_handshake(
         join_turn: 0,
         mods: catalog.mods.clone(),
         mission: Some(source.to_string()),
+        factions: Vec::new(),
         map_hash: 0,
         map_dir: None,
     })
@@ -3503,6 +3522,7 @@ pub(crate) mod tests {
             assigned_army: 0,
             mods: Vec::new(),
             mission: None,
+            factions: Vec::new(),
             map_hash: 0,
             map_dir: None,
         }
