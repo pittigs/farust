@@ -282,6 +282,44 @@ fn build_table() -> Vec<ActionInfo> {
     out
 }
 
+/// Phase 90: loc key of an action's label (`key.<id>`, or the shared template key of the
+/// numbered families: `key.group`, `key.bookmark_save`, `key.bookmark`, `key.card_slot`).
+pub fn label_key(info: &ActionInfo) -> String {
+    match info.action {
+        Action::Group(_) => "key.group".to_string(),
+        Action::BookmarkSave(_) => "key.bookmark_save".to_string(),
+        Action::BookmarkRecall(_) => "key.bookmark".to_string(),
+        Action::CardSlot(_) => "key.card_slot".to_string(),
+        _ => format!("key.{}", info.id),
+    }
+}
+
+/// Phase 90: the action's label in `lang` (placeholders `{n}`, `{r}`, `{c}` filled in).
+pub fn localized_label_lang(info: &ActionInfo, lang: &str) -> String {
+    let fallback = match info.action {
+        Action::Group(_) => "Control group {n} (Ctrl assign)",
+        Action::BookmarkSave(_) => "Save camera bookmark {n}",
+        Action::BookmarkRecall(_) => "Recall camera bookmark {n}",
+        Action::CardSlot(_) => "Card slot {n} (row {r}, col {c})",
+        _ => info.label.as_str(),
+    };
+    let t = crate::loc::tr_lang(lang, &label_key(info), fallback);
+    match info.action {
+        Action::Group(d) => t.replace("{n}", &d.to_string()),
+        Action::BookmarkSave(i) | Action::BookmarkRecall(i) => t.replace("{n}", &(i + 1).to_string()),
+        Action::CardSlot(i) => t
+            .replace("{n}", &(i + 1).to_string())
+            .replace("{r}", &(i / 5 + 1).to_string())
+            .replace("{c}", &(i % 5 + 1).to_string()),
+        _ => t,
+    }
+}
+
+/// The action's label in the active language.
+pub fn localized_label(info: &ActionInfo) -> String {
+    localized_label_lang(info, &crate::loc::active_language())
+}
+
 pub fn info(action: Action) -> Option<&'static ActionInfo> {
     actions().iter().find(|a| a.action == action)
 }

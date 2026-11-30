@@ -2508,12 +2508,13 @@ impl MenuState {
                 Action::Go(ScreenId::Keys) => {
                     label(&tr("ui.key_bindings", "Key Bindings"));
                     let n = self.draft.keys.conflicts().len();
+                    let edit = tr("ui.edit_keys", "EDIT KEYS");
                     let txt = if n > 0 {
-                        format!("EDIT KEYS ({n} CONFLICTS)")
+                        format!("{edit} ({n} {})", tr("ui.conflicts", "CONFLICTS"))
                     } else if self.draft.keys.is_default() {
-                        "EDIT KEYS (DEFAULT)".to_string()
+                        format!("{edit} ({})", tr("ui.keys_default", "DEFAULT"))
                     } else {
-                        "EDIT KEYS (CUSTOM)".to_string()
+                        format!("{edit} ({})", tr("ui.keys_custom", "CUSTOM"))
                     };
                     c.button(r, &txt, st);
                 }
@@ -2912,7 +2913,7 @@ impl MenuState {
                     self.keys_capture = Some((info.action, self.shift_held));
                     let how = if self.shift_held { "add an alternative for" } else { "rebind" };
                     self.set_status(
-                        format!("Press a key to {how} '{}' (Esc cancel, Del unbind, Backspace default)", info.label),
+                        format!("Press a key to {how} '{}' (Esc cancel, Del unbind, Backspace default)", crate::keymap::localized_label(info)),
                         false,
                     );
                 }
@@ -3040,20 +3041,22 @@ impl MenuState {
     }
 
     fn draw_keys(&self, c: &mut Canvas) {
+        let lang = self.preview_lang();
+        let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
         let f = Frame::new(c.w, c.h);
         c.chrome(
             &f,
-            "KEY BINDINGS",
-            "Click a binding, press a key - Shift+click adds - Del unbinds - Backspace default",
+            &tr("ui.keys_title", "KEY BINDINGS"),
+            &tr("ui.keys_hint", "Click a binding, press a key - Shift+click adds - Del unbinds - Backspace default"),
         );
         let cnt = f.content;
         let col_w = ((cnt.w - 24.0) * 0.5).max(300.0);
         let total = crate::keymap::actions().len();
         let conflicts = self.draft.keys.conflicts();
-        c.titled_panel(
-            Rect::new(cnt.x, cnt.y, cnt.w, cnt.h),
-            &format!("{total} ACTIONS - {} CONFLICTS", conflicts.len()),
-        );
+        let summary = tr("ui.keys_summary", "{n} ACTIONS - {c} CONFLICTS")
+            .replace("{n}", &total.to_string())
+            .replace("{c}", &conflicts.len().to_string());
+        c.titled_panel(Rect::new(cnt.x, cnt.y, cnt.w, cnt.h), &summary);
         for (r, act) in self.keys_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
@@ -3065,11 +3068,11 @@ impl MenuState {
                     c.list_row(row, capturing, st.hover);
                     let lab_col = if clash.is_empty() { theme::TEXT } else { theme::bad() };
                     let lab_w = row.w - r.w - 20.0;
-                    let label = c.fonts.fit(body(14.0), &info.label, lab_w);
+                    let label = c.fonts.fit(body(14.0), &crate::keymap::localized_label_lang(info, &lang), lab_w);
                     c.text_in(Rect::new(row.x + 10.0, row.y, lab_w, row.h), body(14.0), &label, lab_col, Align::Left);
                     let chords = self.draft.keys.get(info.action);
                     let txt = if capturing {
-                        "PRESS A KEY...".to_string()
+                        tr("ui.press_key", "PRESS A KEY...")
                     } else if chords.is_empty() {
                         "-".to_string()
                     } else {
@@ -3080,10 +3083,12 @@ impl MenuState {
                         c.outline(r, 2.0, theme::bad());
                     }
                 }
-                Action::KeysBack => c.button(r, "BACK", st),
-                Action::KeysReset => c.button(r, "DEFAULTS", st),
-                Action::SaveOptions => c.button(r, "SAVE & APPLY", WState { primary: true, ..st }),
-                Action::KeysScroll(d) => c.button(r, if d < 0 { "UP" } else { "DOWN" }, st),
+                Action::KeysBack => c.button(r, &tr("ui.back", "BACK"), st),
+                Action::KeysReset => c.button(r, &tr("ui.defaults", "DEFAULTS"), st),
+                Action::SaveOptions => c.button(r, &tr("ui.save_apply", "SAVE & APPLY"), WState { primary: true, ..st }),
+                Action::KeysScroll(d) => {
+                    c.button(r, &if d < 0 { tr("ui.up", "UP") } else { tr("ui.down", "DOWN") }, st)
+                }
                 _ => {}
             }
         }
@@ -3095,7 +3100,7 @@ impl MenuState {
         let Some((action, add)) = self.keys_capture else {
             return false;
         };
-        let label = crate::keymap::info(action).map(|i| i.label.clone()).unwrap_or_default();
+        let label = crate::keymap::info(action).map(crate::keymap::localized_label).unwrap_or_default();
         match code {
             KeyCode::ShiftLeft
             | KeyCode::ShiftRight
@@ -3145,7 +3150,7 @@ impl MenuState {
             .keys
             .conflicts_with(action)
             .into_iter()
-            .filter_map(|a| crate::keymap::info(a).map(|i| i.label.clone()))
+            .filter_map(|a| crate::keymap::info(a).map(crate::keymap::localized_label))
             .collect();
         let ks = crate::keymap::chord_to_string(&chord);
         if clash.is_empty() {
