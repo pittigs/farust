@@ -334,6 +334,7 @@ impl MenuState {
             password: self.mp_password.trim().to_string(),
             install: if cfg!(test) { 0 } else { crate::lobby_ii::install_id() },
             mod_sync: None,
+            map_sync: None,
         }
     }
 }

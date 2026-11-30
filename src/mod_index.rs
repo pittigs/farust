@@ -1506,6 +1506,8 @@ mod tests {
             assigned_army: 0,
             mods: a_active.iter().map(Mod::identity).collect(),
             mission: None,
+            map_hash: 0,
+            map_dir: None,
         };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();

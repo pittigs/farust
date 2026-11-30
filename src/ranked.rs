@@ -71,6 +71,8 @@ pub fn match_handshake(
         join_turn: 0,
         mods,
         mission: None,
+        map_hash: 0,
+        map_dir: None,
     })
 }
 

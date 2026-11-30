@@ -99,7 +99,10 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// v22 (Phase 85): lobby wire only — `Hello` v2 (install id + password), vote requests, lobby
 /// state with per-peer moderation / rating / votes and the mod vote pool. The lockstep
 /// handshake and turn stream are unchanged.
-pub const PROTOCOL_VERSION: u32 = 22;
+/// v23 (Phase 88): the handshake carries the map's content hash; the sync request asks for the
+/// map too and the host streams it as a `FARMP1` bundle (chunk index [`MAP_CHUNK_INDEX`]).
+/// Lobby state: map hash / size, the host's map vote pool, per-peer map status.
+pub const PROTOCOL_VERSION: u32 = 23;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -114,6 +117,8 @@ const DESYNC_EXTRA_TURNS: u64 = 3;
 const MAX_CONTROLS: usize = 1024;
 const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MOD_CHUNK_BYTES: usize = 512 * 1024;
+/// Phase 88: chunk index of the map bundle in the handshake sync stream (mods use 0..n).
+const MAP_CHUNK_INDEX: u32 = u32::MAX;
 const NET_TIMEOUT: Duration = Duration::from_secs(60);
 const HISTORY_TURNS: usize = 4;
 const MSG_HANDSHAKE: u8 = 1;
@@ -155,6 +160,29 @@ pub struct Handshake {
     /// Phase 70: mission script of a co-op operation (with its `difficulty` / `coop` lines);
     /// every peer installs it into the tick-0 world. `None` = skirmish.
     pub mission: Option<String>,
+    /// Phase 88: content hash of the map folder ([`crate::map_pack`]); 0 = not identified
+    /// (peers load the map by id, nothing is synced).
+    pub map_hash: u64,
+    /// Phase 88, not on the wire: this peer's folder of the map — the host's source for map
+    /// sync, the client's local copy (found or downloaded) after the handshake.
+    pub map_dir: Option<PathBuf>,
+}
+
+impl Handshake {
+    /// Phase 88: identifies the match map by `files`' folder (content hash + source folder).
+    pub fn with_map_files(mut self, files: &crate::scenario::MapFiles) -> Result<Self, String> {
+        self.map_hash = crate::map_pack::hash_map_dir(&files.dir)?.hash;
+        self.map_dir = Some(files.dir.clone());
+        Ok(self)
+    }
+
+    /// Phase 88: the map identity (`None` when the host did not identify it).
+    pub fn map_identity(&self) -> Option<crate::map_pack::MapIdentity> {
+        (self.map_hash != 0).then(|| crate::map_pack::MapIdentity {
+            id: crate::map_pack::base_id(&self.map_id).to_string(),
+            hash: self.map_hash,
+        })
+    }
 }
 
 /// Phase 38: first army id given to live observers (they send empty turns, so their
@@ -353,6 +381,8 @@ fn encode_handshake(h: &Handshake) -> Vec<u8> {
     }
     // Protocol v21 (Phase 79): AI profile data every peer's AI slots must share.
     out.extend_from_slice(&crate::skirmish_ai::profiles_digest().to_le_bytes());
+    // Protocol v23 (Phase 88): map content hash (0 = load by id, no map sync).
+    out.extend_from_slice(&h.map_hash.to_le_bytes());
     out
 }
 
@@ -398,10 +428,13 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
             crate::skirmish_ai::profiles_digest()
         ));
     }
+    let map_hash = read_u64(data, &mut pos)?;
     if player_count < 2 || player_count > setups.len() {
         return Err(format!("handshake player_count {player_count} invalid for {} armies", setups.len()));
     }
     Ok(Handshake {
+        map_hash,
+        map_dir: None,
         observers: 0,
         join_turn,
         map_id,
@@ -421,17 +454,20 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
 // Phase 51: Handshake mod sync wire codecs & transfer
 // ---------------------------------------------------------------------------
 
-fn encode_mod_sync_req(indices: &[u32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(5 + indices.len() * 4);
+fn encode_mod_sync_req(indices: &[u32], want_map: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(6 + indices.len() * 4);
     out.push(MSG_MOD_SYNC_REQ);
     out.extend_from_slice(&(indices.len() as u32).to_le_bytes());
     for &i in indices {
         out.extend_from_slice(&i.to_le_bytes());
     }
+    // Protocol v23 (Phase 88): the peer lacks the map and asks for it too.
+    out.push(u8::from(want_map));
     out
 }
 
-fn decode_mod_sync_req(data: &[u8]) -> Result<Vec<u32>, String> {
+/// `(missing mod indices, wants the map)`.
+fn decode_mod_sync_req(data: &[u8]) -> Result<(Vec<u32>, bool), String> {
     let mut pos = 0;
     if read_u8(data, &mut pos)? != MSG_MOD_SYNC_REQ {
         return Err("expected mod sync request message".to_string());
@@ -444,10 +480,11 @@ fn decode_mod_sync_req(data: &[u8]) -> Result<Vec<u32>, String> {
     for _ in 0..n {
         out.push(read_u32(data, &mut pos)?);
     }
+    let want_map = read_u8(data, &mut pos)? != 0;
     if pos != data.len() {
         return Err(format!("mod sync request has {} trailing bytes", data.len() - pos));
     }
-    Ok(out)
+    Ok((out, want_map))
 }
 
 fn encode_mod_chunk(mod_idx: u32, total_len: u32, offset: u32, chunk: &[u8]) -> Vec<u8> {
@@ -494,7 +531,8 @@ fn decode_mod_sync_ack(data: &[u8]) -> Result<Result<(), String>, String> {
 
 /// Host side of the v16 handshake: sends `Handshake` (carrying `host_mods` identities),
 /// reads the peer's missing-mod request, streams each requested bundle in 512 KiB chunks,
-/// and waits for the peer's verified acknowledgement.
+/// and waits for the peer's verified acknowledgement. Phase 88: a peer without the map gets
+/// the map folder of `hs.map_dir` the same way (chunk index [`MAP_CHUNK_INDEX`]).
 fn host_send_handshake_and_sync(
     stream: &mut PeerStream,
     hs: &Handshake,
@@ -504,8 +542,8 @@ fn host_send_handshake_and_sync(
     client_hs.mods = host_mods.iter().map(crate::mods::Mod::identity).collect();
     stream.write_frame(&encode_handshake(&client_hs))?;
     let req_raw = stream.read_frame().map_err(|e| format!("mod sync request read failed: {e}"))?;
-    let missing = decode_mod_sync_req(&req_raw)?;
-    if missing.is_empty() {
+    let (missing, want_map) = decode_mod_sync_req(&req_raw)?;
+    if missing.is_empty() && !want_map {
         return Ok(());
     }
     let mut sent = vec![false; host_mods.len()];
@@ -519,13 +557,18 @@ fn host_send_handshake_and_sync(
         }
         sent[i] = true;
         let bundle = crate::mods::encode_mod_bundle(&host_mods[i])?;
-        let total = u32::try_from(bundle.len()).map_err(|_| "mod bundle exceeds u32 length".to_string())?;
-        let mut offset = 0usize;
-        while offset < bundle.len() {
-            let end = (offset + MOD_CHUNK_BYTES).min(bundle.len());
-            stream.write_frame(&encode_mod_chunk(idx, total, offset as u32, &bundle[offset..end]))?;
-            offset = end;
-        }
+        send_chunks(stream, idx, &bundle)?;
+    }
+    if want_map {
+        let (Some(dir), Some(want)) = (hs.map_dir.as_deref(), hs.map_identity()) else {
+            return Err(format!("peer requested map {} but the host has no map folder to send", hs.map_id));
+        };
+        let bundle = crate::map_pack::encode_map_bundle(&want.id, dir)?;
+        // The folder changed on disk since the lobby identified it: refuse rather than send
+        // something the peer will reject anyway.
+        let check = crate::map_pack::decode_map_bundle(&bundle, &want).map_err(|e| format!("host map: {e}"))?;
+        drop(check);
+        send_chunks(stream, MAP_CHUNK_INDEX, &bundle)?;
     }
     let ack_raw = stream.read_frame().map_err(|e| format!("mod sync ack read failed: {e}"))?;
     match decode_mod_sync_ack(&ack_raw)? {
@@ -534,17 +577,71 @@ fn host_send_handshake_and_sync(
     }
 }
 
+fn send_chunks(stream: &mut PeerStream, idx: u32, bundle: &[u8]) -> Result<(), String> {
+    let total = u32::try_from(bundle.len()).map_err(|_| "bundle exceeds u32 length".to_string())?;
+    let mut offset = 0usize;
+    while offset < bundle.len() {
+        let end = (offset + MOD_CHUNK_BYTES).min(bundle.len());
+        stream.write_frame(&encode_mod_chunk(idx, total, offset as u32, &bundle[offset..end]))?;
+        offset = end;
+    }
+    Ok(())
+}
+
+/// Receives one chunked bundle with index `idx` (≤ `max` bytes); `progress(done, total)` after
+/// every chunk.
+fn recv_chunks(
+    stream: &mut PeerStream,
+    idx: u32,
+    what: &str,
+    max: usize,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<Vec<u8>, String> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut expected_total: Option<usize> = None;
+    loop {
+        let raw = stream.read_frame().map_err(|e| format!("{what} download failed: {e}"))?;
+        let (c_idx, total_len, offset, payload) = decode_mod_chunk(&raw)?;
+        if c_idx != idx {
+            return Err(format!("unexpected chunk index {c_idx} (expected {idx})"));
+        }
+        let total = total_len as usize;
+        if total == 0 || total > max {
+            return Err(format!("{what} size {total} exceeds {} MiB limit", max / (1024 * 1024)));
+        }
+        if let Some(prev) = expected_total {
+            if prev != total {
+                return Err(format!("{what} inconsistent bundle size {total} != {prev}"));
+            }
+        } else {
+            expected_total = Some(total);
+            buf.reserve(total.min(1024 * 1024));
+        }
+        if offset as usize != buf.len() || buf.len() + payload.len() > total {
+            return Err(format!("{what} invalid chunk offset {offset} / len {}", payload.len()));
+        }
+        buf.extend_from_slice(payload);
+        progress(buf.len(), total);
+        if buf.len() == total {
+            return Ok(buf);
+        }
+    }
+}
+
 /// Client side of the v16 handshake: given the already-read `MSG_HANDSHAKE` frame, requests
 /// any missing host mods, verifies their content hashes against `hs.mods`, installs them into
-/// `cache_dir`, and returns `(Handshake, synced_mods, downloaded_count)`.
+/// `cache_dir`, and returns `(Handshake, synced_mods, downloaded_count)`. Phase 88: when the
+/// host identified its map (`hs.map_hash`) and no local copy has that hash, the map is
+/// requested, verified and installed into `maps.cache_dir`; `hs.map_dir` is the local copy.
 fn client_finish_handshake_and_sync(
     stream: &mut PeerStream,
     first_frame: &[u8],
     local_mods: &[crate::mods::Mod],
     cache_dir: &Path,
     search_mods_dir: bool,
+    maps: &crate::map_pack::MapSyncCfg,
 ) -> Result<(Handshake, Vec<crate::mods::Mod>, usize), String> {
-    let hs = decode_handshake(first_frame)?;
+    let mut hs = decode_handshake(first_frame)?;
     let mut resolved: Vec<Option<crate::mods::Mod>> = vec![None; hs.mods.len()];
     let mut missing: Vec<u32> = Vec::new();
     for (i, want) in hs.mods.iter().enumerate() {
@@ -554,83 +651,69 @@ fn client_finish_handshake_and_sync(
             missing.push(i as u32);
         }
     }
-    stream.write_frame(&encode_mod_sync_req(&missing))?;
+    let want_map = hs.map_identity();
+    if let Some(w) = &want_map {
+        hs.map_dir = crate::map_pack::find_local_map(&maps.game_dir, &maps.cache_dir, w);
+    }
+    let need_map = want_map.is_some() && hs.map_dir.is_none();
+    stream.write_frame(&encode_mod_sync_req(&missing, need_map))?;
+    let nack = |stream: &mut PeerStream, msg: String| -> String {
+        let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
+        msg
+    };
     let downloaded = missing.len();
-    if !missing.is_empty() {
-        for idx in missing {
-            let i = idx as usize;
-            let expected = &hs.mods[i];
-            let mut buf: Vec<u8> = Vec::new();
-            let mut expected_total: Option<usize> = None;
-            loop {
-                let raw = match stream.read_frame() {
-                    Ok(r) => r,
-                    Err(e) => {
-                        let msg = format!("mod '{}' download failed: {e}", expected.name);
-                        let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
-                        return Err(msg);
-                    }
-                };
-                let (c_idx, total_len, offset, payload) = match decode_mod_chunk(&raw) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = stream.write_frame(&encode_mod_sync_ack(false, &e));
-                        return Err(e);
-                    }
-                };
-                if c_idx != idx {
-                    let msg = format!("unexpected mod chunk index {c_idx} (expected {idx})");
-                    let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
-                    return Err(msg);
-                }
-                let total = total_len as usize;
-                if total == 0 || total > crate::mods::MAX_MOD_BUNDLE_BYTES {
-                    let msg = format!(
-                        "mod '{}' size {total} exceeds {} MiB limit",
-                        expected.name,
-                        crate::mods::MAX_MOD_BUNDLE_BYTES / (1024 * 1024)
-                    );
-                    let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
-                    return Err(msg);
-                }
-                if let Some(prev) = expected_total {
-                    if prev != total {
-                        let msg = format!("mod '{}' inconsistent bundle size {total} != {prev}", expected.name);
-                        let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
-                        return Err(msg);
-                    }
-                } else {
-                    expected_total = Some(total);
-                    buf.reserve(total.min(1024 * 1024));
-                }
-                if offset as usize != buf.len() || buf.len() + payload.len() > total {
-                    let msg = format!("mod '{}' invalid chunk offset {offset} / len {}", expected.name, payload.len());
-                    let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
-                    return Err(msg);
-                }
-                buf.extend_from_slice(payload);
-                if buf.len() == total {
-                    break;
-                }
+    for idx in missing {
+        let i = idx as usize;
+        let expected = &hs.mods[i];
+        let what = format!("mod '{}'", expected.name);
+        let buf = match recv_chunks(stream, idx, &what, crate::mods::MAX_MOD_BUNDLE_BYTES, &mut |_, _| {}) {
+            Ok(b) => b,
+            Err(e) => return Err(nack(stream, e)),
+        };
+        let mut decoded = match crate::mods::decode_mod_bundle(&buf, expected) {
+            Ok(m) => m,
+            Err(e) => return Err(nack(stream, e)),
+        };
+        match crate::mods::install_cached_mod(&decoded, cache_dir) {
+            Ok(dir) => {
+                decoded.dir = Some(dir);
+                resolved[i] = Some(decoded);
             }
-            let mut decoded = match crate::mods::decode_mod_bundle(&buf, expected) {
-                Ok(m) => m,
-                Err(e) => {
-                    let _ = stream.write_frame(&encode_mod_sync_ack(false, &e));
-                    return Err(e);
-                }
-            };
-            match crate::mods::install_cached_mod(&decoded, cache_dir) {
-                Ok(dir) => {
-                    decoded.dir = Some(dir);
-                    resolved[i] = Some(decoded);
-                }
-                Err(e) => {
-                    let _ = stream.write_frame(&encode_mod_sync_ack(false, &e));
-                    return Err(e);
-                }
+            Err(e) => return Err(nack(stream, e)),
+        }
+    }
+    if let (true, Some(want)) = (need_map, want_map) {
+        let what = format!("map '{}'", want.id);
+        let report = |done: usize, total: usize, finished: Option<Result<(), String>>| {
+            maps.report(crate::map_pack::Transfer {
+                map: want.id.clone(),
+                done: done as u64,
+                total: total as u64,
+                finished,
+            });
+        };
+        report(0, 0, None);
+        let got = recv_chunks(stream, MAP_CHUNK_INDEX, &what, crate::map_pack::MAX_MAP_BUNDLE_BYTES + 64 * 1024, &mut |d, t| {
+            report(d, t, None)
+        })
+        .and_then(|buf| {
+            let n = buf.len();
+            crate::map_pack::decode_map_bundle(&buf, &want).map(|b| (b, n))
+        })
+        .and_then(|(b, n)| crate::map_pack::install_synced_map(&b, &maps.cache_dir).map(|d| (d, n)));
+        match got {
+            Ok((dir, n)) => {
+                report(n, n, Some(Ok(())));
+                println!("synced map {} from host into {}", want, dir.display());
+                hs.map_dir = Some(dir);
+            }
+            Err(e) => {
+                report(0, 0, Some(Err(e.clone())));
+                return Err(nack(stream, e));
             }
         }
+    }
+    if downloaded > 0 || need_map {
         stream.write_frame(&encode_mod_sync_ack(true, ""))?;
     }
     let synced: Vec<crate::mods::Mod> = resolved.into_iter().flatten().collect();
@@ -1635,7 +1718,14 @@ impl LockstepClient {
             let local_mods = crate::mods::active().unwrap_or_default();
             let cache_dir = crate::mods::downloaded_mods_dir();
             let mut ps = PeerStream::Tcp(stream);
-            let (hs, synced, dl) = client_finish_handshake_and_sync(&mut ps, &raw, &local_mods, &cache_dir, true)?;
+            let (hs, synced, dl) = client_finish_handshake_and_sync(
+                &mut ps,
+                &raw,
+                &local_mods,
+                &cache_dir,
+                true,
+                &crate::map_pack::MapSyncCfg::user_default(),
+            )?;
             activate_synced_mods(&hs, synced, dl);
             (ps, hs)
         } else {
@@ -1658,13 +1748,24 @@ impl LockstepClient {
         local_mods: &[crate::mods::Mod],
         cache_dir: &Path,
     ) -> Result<(Self, Handshake, Vec<crate::mods::Mod>), String> {
+        Self::connect_with_sync(addr, local_mods, cache_dir, &crate::map_pack::MapSyncCfg::user_default())
+    }
+
+    /// Phase 88: [`Self::connect_with_mods`] with an explicit map lookup / cache setup.
+    #[allow(dead_code)]
+    pub fn connect_with_sync(
+        addr: &str,
+        local_mods: &[crate::mods::Mod],
+        cache_dir: &Path,
+        maps: &crate::map_pack::MapSyncCfg,
+    ) -> Result<(Self, Handshake, Vec<crate::mods::Mod>), String> {
         let mut stream = TcpStream::connect(addr).map_err(|e| format!("failed to connect {addr}: {e}"))?;
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
         let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
         let raw = read_frame(&mut stream)?;
         let mut ps = PeerStream::Tcp(stream);
-        let (hs, synced, _) = client_finish_handshake_and_sync(&mut ps, &raw, local_mods, cache_dir, false)?;
+        let (hs, synced, _) = client_finish_handshake_and_sync(&mut ps, &raw, local_mods, cache_dir, false, maps)?;
         let client =
             Self { stream: ps, local_army: hs.assigned_army, next_turn: 0, silent_until: 0, backlog: VecDeque::new() };
         Ok((client, hs, synced))
@@ -1676,7 +1777,14 @@ impl LockstepClient {
         let local_mods = crate::mods::active().unwrap_or_default();
         let cache_dir = crate::mods::downloaded_mods_dir();
         let mut ps = PeerStream::Udp(channel);
-        let (hs, synced, dl) = client_finish_handshake_and_sync(&mut ps, &raw, &local_mods, &cache_dir, true)?;
+        let (hs, synced, dl) = client_finish_handshake_and_sync(
+                &mut ps,
+                &raw,
+                &local_mods,
+                &cache_dir,
+                true,
+                &crate::map_pack::MapSyncCfg::user_default(),
+            )?;
         activate_synced_mods(&hs, synced, dl);
         let client =
             Self { stream: ps, local_army: hs.assigned_army, next_turn: 0, silent_until: 0, backlog: VecDeque::new() };
@@ -1857,7 +1965,7 @@ pub(crate) fn lobby_is_handshake(data: &[u8]) -> bool {
 /// Finishes a lockstep [`Handshake`] on an already-open lobby TCP stream, performing v16
 /// automatic mod sync (downloading, hash-verifying, caching and activating any missing host mods).
 pub(crate) fn lobby_finish_handshake(stream: &mut TcpStream, first_frame: &[u8]) -> Result<Handshake, String> {
-    lobby_finish_handshake_with(stream, first_frame, None).map(|(hs, _)| hs)
+    lobby_finish_handshake_with(stream, first_frame, None, None).map(|(hs, _)| hs)
 }
 
 /// Phase 85: where a lobby client looks for / caches the host's mods. `None` in
@@ -1874,12 +1982,22 @@ pub struct LobbyModSync {
 }
 
 /// Finishes the lockstep handshake on a lobby stream with an explicit mod sync setup; returns
-/// the handshake and the mods of the match (host order).
+/// the handshake and the mods of the match (host order). Phase 88: `maps` = where the host's
+/// map is looked up / cached (`None` = the process-wide game dir and per-user cache).
 pub(crate) fn lobby_finish_handshake_with(
     stream: &mut TcpStream,
     first_frame: &[u8],
     sync: Option<&LobbyModSync>,
+    maps: Option<&crate::map_pack::MapSyncCfg>,
 ) -> Result<(Handshake, Vec<crate::mods::Mod>), String> {
+    let default_maps;
+    let maps = match maps {
+        Some(m) => m,
+        None => {
+            default_maps = crate::map_pack::MapSyncCfg::user_default();
+            &default_maps
+        }
+    };
     let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
     let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
     let cloned = stream.try_clone().map_err(|e| format!("socket clone failed: {e}"))?;
@@ -1892,6 +2010,7 @@ pub(crate) fn lobby_finish_handshake_with(
                 &cfg.local,
                 &cfg.cache_dir,
                 cfg.search_mods_dir,
+                maps,
             )?;
             if dl > 0 {
                 let names: Vec<String> = synced.iter().map(|m| m.identity().to_string()).collect();
@@ -1903,7 +2022,7 @@ pub(crate) fn lobby_finish_handshake_with(
             let local_mods = crate::mods::active().unwrap_or_default();
             let cache_dir = crate::mods::downloaded_mods_dir();
             let (hs, synced, dl) =
-                client_finish_handshake_and_sync(&mut ps, first_frame, &local_mods, &cache_dir, true)?;
+                client_finish_handshake_and_sync(&mut ps, first_frame, &local_mods, &cache_dir, true, maps)?;
             activate_synced_mods(&hs, synced.clone(), dl);
             Ok((hs, synced))
         }
@@ -3335,6 +3454,8 @@ pub fn coop_handshake(
         join_turn: 0,
         mods: catalog.mods.clone(),
         mission: Some(source.to_string()),
+        map_hash: 0,
+        map_dir: None,
     })
 }
 
@@ -3377,6 +3498,8 @@ pub(crate) mod tests {
             assigned_army: 0,
             mods: Vec::new(),
             mission: None,
+            map_hash: 0,
+            map_dir: None,
         }
     }
 
@@ -4567,7 +4690,7 @@ pub(crate) mod tests {
             let mut ps = PeerStream::Tcp(stream);
             ps.write_frame(&encode_handshake(&hs_host)).unwrap();
             let req = decode_mod_sync_req(&ps.read_frame().unwrap()).unwrap();
-            assert_eq!(req, vec![0]);
+            assert_eq!(req, (vec![0], false));
             ps.write_frame(&encode_mod_chunk(0, bad_bundle.len() as u32, 0, &bad_bundle)).unwrap();
             decode_mod_sync_ack(&ps.read_frame().unwrap()).unwrap()
         });

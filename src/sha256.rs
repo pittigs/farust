@@ -46,25 +46,75 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
 
 /// SHA-256 digest of `data`.
 pub fn digest(data: &[u8]) -> [u8; 32] {
-    let mut state: [u32; 8] =
-        [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    let (blocks, rest) = data.as_chunks::<64>();
-    for block in blocks {
-        compress(&mut state, block);
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finish()
+}
+
+/// Phase 88: incremental SHA-256 (map packs hash files of tens of MiB without concatenating
+/// them first).
+#[derive(Clone)]
+pub struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total: u64,
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
     }
-    let mut tail = [0u8; 128];
-    tail[..rest.len()].copy_from_slice(rest);
-    tail[rest.len()] = 0x80;
-    let len = if rest.len() < 56 { 64 } else { 128 };
-    tail[len - 8..len].copy_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
-    for block in tail[..len].as_chunks::<64>().0 {
-        compress(&mut state, block);
+}
+
+impl Sha256 {
+    pub fn new() -> Self {
+        Self {
+            state: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
+            buf: [0; 64],
+            buf_len: 0,
+            total: 0,
+        }
     }
-    let mut out = [0u8; 32];
-    for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
-        *o = s.to_be_bytes();
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len < 64 {
+                return;
+            }
+            let block = self.buf;
+            compress(&mut self.state, &block);
+            self.buf_len = 0;
+        }
+        let (blocks, rest) = data.as_chunks::<64>();
+        for block in blocks {
+            compress(&mut self.state, block);
+        }
+        self.buf[..rest.len()].copy_from_slice(rest);
+        self.buf_len = rest.len();
     }
-    out
+
+    pub fn finish(mut self) -> [u8; 32] {
+        let rest = self.buf_len;
+        let mut tail = [0u8; 128];
+        tail[..rest].copy_from_slice(&self.buf[..rest]);
+        tail[rest] = 0x80;
+        let len = if rest < 56 { 64 } else { 128 };
+        tail[len - 8..len].copy_from_slice(&self.total.wrapping_mul(8).to_be_bytes());
+        for block in tail[..len].as_chunks::<64>().0 {
+            compress(&mut self.state, block);
+        }
+        let mut out = [0u8; 32];
+        for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            *o = s.to_be_bytes();
+        }
+        out
+    }
 }
 
 /// Lower-case hex of a digest.
@@ -105,5 +155,14 @@ mod tests {
             assert_eq!(from_hex(&hex(&d)), Some(d));
         }
         assert!(from_hex("zz").is_none());
+        // Phase 88: incremental updates in odd pieces equal the one-shot digest.
+        let data: Vec<u8> = (0..1000u32).map(|i| (i * 31 % 251) as u8).collect();
+        for step in [1usize, 3, 63, 64, 65, 200] {
+            let mut h = Sha256::new();
+            for c in data.chunks(step) {
+                h.update(c);
+            }
+            assert_eq!(h.finish(), digest(&data), "step {step}");
+        }
     }
 }

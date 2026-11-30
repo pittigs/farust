@@ -31,6 +31,7 @@ mod lobby;
 mod lobby_ii;
 mod loc;
 mod map_author;
+mod map_pack;
 mod menu;
 mod mesh_lod;
 mod mission;
@@ -2378,6 +2379,8 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         join_turn: 0,
         mods: catalog.mods.clone(),
         mission: None,
+        map_hash: 0,
+        map_dir: None,
     };
     let opts = HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai };
     host_handshake(args, opts, &game_dir, catalog, map, hs)

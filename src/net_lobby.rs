@@ -64,6 +64,8 @@ const CHAT_WINDOW: Duration = Duration::from_secs(5);
 pub const MAX_PASSWORD_LEN: usize = 32;
 /// Most mods a host offers for the vote.
 pub const MAX_MOD_POOL: usize = 16;
+/// Phase 88: most maps a host offers for the map vote beyond the peers' own lists.
+pub const MAX_MAP_POOL: usize = 64;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ---------------------------------------------------------------------------
@@ -100,6 +102,28 @@ pub struct NetPeer {
     pub map_vote: String,
     /// Phase 85: uids of the offered mods this peer approves.
     pub mod_votes: Vec<String>,
+    /// Phase 88: whether this peer has the lobby map (reported by the peer).
+    pub map_state: PeerMapState,
+}
+
+/// Phase 88: a peer's copy of the lobby map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PeerMapState {
+    /// Not reported yet (or the host did not identify its map).
+    #[default]
+    Unknown,
+    /// The peer has a copy with the host's content hash.
+    Have,
+    /// The peer lacks it; the host streams it at START.
+    Missing,
+}
+
+/// Phase 88: a map the host offers for the vote (peers may vote for it without having it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoolMap {
+    pub id: String,
+    pub name: String,
+    pub armies: u8,
 }
 
 impl NetPeer {
@@ -112,6 +136,7 @@ impl NetPeer {
             rating: None,
             map_vote: String::new(),
             mod_votes: Vec::new(),
+            map_state: if id == HOST_ID { PeerMapState::Have } else { PeerMapState::Unknown },
         }
     }
 }
@@ -134,6 +159,14 @@ pub struct NetLobbyState {
     pub mod_pool: Vec<crate::mods::ModIdentity>,
     /// Phase 85: joining needs a password.
     pub password: bool,
+    /// Phase 88: content hash of the host's map (0 = not identified: no map sync).
+    pub map_hash: u64,
+    /// Phase 88: size of the host's map folder in bytes (what a peer without it downloads).
+    pub map_bytes: u64,
+    /// Phase 88: maps the host offers for the vote (≤ [`MAX_MAP_POOL`]).
+    pub map_pool: Vec<PoolMap>,
+    /// Phase 88, host only (not on the wire): the host's map folder, streamed by map sync.
+    pub map_dir: Option<std::path::PathBuf>,
 }
 
 /// Phase 70: what a co-op lobby plays — the host picks the operation and difficulty, the
@@ -173,6 +206,10 @@ impl NetLobbyState {
             coop: None,
             mod_pool: Vec::new(),
             password: false,
+            map_hash: 0,
+            map_bytes: 0,
+            map_pool: Vec::new(),
+            map_dir: None,
         };
         s.resize_slots(spots);
         s.slots[0] = NetSlot { kind: NetSlotKind::Peer(HOST_ID), faction: host_faction % 4, team: 0 };
@@ -208,9 +245,45 @@ impl NetLobbyState {
     pub fn set_map(&mut self, map_id: &str, map_name: &str, spots: usize) -> Vec<u8> {
         self.map_id = map_id.to_string();
         self.map_name = map_name.to_string();
+        // Phase 88: the new map is unidentified until the host calls `set_map_identity`.
+        self.map_hash = 0;
+        self.map_bytes = 0;
+        self.map_dir = None;
+        for p in &mut self.peers {
+            if p.id != HOST_ID {
+                p.map_state = PeerMapState::Unknown;
+            }
+        }
         self.resize_slots(spots);
         let seated: Vec<u8> = self.peers.iter().map(|p| p.id).filter(|id| self.slot_of(*id).is_some()).collect();
         self.peers.iter().map(|p| p.id).filter(|id| !seated.contains(id)).collect()
+    }
+
+    /// Phase 88: identifies the current map (content hash, size, the host's folder) so peers
+    /// without it receive it at START.
+    pub fn set_map_identity(&mut self, hash: u64, bytes: u64, dir: Option<std::path::PathBuf>) {
+        if hash != self.map_hash {
+            for p in &mut self.peers {
+                if p.id != HOST_ID {
+                    p.map_state = PeerMapState::Unknown;
+                }
+            }
+        }
+        self.map_hash = hash;
+        self.map_bytes = bytes;
+        self.map_dir = dir;
+    }
+
+    /// Phase 88: records a peer's report of having the map (or not).
+    pub fn set_peer_map_state(&mut self, id: u8, have: bool) {
+        if let Some(p) = self.peers.iter_mut().find(|p| p.id == id) {
+            p.map_state = if have { PeerMapState::Have } else { PeerMapState::Missing };
+        }
+    }
+
+    /// Phase 88: names of the peers that will receive the map at START.
+    pub fn peers_missing_map(&self) -> Vec<String> {
+        self.peers.iter().filter(|p| p.map_state == PeerMapState::Missing).map(|p| p.name.clone()).collect()
     }
 
     pub fn peer(&self, id: u8) -> Option<&NetPeer> {
@@ -453,6 +526,9 @@ impl NetLobbyState {
                 assigned_army: 0,
                 mods: self.mods.clone(),
                 mission: None,
+                // Phase 88: peers without this exact map receive it during the handshake.
+                map_hash: self.map_hash,
+                map_dir: self.map_dir.clone(),
             },
             peers,
         ))
@@ -472,6 +548,8 @@ pub enum ClientRequest {
     VoteMap(String),
     /// Phase 85: the offered mods (uids) this peer approves.
     VoteMods(Vec<String>),
+    /// Phase 88: whether this peer has the lobby map (id + content hash).
+    MapStatus(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -534,6 +612,12 @@ fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
         for v in p.mod_votes.iter().take(MAX_MOD_POOL) {
             write_str(out, v);
         }
+        // Protocol v23 (Phase 88): the peer's copy of the map.
+        out.push(match p.map_state {
+            PeerMapState::Unknown => 0,
+            PeerMapState::Have => 1,
+            PeerMapState::Missing => 2,
+        });
     }
     crate::mods::encode_identities(out, &s.mods);
     // Protocol v20 (Phase 70): co-op operation.
@@ -550,6 +634,15 @@ fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
     let pool: Vec<crate::mods::ModIdentity> = s.mod_pool.iter().take(MAX_MOD_POOL).cloned().collect();
     crate::mods::encode_identities(out, &pool);
     out.push(s.password as u8);
+    // Protocol v23 (Phase 88): map identity and the host's map vote pool.
+    out.extend_from_slice(&s.map_hash.to_le_bytes());
+    out.extend_from_slice(&s.map_bytes.to_le_bytes());
+    out.push(s.map_pool.len().min(MAX_MAP_POOL) as u8);
+    for m in s.map_pool.iter().take(MAX_MAP_POOL) {
+        write_str(out, &m.id);
+        write_str(out, &m.name);
+        out.push(m.armies);
+    }
 }
 
 fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
@@ -591,7 +684,13 @@ fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
             return Err(format!("peer lists {nv} mod votes"));
         }
         let mod_votes = (0..nv).map(|_| read_str(d, pos)).collect::<Result<Vec<_>, _>>()?;
-        peers.push(NetPeer { id, name, ready, silenced, rating, map_vote, mod_votes });
+        let map_state = match read_u8(d, pos)? {
+            0 => PeerMapState::Unknown,
+            1 => PeerMapState::Have,
+            2 => PeerMapState::Missing,
+            k => return Err(format!("bad peer map state {k}")),
+        };
+        peers.push(NetPeer { id, name, ready, silenced, rating, map_vote, mod_votes, map_state });
     }
     let mods = crate::mods::decode_identities(d, pos)?;
     let coop = match read_u8(d, pos)? {
@@ -612,7 +711,32 @@ fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
         return Err(format!("lobby offers {} mods", mod_pool.len()));
     }
     let password = read_u8(d, pos)? != 0;
-    Ok(NetLobbyState { map_id, map_name, seed, max_players, slots, peers, mods, coop, mod_pool, password })
+    let map_hash = read_u64(d, pos)?;
+    let map_bytes = read_u64(d, pos)?;
+    let np = read_u8(d, pos)? as usize;
+    if np > MAX_MAP_POOL {
+        return Err(format!("lobby offers {np} maps"));
+    }
+    let mut map_pool = Vec::with_capacity(np);
+    for _ in 0..np {
+        map_pool.push(PoolMap { id: read_str(d, pos)?, name: read_str(d, pos)?, armies: read_u8(d, pos)? });
+    }
+    Ok(NetLobbyState {
+        map_id,
+        map_name,
+        seed,
+        max_players,
+        slots,
+        peers,
+        mods,
+        coop,
+        mod_pool,
+        password,
+        map_hash,
+        map_bytes,
+        map_pool,
+        map_dir: None,
+    })
 }
 
 pub fn encode_lobby_msg(m: &LobbyMsg) -> Vec<u8> {
@@ -655,6 +779,7 @@ pub fn encode_lobby_msg(m: &LobbyMsg) -> Vec<u8> {
                         write_str(&mut out, u);
                     }
                 }
+                ClientRequest::MapStatus(have) => out.extend_from_slice(&[5, *have as u8]),
             }
         }
         LobbyMsg::Chat(c) => {
@@ -706,6 +831,7 @@ pub fn decode_lobby_msg(d: &[u8]) -> Result<LobbyMsg, String> {
                 }
                 ClientRequest::VoteMods((0..n).map(|_| read_str(d, &mut pos)).collect::<Result<_, _>>()?)
             }
+            5 => ClientRequest::MapStatus(read_u8(d, &mut pos)? != 0),
             k => return Err(format!("bad lobby request kind {k}")),
         }),
         MSG_CHAT => LobbyMsg::Chat(ChatLine { from: read_str(d, &mut pos)?, text: read_str(d, &mut pos)? }),
@@ -1466,6 +1592,10 @@ impl NetLobbyHost {
                 }
             }
             LobbyMsg::Request(r) if joined && self.starting.is_none() => match r {
+                ClientRequest::MapStatus(have) => {
+                    self.state.set_peer_map_state(id, have);
+                    self.broadcast_state();
+                }
                 ClientRequest::Ready(b) => {
                     self.state.set_ready(id, b);
                     self.broadcast_state();
@@ -1601,6 +1731,9 @@ pub struct ClientOptions {
     pub install: u64,
     /// Explicit mod sync setup (`None` = process-wide mods, synced mods activated).
     pub mod_sync: Option<LobbyModSync>,
+    /// Phase 88: where the host's map is looked up / cached (`None` = the process-wide game
+    /// dir and the per-user synced-map cache).
+    pub map_sync: Option<crate::map_pack::MapSyncCfg>,
 }
 
 #[derive(Default)]
@@ -1633,6 +1766,22 @@ pub struct NetLobbyClient {
     pub reconnect: crate::net::Reconnect,
     /// Phase 85: the match's mods after the start (host order; synced or found locally).
     pub synced_mods: Vec<Mod>,
+    /// Phase 88: map lookup / cache setup (its progress slot is [`Self::map_transfer`]'s).
+    maps: crate::map_pack::MapSyncCfg,
+    /// Phase 88: `(map id, hash)` last checked locally and the answer sent to the host.
+    map_checked: Option<(String, u64)>,
+    /// Phase 88: whether this client has the lobby map (`None` = not identified yet).
+    pub map_local: Option<bool>,
+}
+
+/// Phase 88: `opts` with a map sync setup whose progress slot the client can read.
+fn with_map_progress(mut opts: ClientOptions) -> (ClientOptions, crate::map_pack::MapSyncCfg) {
+    let mut maps = opts.map_sync.take().unwrap_or_else(crate::map_pack::MapSyncCfg::user_default);
+    if maps.progress.is_none() {
+        maps.progress = Some(Arc::new(Mutex::new(None)));
+    }
+    opts.map_sync = Some(maps.clone());
+    (opts, maps)
 }
 
 fn connect_any(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
@@ -1656,6 +1805,7 @@ impl NetLobbyClient {
 
     /// Phase 85: [`Self::connect`] with a password / install id / mod sync setup.
     pub fn connect_with(addr: &str, name: &str, opts: ClientOptions) -> Self {
+        let (opts, maps) = with_map_progress(opts);
         let (tx, rx) = mpsc::channel();
         let writer = Arc::new(Mutex::new(Writer::default()));
         let (a, n, w) = (addr.to_string(), name.to_string(), writer.clone());
@@ -1674,6 +1824,9 @@ impl NetLobbyClient {
             done: false,
             reconnect: crate::net::Reconnect::Tcp(addr.to_string()),
             synced_mods: Vec::new(),
+            maps,
+            map_checked: None,
+            map_local: None,
         }
     }
 
@@ -1692,6 +1845,7 @@ impl NetLobbyClient {
         name: &str,
         opts: ClientOptions,
     ) -> Self {
+        let (opts, maps) = with_map_progress(opts);
         let (tx, rx) = mpsc::channel();
         let writer = Arc::new(Mutex::new(Writer::default()));
         let rv = rendezvous_addr.to_string();
@@ -1729,6 +1883,9 @@ impl NetLobbyClient {
                 netem: Default::default(),
             },
             synced_mods: Vec::new(),
+            maps,
+            map_checked: None,
+            map_local: None,
         }
     }
 
@@ -1744,6 +1901,31 @@ impl NetLobbyClient {
         {
             let _ = send(s, &LobbyMsg::Request(r));
         }
+    }
+
+    /// Phase 88: the map download of the start handshake (progress, then the verified result).
+    pub fn map_transfer(&self) -> Option<crate::map_pack::Transfer> {
+        self.maps.progress.as_ref().and_then(|p| p.lock().ok().and_then(|g| g.clone()))
+    }
+
+    /// Phase 88: checks whether this client has the lobby's map (same id and content hash)
+    /// whenever the host changes it, and tells the host.
+    fn check_map(&mut self) {
+        let Some(st) = &self.state else { return };
+        if st.map_hash == 0 {
+            self.map_local = None;
+            self.map_checked = None;
+            return;
+        }
+        let key = (st.map_id.clone(), st.map_hash);
+        if self.map_checked.as_ref() == Some(&key) {
+            return;
+        }
+        let want = crate::map_pack::MapIdentity { id: crate::map_pack::base_id(&key.0).to_string(), hash: key.1 };
+        let have = crate::map_pack::find_local_map(&self.maps.game_dir, &self.maps.cache_dir, &want).is_some();
+        self.map_local = Some(have);
+        self.map_checked = Some(key);
+        self.request(ClientRequest::MapStatus(have));
     }
 
     pub fn set_ready(&mut self, ready: bool) {
@@ -1811,6 +1993,7 @@ impl NetLobbyClient {
                         self.ready = me.ready;
                     }
                     self.state = Some(s);
+                    self.check_map();
                 }
                 ClientEvent::Msg(LobbyMsg::Chat(c)) => push_chat(&mut self.chat, c),
                 ClientEvent::Msg(LobbyMsg::Start) => self.starting = true,
@@ -1889,7 +2072,7 @@ fn run_client_stream(
     };
     // CLI host (`farust host`): the handshake comes first, sync mods & start right away.
     if lobby_is_handshake(&first) {
-        match lobby_finish_handshake_with(&mut stream, &first, opts.mod_sync.as_ref()) {
+        match lobby_finish_handshake_with(&mut stream, &first, opts.mod_sync.as_ref(), opts.map_sync.as_ref()) {
             Ok((hs, mods)) if install(&stream) => {
                 let _ = tx.send(ClientEvent::Handshake(hs, mods));
             }
@@ -1928,7 +2111,7 @@ fn run_client_stream(
             Err(e) => return fail(&tx, format!("connection to host lost: {e}")),
         };
         if lobby_is_handshake(&raw) {
-            match lobby_finish_handshake_with(&mut stream, &raw, opts.mod_sync.as_ref()) {
+            match lobby_finish_handshake_with(&mut stream, &raw, opts.mod_sync.as_ref(), opts.map_sync.as_ref()) {
                 Ok((hs, mods)) => {
                     let _ = tx.send(ClientEvent::Handshake(hs, mods));
                 }
@@ -2532,6 +2715,7 @@ mod tests {
                         cache_dir: tmp.join(n),
                         search_mods_dir: false,
                     }),
+                    map_sync: None,
                 };
                 NetLobbyClient::connect_code_with(&rv_addr, &code, false, n, opts)
             })
@@ -2731,7 +2915,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("farust_lobby2_bans_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bans = dir.join("bans.txt");
-        let opts = |install: u64, pw: &str| ClientOptions { password: pw.into(), install, mod_sync: None };
+        let opts = |install: u64, pw: &str| ClientOptions { password: pw.into(), install, mod_sync: None, map_sync: None };
         let st = NetLobbyState::new("LOOP", "Loop", 4, 1, 4, "Host", 0);
         let mut host = NetLobbyHost::bind("127.0.0.1:0", st.clone()).unwrap();
         host.set_ban_list(crate::lobby_ii::BanList::load(&bans).unwrap());
