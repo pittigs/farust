@@ -31,6 +31,11 @@ use crate::sim::{SCALE, TICK_HZ, Vec2};
 use crate::spatial::{SPATIAL_CELL_MILLI, SpatialGrid};
 use crate::terrain::HeightField;
 
+mod state_dump;
+#[cfg(test)]
+pub use state_dump::DebugPerturb;
+pub use state_dump::{FieldDiff, StateDump};
+
 pub type ArmyId = u8;
 pub type UnitId = u32;
 
@@ -5524,6 +5529,7 @@ impl Skirmish {
             self.step_cleanup();
         }
         if let Some(mut m) = self.mission.take() {
+            let _p = scope("sim.mission");
             self.scripting = true;
             m.step(self);
             self.scripting = false;

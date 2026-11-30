@@ -102,23 +102,7 @@ pub fn setups_of(world: &Skirmish) -> Vec<ArmySetup> {
 
 /// Tick-0 world for a replay header on `map` (the same construction `replay verify` uses).
 pub fn origin_world(catalog: Catalog, map: &MapContext, replay: &Replay) -> Result<Skirmish, String> {
-    if !map.map_id.eq_ignore_ascii_case(&replay.header.map_id) {
-        return Err(format!("save is for map {} but {} is loaded", replay.header.map_id, map.map_id));
-    }
-    crate::mods::check_match(&replay.header.mods, &catalog.mods, "this save")?;
-    replay.header.check_rules("this save")?;
-    let mut world = Skirmish::new(
-        catalog,
-        map.grid.clone(),
-        map.size,
-        map.mass_points.clone(),
-        &replay.header.setups,
-        replay.header.seed,
-    )?;
-    world.attach_map(map);
-    world.set_options(replay.header.options);
-    replay.header.apply_mission(&mut world, map)?;
-    Ok(world)
+    replay.header.build_world(catalog, map, "this save")
 }
 
 // ---------------------------------------------------------------------------

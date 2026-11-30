@@ -56,6 +56,22 @@ impl ReplayHeader {
         }
     }
 
+    /// The tick-0 world this header describes (map, mods and rules checked; options and
+    /// mission installed), as [`Replay::verify`] and `farust desync-bisect` re-simulate it.
+    pub fn build_world(&self, catalog: Catalog, map: &MapContext, what: &str) -> Result<Skirmish, String> {
+        if !map.map_id.eq_ignore_ascii_case(&self.map_id) {
+            return Err(format!("{what}: map '{}' does not match loaded map '{}'", self.map_id, map.map_id));
+        }
+        crate::mods::check_match(&self.mods, &catalog.mods, what)?;
+        self.check_rules(what)?;
+        let mut world =
+            Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &self.setups, self.seed)?;
+        world.attach_map(map);
+        world.set_options(self.options);
+        self.apply_mission(&mut world, map)?;
+        Ok(world)
+    }
+
     /// Phase 48/49: installs the recorded mission script (if any) into a fresh world.
     pub fn apply_mission(&self, world: &mut Skirmish, map: &MapContext) -> Result<(), String> {
         if let Some(src) = &self.mission {
@@ -117,6 +133,11 @@ impl ReplayRecorder {
             commands: Vec::new(),
             checkpoints: Vec::new(),
         }
+    }
+
+    /// The header recorded so far (e.g. to build the matching tick-0 world).
+    pub fn header(&self) -> &ReplayHeader {
+        &self.header
     }
 
     /// Phase 48: record the mission script the world runs.
@@ -657,22 +678,7 @@ impl Replay {
     /// Reconstructs `Skirmish` purely from header + command stream (NO AI!), steps to
     /// `final_tick`, and validates every hash checkpoint and the final state hash.
     pub fn verify(&self, catalog: Catalog, map: &MapContext) -> Result<VerifyReport, String> {
-        if !map.map_id.eq_ignore_ascii_case(&self.header.map_id) {
-            return Err(format!("replay map '{}' does not match loaded map '{}'", self.header.map_id, map.map_id));
-        }
-        crate::mods::check_match(&self.header.mods, &catalog.mods, "this replay")?;
-        self.header.check_rules("this replay")?;
-        let mut world = Skirmish::new(
-            catalog,
-            map.grid.clone(),
-            map.size,
-            map.mass_points.clone(),
-            &self.header.setups,
-            self.header.seed,
-        )?;
-        world.attach_map(map);
-        world.set_options(self.header.options);
-        self.header.apply_mission(&mut world, map)?;
+        let mut world = self.header.build_world(catalog, map, "this replay")?;
 
         let mut cmd_idx = 0usize;
         let mut cp_idx = 0usize;

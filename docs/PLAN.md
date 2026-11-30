@@ -2224,11 +2224,92 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   colour-blind HUD audit, all FA languages in `loc` coverage reports.
 - Exit: menu + match usable at 1280×720 to 4K with UI scale; loc coverage ≥ 95 %.
 
-### Phase 91 — Desync & perf triage tools (planned)
-- Desync bisector: replays two dumps and reports the first divergent tick and the
+### Phase 91 — Desync & perf triage tools (done)
+- Goal: desync bisector that replays two dumps and reports the first divergent tick and the
   differing unit/army state; per-system sim profiler in CI with regression gates.
-- Exit: an injected desync is pinpointed to its tick + field automatically; CI
-  fails on a > 10 % ticks/s regression.
+- State walker (`src/skirmish/state_dump.rs`, child module of `skirmish` so it sees private
+  fields): `Skirmish::state_dump()` yields every piece of tick state as `(path, value)` pairs
+  in a fixed order (`armies[1].mass`, `units[17].hp`, `units[17].orders[0]`,
+  `units[17].weapons[0].cooldown`, `projectiles[9].pos`, claims, props, wrecks, counters,
+  mission digest, …), including unhashed state that feeds back into the hash (paths,
+  velocities, hit attribution, cached economy, omni masks). `StateDump::diff` lists differing
+  paths in walk order and folds an entity that only one side has into one header line; text
+  round trip (`# farust-state-dump 1`, `path = value`). Read-only.
+- Desync dumps (`net::write_desync_dump`) now also hold `hashes.txt` (per-tick live hash trail:
+  `LockstepCore` hashes the world after every executed tick, last 65 536 ticks, the
+  turn-boundary packet hash reuses it) and `state.txt` (the live world's state dump at the
+  dump tick). Local files only: no wire change.
+- `farust desync-bisect A B [GAME_DIR] [--json] [--out F] [--max-fields N]` (`src/desync_bisect.rs`)
+  takes two dump directories or `.farust-replay` files, re-simulates both command streams from
+  their recorded start side by side (`ReplayHeader::build_world`, now shared with
+  `replay verify` and `savegame::origin_world`) and cross-checks four sources: (1) first
+  differing `(tick, army, command)`; (2) re-simulation A vs B, per-tick hash → first divergent
+  tick + field diff at exactly that tick (reproducible divergence: different start or commands);
+  (3) per peer, live hashes (trail, 300-tick checkpoints, final) vs its own re-simulation →
+  first tick that peer's live sim did something its commands do not explain (non-determinism,
+  memory corruption, other build), fields = live `state.txt` vs re-simulation at the dump tick;
+  (4) live trails A vs B. First divergent tick = earliest of these; verdict REPRODUCIBLE /
+  NON-REPRODUCIBLE. Text or JSON (`farust-desync-bisect-1`). Old dumps without trail/state
+  degrade to checkpoint windows. Synthetic-map replays (`SYNTH_PROBE`) re-simulate without
+  game data; `--demo` records two AI-vs-AI logs on it that differ by one `Stop` and bisects them.
+- Injection is test-only: `#[cfg(test)] Skirmish::debug_perturb` / `LockstepCore::debug_perturb`
+  (does not exist in release binaries).
+- Per-system profiler: the Phase 25 scoped profiler already wrapped every sim system
+  (`sim.movement`, `sim.weapons`, `sim.economy`, `sim.construction`, `sim.intel`,
+  `move.*`, `weapons.*`, `astar.find_path`, `flowfield.*`); added `ai.decide` and
+  `sim.mission` (one relaxed atomic load each while off). `farust sim-profile [--units N]
+  [--ticks T] [--runs R] [--json] [--out F] [--inject-slowdown SPAN=PCT]`
+  (`src/sim_profile.rs`): fixed synthetic battle, no FA data (the Phase 62 synthetic map and
+  catalog, now `perf_cmds::synthetic_probe_map_and_catalog`), 400 tanks per side attack-moving
+  into each other plus a `ScriptedAi` per army, 1200 ticks, one thread, warm-up run; JSON
+  `farust-sim-profile-1` with median ticks/s, per-run ticks/s, final hash + workload
+  (determinism check), per-span ms/tick, calls/tick and share of `sim.tick`.
+- Gate: `farust perf-gate --base A.json.. --head B.json.. [--max-regression 10]` pools the
+  per-run samples and compares medians; > 10 % slower fails (exit 1), faster always passes, a
+  different final hash is flagged (rules changed) but not failed. Design choice: relative,
+  not a checked-in number - CI runners vary too much in speed. `scripts/perf-gate.sh` (CI and
+  local) builds the head and the base (PR: merge-base with the target branch; push: previous
+  tip; default `merge-base origin/main HEAD`) in the same job (base in a temporary worktree
+  sharing the target dir, so only the farust crate is rebuilt), runs 5 interleaved rounds
+  (alternating order), and confirms a failing verdict with 5 more rounds (all samples pooled)
+  before failing. A base that predates `sim-profile` passes with a bootstrap notice.
+  `--inject-slowdown SPAN=PCT` busy-waits PCT % of that span's own duration on the
+  profiling thread only (profiler-side, sim untouched, hashes identical).
+- CI: new `perf-gate` job (ubuntu-latest, fetch-depth 0): `scripts/perf-gate.sh --self-test`
+  (same build vs itself must pass, `--inject-slowdown sim.tick=25` must fail), then the real
+  gate against the base; profiles uploaded as an artifact, verdict table in the step summary.
+- No sim or wire change: `RULES_VERSION` 15, `PROTOCOL_VERSION` 21, golden hashes unchanged
+  (`sim-run --ticks 10000` `35db8f2bd7a6faf2`, AI-match pins in
+  `golden_hashes_pin_cross_platform_determinism`).
+- Exit met. Desync: `desync_bisect_pinpoints_an_injected_desync_to_its_tick_and_field`
+  (loopback lockstep over TCP, 2 peers, synthetic world): peer 0's world has army 1's
+  commander lose 5 hp right after tick 40, outside any command; both peers detect the
+  desync and write dumps; `bisect` on the two real dump directories reports first divergent
+  tick 40 (trail A vs B = 40, peer 0 left its re-simulation at 40, last good 39, peer 1
+  clean), no re-simulation divergence (identical commands), verdict NON-REPRODUCIBLE, and
+  exactly one field: `units[ID].hp`, live − re-sim = −5. Command flavour:
+  `demo_pinpoints_an_extra_command_to_its_tick_and_fields` (extra `Stop` at tick 120 → first
+  command difference tick 120 army 0, re-simulation divergence and first divergent tick 121,
+  fields `commands_applied`, the commander's `orders`/`path`/`pos`/`cur_speed`, …).
+  Gate: `scripts/perf-gate.sh --self-test` locally: same build −0.1 % PASS; injected 25 %
+  `sim.tick` slowdown → −19.9 % FAIL, confirmed −19.9 % over 10 rounds (per-span table shows
+  only `sim.tick` +25 %). Real base build: `--base` the first Phase 91 commit → −0.0 % PASS
+  (1662 ticks/s both); `--base 97a7f0c` → bootstrap PASS. Unit tests:
+  `gate_passes_noise_and_fails_a_regression_over_ten_percent`,
+  `injected_slowdown_trips_the_gate_and_does_not_change_the_sim` (in-process, interleaved,
+  hash identical with and without injection), `profile_summary_json_round_trips`,
+  `state_dump_is_deterministic_round_trips_and_diffs_fields`, `hash_trail_round_trips`.
+  530/530 release tests pass; clippy clean on host + Windows/macOS targets.
+- Leftovers: for a non-reproducible desync the field diff is taken at the dump tick (live
+  `state.txt` vs re-sim), not at the divergent tick itself, so effects that spread for a few
+  ticks before detection show up too (keeping per-tick live state would cost a world clone per
+  tick); fields outside `state_hash` can diverge before the reported (hash-based) tick; the
+  per-tick trail hash costs ~66 µs per tick at ~640 units (≈ +4 % lockstep CPU at 10 Hz,
+  irrelevant in real time, visible in fast catch-up); `state.txt` is ~0.5 MB at ~640 units
+  (more on prop-heavy FA maps); no in-game "send dump to host" (peers' dumps are collected by
+  hand); the gate measures one synthetic land battle single-threaded (no naval/air/mission or
+  worker-pool scenario yet; Phase 120 can add more scenarios and per-system budgets); the
+  per-system table is informational only, the gate fails on total ticks/s.
 
 ### Other known gaps
 - FAF network/replay compatibility stays out of scope (see Risks).

@@ -740,6 +740,7 @@ impl ScriptedAi {
 
     /// Commands for this tick (empty on non-decision ticks).
     pub fn decide(&mut self, w: &Skirmish) -> Vec<Command> {
+        let _p = crate::profiler::scope("ai.decide");
         match &mut self.brain {
             Brain::Legacy(l) => l.decide(w),
             Brain::Smart(s) => s.decide(w),
