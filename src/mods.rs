@@ -97,6 +97,9 @@ pub enum ModConflict {
     DuplicateUid { uid: String, mods: Vec<String> },
     /// A mod failed to load or parse a blueprint.
     LoadError { spec: String, error: String },
+    /// Phase 87: a declared dependency is missing / enabled after the mod / the wrong version,
+    /// or a declared conflict is enabled too.
+    Dependency { mod_name: String, error: String },
 }
 
 impl std::fmt::Display for ModConflict {
@@ -112,6 +115,7 @@ impl std::fmt::Display for ModConflict {
             ModConflict::LoadError { spec, error } => {
                 write!(f, "mod '{spec}' failed to load: {error}")
             }
+            ModConflict::Dependency { mod_name, error } => write!(f, "mod '{mod_name}': {error}"),
         }
     }
 }
@@ -355,11 +359,29 @@ pub fn detect_conflicts(mods: &[Mod]) -> Vec<ModConflict> {
             }
         }
     }
+    // Phase 87: a mod that declares a dependency on an earlier mod of the list builds on it
+    // on purpose (e.g. tweaks the unit its dependency adds), so that is not a collision.
+    let deps_of = |name: &str| -> Vec<String> {
+        mods.iter().find(|m| m.name == name).map(crate::mod_index::declared_dependency_uids).unwrap_or_default()
+    };
+    let uid_of = |name: &str| mods.iter().find(|m| m.name == name).map(|m| m.uid.to_ascii_lowercase());
     for (blueprint_id, list) in by_bp {
-        if list.len() >= 2 {
+        if list.len() < 2 {
+            continue;
+        }
+        let intended = list.iter().enumerate().skip(1).all(|(i, (name, _))| {
+            let deps = deps_of(name);
+            list[..i].iter().any(|(earlier, _)| uid_of(earlier).is_some_and(|u| deps.contains(&u)))
+        });
+        if !intended {
             out.push(ModConflict::BlueprintOverride { blueprint_id, mods: list });
         }
     }
+    out.extend(
+        crate::mod_index::check_enabled(mods)
+            .into_iter()
+            .map(|(mod_name, error)| ModConflict::Dependency { mod_name, error }),
+    );
     out
 }
 
@@ -434,11 +456,18 @@ pub fn discover_in(root: &Path) -> Vec<(PathBuf, Result<Mod, String>)> {
 
 /// Resolves a `--mod` spec: an existing directory, or a folder / mod name / uid in [`mods_dir`].
 pub fn resolve(spec: &str) -> Result<Mod, String> {
+    resolve_in(spec, &mods_dir())
+        .map_err(|_| format!("mod '{spec}' not found (not a directory, nor a mod in {})", mods_dir().display()))
+}
+
+/// Phase 87: [`resolve`] against an explicit mods folder (a directory, or a folder name / mod
+/// name / uid inside `root`).
+pub fn resolve_in(spec: &str, root: &Path) -> Result<Mod, String> {
     let p = Path::new(spec);
     if p.is_dir() {
         return Mod::load_dir(p);
     }
-    for (dir, m) in discover() {
+    for (dir, m) in discover_in(root) {
         let folder = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         if folder.eq_ignore_ascii_case(spec) {
             return m;
@@ -449,7 +478,7 @@ pub fn resolve(spec: &str) -> Result<Mod, String> {
             return Ok(m);
         }
     }
-    Err(format!("mod '{spec}' not found (not a directory, nor a mod in {})", mods_dir().display()))
+    Err(format!("mod '{spec}' not found in {}", root.display()))
 }
 
 /// Searches `extra_mods`, optionally [`mods_dir`], and `cache_root` for a mod whose full
@@ -554,6 +583,23 @@ fn read_bytes<'a>(data: &'a [u8], pos: &mut usize, max_total: usize) -> Result<&
 /// Decodes a mod bundle and verifies path safety, size cap, and exact [`ModIdentity`]
 /// (including content hash) against `expected`.
 pub fn decode_mod_bundle(data: &[u8], expected: &ModIdentity) -> Result<Mod, String> {
+    let decoded = decode_mod_bundle_any(data)?;
+    if decoded.hash != expected.hash {
+        return Err(format!(
+            "mod '{}' hash mismatch: expected #{:016x}, got #{:016x}",
+            expected.name, expected.hash, decoded.hash
+        ));
+    }
+    if decoded.uid != expected.uid || decoded.name != expected.name || decoded.version != expected.version {
+        return Err(format!("mod identity mismatch: expected {}, got {}", expected, decoded.identity()));
+    }
+    Ok(decoded)
+}
+
+/// Phase 87: decodes a mod bundle of unknown identity, verifying path safety, the size cap,
+/// that the header identity and content hash match the decoded content, and that every
+/// blueprint parses (the rendezvous mod index validates uploads with it).
+pub fn decode_mod_bundle_any(data: &[u8]) -> Result<Mod, String> {
     if data.len() > MAX_MOD_BUNDLE_BYTES {
         return Err(format!(
             "mod bundle size {} exceeds {} MiB limit",
@@ -592,19 +638,17 @@ pub fn decode_mod_bundle(data: &[u8], expected: &ModIdentity) -> Result<Mod, Str
     }
 
     let decoded = Mod::from_memory(&mod_info, files, &hdr_name);
-    if decoded.hash != hdr_hash || decoded.hash != expected.hash {
+    if decoded.hash != hdr_hash {
         return Err(format!(
-            "mod '{}' hash mismatch: expected #{:016x}, got #{:016x} (header #{:016x})",
-            expected.name, expected.hash, decoded.hash, hdr_hash
+            "mod '{}' hash mismatch: header #{hdr_hash:016x}, content #{:016x}",
+            decoded.name, decoded.hash
         ));
     }
-    if decoded.uid != expected.uid
-        || decoded.name != expected.name
-        || decoded.version != expected.version
-        || hdr_uid != expected.uid
-        || hdr_version != expected.version
-    {
-        return Err(format!("mod identity mismatch: expected {}, got {}", expected, decoded.identity()));
+    if decoded.uid != hdr_uid || decoded.version != hdr_version || decoded.name != hdr_name {
+        return Err(format!(
+            "mod bundle header ({hdr_name} v{hdr_version} ({hdr_uid})) does not match its content ({})",
+            decoded.identity()
+        ));
     }
     // Also verify blueprints parse cleanly before installing.
     decoded.blueprints()?;

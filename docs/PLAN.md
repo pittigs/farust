@@ -2202,10 +2202,111 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Arc O — Modding II (87–89)
 
-### Phase 87 — Mod browser (planned)
+### Phase 87 — Mod browser (done)
 - Rendezvous-hosted mod index (upload/download like replays, hash-addressed),
   in-game browser, dependencies and version constraints.
 - Exit: publish a mod from client A, install it from client B's browser, play.
+- Manifest (`src/mod_index.rs`): `mod_info.lua` `version` is read as semver
+  (`MAJOR[.MINOR[.PATCH]]`, missing parts 0, so FA's `version = 1` is 1.0.0) plus Lua string
+  tables `dependencies = { "uid REQ", ... }` (FA's `requires` too) and `conflicts = { ... }`
+  (single- or multi-line, comments stripped, no Lua runs). Requirements: `*`, `=1.2`, `>`,
+  `>=`, `<`, `<=`, `^1.2` (compatible; `^0.3` → `<0.4`), `~1.2`, bare = `^`, comma/space
+  conjunctions. The raw `version` string stays part of the Phase 51 `ModIdentity`, so lockstep
+  handshakes, replays and lobby sync are unchanged.
+- Resolver (`mod_index::resolve`, pure): depth-first with backtracking, candidates tried
+  highest version first, requirements in declaration order → deterministic regardless of the
+  index order. One version per uid, every requirement and declared conflict (both
+  directions) honoured; the result comes back in load order (dependencies first, topological,
+  ties by uid). Errors name the problem: `no version of 'b' satisfies ^2 (required by a 1.0.0);
+  available: 1.0.0`, `q 1.0.0 conflicts with r 1.0.0 (declares 'r')`, `dependency cycle:
+  a -> b -> c -> a` (no load order exists), or "gave up after 20000 steps" on a pathological
+  index. The Mod Manager reports enabled mods whose dependencies are missing, enabled after
+  them or in a wrong version, and enabled declared conflicts (`ModConflict::Dependency`); a
+  mod that declares a dependency on an earlier mod may override that mod's blueprints
+  without a blueprint-collision warning (it builds on it on purpose).
+- Server (`src/rendezvous_mods.rs`, child of the rendezvous; ids `53..=59`: publish /
+  published / search / versions / list / download / data, after Phase 85's `48..=52`,
+  earlier ids unchanged): uploads are `FARMD1` bundles (the Phase 51 sync format), ≤ 8 MiB
+  (one frame), total quota (default 512 MiB, `--max-mods-mb`), stored as
+  `blobs/<sha256>.farmod` (new dependency-free `src/sha256.rs`, FIPS test vectors) with a
+  `FARMX1` index (`e SHA PUBLISHER TIME DOWNLOADS`, atomic rewrite) in `--mods-dir` (default
+  `<data>/rendezvous-mods`, env `FARUST_RENDEZVOUS_MODS_DIR`). Validation: bundle structure,
+  path safety, header identity = content (`decode_mod_bundle_any`), blueprints parse, uid
+  `[A-Za-z0-9_.-]{1,64}`, semver version, dependency/conflict syntax, no self-dependency, every
+  dependency satisfiable on the index ("publish it first"). Identical bytes deduplicate to
+  the existing entry; a published uid+version is immutable. Ownership: the publisher name is
+  bound to the Phase 83 per-install key (the same name binding as the ranked ladder, so a
+  ranked name and a publisher name are one identity) and a uid belongs to the name that
+  published it first; nobody else may publish further versions. On load every blob is
+  re-hashed and re-decoded (metadata comes from the blob), so a blob tampered with on disk is
+  dropped, never served; downloads are counted.
+- Queries: text search (all words over name / uid / author / description / publisher,
+  case-insensitive), one result per uid (its highest version, downloads summed over versions),
+  sort by name / newest / downloads, paging (≤ 50 per page, total returned); `versions` returns
+  every version of up to 64 uids for the resolver.
+- Client: `plan_install` fetches every version of the requested uid and, transitively, of
+  every uid any candidate depends on / conflicts with (≤ 64 uids), resolves, and diffs with the
+  mods folder (Keep / Install / Update; a hand-made folder with the uid is never overwritten).
+  `execute_plan` downloads each bundle, checks its SHA-256 against the index entry, decodes it
+  against the entry's identity (Phase 51 content hash) and declared dependencies, writes it to
+  `<mods dir>/<uid>/` via a temp folder + rename with a `.farust-index` marker, re-verifies
+  from disk; enabling moves the plan's uids to the end of `mods=` in load order.
+  CLI: `farust mod publish DIR [--name NAME]` (name defaults to the settings player name, key
+  from `FARUST_MM_KEY` / `<data>/matchmaking/player.key`), `farust mod search [TEXT] [--sort
+  name|newest|downloads] [--page N]`, `farust mod info UID`, `farust mod install UID[@REQ]
+  [--enable] [--mods-dir DIR]`; `farust rendezvous` gains `--mods-dir`, `--max-mods-mb`.
+- Menu: MODS → BROWSE ONLINE MODS (`farust menu --screen mod-browser`,
+  `src/menu/mod_browser_screen.rs`): search field (Enter), sort cycler, REFRESH, page < >,
+  rows with version, publisher, downloads, dependencies and the local state (INSTALLED /
+  UPDATE x -> y / LOCAL), details panel (status, uid, author, publisher, depends on, conflicts,
+  size, downloads, SHA-256, description), INSTALL & ENABLE / UPDATE & ENABLE (worker thread:
+  plan, download, verify, install, then enabled in dependency order and saved). Offline keeps
+  the last results with a note. The Mod Manager's details show "Depends on".
+- No lockstep or lobby wire change: `PROTOCOL_VERSION` 22, `RULES_VERSION` 15, golden hashes
+  unchanged (no sim change; the rendezvous messages are new ids only).
+- Exit met. `publish_from_a_install_from_b_with_dependency_and_play_synced` (loopback,
+  synthetic world): A writes base-pack 1.0.0 / 1.2.0 and strike-pack 1.0.0 (`base-pack ^1.0`)
+  / 1.1.0 (`base-pack >=1.0, <1.2`) to disk and publishes them (strike-pack first is refused:
+  "publish it first"). B searches "strike" → one hit, strike-pack 1.1.0 with its dependency;
+  installs it → plan `base-pack 1.0.0 (install), strike-pack 1.1.0 (install)` (1.2.0 is
+  excluded by the constraint), both downloaded + verified into B's mods folder with markers,
+  enabled in order, no conflicts (strike-pack merges onto base-pack's tank by design), the
+  index shows one download each. A hosts with the same two mods, B joins with its installed
+  copies: nothing is synced (B's mod cache stays empty), both end 240 ticks on one hash,
+  which differs from stock and from base-pack alone. A then publishes strike-pack 1.1.1: B's
+  next install is `base-pack 1.0.0 (installed), strike-pack 1.1.0 -> 1.1.1`, replacing the
+  folder; `strike-pack@>=2` fails with `available: 1.0.0, 1.1.0, 1.1.1`. Also:
+  `mod_browser_installs_a_mod_with_its_dependency_from_a_live_index` (the menu page against a
+  loopback index: search, INSTALL pulls the dependency, `mods=core-lib,tank-pack`, row shows
+  INSTALLED), `mod_index_enforces_ownership_immutability_limits_and_detects_tampering`
+  (dedupe, other key / other name refused, immutable versions, missing / self dependency,
+  garbage / hash-inconsistent / non-semver / oversize uploads, MITM byte flip caught by
+  SHA-256, forged entry hash caught by the content hash, download counting, restart with a
+  tampered blob dropped and ownership kept, quota), `resolver_picks_highest_satisfying_versions_and_explains_failures`
+  (backtracking around constraints and conflicts, both conflict directions, cycles,
+  self-dependency, diamond, index-order independence), `resolver_search_is_bounded`,
+  semver / manifest / search / enabled-dependency checks, SHA-256 vectors, codec round trip
+  (ids 19/52 unchanged), `mod_browser_lays_out_search_rows_details_and_install` (3 window
+  sizes, row states, paging, offline), browser added to the all-screens draw/hit tests.
+  547/547 release tests pass (two full runs in parallel).
+- Real binary (local `farust rendezvous --mods-dir`, FA data): `farust mod publish` of a
+  dependent addon first → "publish it first"; `examples/mods/heavy_strikers` then the addon
+  (`farust-example-heavy-strikers-v1 >=1`) published as Ash; Ash with another key →
+  "registered to another player key"; `farust mod search armor` / `info` list it;
+  `farust mod install striker-armor-addon --enable` into an empty mods dir installs both,
+  `mods=farust-example-heavy-strikers-v1,striker-armor-addon`; again → both "(installed)".
+  `farust host … SCMP_009 --mod <both>` + `farust join` with B's installed mods: both peers
+  3000 ticks on `fd50f5d1d7dcabe0`, nothing synced (stock: `71fd6eb42efb8acb`; a client with
+  an empty mods dir syncs both from the host instead). `farust menu --screen mod-browser
+  --snapshot` shows both mods INSTALLED with the dependency line.
+- Leftovers: no yank / delete / transfer of a published uid; ownership is a self-held
+  per-install key (losing `player.key` loses publishing rights; no server signatures);
+  uploads are capped at 8 MiB (one frame; lobby sync allows 32 MiB) and the index has no
+  publish rate limits or moderation; the lobby still cannot propose mods outside the host's
+  pool (a peer must install them first); installs go to the user mods folder only (no
+  per-match temporary installs); the resolver ignores mods installed locally but missing on
+  the index; no pre-release semver tags; no dependency-aware "enable" in the Mod Manager
+  (enabling a mod with missing dependencies only reports them).
 
 ### Phase 88 — Map & mission packs (planned)
 - Mods may ship maps and missions; lobby sync transfers maps too; map/mission

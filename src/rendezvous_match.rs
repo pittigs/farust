@@ -953,6 +953,12 @@ impl Matchmaker {
         self.store.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Phase 87: authenticates `key` for `name` (binding it on first use), as a queue join
+    /// does; the mod index uses it for publisher names.
+    pub(super) fn claim_name(&self, name: &str, key: u64) -> Result<(), String> {
+        self.store().claim(name, key)
+    }
+
     fn enqueue(
         &self,
         mode: QueueMode,
@@ -1781,7 +1787,8 @@ pub(crate) fn test_server(tag: &str, cfg: impl FnOnce(&mut MatchmakingConfig)) -
     };
     cfg(&mut mm);
     let replays = ReplayStoreConfig { dir: dir.join("replays"), ..ReplayStoreConfig::default() };
-    (RendezvousServer::bind_with_config("127.0.0.1:0", replays, mm).unwrap(), dir)
+    let mods = super::ModStoreConfig { dir: dir.join("mods"), ..super::ModStoreConfig::default() };
+    (RendezvousServer::bind_full("127.0.0.1:0", replays, mm, mods).unwrap(), dir)
 }
 
 #[cfg(test)]
