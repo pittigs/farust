@@ -2,6 +2,7 @@
 //! and Options on a single `winit` event loop that hands over cleanly to `play::PlayApp`.
 
 mod campaign_screens;
+mod profile_screen;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,6 +57,8 @@ pub enum ScreenId {
     Briefing,
     /// Phase 67: operation debrief (result, objectives, statistics).
     Debrief,
+    /// Phase 84: opt-in ranked profile (ratings, history, faction stats).
+    Profile,
 }
 
 impl FromStr for ScreenId {
@@ -74,8 +77,9 @@ impl FromStr for ScreenId {
             "campaign" | "operations" => Ok(ScreenId::Campaign),
             "briefing" => Ok(ScreenId::Briefing),
             "debrief" => Ok(ScreenId::Debrief),
+            "profile" | "stats" => Ok(ScreenId::Profile),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief)"
+                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile)"
             )),
         }
     }
@@ -172,6 +176,7 @@ enum FocusField {
     OptLastHost,
     ReplaySearch,
     ReplayDownloadCode,
+    ProfileName,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +264,11 @@ enum Action {
     KeysReset,
     KeysBack,
     KeysScroll(i32),
+    // Phase 84 profile page
+    ProfileRefresh,
+    ProfileMode,
+    ProfileOpt,
+    ProfileExport,
 }
 
 struct MenuState {
@@ -304,6 +314,8 @@ struct MenuState {
     campaign: crate::campaign::CampaignFlow,
     /// Phase 67: briefing map markers for `(operation id, view)`.
     campaign_view: Option<(String, crate::campaign::BriefingView)>,
+    /// Phase 84: profile page (fetched from the rendezvous on a worker thread).
+    profile: profile_screen::ProfilePage,
 }
 
 impl MenuState {
@@ -385,6 +397,7 @@ impl MenuState {
                 if cfg!(test) { None } else { Some(crate::campaign::default_progress_path()) },
             ),
             campaign_view: None,
+            profile: profile_screen::ProfilePage::new(&settings.player_name),
         };
         match st.screen {
             ScreenId::Briefing => st.navigate(ScreenId::Briefing),
@@ -820,6 +833,20 @@ impl MenuState {
                     false,
                 );
             }
+            ScreenId::Profile => {
+                if self.profile.name.trim().is_empty() {
+                    self.profile.name = self.settings.player_name.clone();
+                }
+                self.set_status("Ranked profile: opt in to record rated games (name only, exportable)", false);
+                #[cfg(not(test))]
+                if !self.profile.busy()
+                    && matches!(self.profile.view, profile_screen::ProfileView::Empty(_))
+                    && crate::rendezvous::valid_name(&self.profile.name)
+                {
+                    let rv = settings::effective_rendezvous(Some(&self.settings));
+                    self.profile.start_fetch(&rv);
+                }
+            }
             ScreenId::Multiplayer => {
                 self.mp_join_addr = self.settings.last_host.clone();
                 self.mp_rendezvous = settings::effective_rendezvous(Some(&self.settings));
@@ -870,6 +897,7 @@ impl MenuState {
             ScreenId::Campaign => self.draw_campaign(c),
             ScreenId::Briefing => self.draw_briefing(c),
             ScreenId::Debrief => self.draw_debrief(c),
+            ScreenId::Profile => self.draw_profile(c),
         }
     }
 
@@ -886,6 +914,7 @@ impl MenuState {
             ScreenId::Campaign => self.campaign_widgets(w, h),
             ScreenId::Briefing => self.briefing_widgets(w, h),
             ScreenId::Debrief => self.debrief_widgets(w, h),
+            ScreenId::Profile => self.profile_widgets(w, h),
         }
     }
 
@@ -902,6 +931,7 @@ impl MenuState {
             ("SKIRMISH", Action::Go(ScreenId::Skirmish)),
             ("TUTORIAL", Action::StartTutorial),
             ("MULTIPLAYER", Action::Go(ScreenId::Multiplayer)),
+            ("PROFILE", Action::Go(ScreenId::Profile)),
             ("REPLAYS", Action::Go(ScreenId::Replays)),
             ("MODS", Action::Go(ScreenId::Mods)),
             ("OPTIONS", Action::Go(ScreenId::Options)),
@@ -928,14 +958,15 @@ impl MenuState {
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
         let by0 = (h * 0.30).max(185.0);
-        // Phase 49/51: eight entries of 40 px + 8 px gaps, plus 18 px padding top and bottom.
-        let nav_box = Rect::new(bx - 16.0, by0 - 18.0, 312.0, 8.0 * 48.0 - 8.0 + 36.0);
+        // Phase 49/51/84: nine entries of 40 px + 8 px gaps, plus 18 px padding top and bottom.
+        let nav_box = Rect::new(bx - 16.0, by0 - 18.0, 312.0, 9.0 * 48.0 - 8.0 + 36.0);
         c.panel(nav_box);
         let labels = [
             tr("ui.campaign", "CAMPAIGN"),
             tr("ui.skirmish", "SKIRMISH"),
             tr("ui.tutorial", "TUTORIAL"),
             tr("ui.multiplayer", "MULTIPLAYER"),
+            tr("ui.ranked_profile", "PROFILE"),
             tr("ui.replays", "REPLAYS"),
             tr("ui.mods", "MODS"),
             tr("ui.options", "OPTIONS"),
@@ -2268,6 +2299,9 @@ impl MenuState {
         }
         match act {
             Action::Go(s) => self.navigate(s),
+            Action::ProfileRefresh | Action::ProfileMode | Action::ProfileOpt | Action::ProfileExport => {
+                self.profile_click(act)
+            }
             Action::CampaignSelect(_)
             | Action::CampaignDifficulty
             | Action::CampaignBriefing
@@ -2876,6 +2910,7 @@ impl MenuState {
             FocusField::OptLastHost => Some(&mut self.draft.last_host),
             FocusField::ReplaySearch => Some(&mut self.replay_search),
             FocusField::ReplayDownloadCode => Some(&mut self.replay_download_code),
+            FocusField::ProfileName => Some(&mut self.profile.name),
             FocusField::None => None,
         }
     }
@@ -3194,11 +3229,13 @@ impl ApplicationHandler for ShellApp {
         }
 
         let mp_dirty = self.poll_mp(event_loop);
+        let profile_dirty = self.state.poll_profile();
         if let ActiveMode::Menu(Some(ref gpu)) = self.active {
-            if mp_dirty {
+            if mp_dirty || profile_dirty {
                 gpu.window.request_redraw();
             }
-            let wait_ms = if matches!(self.state.mp_session, MpSession::None) { 100 } else { 20 };
+            let idle = matches!(self.state.mp_session, MpSession::None) && !self.state.profile.busy();
+            let wait_ms = if idle { 100 } else { 20 };
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(wait_ms)));
         }
     }
@@ -3310,6 +3347,9 @@ impl ApplicationHandler for ShellApp {
                             } else if self.state.focus == FocusField::ReplayDownloadCode {
                                 self.state.download_replay_by_code();
                                 self.state.focus = FocusField::None;
+                            } else if self.state.focus == FocusField::ProfileName {
+                                self.state.focus = FocusField::None;
+                                self.state.profile_click(Action::ProfileRefresh);
                             } else {
                                 self.state.focus = FocusField::None;
                             }

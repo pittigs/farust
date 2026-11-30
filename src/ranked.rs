@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use crate::net::{self, Handshake, LockstepClient, LockstepCore, LockstepHost, TurnTransport};
-use crate::rendezvous::{MatchAssignment, MatchOutcome, MatchReport, QueueMode, QueueSession};
+use crate::rendezvous::{MatchAssignment, MatchOutcome, MatchReport, ProfileChoice, QueueMode, QueueSession};
 use crate::skirmish::{ArmySetup, GameResult, Role, Skirmish};
 use crate::skirmish_ai::ScriptedAi;
 
@@ -100,6 +100,21 @@ pub fn verify_handshake(a: &MatchAssignment, hs: &Handshake) -> Result<(), Strin
         Ok(())
     } else {
         Err(format!("host handshake differs from the ranked match: {}", bad.join("; ")))
+    }
+}
+
+/// Faction key of every army of a match (army order), as the Phase 84 report carries it.
+pub fn match_factions(hs: &Handshake, factions: &[crate::skirmish::Faction]) -> Vec<String> {
+    hs.setups.iter().map(|s| factions.get(s.faction).map_or_else(|| format!("faction{}", s.faction), |f| f.key.clone())).collect()
+}
+
+/// `--profile on|off` (opt in / out of the Phase 84 profile; absent = unchanged).
+fn parse_profile_flag(args: &[String]) -> Result<ProfileChoice, String> {
+    match crate::flag_str(args, "--profile") {
+        None => Ok(ProfileChoice::Keep),
+        Some("on" | "in" | "yes") => Ok(ProfileChoice::OptIn),
+        Some("off" | "out" | "no") => Ok(ProfileChoice::OptOut),
+        Some(other) => Err(format!("--profile takes on|off, not '{other}'")),
     }
 }
 
@@ -226,7 +241,7 @@ pub fn client_key() -> Result<u64, String> {
 /// `farust queue 1v1|2v2 --name NAME [GAME_DIR] ...`: queue, play the match headless with
 /// the local army on the AI, report, and print the verdict.
 pub fn cmd_queue(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction uef|aeon|cybran|seraphim|random] [--human-ai DIFF] [--queue-timeout SECS] [--bind ADDR:PORT]";
+    let usage = "usage: farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction uef|aeon|cybran|seraphim|random] [--human-ai DIFF] [--queue-timeout SECS] [--bind ADDR:PORT] [--profile on|off]";
     let mode = args.get(2).and_then(|m| QueueMode::parse(m)).ok_or(usage)?;
     let name = crate::flag_str(args, "--name").ok_or(usage)?;
     if crate::has_flag(args, "--play") {
@@ -234,7 +249,8 @@ pub fn cmd_queue(args: &[String]) -> Result<(), String> {
             "ranked --play is not supported yet: ranked matches run headless (pick the AI with --human-ai DIFF)".into(),
         );
     }
-    let value_flags = ["--name", "--rendezvous", "--faction", "--human-ai", "--queue-timeout", "--bind"];
+    let value_flags = ["--name", "--rendezvous", "--faction", "--human-ai", "--queue-timeout", "--bind", "--profile"];
+    let profile = parse_profile_flag(args)?;
     let mut pos = Vec::new();
     let mut i = 3;
     while i < args.len() {
@@ -263,7 +279,12 @@ pub fn cmd_queue(args: &[String]) -> Result<(), String> {
         ),
     };
     let timeout = crate::flag_usize(args, "--queue-timeout").unwrap_or(600) as u64;
-    let (mut q, st) = QueueSession::join(&rv, mode, name, client_key()?, faction)?;
+    let (mut q, st) = QueueSession::join_with_profile(&rv, mode, name, client_key()?, faction, profile)?;
+    match profile {
+        ProfileChoice::OptIn => println!("Profile: opted in (rated matches are recorded; `farust profile {name}`)"),
+        ProfileChoice::OptOut => println!("Profile: opted out (stored history deleted)"),
+        ProfileChoice::Keep => {}
+    }
     println!("Queued for {} as {name} on {rv} ({} waiting, window +/-{})", mode.label(), st.queued, st.window);
     let mut last = std::time::Instant::now();
     let a = q.wait_matched(Duration::from_secs(timeout), &mut |s| {
@@ -306,7 +327,8 @@ pub fn cmd_queue(args: &[String]) -> Result<(), String> {
     let bind = crate::flag_str(args, "--bind").unwrap_or("0.0.0.0:0");
     let o = PlayOptions { rendezvous: &rv, bind_addr: bind, setup_timeout: Duration::from_secs(90), ai };
     let t0 = std::time::Instant::now();
-    let (report, _) = play_match(q, &a, host_hs, &build, &o)?;
+    let (report, hs) = play_match(q, &a, host_hs, &build, &o)?;
+    let factions = match_factions(&hs, &catalog.factions);
     println!(
         "ranked match complete: army={} {} at tick {} hash={:016x} ({:.0}ms); reporting...",
         report.army,
@@ -315,7 +337,7 @@ pub fn cmd_queue(args: &[String]) -> Result<(), String> {
         report.final_hash,
         t0.elapsed().as_secs_f64() * 1000.0
     );
-    let res = crate::rendezvous::report_result(&rv, &a, report, Duration::from_secs(300))?;
+    let res = crate::rendezvous::report_result_with_factions(&rv, &a, report, &factions, Duration::from_secs(300))?;
     if !res.rated {
         println!("match void (ratings unchanged): {}", res.reason);
         return Ok(());

@@ -1,0 +1,606 @@
+//! Phase 84: the PROFILE page — current ratings, a rating graph, the rated-match history and
+//! faction stats of an opted-in player, fetched from the configured rendezvous on a worker
+//! thread. Offline it falls back to the last fetched copy (or says why there is none).
+
+use std::sync::mpsc;
+
+use super::*;
+use crate::profiles;
+use crate::rendezvous::{GameResult, Profile, ProfileChoice, ProfileState, QueueMode};
+
+/// History entries per mode the page asks for.
+const PAGE_HISTORY: u16 = 50;
+
+/// What the page currently shows.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum ProfileView {
+    /// Nothing to show (no fetch yet, or a name that cannot be ranked).
+    Empty(String),
+    Loading,
+    Online(Profile),
+    /// The rendezvous answered: this name has no public profile.
+    NotPublic(String),
+    /// The rendezvous is unreachable; the last fetched copy and its age in seconds, if any.
+    Offline { err: String, cached: Option<(Profile, u64)> },
+}
+
+enum Reply {
+    Fetched(Result<Profile, String>),
+    Set(Result<ProfileState, String>),
+    Exported(Result<PathBuf, String>),
+}
+
+/// The page's state (owned by [`MenuState`]).
+pub(super) struct ProfilePage {
+    pub(super) name: String,
+    pub(super) view: ProfileView,
+    pub(super) mode: QueueMode,
+    /// OPT OUT was clicked once; the next click deletes the history.
+    pub(super) confirm_opt_out: bool,
+    /// Write / read the offline cache (off in tests).
+    pub(super) use_cache: bool,
+    rx: Option<mpsc::Receiver<Reply>>,
+}
+
+impl ProfilePage {
+    pub(super) fn new(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            view: ProfileView::Empty("Press REFRESH to load the profile from the rendezvous".into()),
+            mode: QueueMode::OneVsOne,
+            confirm_opt_out: false,
+            use_cache: !cfg!(test),
+            rx: None,
+        }
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.rx.is_some()
+    }
+
+    /// The profile on screen (live or cached).
+    pub(super) fn shown(&self) -> Option<&Profile> {
+        match &self.view {
+            ProfileView::Online(p) => Some(p),
+            ProfileView::Offline { cached: Some((p, _)), .. } => Some(p),
+            _ => None,
+        }
+    }
+
+    fn spawn(&mut self, job: impl FnOnce() -> Reply + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+        self.rx = Some(rx);
+    }
+
+    /// Starts fetching `self.name` from `rendezvous` (no-op while a request runs).
+    pub(super) fn start_fetch(&mut self, rendezvous: &str) {
+        if self.busy() {
+            return;
+        }
+        self.confirm_opt_out = false;
+        if !crate::rendezvous::valid_name(&self.name) {
+            self.view = ProfileView::Empty(format!(
+                "'{}' is not a ranked name (1-24 letters, digits, '_', '-', '.') - type one above",
+                self.name
+            ));
+            return;
+        }
+        self.view = ProfileView::Loading;
+        let (rv, name) = (rendezvous.to_string(), self.name.clone());
+        self.spawn(move || Reply::Fetched(crate::rendezvous::query_profile(&rv, &name, PAGE_HISTORY)));
+    }
+
+    /// Opts the shown name in or out with this install's key, then refetches.
+    pub(super) fn start_set(&mut self, rendezvous: &str, choice: ProfileChoice) {
+        if self.busy() || !crate::rendezvous::valid_name(&self.name) {
+            return;
+        }
+        self.confirm_opt_out = false;
+        let (rv, name) = (rendezvous.to_string(), self.name.clone());
+        self.spawn(move || {
+            Reply::Set(
+                crate::ranked::client_key().and_then(|key| crate::rendezvous::set_profile(&rv, &name, key, choice)),
+            )
+        });
+    }
+
+    /// Exports everything the server stores about the name to the default export file.
+    pub(super) fn start_export(&mut self, rendezvous: &str) {
+        if self.busy() || !crate::rendezvous::valid_name(&self.name) {
+            return;
+        }
+        let (rv, name) = (rendezvous.to_string(), self.name.clone());
+        self.spawn(move || {
+            Reply::Exported((|| {
+                let json = crate::rendezvous::export_profile(&rv, &name, crate::ranked::client_key()?)?;
+                let path = profiles::default_export_path(&name);
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                }
+                std::fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                Ok(path)
+            })())
+        });
+    }
+
+    /// Applies a finished request; returns `(status, is_error, refetch)` when one finished.
+    pub(super) fn poll(&mut self) -> Option<(String, bool, bool)> {
+        let reply = match self.rx.as_ref()?.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.rx = None;
+                return Some(("profile request failed".into(), true, false));
+            }
+        };
+        self.rx = None;
+        Some(match reply {
+            Reply::Fetched(Ok(p)) => {
+                self.mode = profiles::default_mode(&p);
+                if self.use_cache
+                    && let Err(e) = profiles::save_cache(&p)
+                {
+                    eprintln!("profile cache: {e}");
+                }
+                let games: usize = p.history.len();
+                let msg = format!("Profile of {} loaded ({games} rated game(s) listed)", p.name);
+                self.view = ProfileView::Online(p);
+                (msg, false, false)
+            }
+            Reply::Fetched(Err(e)) if e.starts_with(crate::rendezvous::NO_PUBLIC_PROFILE) => {
+                self.view = ProfileView::NotPublic(e.clone());
+                (e, false, false)
+            }
+            Reply::Fetched(Err(e)) => {
+                let cached = if self.use_cache { profiles::load_cache(&self.name) } else { None };
+                if let Some((p, _)) = &cached {
+                    self.mode = profiles::default_mode(p);
+                }
+                let msg = format!("Rendezvous unreachable: {e}");
+                self.view = ProfileView::Offline { err: e, cached };
+                (msg, true, false)
+            }
+            Reply::Set(Ok(st)) if st.opted_in => {
+                (format!("{}: public profile on - rated matches are recorded from now on", st.name), false, true)
+            }
+            Reply::Set(Ok(st)) => (
+                format!("{}: opted out - {} history entries deleted on the server", st.name, st.deleted),
+                false,
+                true,
+            ),
+            Reply::Set(Err(e)) => (e, true, false),
+            Reply::Exported(Ok(path)) => (format!("Exported to {}", path.display()), false, false),
+            Reply::Exported(Err(e)) => (e, true, false),
+        })
+    }
+}
+
+/// Where everything on the page goes (pure; shared by drawing, hit-testing and tests).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ProfileLayout {
+    pub name_field: Rect,
+    pub refresh: Rect,
+    pub ratings: Rect,
+    pub factions: Rect,
+    pub graph: Rect,
+    /// Graph points (rating before the first game, then after each game), left to right.
+    pub points: Vec<(f32, f32)>,
+    /// Rating range of the graph's y axis.
+    pub range: (i64, i64),
+    pub history: Rect,
+    /// One rect per history row on screen, newest first.
+    pub history_rows: Vec<Rect>,
+    pub faction_rows: Vec<Rect>,
+    pub back: Rect,
+    pub mode: Rect,
+    pub opt: Rect,
+    pub export: Rect,
+}
+
+const ROW_H: f32 = 26.0;
+
+pub(super) fn profile_layout(w: f32, h: f32, page: &ProfilePage) -> ProfileLayout {
+    let f = Frame::new(w, h);
+    let c = f.content;
+    let left_w = (c.w * 0.36).clamp(280.0, 460.0);
+    let right_x = c.x + left_w + 20.0;
+    let right_w = c.right() - right_x;
+    let name_field = Rect::new(c.x, c.y, left_w - 132.0, 34.0);
+    let refresh = Rect::new(c.x + left_w - 120.0, c.y, 120.0, 34.0);
+    let ratings = Rect::new(c.x, c.y + 46.0, left_w, 150.0);
+    let factions = Rect::new(c.x, ratings.bottom() + 14.0, left_w, (c.bottom() - ratings.bottom() - 14.0).max(80.0));
+    let graph_h = (c.h * 0.38).clamp(150.0, 280.0);
+    let graph = Rect::new(right_x, c.y, right_w, graph_h);
+    let history = Rect::new(right_x, graph.bottom() + 14.0, right_w, (c.bottom() - graph.bottom() - 14.0).max(80.0));
+
+    let shown = page.shown();
+    let series = shown.map(|p| profiles::rating_series(p, page.mode)).unwrap_or_default();
+    // Plot area inside the graph panel (below its title, room for axis labels on the left).
+    let plot = Rect::new(graph.x + 64.0, graph.y + 50.0, graph.w - 84.0, graph.h - 72.0);
+    let (lo, hi) = series.iter().fold((i64::MAX, i64::MIN), |(lo, hi), &(v, _)| (lo.min(v), hi.max(v)));
+    let range = if series.is_empty() {
+        (0, 0)
+    } else {
+        let pad = ((hi - lo) / 10).max(10);
+        (lo - pad, hi + pad)
+    };
+    let points = series
+        .iter()
+        .enumerate()
+        .map(|(i, &(v, _))| {
+            let fx = if series.len() > 1 { i as f32 / (series.len() - 1) as f32 } else { 0.5 };
+            let fy = (v - range.0) as f32 / (range.1 - range.0).max(1) as f32;
+            (plot.x + fx * plot.w, plot.bottom() - fy * plot.h)
+        })
+        .collect();
+
+    let rows_top = history.y + 46.0 + ROW_H;
+    let max_rows = ((history.bottom() - 12.0 - rows_top) / ROW_H).floor().max(0.0) as usize;
+    let n_hist = shown.map_or(0, |p| p.history_of(page.mode).count()).min(max_rows);
+    let history_rows =
+        (0..n_hist).map(|i| Rect::new(history.x + 10.0, rows_top + i as f32 * ROW_H, history.w - 20.0, ROW_H)).collect();
+    let frows_top = factions.y + 46.0 + ROW_H;
+    let max_frows = ((factions.bottom() - 12.0 - frows_top) / ROW_H).floor().max(0.0) as usize;
+    let n_fac = shown.map_or(0, |p| p.factions.iter().filter(|s| s.mode == page.mode).count()).min(max_frows);
+    let faction_rows = (0..n_fac)
+        .map(|i| Rect::new(factions.x + 10.0, frows_top + i as f32 * ROW_H, factions.w - 20.0, ROW_H))
+        .collect();
+
+    ProfileLayout {
+        name_field,
+        refresh,
+        ratings,
+        factions,
+        graph,
+        points,
+        range,
+        history,
+        history_rows,
+        faction_rows,
+        back: f.footer_button(0, false, 160.0),
+        mode: f.footer_button(1, false, 160.0),
+        export: f.footer_button(0, true, 170.0),
+        opt: f.footer_button(1, true, 220.0),
+    }
+}
+
+fn result_color(r: GameResult) -> [f32; 4] {
+    match r {
+        GameResult::Win => theme::GOOD,
+        GameResult::Loss => theme::BAD,
+        GameResult::Draw => theme::DIM,
+    }
+}
+
+impl MenuState {
+    pub(super) fn profile_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
+        let l = profile_layout(w, h, &self.profile);
+        vec![
+            (l.name_field, Action::Focus(FocusField::ProfileName)),
+            (l.refresh, Action::ProfileRefresh),
+            (l.back, Action::BackToMain),
+            (l.mode, Action::ProfileMode),
+            (l.opt, Action::ProfileOpt),
+            (l.export, Action::ProfileExport),
+        ]
+    }
+
+    /// The OPT button's meaning for the current view.
+    pub(super) fn profile_opt_choice(&self) -> ProfileChoice {
+        match self.profile.view {
+            ProfileView::Online(_) => ProfileChoice::OptOut,
+            _ => ProfileChoice::OptIn,
+        }
+    }
+
+    pub(super) fn profile_click(&mut self, act: Action) {
+        let rv = settings::effective_rendezvous(Some(&self.settings));
+        match act {
+            Action::ProfileRefresh => self.profile.start_fetch(&rv),
+            Action::ProfileMode => {
+                self.profile.mode = match self.profile.mode {
+                    QueueMode::OneVsOne => QueueMode::TwoVsTwo,
+                    QueueMode::TwoVsTwo => QueueMode::OneVsOne,
+                };
+                self.set_status(format!("Showing {} games", self.profile.mode.label()), false);
+            }
+            Action::ProfileOpt => match self.profile_opt_choice() {
+                ProfileChoice::OptOut if !self.profile.confirm_opt_out => {
+                    self.profile.confirm_opt_out = true;
+                    self.set_status("Click CONFIRM OPT-OUT to delete your rating history on the server", true);
+                }
+                choice => {
+                    self.profile.start_set(&rv, choice);
+                    self.set_status("Updating profile...", false);
+                }
+            },
+            Action::ProfileExport => {
+                self.profile.start_export(&rv);
+                self.set_status("Exporting...", false);
+            }
+            _ => {}
+        }
+        if self.profile.busy() && matches!(act, Action::ProfileRefresh) {
+            self.set_status(format!("Fetching profile of {} from {rv}...", self.profile.name), false);
+        }
+    }
+
+    /// Applies finished profile requests; `true` when the page changed.
+    pub(super) fn poll_profile(&mut self) -> bool {
+        let Some((msg, err, refetch)) = self.profile.poll() else { return false };
+        self.set_status(msg, err);
+        if refetch {
+            let rv = settings::effective_rendezvous(Some(&self.settings));
+            self.profile.start_fetch(&rv);
+        }
+        true
+    }
+
+    pub(super) fn draw_profile(&self, c: &mut Canvas) {
+        let f = Frame::new(c.w, c.h);
+        let page = &self.profile;
+        let rv = settings::effective_rendezvous(Some(&self.settings));
+        c.chrome(&f, "PROFILE", &format!("Opt-in ranked profile on {rv} - name only, no personal data"));
+        let l = profile_layout(c.w, c.h, page);
+        let hover = |c: &Canvas, r: Rect| WState { hover: c.is_hover(r), ..Default::default() };
+
+        let st = hover(c, l.name_field);
+        c.text_field(l.name_field, &page.name, self.focus == FocusField::ProfileName, "ranked name", st);
+        let st = hover(c, l.refresh);
+        c.button(l.refresh, if page.busy() { "LOADING..." } else { "REFRESH" }, WState { primary: true, ..st });
+
+        let p = page.shown();
+        // Ratings card.
+        let inner = c.titled_panel(l.ratings, "CURRENT RATINGS");
+        let mut y = inner.y + 2.0;
+        for mode in [QueueMode::OneVsOne, QueueMode::TwoVsTwo] {
+            let r = p.and_then(|p| p.rating_of(mode));
+            let col = if mode == page.mode { theme::ACCENT } else { theme::DIM };
+            c.text(inner.x, y, bold(15.0), mode.label(), col);
+            let v = match r {
+                Some(e) => format!(
+                    "{}  (mu {} / sigma {})  {}-{}-{}",
+                    e.rating.display(),
+                    e.rating.mu_points(),
+                    e.rating.sigma / 1000,
+                    e.wins,
+                    e.losses,
+                    e.draws
+                ),
+                None => "unrated".into(),
+            };
+            let v = self.fonts.fit(body(15.0), &v, inner.w - 50.0);
+            c.text(inner.x + 50.0, y, body(15.0), &v, theme::TEXT);
+            y += 28.0;
+        }
+        let state_line = match &page.view {
+            ProfileView::Online(p) => format!("Public since {} UTC", crate::vault::format_utc_datetime(p.since)),
+            ProfileView::Offline { cached: Some((_, age)), .. } => {
+                format!("OFFLINE - cached copy, {} min old", age / 60)
+            }
+            ProfileView::Offline { cached: None, .. } => "OFFLINE - no cached copy".into(),
+            ProfileView::NotPublic(_) => "Not opted in - OPT IN to start recording".into(),
+            ProfileView::Loading => "Loading...".into(),
+            ProfileView::Empty(_) => String::new(),
+        };
+        let col = if matches!(page.view, ProfileView::Offline { .. }) { theme::BAD } else { theme::DIM };
+        let state_line = self.fonts.fit(body(13.0), &state_line, inner.w);
+        c.text(inner.x, inner.bottom() - 20.0, body(13.0), &state_line, col);
+
+        // Faction stats.
+        let inner = c.titled_panel(l.factions, &format!("FACTIONS ({})", page.mode.label()));
+        c.text(inner.x, inner.y + 2.0, bold(13.0), "FACTION", theme::DIM);
+        c.text(inner.x + 120.0, inner.y + 2.0, bold(13.0), "GAMES", theme::DIM);
+        c.text(inner.x + 190.0, inner.y + 2.0, bold(13.0), "W-L-D", theme::DIM);
+        if let Some(p) = p {
+            let stats = p.factions.iter().filter(|s| s.mode == page.mode);
+            for (r, s) in l.faction_rows.iter().zip(stats) {
+                c.text_in(*r, body(15.0), &s.faction, theme::TEXT, Align::Left);
+                c.text_in(Rect::new(r.x + 110.0, r.y, 60.0, r.h), body(15.0), &s.games.to_string(), theme::TEXT, Align::Left);
+                let wl = format!("{}-{}-{}  {}%", s.wins, s.losses, s.draws, profiles::win_pct(s.wins, s.games));
+                c.text_in(Rect::new(r.x + 180.0, r.y, r.w - 180.0, r.h), body(15.0), &wl, theme::TEXT, Align::Left);
+            }
+            if l.faction_rows.is_empty() {
+                c.text(inner.x, inner.y + 34.0, body(14.0), "No rated games in this mode yet", theme::DIM);
+            }
+        }
+
+        // Rating graph.
+        let inner = c.titled_panel(l.graph, &format!("RATING ({})", page.mode.label()));
+        if l.points.is_empty() {
+            let msg = match &page.view {
+                ProfileView::Empty(m) | ProfileView::NotPublic(m) => m.clone(),
+                ProfileView::Offline { err, cached: None } => format!("Rendezvous unreachable ({err})"),
+                ProfileView::Loading => "Loading...".into(),
+                _ => "No rated games in this mode yet".into(),
+            };
+            let msg = self.fonts.fit(body(15.0), &msg, inner.w - 8.0);
+            c.text_in(inner, body(15.0), &msg, theme::DIM, Align::Center);
+        } else {
+            let (x0, x1) = (l.points[0].0, l.points[l.points.len() - 1].0);
+            let (ylo, yhi) = (l.graph.y + 50.0, l.graph.bottom() - 22.0);
+            c.text_in(Rect::new(inner.x, ylo - 9.0, 48.0, 18.0), body(12.0), &l.range.1.to_string(), theme::DIM, Align::Right);
+            c.text_in(Rect::new(inner.x, yhi - 9.0, 48.0, 18.0), body(12.0), &l.range.0.to_string(), theme::DIM, Align::Right);
+            c.rect(Rect::new(x0.min(x1) - 4.0, yhi, (x1 - x0).abs() + 8.0, 1.0), theme::BORDER);
+            let series = p.map(|p| profiles::rating_series(p, page.mode)).unwrap_or_default();
+            // Step line: horizontal to the next game, then vertical to its new rating.
+            for w in l.points.windows(2) {
+                let ((ax, ay), (bx, by)) = (w[0], w[1]);
+                c.rect(Rect::new(ax, ay - 1.0, bx - ax, 2.0), theme::ACCENT);
+                c.rect(Rect::new(bx - 1.0, ay.min(by), 2.0, (ay - by).abs() + 1.0), theme::ACCENT);
+            }
+            for (&(x, y), &(_, res)) in l.points.iter().zip(&series) {
+                let col = res.map_or(theme::TEXT, result_color);
+                c.rect(Rect::new(x - 4.0, y - 4.0, 8.0, 8.0), col);
+            }
+        }
+
+        // History list (newest first).
+        let hist: Vec<_> = p.map(|p| p.history_of(page.mode).collect()).unwrap_or_default();
+        let stored = p
+            .and_then(|p| p.stored.iter().find(|(m, _)| *m == page.mode).map(|s| s.1))
+            .unwrap_or(hist.len() as u32);
+        let inner = c.titled_panel(l.history, &format!("HISTORY ({}, {} stored)", page.mode.label(), stored));
+        let cols = [("DATE (UTC)", 0.0), ("RES", 150.0), ("MAP", 196.0), ("FACTION", 300.0), ("OPPONENTS", 390.0)];
+        for (t, x) in cols {
+            c.text(inner.x + x, inner.y + 2.0, bold(13.0), t, theme::DIM);
+        }
+        c.text_in(Rect::new(inner.x, inner.y, inner.w, 18.0), bold(13.0), "RATING", theme::DIM, Align::Right);
+        for (i, (r, h)) in l.history_rows.iter().zip(hist.iter().rev()).enumerate() {
+            c.list_row(*r, false, c.is_hover(*r) || i == 0);
+            let cell = |x: f32, w: f32| Rect::new(r.x + x, r.y, w, r.h);
+            c.text_in(cell(0.0, 145.0), body(14.0), &crate::vault::format_utc_datetime(h.time), theme::TEXT, Align::Left);
+            c.text_in(cell(150.0, 40.0), bold(14.0), &h.result.letter().to_string(), result_color(h.result), Align::Left);
+            c.text_in(cell(196.0, 100.0), body(14.0), &self.fonts.fit(body(14.0), &h.map_id, 98.0), theme::TEXT, Align::Left);
+            c.text_in(cell(300.0, 86.0), body(14.0), &h.faction, theme::TEXT, Align::Left);
+            let (b, a) = (h.before.display(), h.after.display());
+            let delta = format!("{b} -> {a} ({:+})", a - b);
+            let dw = self.fonts.measure(body(14.0), &delta) + 8.0;
+            let opp = self.fonts.fit(body(14.0), &h.opponents.join(", "), (r.w - 390.0 - dw).max(20.0));
+            c.text_in(cell(390.0, r.w - 390.0), body(14.0), &opp, theme::TEXT, Align::Left);
+            c.text_in(*r, body(14.0), &delta, result_color(h.result), Align::Right);
+        }
+
+        // Footer.
+        let st = hover(c, l.back);
+        c.button(l.back, "BACK", st);
+        let st = hover(c, l.mode);
+        c.cycler(l.mode, page.mode.label(), st);
+        let opt_label = match self.profile_opt_choice() {
+            ProfileChoice::OptOut if page.confirm_opt_out => "CONFIRM OPT-OUT",
+            ProfileChoice::OptOut => "OPT OUT",
+            _ => "OPT IN",
+        };
+        let st = hover(c, l.opt);
+        c.button(l.opt, opt_label, st);
+        let st = hover(c, l.export);
+        c.button(l.export, "EXPORT", st);
+        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::DIM });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rating::Rating;
+    use crate::rendezvous::{FactionStat, HistoryEntry, RatingEntry};
+
+    pub(crate) fn sample_profile(games: usize) -> Profile {
+        let mut r = Rating::default();
+        let mut history = Vec::new();
+        for i in 0..games {
+            let win = i % 3 != 1;
+            let after = Rating { mu: r.mu + if win { 120_000 } else { -90_000 }, sigma: r.sigma - 20_000 };
+            history.push(HistoryEntry {
+                mode: QueueMode::OneVsOne,
+                time: 1_764_460_800 + i as u64 * 600,
+                match_id: 0x1000 + i as u64,
+                result: if win { GameResult::Win } else { GameResult::Loss },
+                before: r,
+                after,
+                team: 0,
+                map_id: "SCMP_019".into(),
+                faction: if i % 2 == 0 { "uef".into() } else { "cybran".into() },
+                teammates: Vec::new(),
+                opponents: vec![format!("Rival{i}")],
+            });
+            r = after;
+        }
+        Profile {
+            name: "Ash".into(),
+            since: 1_764_460_000,
+            ratings: vec![RatingEntry {
+                mode: QueueMode::OneVsOne,
+                name: "Ash".into(),
+                rating: r,
+                games: games as u32,
+                wins: 2,
+                losses: 1,
+                draws: 0,
+            }],
+            factions: vec![
+                FactionStat { mode: QueueMode::OneVsOne, faction: "cybran".into(), games: 1, wins: 0, losses: 1, draws: 0 },
+                FactionStat { mode: QueueMode::OneVsOne, faction: "uef".into(), games: 2, wins: 2, losses: 0, draws: 0 },
+            ],
+            history,
+            stored: vec![(QueueMode::OneVsOne, games as u32)],
+        }
+    }
+
+    /// The page model + layout put three games on screen: three history rows, a four-point
+    /// graph rising on wins and falling on the loss, and both faction rows.
+    #[test]
+    fn profile_page_lays_out_history_graph_and_faction_stats() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Profile);
+        st.profile.view = ProfileView::Online(sample_profile(3));
+        for (w, h) in [(1280.0, 800.0), (1024.0, 640.0), (1920.0, 1080.0)] {
+            let l = profile_layout(w, h, &st.profile);
+            assert_eq!(l.history_rows.len(), 3, "three history rows at {w}x{h}");
+            assert_eq!(l.faction_rows.len(), 2);
+            assert_eq!(l.points.len(), 4, "start + one point per game");
+            assert!(l.points.windows(2).all(|p| p[0].0 < p[1].0), "left to right");
+            // Game 1 won (up = smaller y), game 2 lost, game 3 won.
+            let ys: Vec<f32> = l.points.iter().map(|p| p.1).collect();
+            assert!(ys[1] < ys[0] && ys[2] > ys[1] && ys[3] < ys[2], "{ys:?}");
+            for &(x, y) in &l.points {
+                assert!(l.graph.contains(x, y), "point inside the graph panel");
+            }
+            for r in l.history_rows.iter().chain(&l.faction_rows) {
+                assert!(r.bottom() <= h - crate::ui_kit::FOOTER_H, "{r:?} above the footer at {w}x{h}");
+            }
+        }
+        st.screen = ScreenId::Profile;
+        let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        let idx: usize = c.batches.iter().map(|b| b.idx.len()).sum();
+        assert!(idx > 500, "the page drew its rows ({idx} indices)");
+        // 2v2 has no games: no rows, no graph points; the mode cycler switches.
+        let (mx, my) = profile_layout(1280.0, 800.0, &st.profile).mode.center();
+        st.click(1280.0, 800.0, mx, my);
+        assert_eq!(st.profile.mode, QueueMode::TwoVsTwo);
+        let l = profile_layout(1280.0, 800.0, &st.profile);
+        assert!(l.history_rows.is_empty() && l.points.is_empty());
+        // Opt-out asks for confirmation before it sends anything.
+        assert_eq!(st.profile_opt_choice(), ProfileChoice::OptOut);
+        let (ox, oy) = l.opt.center();
+        st.click(1280.0, 800.0, ox, oy);
+        assert!(st.profile.confirm_opt_out && !st.profile.busy());
+    }
+
+    /// Offline: the cached copy is shown with an OFFLINE banner; with no cache the page
+    /// explains the error instead of failing.
+    #[test]
+    fn profile_page_degrades_gracefully_offline() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.screen = ScreenId::Profile;
+        st.profile.name = "Ash".into();
+        // Nothing listens on this port: the fetch fails, no cache in tests.
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = dead.local_addr().unwrap().to_string();
+        drop(dead);
+        st.profile.start_fetch(&addr);
+        let t0 = std::time::Instant::now();
+        while st.profile.busy() && t0.elapsed() < Duration::from_secs(10) {
+            st.poll_profile();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(matches!(st.profile.view, ProfileView::Offline { cached: None, .. }), "{:?}", st.profile.view);
+        assert!(st.status_err);
+        let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        assert!(profile_layout(1280.0, 800.0, &st.profile).history_rows.is_empty());
+        // A cached copy keeps the page useful.
+        st.profile.view = ProfileView::Offline { err: "refused".into(), cached: Some((sample_profile(3), 120)) };
+        assert_eq!(profile_layout(1280.0, 800.0, &st.profile).history_rows.len(), 3);
+        let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        // An invalid ranked name never reaches the network.
+        st.profile.name = "Not A Name".into();
+        st.profile.start_fetch(&addr);
+        assert!(!st.profile.busy() && matches!(st.profile.view, ProfileView::Empty(_)));
+    }
+}
