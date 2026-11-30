@@ -2,6 +2,8 @@ mod ai_build;
 mod ai_legacy;
 mod ai_threat;
 mod ai_tune;
+mod asset_import;
+mod asset_view;
 mod audio_play;
 mod base_manager;
 mod blueprint;
@@ -12,6 +14,7 @@ mod chat;
 mod colorblind;
 mod combat;
 mod command_card;
+mod content_pack;
 mod controls;
 mod crash;
 mod dds;
@@ -23,6 +26,7 @@ mod effects;
 mod flowfield;
 mod fuzz;
 mod gamepad;
+mod gltf;
 mod gpu_ctx;
 mod gpu_cull;
 mod gpu_particles;
@@ -36,6 +40,7 @@ mod map_author;
 mod map_pack;
 mod menu;
 mod mesh_lod;
+mod mesh_simplify;
 mod mission;
 mod mod_index;
 mod mods;
@@ -142,6 +147,21 @@ fn print_usage() {
         "  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]"
     );
     eprintln!("  farust lod --coverage [GAME_DIR] [--map MAP]   (Phase 77 unit / prop LOD chain audit)");
+    eprintln!(
+        "  farust asset import SRC.glb|SRC_DIR --package DIR [--id ID] [--faction F] [--class C] [--name N] [--dry-run] [--strict]"
+    );
+    eprintln!(
+        "                                                 (Phase 123: glTF/PNG/KTX2/WAV/OGG -> engine files + blueprint)"
+    );
+    eprintln!(
+        "  farust asset pack DIR | check DIR | bundle DIR --out FILE.farc   (farust-content package hashes, licence, credits)"
+    );
+    eprintln!(
+        "  farust asset install DIR|FILE.farc [--sha256 HEX] [--mods-dir DIR] [--enable]   (hash-verified install)"
+    );
+    eprintln!(
+        "  farust asset view DIR UNIT_ID [--distance D] [--anim CLIP] [--anim-time T] [--armies '#RRGGBB,..'] [--telephoto] --snapshot OUT.png"
+    );
     eprintln!("  farust audio <list|info|export> [TARGET] [GAME_DIR] [--check] [--all] [--out DIR]");
     eprintln!(
         "  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b]"
@@ -430,6 +450,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "effects" => effects::cmd_effects(args),
         "anim" => cmd_anim(args),
         "lod" => mesh_lod::cmd_lod(args),
+        "asset" | "content" => content_pack::cmd_asset(args),
         "audio" => cmd_audio(args),
         "view-unit" => cmd_view_unit(args),
         "view-map" => cmd_view_map(args),

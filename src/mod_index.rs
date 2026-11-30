@@ -951,6 +951,20 @@ fn installed_mod(mods_dir: &Path, entry: &ModIndexEntry) -> Result<Mod, String> 
 /// Writes a verified mod into `<mods_dir>/<uid>/` (temp folder + rename, marker file,
 /// re-verified from disk). Replaces only a folder that was installed from the index.
 pub fn install_index_mod(m: &Mod, entry: &ModIndexEntry, mods_dir: &Path) -> Result<PathBuf, String> {
+    install_index_mod_with_assets(m, entry, mods_dir, &[], &|_| Ok(()))
+}
+
+/// Phase 123: [`install_index_mod`] for packages that also carry binary assets (a
+/// `farust-content` package): `assets` are written next to the mod files, and `verify` re-checks
+/// the temp copy from disk (e.g. every file's SHA-256 against the package manifest) before it
+/// replaces the installed folder. A failed check leaves the previous install untouched.
+pub fn install_index_mod_with_assets(
+    m: &Mod,
+    entry: &ModIndexEntry,
+    mods_dir: &Path,
+    assets: &[(String, Vec<u8>)],
+    verify: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
     if !valid_uid(&m.uid) {
         return Err(format!("refusing to install mod with uid '{}'", m.uid));
     }
@@ -973,6 +987,17 @@ pub fn install_index_mod(m: &Mod, entry: &ModIndexEntry, mods_dir: &Path) -> Res
             }
             std::fs::write(&target, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
         }
+        for (rel, bytes) in assets {
+            crate::mods::validate_bundle_rel_path(rel)?;
+            if rel == "mod_info.lua" || rel == INSTALL_MARKER {
+                return Err(format!("asset path '{rel}' is reserved"));
+            }
+            let target = tmp.join(rel);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            }
+            std::fs::write(&target, bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+        }
         let marker = format!(
             "FARMI1\nuid {}\nversion {}\nsha256 {}\npublisher {}\n",
             entry.uid,
@@ -985,6 +1010,7 @@ pub fn install_index_mod(m: &Mod, entry: &ModIndexEntry, mods_dir: &Path) -> Res
         if reloaded.identity() != entry.identity() {
             return Err(format!("installed copy of '{}' fails verification ({})", m.uid, reloaded.identity()));
         }
+        verify(&tmp)?;
         if dest.exists() {
             std::fs::remove_dir_all(&dest).map_err(|e| format!("cannot replace {}: {e}", dest.display()))?;
         }
