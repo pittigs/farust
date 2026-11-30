@@ -96,7 +96,10 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// (`Command::GiveUnits`, up to 16 armies).
 /// v21 (Phase 79): handshake carries the AI profiles digest (`skirmish_ai::profiles_digest`);
 /// every peer runs the AI slots, so peers whose (self-play tuned) profiles differ are refused.
-pub const PROTOCOL_VERSION: u32 = 21;
+/// v22 (Phase 85): lobby wire only — `Hello` v2 (install id + password), vote requests, lobby
+/// state with per-peer moderation / rating / votes and the mod vote pool. The lockstep
+/// handshake and turn stream are unchanged.
+pub const PROTOCOL_VERSION: u32 = 22;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -1851,26 +1854,78 @@ pub(crate) fn lobby_is_handshake(data: &[u8]) -> bool {
 /// Finishes a lockstep [`Handshake`] on an already-open lobby TCP stream, performing v16
 /// automatic mod sync (downloading, hash-verifying, caching and activating any missing host mods).
 pub(crate) fn lobby_finish_handshake(stream: &mut TcpStream, first_frame: &[u8]) -> Result<Handshake, String> {
+    lobby_finish_handshake_with(stream, first_frame, None).map(|(hs, _)| hs)
+}
+
+/// Phase 85: where a lobby client looks for / caches the host's mods. `None` in
+/// [`lobby_finish_handshake_with`] = the process-wide enabled mods and the per-user cache,
+/// and the synced mods are activated process-wide (the menu path).
+#[derive(Debug, Clone)]
+pub struct LobbyModSync {
+    /// Mods already loaded on this client.
+    pub local: Vec<crate::mods::Mod>,
+    /// Download cache for missing mods.
+    pub cache_dir: std::path::PathBuf,
+    /// Also search the user's mods directory.
+    pub search_mods_dir: bool,
+}
+
+/// Finishes the lockstep handshake on a lobby stream with an explicit mod sync setup; returns
+/// the handshake and the mods of the match (host order).
+pub(crate) fn lobby_finish_handshake_with(
+    stream: &mut TcpStream,
+    first_frame: &[u8],
+    sync: Option<&LobbyModSync>,
+) -> Result<(Handshake, Vec<crate::mods::Mod>), String> {
     let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
     let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
     let cloned = stream.try_clone().map_err(|e| format!("socket clone failed: {e}"))?;
-    let local_mods = crate::mods::active().unwrap_or_default();
-    let cache_dir = crate::mods::downloaded_mods_dir();
     let mut ps = PeerStream::Tcp(cloned);
-    let (hs, synced, dl) = client_finish_handshake_and_sync(&mut ps, first_frame, &local_mods, &cache_dir, true)?;
-    activate_synced_mods(&hs, synced, dl);
-    Ok(hs)
+    match sync {
+        Some(cfg) => {
+            let (hs, synced, dl) = client_finish_handshake_and_sync(
+                &mut ps,
+                first_frame,
+                &cfg.local,
+                &cfg.cache_dir,
+                cfg.search_mods_dir,
+            )?;
+            if dl > 0 {
+                let names: Vec<String> = synced.iter().map(|m| m.identity().to_string()).collect();
+                println!("synced {dl} mod(s) from host: {}", names.join(", "));
+            }
+            Ok((hs, synced))
+        }
+        None => {
+            let local_mods = crate::mods::active().unwrap_or_default();
+            let cache_dir = crate::mods::downloaded_mods_dir();
+            let (hs, synced, dl) =
+                client_finish_handshake_and_sync(&mut ps, first_frame, &local_mods, &cache_dir, true)?;
+            activate_synced_mods(&hs, synced.clone(), dl);
+            Ok((hs, synced))
+        }
+    }
 }
 
 impl LockstepHost {
     /// Hands lobby connections over to lockstep: sends every peer its [`Handshake`]
     /// (`assigned_army` filled in) and streams any missing host mods on the already-open stream.
+    #[allow(dead_code)]
     pub fn from_lobby(peers: Vec<(ArmyId, TcpStream)>, hs: &Handshake) -> Result<Self, String> {
+        Self::from_lobby_with_mods(peers, hs, &crate::mods::active()?)
+    }
+
+    /// Phase 85: [`Self::from_lobby`] with the match's mods given explicitly (the lobby's
+    /// voted set); their identities replace `hs.mods` on the wire.
+    pub fn from_lobby_with_mods(
+        peers: Vec<(ArmyId, TcpStream)>,
+        hs: &Handshake,
+        host_mods: &[crate::mods::Mod],
+    ) -> Result<Self, String> {
         let n = hs.player_count;
         if !(2..=8).contains(&n) || peers.len() + 1 != n {
             return Err(format!("lobby start with {} peers for {n} players", peers.len()));
         }
-        let host_mods = crate::mods::active()?;
         let mut clients = Vec::with_capacity(peers.len());
         for (army, stream) in peers {
             let _ = stream.set_nodelay(true);
@@ -1879,7 +1934,7 @@ impl LockstepHost {
             let mut client_hs = hs.clone();
             client_hs.assigned_army = army;
             let mut ps = PeerStream::Tcp(stream);
-            host_send_handshake_and_sync(&mut ps, &client_hs, &host_mods).map_err(|e| format!("army {army}: {e}"))?;
+            host_send_handshake_and_sync(&mut ps, &client_hs, host_mods).map_err(|e| format!("army {army}: {e}"))?;
             clients.push((army, ps));
         }
         clients.sort_by_key(|(a, _)| *a);

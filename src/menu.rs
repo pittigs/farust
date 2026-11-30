@@ -2,6 +2,7 @@
 //! and Options on a single `winit` event loop that hands over cleanly to `play::PlayApp`.
 
 mod campaign_screens;
+mod lobby_ii_screens;
 mod profile_screen;
 
 use std::collections::BTreeMap;
@@ -59,6 +60,8 @@ pub enum ScreenId {
     Debrief,
     /// Phase 84: opt-in ranked profile (ratings, history, faction stats).
     Profile,
+    /// Phase 85: public lobby browser (rendezvous listings with filters).
+    LobbyBrowser,
 }
 
 impl FromStr for ScreenId {
@@ -78,8 +81,9 @@ impl FromStr for ScreenId {
             "briefing" => Ok(ScreenId::Briefing),
             "debrief" => Ok(ScreenId::Debrief),
             "profile" | "stats" => Ok(ScreenId::Profile),
+            "lobbies" | "browser" | "lobby-browser" => Ok(ScreenId::LobbyBrowser),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile)"
+                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies)"
             )),
         }
     }
@@ -177,6 +181,10 @@ enum FocusField {
     ReplaySearch,
     ReplayDownloadCode,
     ProfileName,
+    /// Phase 85: lobby password (hub: host sets / join presents; browser: join).
+    MpPassword,
+    /// Phase 85: lobby browser map filter.
+    BrowserMap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,6 +232,24 @@ enum Action {
     MpClientCycleFaction,
     MpSendChat,
     MpStartMatch,
+    // Phase 85 lobby II (room)
+    MpHostBan(u8),
+    MpHostSilence(u8),
+    MpMutePeer(u8),
+    MpVoteMap,
+    MpVoteMod(usize),
+    MpBalance,
+    MpApplyVotes,
+    MpTogglePublic,
+    // Phase 85 lobby browser
+    BrowserRefresh,
+    BrowserMode,
+    BrowserFree,
+    BrowserRating,
+    BrowserMods,
+    BrowserPassword,
+    BrowserSelect(usize),
+    BrowserJoin,
     // Replays
     SelectReplay(usize),
     VerifyReplay,
@@ -316,6 +342,12 @@ struct MenuState {
     campaign_view: Option<(String, crate::campaign::BriefingView)>,
     /// Phase 84: profile page (fetched from the rendezvous on a worker thread).
     profile: profile_screen::ProfilePage,
+    /// Phase 85: lobby password typed on the hub / browser.
+    mp_password: String,
+    /// Phase 85: client-side chat mute list (persisted).
+    mutes: crate::lobby_ii::MuteList,
+    /// Phase 85: public lobby browser.
+    browser: lobby_ii_screens::BrowserPage,
 }
 
 impl MenuState {
@@ -398,6 +430,13 @@ impl MenuState {
             ),
             campaign_view: None,
             profile: profile_screen::ProfilePage::new(&settings.player_name),
+            mp_password: String::new(),
+            mutes: if cfg!(test) {
+                crate::lobby_ii::MuteList::in_memory()
+            } else {
+                crate::lobby_ii::MuteList::load_default()
+            },
+            browser: lobby_ii_screens::BrowserPage::new(),
         };
         match st.screen {
             ScreenId::Briefing => st.navigate(ScreenId::Briefing),
@@ -512,10 +551,27 @@ impl MenuState {
     fn open_host_lobby(&mut self, addr: &str, st: NetLobbyState) -> Result<(), String> {
         let mut host = NetLobbyHost::bind(addr, st)?;
         self.mp_host_addr = host.local_addr.to_string();
+        // Phase 85: password, persistent ban list, installed mods offered for the vote.
+        if !self.mp_password.trim().is_empty() {
+            host.set_password(Some(self.mp_password.trim()));
+        }
+        #[cfg(not(test))]
+        {
+            host.set_ban_list(crate::lobby_ii::BanList::load_default());
+            let pool: Vec<crate::mods::Mod> = crate::mods::discover().into_iter().filter_map(|(_, m)| m.ok()).collect();
+            if !pool.is_empty() {
+                host.set_mod_pool(pool);
+            }
+        }
         let mut status_msg = format!("Hosting lobby on {}", self.mp_host_addr);
         if self.mp_use_code && (!self.snapshot_mode || std::env::var_os("FARUST_RENDEZVOUS").is_some()) {
             match host.register_invite(&self.mp_rendezvous, Duration::from_millis(250)) {
-                Ok(code) => status_msg = format!("Hosting on {} - Invite Code: {code}", self.mp_host_addr),
+                Ok(code) => {
+                    status_msg = format!("Hosting on {} - Invite Code: {code} (listed in LOBBIES)", self.mp_host_addr);
+                    // Phase 85: list publicly and rate the players (both via the rendezvous).
+                    let _ = host.set_public(true);
+                    host.fetch_ratings(&self.mp_rendezvous);
+                }
                 Err(_) => status_msg = format!("Hosting on {} (direct IP; rendezvous offline)", self.mp_host_addr),
             }
         }
@@ -536,7 +592,8 @@ impl MenuState {
             } else {
                 settings::effective_rendezvous(Some(&self.settings))
             };
-            let client = NetLobbyClient::connect_code(&rv, &code, false, &self.settings.player_name);
+            let client =
+                NetLobbyClient::connect_code_with(&rv, &code, false, &self.settings.player_name, self.join_options());
             self.mp_session = MpSession::Client(Box::new(client));
             self.screen = ScreenId::MpLobby;
             self.focus = FocusField::MpChat;
@@ -549,7 +606,7 @@ impl MenuState {
         if let Some(path) = settings::settings_path() {
             let _ = self.settings.save_to(&path);
         }
-        let client = NetLobbyClient::connect(&addr, &self.settings.player_name);
+        let client = NetLobbyClient::connect_with(&addr, &self.settings.player_name, self.join_options());
         self.mp_session = MpSession::Client(Box::new(client));
         self.screen = ScreenId::MpLobby;
         self.focus = FocusField::MpChat;
@@ -856,6 +913,14 @@ impl MenuState {
                     self.profile.start_fetch(&rv);
                 }
             }
+            ScreenId::LobbyBrowser => {
+                self.set_status("Public lobbies - pick filters, select a lobby and JOIN", false);
+                #[cfg(not(test))]
+                if !self.browser.busy() {
+                    let rv = settings::effective_rendezvous(Some(&self.settings));
+                    self.browser.start_fetch(&rv);
+                }
+            }
             ScreenId::Multiplayer => {
                 self.mp_join_addr = self.settings.last_host.clone();
                 self.mp_rendezvous = settings::effective_rendezvous(Some(&self.settings));
@@ -907,6 +972,7 @@ impl MenuState {
             ScreenId::Briefing => self.draw_briefing(c),
             ScreenId::Debrief => self.draw_debrief(c),
             ScreenId::Profile => self.draw_profile(c),
+            ScreenId::LobbyBrowser => self.draw_browser(c),
         }
     }
 
@@ -924,6 +990,7 @@ impl MenuState {
             ScreenId::Briefing => self.briefing_widgets(w, h),
             ScreenId::Debrief => self.debrief_widgets(w, h),
             ScreenId::Profile => self.profile_widgets(w, h),
+            ScreenId::LobbyBrowser => self.browser_widgets(w, h),
         }
     }
 
@@ -1108,6 +1175,9 @@ impl MenuState {
             (Rect::new(left_x + 24.0, top + 154.0, col_w - 48.0, 32.0), Action::Focus(FocusField::MpRendezvous)),
             (Rect::new(left_x + 24.0, py + ph - 58.0, col_w - 48.0, 40.0), Action::HostLobby),
             (Rect::new(right_x + 24.0, top + 56.0, col_w - 48.0, 34.0), Action::Focus(FocusField::MpJoinAddr)),
+            // Phase 85: lobby password (host sets / join presents) and the lobby browser.
+            (Rect::new(right_x + 24.0, top + 176.0, col_w - 48.0, 30.0), Action::Focus(FocusField::MpPassword)),
+            (Rect::new(right_x + 24.0, py + ph - 104.0, col_w - 48.0, 38.0), Action::Go(ScreenId::LobbyBrowser)),
             (Rect::new(right_x + 24.0, py + ph - 58.0, col_w - 48.0, 40.0), Action::JoinLobby),
             (f.footer_button(0, false, 160.0), Action::BackToMain),
         ]
@@ -1160,6 +1230,13 @@ impl MenuState {
             "Self-host relay: `farust rendezvous 0.0.0.0:15050`",
             theme::ACCENT,
         );
+        c.text(
+            rin.x + 12.0,
+            rin.y + 154.0,
+            bold(13.0),
+            "LOBBY PASSWORD (OPTIONAL: HOST SETS / JOIN ENTERS)",
+            theme::DIM,
+        );
 
         for (r, act) in self.mp_hub_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
@@ -1188,6 +1265,11 @@ impl MenuState {
                     );
                 }
                 Action::JoinLobby => c.button(r, "CONNECT TO HOST", WState { primary: true, ..st }),
+                Action::Focus(FocusField::MpPassword) => {
+                    let shown = "*".repeat(self.mp_password.chars().count());
+                    c.text_field(r, &shown, self.focus == FocusField::MpPassword, "no password", st);
+                }
+                Action::Go(ScreenId::LobbyBrowser) => c.button(r, "BROWSE PUBLIC LOBBIES", st),
                 Action::BackToMain => c.button(r, "BACK", st),
                 _ => {}
             }
@@ -1229,7 +1311,8 @@ impl MenuState {
                         if pid == HOST_ID {
                             out.push((Rect::new(sx + sw * 0.82, y, sw * 0.18, 26.0), Action::MpHostMoveSlot(i)));
                         } else {
-                            out.push((Rect::new(sx + sw * 0.82, y, sw * 0.18, 26.0), Action::MpHostKick(pid)));
+                            out.push((Rect::new(sx + sw * 0.82, y, sw * 0.09 - 2.0, 26.0), Action::MpHostKick(pid)));
+                            out.push((Rect::new(sx + sw * 0.91, y, sw * 0.09, 26.0), Action::MpHostBan(pid)));
                         }
                     }
                 }
@@ -1253,6 +1336,8 @@ impl MenuState {
         let inp_y = chat_y + chat_h - 42.0;
         out.push((Rect::new(right_x + 12.0, inp_y, right_w - 104.0, 30.0), Action::Focus(FocusField::MpChat)));
         out.push((Rect::new(right_x + right_w - 84.0, inp_y, 72.0, 30.0), Action::MpSendChat));
+        // Phase 85: votes, balance, listing, mute / hush.
+        out.extend(self.room_widgets(w, h));
         out
     }
 
@@ -1376,8 +1461,22 @@ impl MenuState {
                     }
                     _ => "",
                 };
-                let shown = format!("{}{}", p.name, relay_tag);
-                c.text(right_x + 168.0, py, body(14.0), &c.fonts.fit(body(14.0), &shown, right_w - 235.0), theme::TEXT);
+                // Phase 85: rating, host mute and local mute markers.
+                let rating = p.rating.map(|r| format!(" {r}")).unwrap_or_default();
+                let marks = match (p.silenced, self.mutes.is_muted(&p.name)) {
+                    (true, _) => " (hushed)",
+                    (false, true) => " (muted)",
+                    _ => "",
+                };
+                let shown = format!("{}{}{rating}{marks}", p.name, relay_tag);
+                let name_w = if Some(p.id) == my_id { right_w - 235.0 } else { right_w - 352.0 };
+                c.text(
+                    right_x + 168.0,
+                    py,
+                    body(14.0),
+                    &c.fonts.fit(body(14.0), &shown, name_w.max(40.0)),
+                    theme::TEXT,
+                );
                 c.text_in(
                     Rect::new(right_x + right_w - 64.0, py - 2.0, 52.0, 20.0),
                     bold(12.0),
@@ -1401,7 +1500,9 @@ impl MenuState {
         let chat_y = cnt.y + 210.0;
         let chat_h = (cnt.bottom() - chat_y).max(160.0);
         let cin = c.titled_panel(Rect::new(right_x, chat_y, right_w, chat_h), "LOBBY CHAT");
-        let lines = chat_log.iter().rev().take(7).collect::<Vec<_>>();
+        // Phase 85: lines from locally muted players are hidden.
+        let visible = self.mutes.visible(chat_log);
+        let lines = visible.into_iter().rev().take(7).collect::<Vec<_>>();
         for (idx, line) in lines.into_iter().rev().enumerate() {
             let y = cin.y + idx as f32 * 20.0;
             let text =
@@ -1474,9 +1575,12 @@ impl MenuState {
                     c.text_field(r, &self.mp_chat_input, self.focus == FocusField::MpChat, "Type chat & Enter...", st);
                 }
                 Action::MpSendChat => c.button(r, "SEND", st),
-                _ => {}
+                other => {
+                    self.draw_room_widget(c, r, other, st);
+                }
             }
         }
+        self.draw_room_extras(c);
 
         let bar_msg = match lobby_state {
             Some(ls) if is_host => match ls.start_check() {
@@ -2311,6 +2415,22 @@ impl MenuState {
             Action::ProfileRefresh | Action::ProfileMode | Action::ProfileOpt | Action::ProfileExport => {
                 self.profile_click(act)
             }
+            Action::MpHostBan(_)
+            | Action::MpHostSilence(_)
+            | Action::MpMutePeer(_)
+            | Action::MpVoteMap
+            | Action::MpVoteMod(_)
+            | Action::MpBalance
+            | Action::MpApplyVotes
+            | Action::MpTogglePublic => self.room_click(act),
+            Action::BrowserRefresh
+            | Action::BrowserMode
+            | Action::BrowserFree
+            | Action::BrowserRating
+            | Action::BrowserMods
+            | Action::BrowserPassword
+            | Action::BrowserSelect(_)
+            | Action::BrowserJoin => self.browser_click(act),
             Action::CampaignSelect(_)
             | Action::CampaignDifficulty
             | Action::CampaignBriefing
@@ -2920,6 +3040,8 @@ impl MenuState {
             FocusField::ReplaySearch => Some(&mut self.replay_search),
             FocusField::ReplayDownloadCode => Some(&mut self.replay_download_code),
             FocusField::ProfileName => Some(&mut self.profile.name),
+            FocusField::MpPassword => Some(&mut self.mp_password),
+            FocusField::BrowserMap => Some(&mut self.browser.filter.map),
             FocusField::None => None,
         }
     }
@@ -3239,11 +3361,14 @@ impl ApplicationHandler for ShellApp {
 
         let mp_dirty = self.poll_mp(event_loop);
         let profile_dirty = self.state.poll_profile();
+        let browser_dirty = self.state.poll_browser();
         if let ActiveMode::Menu(Some(ref gpu)) = self.active {
-            if mp_dirty || profile_dirty {
+            if mp_dirty || profile_dirty || browser_dirty {
                 gpu.window.request_redraw();
             }
-            let idle = matches!(self.state.mp_session, MpSession::None) && !self.state.profile.busy();
+            let idle = matches!(self.state.mp_session, MpSession::None)
+                && !self.state.profile.busy()
+                && !self.state.browser.busy();
             let wait_ms = if idle { 100 } else { 20 };
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(wait_ms)));
         }
@@ -3359,6 +3484,9 @@ impl ApplicationHandler for ShellApp {
                             } else if self.state.focus == FocusField::ProfileName {
                                 self.state.focus = FocusField::None;
                                 self.state.profile_click(Action::ProfileRefresh);
+                            } else if self.state.focus == FocusField::BrowserMap {
+                                self.state.focus = FocusField::None;
+                                self.state.browser_click(Action::BrowserRefresh);
                             } else {
                                 self.state.focus = FocusField::None;
                             }
@@ -3404,6 +3532,7 @@ impl ApplicationHandler for ShellApp {
                                     self.state.navigate(ScreenId::Multiplayer);
                                 }
                                 ScreenId::Keys => self.state.navigate(ScreenId::Options),
+                                ScreenId::LobbyBrowser => self.state.navigate(ScreenId::Multiplayer),
                                 ScreenId::Briefing | ScreenId::Debrief => self.state.navigate(ScreenId::Campaign),
                                 _ => self.state.navigate(ScreenId::Main),
                             }
@@ -3682,6 +3811,11 @@ fn start_net_host_match(
     coop: Option<&crate::campaign::Launch>,
     settings: &Settings,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
+    // Phase 85: the lobby's voted mods are the match's mods (the catalog loads the active set).
+    let voted: Vec<crate::mods::ModIdentity> = launch.mods.iter().map(crate::mods::Mod::identity).collect();
+    if voted != crate::mods::active_identities() {
+        crate::mods::set_active_mods(launch.mods.clone());
+    }
     let mut catalog = Catalog::load(game_dir)?;
     let map = MapContext::load(game_dir, &launch.state.map_id)?;
     let (hs, mut host) = match coop {
@@ -3783,6 +3917,7 @@ mod tests {
         assert_eq!(ScreenId::from_str("options").unwrap(), ScreenId::Options);
         assert_eq!(ScreenId::from_str("keys").unwrap(), ScreenId::Keys);
         assert_eq!(ScreenId::from_str("profile").unwrap(), ScreenId::Profile);
+        assert_eq!(ScreenId::from_str("lobbies").unwrap(), ScreenId::LobbyBrowser);
         assert!(ScreenId::from_str("bogus").is_err());
     }
 
@@ -3830,6 +3965,7 @@ mod tests {
             ScreenId::Options,
             ScreenId::Keys,
             ScreenId::Profile,
+            ScreenId::LobbyBrowser,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -3967,6 +4103,7 @@ mod tests {
                 ScreenId::Options,
                 ScreenId::Keys,
                 ScreenId::Profile,
+                ScreenId::LobbyBrowser,
             ] {
                 st.screen = screen;
                 let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));

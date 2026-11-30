@@ -83,12 +83,17 @@ pub use broadcast::{BroadcastFeed, BroadcastUplink, FeedItem};
 #[path = "rendezvous_match.rs"]
 mod matchmaking;
 #[cfg(test)]
-pub(crate) use matchmaking::{FactionStat, MatchResolution, RatingEntry, test_server};
+pub(crate) use matchmaking::{FactionStat, MatchResolution, test_server};
 pub use matchmaking::{
     GameResult, HistoryEntry, MatchAssignment, MatchOutcome, MatchReport, MatchmakingConfig, NO_PUBLIC_PROFILE,
-    Profile, ProfileChoice, ProfileState, QueueMode, QueueSession, export_profile, profile_from_bytes,
+    Profile, ProfileChoice, ProfileState, QueueMode, QueueSession, RatingEntry, export_profile, profile_from_bytes,
     profile_to_bytes, query_profile, query_ratings, report_result_with_factions, set_profile, valid_name,
 };
+
+/// Phase 85 public lobby browser (child module: same framing, listings live in the rooms).
+#[path = "rendezvous_lobby.rs"]
+mod lobby_list;
+pub use lobby_list::{ListingHandle, query_lobbies};
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -297,6 +302,8 @@ enum RvMsg {
     /// (ids `MSG_QUEUE_JOIN..=MSG_RATINGS`, encoded by the child module); Phase 84 profiles
     /// (`..=MSG_PROFILE_EXPORT_DATA`).
     Mm(matchmaking::MmMsg),
+    /// Phase 85: lobby browser publish / query (ids `48..=52`, encoded by the child module).
+    Lobby(lobby_list::LbMsg),
 }
 
 fn write_u16(out: &mut Vec<u8>, v: u16) {
@@ -506,6 +513,7 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
             write_blob(&mut out, handshake);
         }
         RvMsg::Mm(m) => matchmaking::encode(&mut out, m),
+        RvMsg::Lobby(m) => lobby_list::encode(&mut out, m),
     }
     out
 }
@@ -629,6 +637,9 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
         id @ matchmaking::MSG_QUEUE_JOIN..=matchmaking::MSG_PROFILE_EXPORT_DATA => {
             RvMsg::Mm(matchmaking::decode(id, data, &mut pos)?)
         }
+        id @ lobby_list::MSG_LOBBY_PUBLISH..=lobby_list::MSG_LOBBY_LIST => {
+            RvMsg::Lobby(lobby_list::decode(id, data, &mut pos)?)
+        }
         other => return Err(format!("unknown rendezvous message {other}")),
     };
     if pos != data.len() {
@@ -732,6 +743,8 @@ struct RoomEntry {
     udp_local_addrs: Vec<SocketAddr>,
     host_name: String,
     map_id: String,
+    /// Phase 85: the lobby's public browser listing (and when it was published).
+    listing: Option<(crate::lobby_ii::LobbyListing, Instant)>,
 }
 
 struct PendingTunnel {
@@ -1206,6 +1219,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                         udp_local_addrs: Vec::new(),
                         host_name,
                         map_id,
+                        listing: None,
                     },
                 );
             }
@@ -1437,6 +1451,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         RvMsg::Mm(matchmaking::MmMsg::RatingsQuery { mode, name, limit }) => {
             matchmaking::serve_ratings(stream, &state.matchmaker, mode, &name, limit);
         }
+        RvMsg::Lobby(m) => lobby_list::serve(stream, &state, m),
         _ => {
             let _ = send_msg(&mut stream, &RvMsg::Error("unexpected initial rendezvous message".into()));
         }
@@ -1696,6 +1711,13 @@ impl HostRegistration {
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
+    }
+}
+
+impl HostRegistration {
+    /// Phase 85: credentials to publish this code's lobby listing from any thread.
+    pub fn listing_handle(&self) -> ListingHandle {
+        ListingHandle { rendezvous: self.rendezvous_addr, code: self.code.clone(), token: self.token }
     }
 }
 

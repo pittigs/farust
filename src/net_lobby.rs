@@ -24,6 +24,7 @@
 //! Slots and lockstep armies: the host is army 0, other peers follow in slot order, AI
 //! slots come last (armies `>= player_count`, simulated on every peer).
 
+use std::collections::{HashMap, VecDeque};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -31,9 +32,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::lobby_ii::{BanList, LobbyListing};
+use crate::mods::{Mod, ModIdentity};
 use crate::net::{
-    DEFAULT_INPUT_DELAY, Handshake, LockstepClient, LockstepHost, PROTOCOL_VERSION, TURN_TICKS, lobby_finish_handshake,
-    lobby_is_handshake, lobby_read_frame, lobby_write_frame,
+    DEFAULT_INPUT_DELAY, Handshake, LobbyModSync, LockstepClient, LockstepHost, PROTOCOL_VERSION, TURN_TICKS,
+    lobby_finish_handshake, lobby_finish_handshake_with, lobby_is_handshake, lobby_read_frame, lobby_write_frame,
 };
 use crate::replay::{read_str, read_u8, read_u32, read_u64, write_str};
 use crate::settings::FACTION_KEYS;
@@ -47,11 +50,20 @@ pub const MSG_CHAT: u8 = 14;
 pub const MSG_START: u8 = 15;
 pub const MSG_START_ACK: u8 = 16;
 pub const MSG_BYE: u8 = 17;
+/// Phase 85 (protocol v22): `Hello` with the client's install id and the lobby password.
+pub const MSG_HELLO_V2: u8 = 18;
 
 pub const MAX_SLOTS: usize = 8;
 pub const HOST_ID: u8 = 0;
 const MAX_CHAT: usize = 200;
 const MAX_CHAT_LEN: usize = 160;
+/// Phase 85 flood guard: at most this many chat lines per peer within [`CHAT_WINDOW`].
+const CHAT_BURST: usize = 5;
+const CHAT_WINDOW: Duration = Duration::from_secs(5);
+/// Longest lobby password.
+pub const MAX_PASSWORD_LEN: usize = 32;
+/// Most mods a host offers for the vote.
+pub const MAX_MOD_POOL: usize = 16;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ---------------------------------------------------------------------------
@@ -79,6 +91,29 @@ pub struct NetPeer {
     pub id: u8,
     pub name: String,
     pub ready: bool,
+    /// Phase 85: the host muted this peer's lobby chat for everyone.
+    pub silenced: bool,
+    /// Phase 85: lobby rating (points of the Phase 83 `mu`, fetched by the host; `None` =
+    /// not fetched / unrated).
+    pub rating: Option<i32>,
+    /// Phase 85: the map id this peer votes for (empty = no vote).
+    pub map_vote: String,
+    /// Phase 85: uids of the offered mods this peer approves.
+    pub mod_votes: Vec<String>,
+}
+
+impl NetPeer {
+    pub fn new(id: u8, name: &str, ready: bool) -> Self {
+        Self {
+            id,
+            name: name.to_string(),
+            ready,
+            silenced: false,
+            rating: None,
+            map_vote: String::new(),
+            mod_votes: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +129,11 @@ pub struct NetLobbyState {
     pub mods: Vec<crate::mods::ModIdentity>,
     /// Phase 70: the campaign operation of a co-op lobby (`None` = skirmish).
     pub coop: Option<CoopLobby>,
+    /// Phase 85: the mods the host offers for the mod vote (`mods` is the voted subset plus
+    /// whatever the host had enabled outside the pool).
+    pub mod_pool: Vec<crate::mods::ModIdentity>,
+    /// Phase 85: joining needs a password.
+    pub password: bool,
 }
 
 /// Phase 70: what a co-op lobby plays — the host picks the operation and difficulty, the
@@ -128,9 +168,11 @@ impl NetLobbyState {
             seed,
             max_players: max_players.clamp(2, MAX_SLOTS as u8),
             slots: Vec::new(),
-            peers: vec![NetPeer { id: HOST_ID, name: host_name.to_string(), ready: true }],
+            peers: vec![NetPeer::new(HOST_ID, host_name, true)],
             mods: crate::mods::active_identities(),
             coop: None,
+            mod_pool: Vec::new(),
+            password: false,
         };
         s.resize_slots(spots);
         s.slots[0] = NetSlot { kind: NetSlotKind::Peer(HOST_ID), faction: host_faction % 4, team: 0 };
@@ -191,7 +233,7 @@ impl NetLobbyState {
             unique = format!("{name} {n}");
             n += 1;
         }
-        self.peers.push(NetPeer { id, name: unique, ready: false });
+        self.peers.push(NetPeer::new(id, &unique, false));
         self.slots[slot].kind = NetSlotKind::Peer(id);
         Ok(slot)
     }
@@ -262,6 +304,42 @@ impl NetLobbyState {
     #[allow(dead_code)]
     pub fn army_count(&self) -> usize {
         self.slots.iter().filter(|s| matches!(s.kind, NetSlotKind::Peer(_) | NetSlotKind::Ai)).count()
+    }
+
+    /// Phase 85: records `id`'s map vote (empty = withdrawn).
+    pub fn set_map_vote(&mut self, id: u8, map: &str) {
+        let map = clean_text(map, 64);
+        if let Some(p) = self.peers.iter_mut().find(|p| p.id == id) {
+            p.map_vote = map;
+        }
+    }
+
+    /// Phase 85: records the offered mods `id` approves (unknown uids are ignored).
+    pub fn set_mod_votes(&mut self, id: u8, uids: &[String]) {
+        let mut votes: Vec<String> =
+            self.mod_pool.iter().filter(|m| uids.contains(&m.uid)).map(|m| m.uid.clone()).collect();
+        votes.dedup();
+        if let Some(p) = self.peers.iter_mut().find(|p| p.id == id) {
+            p.mod_votes = votes;
+        }
+    }
+
+    /// Phase 85: the map vote's current winner `(map id, votes)`.
+    pub fn map_vote_winner(&self) -> Option<(String, usize)> {
+        let votes: Vec<(bool, &str)> = self.peers.iter().map(|p| (p.id == HOST_ID, p.map_vote.as_str())).collect();
+        crate::lobby_ii::tally_map(&votes, &self.map_id)
+    }
+
+    /// Phase 85: per offered mod, `(yes votes, passes)`.
+    pub fn mod_vote_tally(&self) -> Vec<(usize, bool)> {
+        let pool: Vec<String> = self.mod_pool.iter().map(|m| m.uid.clone()).collect();
+        let ballots: Vec<(bool, &[String])> =
+            self.peers.iter().map(|p| (p.id == HOST_ID, p.mod_votes.as_slice())).collect();
+        let pass = crate::lobby_ii::tally_mods(&pool, &ballots);
+        pool.iter()
+            .zip(pass)
+            .map(|(uid, ok)| (self.peers.iter().filter(|p| p.mod_votes.contains(uid)).count(), ok))
+            .collect()
     }
 
     /// Phase 70: a co-op lobby for `op` on its map: `players` seats (host + partners), no AI
@@ -390,18 +468,35 @@ pub enum ClientRequest {
     Ready(bool),
     Faction(u8),
     Chat(String),
+    /// Phase 85: vote for a map id (empty = withdraw the vote).
+    VoteMap(String),
+    /// Phase 85: the offered mods (uids) this peer approves.
+    VoteMods(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LobbyMsg {
-    Welcome { version: u32, peer_id: u8, host_name: String },
-    Hello { version: u32, name: String },
+    Welcome {
+        version: u32,
+        peer_id: u8,
+        host_name: String,
+    },
+    /// `install` (Phase 85): the client's per-install id ([`crate::lobby_ii::install_id`],
+    /// 0 = unknown); `password`: the lobby password it was given (empty = none).
+    Hello {
+        version: u32,
+        name: String,
+        install: u64,
+        password: String,
+    },
     State(NetLobbyState),
     Request(ClientRequest),
     Chat(ChatLine),
     Start,
     StartAck,
-    Bye { reason: String },
+    Bye {
+        reason: String,
+    },
 }
 
 fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
@@ -425,6 +520,20 @@ fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
         out.push(p.id);
         write_str(out, &p.name);
         out.push(p.ready as u8);
+        // Protocol v22 (Phase 85): moderation, rating and votes.
+        out.push(p.silenced as u8);
+        match p.rating {
+            Some(r) => {
+                out.push(1);
+                out.extend_from_slice(&r.to_le_bytes());
+            }
+            None => out.push(0),
+        }
+        write_str(out, &p.map_vote);
+        out.push(p.mod_votes.len().min(MAX_MOD_POOL) as u8);
+        for v in p.mod_votes.iter().take(MAX_MOD_POOL) {
+            write_str(out, v);
+        }
     }
     crate::mods::encode_identities(out, &s.mods);
     // Protocol v20 (Phase 70): co-op operation.
@@ -437,6 +546,10 @@ fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
         }
         None => out.push(0),
     }
+    // Protocol v22 (Phase 85): mod vote pool and password flag.
+    let pool: Vec<crate::mods::ModIdentity> = s.mod_pool.iter().take(MAX_MOD_POOL).cloned().collect();
+    crate::mods::encode_identities(out, &pool);
+    out.push(s.password as u8);
 }
 
 fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
@@ -467,7 +580,18 @@ fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
         let id = read_u8(d, pos)?;
         let name = read_str(d, pos)?;
         let ready = read_u8(d, pos)? != 0;
-        peers.push(NetPeer { id, name, ready });
+        let silenced = read_u8(d, pos)? != 0;
+        let rating = match read_u8(d, pos)? {
+            0 => None,
+            _ => Some(read_u32(d, pos)? as i32),
+        };
+        let map_vote = read_str(d, pos)?;
+        let nv = read_u8(d, pos)? as usize;
+        if nv > MAX_MOD_POOL {
+            return Err(format!("peer lists {nv} mod votes"));
+        }
+        let mod_votes = (0..nv).map(|_| read_str(d, pos)).collect::<Result<Vec<_>, _>>()?;
+        peers.push(NetPeer { id, name, ready, silenced, rating, map_vote, mod_votes });
     }
     let mods = crate::mods::decode_identities(d, pos)?;
     let coop = match read_u8(d, pos)? {
@@ -483,7 +607,12 @@ fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
             Some(CoopLobby { op_id, title, difficulty })
         }
     };
-    Ok(NetLobbyState { map_id, map_name, seed, max_players, slots, peers, mods, coop })
+    let mod_pool = crate::mods::decode_identities(d, pos)?;
+    if mod_pool.len() > MAX_MOD_POOL {
+        return Err(format!("lobby offers {} mods", mod_pool.len()));
+    }
+    let password = read_u8(d, pos)? != 0;
+    Ok(NetLobbyState { map_id, map_name, seed, max_players, slots, peers, mods, coop, mod_pool, password })
 }
 
 pub fn encode_lobby_msg(m: &LobbyMsg) -> Vec<u8> {
@@ -495,10 +624,12 @@ pub fn encode_lobby_msg(m: &LobbyMsg) -> Vec<u8> {
             out.push(*peer_id);
             write_str(&mut out, host_name);
         }
-        LobbyMsg::Hello { version, name } => {
-            out.push(MSG_HELLO);
+        LobbyMsg::Hello { version, name, install, password } => {
+            out.push(MSG_HELLO_V2);
             out.extend_from_slice(&version.to_le_bytes());
             write_str(&mut out, name);
+            out.extend_from_slice(&install.to_le_bytes());
+            write_str(&mut out, password);
         }
         LobbyMsg::State(s) => {
             out.push(MSG_STATE);
@@ -512,6 +643,17 @@ pub fn encode_lobby_msg(m: &LobbyMsg) -> Vec<u8> {
                 ClientRequest::Chat(t) => {
                     out.push(2);
                     write_str(&mut out, t);
+                }
+                ClientRequest::VoteMap(m) => {
+                    out.push(3);
+                    write_str(&mut out, m);
+                }
+                ClientRequest::VoteMods(v) => {
+                    out.push(4);
+                    out.push(v.len().min(MAX_MOD_POOL) as u8);
+                    for u in v.iter().take(MAX_MOD_POOL) {
+                        write_str(&mut out, u);
+                    }
                 }
             }
         }
@@ -538,12 +680,32 @@ pub fn decode_lobby_msg(d: &[u8]) -> Result<LobbyMsg, String> {
             peer_id: read_u8(d, &mut pos)?,
             host_name: read_str(d, &mut pos)?,
         },
-        MSG_HELLO => LobbyMsg::Hello { version: read_u32(d, &mut pos)?, name: read_str(d, &mut pos)? },
+        // Pre-v22 clients: no install id / password (refused by the version check anyway).
+        MSG_HELLO => LobbyMsg::Hello {
+            version: read_u32(d, &mut pos)?,
+            name: read_str(d, &mut pos)?,
+            install: 0,
+            password: String::new(),
+        },
+        MSG_HELLO_V2 => LobbyMsg::Hello {
+            version: read_u32(d, &mut pos)?,
+            name: read_str(d, &mut pos)?,
+            install: read_u64(d, &mut pos)?,
+            password: read_str(d, &mut pos)?,
+        },
         MSG_STATE => LobbyMsg::State(decode_state(d, &mut pos)?),
         MSG_REQUEST => LobbyMsg::Request(match read_u8(d, &mut pos)? {
             0 => ClientRequest::Ready(read_u8(d, &mut pos)? != 0),
             1 => ClientRequest::Faction(read_u8(d, &mut pos)?),
             2 => ClientRequest::Chat(read_str(d, &mut pos)?),
+            3 => ClientRequest::VoteMap(read_str(d, &mut pos)?),
+            4 => {
+                let n = read_u8(d, &mut pos)? as usize;
+                if n > MAX_MOD_POOL {
+                    return Err(format!("mod vote lists {n} mods"));
+                }
+                ClientRequest::VoteMods((0..n).map(|_| read_str(d, &mut pos)).collect::<Result<_, _>>()?)
+            }
             k => return Err(format!("bad lobby request kind {k}")),
         }),
         MSG_CHAT => LobbyMsg::Chat(ChatLine { from: read_str(d, &mut pos)?, text: read_str(d, &mut pos)? }),
@@ -578,10 +740,16 @@ fn push_chat(log: &mut Vec<ChatLine>, line: ChatLine) {
 // ---------------------------------------------------------------------------
 
 enum HostEvent {
-    Accepted { stream: TcpStream, addr: SocketAddr, relayed: bool },
+    Accepted {
+        stream: TcpStream,
+        addr: SocketAddr,
+        relayed: bool,
+    },
     Frame(u8, LobbyMsg),
     Gone(u8, String),
     Acked(u8),
+    /// Phase 85: ladder ratings fetched for these names (`None` = unrated).
+    Ratings(Result<Vec<(String, Option<i32>)>, String>),
 }
 
 struct HostConn {
@@ -606,6 +774,9 @@ pub enum HostPoll {
 
 pub struct NetHostLaunch {
     pub state: NetLobbyState,
+    /// Phase 85: the mods of the match (`state.mods` resolved, in that order). The host
+    /// activates them before loading its catalog.
+    pub mods: Vec<Mod>,
     peers: Vec<(u8, TcpStream)>,
     /// Phase 64: the lobby listener + invite code, kept open for rejoins during the match.
     sources: crate::net::RejoinSources,
@@ -649,7 +820,7 @@ impl NetHostLaunch {
             let i = peers.iter().position(|(p, _)| *p == id).ok_or_else(|| format!("peer {id} has no connection"))?;
             streams.push((army, peers.swap_remove(i).1));
         }
-        let mut host = LockstepHost::from_lobby(streams, &hs)?;
+        let mut host = LockstepHost::from_lobby_with_mods(streams, &hs, &self.mods)?;
         host.set_rejoin_sources(self.sources);
         Ok((hs, host))
     }
@@ -673,6 +844,23 @@ pub struct NetLobbyHost {
     next_id: u8,
     starting: Option<Instant>,
     closed: bool,
+    /// Phase 85: joining needs this password (`None` = open lobby).
+    password: Option<String>,
+    /// Phase 85: the host's persistent ban list (name + install id).
+    pub bans: BanList,
+    /// Phase 85: install id each peer presented in its `Hello`.
+    installs: HashMap<u8, u64>,
+    /// Phase 85: the loaded mods behind `state.mod_pool`.
+    mod_sources: Vec<Mod>,
+    /// Phase 85: recent chat line times per peer (flood guard).
+    chat_times: HashMap<u8, VecDeque<Instant>>,
+    /// Phase 85: rendezvous to fetch newcomers' ratings from (set by [`Self::fetch_ratings`]).
+    ratings_rv: Option<String>,
+    /// Phase 85: the lobby is listed in the rendezvous lobby browser.
+    publisher: Option<Sender<Option<LobbyListing>>>,
+    last_listing: Option<LobbyListing>,
+    /// Phase 85: mods resolved at START for the launch.
+    launch_mods: Vec<Mod>,
 }
 
 impl NetLobbyHost {
@@ -722,6 +910,15 @@ impl NetLobbyHost {
             next_id: 1,
             starting: None,
             closed: false,
+            password: None,
+            bans: BanList::in_memory(),
+            installs: HashMap::new(),
+            mod_sources: Vec::new(),
+            chat_times: HashMap::new(),
+            ratings_rv: None,
+            publisher: None,
+            last_listing: None,
+            launch_mods: Vec::new(),
         })
     }
 
@@ -827,9 +1024,290 @@ impl NetLobbyHost {
         }
         if let Some(p) = self.state.remove_peer(id) {
             self.drop_conn(id, Some("kicked by host"));
+            self.installs.remove(&id);
             self.system(format!("{} was kicked", p.name));
             self.broadcast_state();
         }
+    }
+
+    // ---- Phase 85: moderation, votes, ratings, balance, browser -------------
+
+    /// Sets (or clears with `None` / empty) the lobby password; new joiners must present it.
+    pub fn set_password(&mut self, password: Option<&str>) {
+        let pw = password.map(|p| clean_text(p, MAX_PASSWORD_LEN)).filter(|p| !p.is_empty());
+        self.state.password = pw.is_some();
+        self.password = pw;
+        self.broadcast_state();
+    }
+
+    /// Uses `bans` (usually [`BanList::load_default`]) for this lobby.
+    pub fn set_ban_list(&mut self, bans: BanList) {
+        self.bans = bans;
+    }
+
+    /// Bans a seated peer (name + install id, persisted) and removes it from the lobby.
+    pub fn ban(&mut self, id: u8) -> Result<(), String> {
+        if id == HOST_ID {
+            return Err("the host cannot ban itself".into());
+        }
+        if self.starting.is_some() {
+            return Err("the game is starting".into());
+        }
+        let name = self.state.peer(id).map(|p| p.name.clone()).ok_or_else(|| format!("no peer {id}"))?;
+        let install = self.installs.get(&id).copied().unwrap_or(0);
+        self.bans.add(&name, install)?;
+        if self.state.remove_peer(id).is_some() {
+            self.drop_conn(id, Some("banned by host"));
+            self.installs.remove(&id);
+            self.system(format!("{name} was banned"));
+            self.broadcast_state();
+        }
+        Ok(())
+    }
+
+    /// Lifts the ban on `name`.
+    #[cfg_attr(not(test), allow(dead_code))] // the CLI (`farust lobby-bans unban`) edits the file
+    pub fn unban(&mut self, name: &str) -> Result<bool, String> {
+        self.bans.remove(name)
+    }
+
+    /// Host chat moderation: mutes (`on`) / unmutes a peer's lobby chat for everyone.
+    pub fn silence(&mut self, id: u8, on: bool) {
+        if id == HOST_ID {
+            return;
+        }
+        let Some(p) = self.state.peers.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if p.silenced == on {
+            return;
+        }
+        p.silenced = on;
+        let name = p.name.clone();
+        self.system(format!("{name} was {} by the host", if on { "muted" } else { "unmuted" }));
+        self.broadcast_state();
+    }
+
+    /// One system line to a single peer.
+    fn tell(&mut self, id: u8, text: &str) {
+        if let Some(c) = self.conns.iter_mut().find(|c| c.id == id) {
+            let _ = send(&mut c.stream, &LobbyMsg::Chat(ChatLine { from: String::new(), text: text.to_string() }));
+        }
+    }
+
+    /// Offers `mods` (deduplicated by uid, at most [`MAX_MOD_POOL`]) for the mod vote; the
+    /// host's ballot starts as the pool mods that are already enabled.
+    pub fn set_mod_pool(&mut self, mods: Vec<Mod>) {
+        let mut pool: Vec<Mod> = Vec::new();
+        for m in mods {
+            if pool.len() < MAX_MOD_POOL && !pool.iter().any(|p| p.uid == m.uid) {
+                pool.push(m);
+            }
+        }
+        self.state.mod_pool = pool.iter().map(Mod::identity).collect();
+        let host_yes: Vec<String> =
+            self.state.mod_pool.iter().filter(|m| self.state.mods.contains(m)).map(|m| m.uid.clone()).collect();
+        self.mod_sources = pool;
+        let ids: Vec<u8> = self.state.peers.iter().map(|p| p.id).collect();
+        for id in ids {
+            let mine = if id == HOST_ID {
+                host_yes.clone()
+            } else {
+                self.state.peer(id).map(|p| p.mod_votes.clone()).unwrap_or_default()
+            };
+            self.state.set_mod_votes(id, &mine);
+        }
+        self.broadcast_state();
+    }
+
+    /// The host's own map vote (decides ties).
+    pub fn vote_map(&mut self, map: &str) {
+        self.state.set_map_vote(HOST_ID, map);
+        self.broadcast_state();
+    }
+
+    /// The host's own mod ballot (decides exact halves).
+    pub fn vote_mods(&mut self, uids: &[String]) {
+        self.state.set_mod_votes(HOST_ID, uids);
+        self.broadcast_state();
+    }
+
+    /// Applies the votes: switches to the winning map when `resolve` knows it (`(name,
+    /// spots)`; the map votes are cleared then) and enables exactly the passing pool mods
+    /// (mods the host enabled outside the pool stay). Returns `(new map id, mods changed)`.
+    pub fn apply_votes(&mut self, resolve: impl Fn(&str) -> Option<(String, usize)>) -> (Option<String>, bool) {
+        if self.starting.is_some() || self.closed {
+            return (None, false);
+        }
+        let mut new_map = None;
+        if self.state.coop.is_none()
+            && let Some((winner, votes)) = self.state.map_vote_winner()
+            && !winner.eq_ignore_ascii_case(&self.state.map_id)
+        {
+            match resolve(&winner) {
+                Some((name, spots)) => {
+                    let id = winner.clone();
+                    self.edit(|s| s.set_map(&id, &name, spots));
+                    for p in &mut self.state.peers {
+                        p.map_vote.clear();
+                    }
+                    self.system(format!("Map vote: {name} ({winner}) wins with {votes} vote(s)"));
+                    new_map = Some(winner);
+                }
+                None => self.system(format!("Map vote: {winner} is not installed on the host")),
+            }
+        }
+        let tally = self.state.mod_vote_tally();
+        let mut mods: Vec<ModIdentity> =
+            self.state.mods.iter().filter(|m| !self.state.mod_pool.iter().any(|p| p.uid == m.uid)).cloned().collect();
+        mods.extend(self.state.mod_pool.iter().zip(&tally).filter(|(_, (_, ok))| *ok).map(|(m, _)| m.clone()));
+        let changed = mods != self.state.mods;
+        if changed {
+            let names: Vec<String> = mods.iter().map(|m| m.name.clone()).collect();
+            self.state.mods = mods;
+            self.system(format!(
+                "Mod vote: {}",
+                if names.is_empty() { "stock game (no mods)".to_string() } else { names.join(", ") }
+            ));
+        }
+        self.broadcast_state();
+        (new_map, changed)
+    }
+
+    /// Fetches every seated player's ladder rating from `rendezvous` (worker thread; the
+    /// result arrives through [`Self::poll`]); later joiners are fetched as they arrive.
+    pub fn fetch_ratings(&mut self, rendezvous: &str) {
+        self.ratings_rv = Some(rendezvous.to_string());
+        let names: Vec<String> = self.state.peers.iter().map(|p| p.name.clone()).collect();
+        self.spawn_rating_fetch(names);
+    }
+
+    fn spawn_rating_fetch(&self, names: Vec<String>) {
+        let Some(rv) = self.ratings_rv.clone() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            for n in names {
+                if !crate::rendezvous::valid_name(&n) {
+                    out.push((n, None));
+                    continue;
+                }
+                match crate::rendezvous::query_ratings(&rv, None, &n, 2) {
+                    Ok(e) => out.push((n, crate::lobby_ii::rating_of(&e))),
+                    Err(e) => {
+                        let _ = tx.send(HostEvent::Ratings(Err(e)));
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(HostEvent::Ratings(Ok(out)));
+        });
+    }
+
+    /// Splits the seated armies into two teams with the smallest rating-sum gap.
+    pub fn balance_teams(&mut self) -> Result<crate::lobby_ii::Balance, String> {
+        if self.starting.is_some() || self.closed {
+            return Err("the game is starting".into());
+        }
+        let b = crate::lobby_ii::apply_balance(&mut self.state)?;
+        self.system(format!("Teams balanced by rating: T1 {} vs T2 {}", b.sums[0], b.sums[1]));
+        self.broadcast_state();
+        Ok(b)
+    }
+
+    /// The lobby's browser listing.
+    pub fn listing(&self) -> LobbyListing {
+        let host = self.state.peer(HOST_ID).map(|p| p.name.clone()).unwrap_or_default();
+        crate::lobby_ii::listing_of(&self.state, &host, self.password.is_some())
+    }
+
+    /// Whether the lobby is listed in the rendezvous lobby browser.
+    pub fn is_public(&self) -> bool {
+        self.publisher.is_some()
+    }
+
+    /// Lists (`true`) / unlists the lobby in the rendezvous browser (needs an invite code).
+    /// Updates are published from a worker thread whenever the listing changes.
+    pub fn set_public(&mut self, on: bool) -> Result<(), String> {
+        if !on {
+            if let Some(tx) = self.publisher.take() {
+                let _ = tx.send(None);
+            }
+            self.last_listing = None;
+            return Ok(());
+        }
+        if self.publisher.is_some() {
+            return Ok(());
+        }
+        let handle = self
+            .registration
+            .as_ref()
+            .map(|r| r.listing_handle())
+            .ok_or("the lobby needs an invite code to be listed")?;
+        let (tx, rx) = mpsc::channel::<Option<LobbyListing>>();
+        std::thread::spawn(move || {
+            let mut warned = false;
+            while let Ok(mut next) = rx.recv() {
+                // Coalesce: publish only the newest pending listing.
+                while let Ok(n) = rx.try_recv() {
+                    next = n;
+                }
+                let r = match &next {
+                    Some(l) => handle.publish(l),
+                    None => handle.unpublish(),
+                };
+                if let Err(e) = r
+                    && !warned
+                {
+                    eprintln!("lobby browser: {e}");
+                    warned = true;
+                }
+            }
+        });
+        self.publisher = Some(tx);
+        self.publish_listing();
+        Ok(())
+    }
+
+    fn publish_listing(&mut self) {
+        if self.publisher.is_none() || self.closed {
+            return;
+        }
+        let l = self.listing();
+        if self.last_listing.as_ref() == Some(&l) {
+            return;
+        }
+        if let Some(tx) = &self.publisher
+            && tx.send(Some(l.clone())).is_ok()
+        {
+            self.last_listing = Some(l);
+        }
+    }
+
+    /// Mods of the match: `state.mods` resolved from the pool, else the enabled mods.
+    fn resolve_launch_mods(&self) -> Result<Vec<Mod>, String> {
+        if self.state.mods.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut active: Option<Vec<Mod>> = None;
+        let mut out = Vec::with_capacity(self.state.mods.len());
+        for want in &self.state.mods {
+            if let Some(m) = self.mod_sources.iter().find(|m| m.identity() == *want) {
+                out.push(m.clone());
+                continue;
+            }
+            if active.is_none() {
+                active = Some(crate::mods::active()?);
+            }
+            let m = active
+                .as_ref()
+                .and_then(|a| a.iter().find(|m| m.identity() == *want))
+                .ok_or_else(|| format!("mod {want} is not loaded on the host"))?;
+            out.push(m.clone());
+        }
+        Ok(out)
     }
 
     /// Sends `Start` to every peer; [`Self::poll`] returns `Launch` once all acknowledged.
@@ -838,6 +1316,7 @@ impl NetLobbyHost {
             return Ok(());
         }
         self.state.start_check()?;
+        self.launch_mods = self.resolve_launch_mods()?;
         // Unjoined connections (no Hello yet) are turned away.
         let pending: Vec<u8> = self.conns.iter().filter(|c| !c.joined).map(|c| c.id).collect();
         for id in pending {
@@ -886,6 +1365,8 @@ impl NetLobbyHost {
                 HostEvent::Gone(id, e) => {
                     let joined = self.conns.iter().any(|c| c.id == id && c.joined);
                     self.drop_conn(id, None);
+                    self.installs.remove(&id);
+                    self.chat_times.remove(&id);
                     if joined && let Some(p) = self.state.remove_peer(id) {
                         let why = if e.contains("bye") { String::new() } else { format!(" ({e})") };
                         self.system(format!("{} left{why}", p.name));
@@ -897,7 +1378,24 @@ impl NetLobbyHost {
                         c.acked = true;
                     }
                 }
+                HostEvent::Ratings(Ok(list)) => {
+                    for (name, r) in list {
+                        if let Some(p) = self.state.peers.iter_mut().find(|p| p.name.eq_ignore_ascii_case(&name)) {
+                            p.rating = r;
+                        }
+                    }
+                    if self.starting.is_none() {
+                        self.broadcast_state();
+                    }
+                }
+                HostEvent::Ratings(Err(e)) => {
+                    let line = ChatLine { from: String::new(), text: format!("Ratings unavailable: {e}") };
+                    push_chat(&mut self.chat, line);
+                }
             }
+        }
+        if changed && self.starting.is_none() {
+            self.publish_listing();
         }
         if let Some(t0) = self.starting {
             let joined: Vec<&HostConn> = self.conns.iter().filter(|c| c.joined).collect();
@@ -925,17 +1423,33 @@ impl NetLobbyHost {
     fn on_frame(&mut self, id: u8, m: LobbyMsg) {
         let joined = self.conns.iter().any(|c| c.id == id && c.joined);
         match m {
-            LobbyMsg::Hello { version, name } if !joined => {
+            LobbyMsg::Hello { version, name, install, password } if !joined => {
                 if version != PROTOCOL_VERSION {
                     self.drop_conn(id, Some(&format!("protocol mismatch: host v{PROTOCOL_VERSION}, you v{version}")));
                     return;
                 }
                 let name =
                     crate::settings::validate_name(&clean_text(&name, 40)).unwrap_or_else(|_| format!("Player {id}"));
+                if let Some(pw) = &self.password
+                    && *pw != password
+                {
+                    self.drop_conn(id, Some("wrong lobby password"));
+                    return;
+                }
+                if self.bans.find(&name, install).is_some() {
+                    self.drop_conn(id, Some("you are banned from this lobby"));
+                    self.system(format!("{name} is banned and was turned away"));
+                    return;
+                }
                 match self.state.add_peer(id, &name) {
                     Ok(_) => {
                         if let Some(c) = self.conns.iter_mut().find(|c| c.id == id) {
                             c.joined = true;
+                        }
+                        self.installs.insert(id, install);
+                        if let Some(p) = self.state.peer(id) {
+                            let n = p.name.clone();
+                            self.spawn_rating_fetch(vec![n]);
                         }
                         let shown = self.state.peer(id).map(|p| p.name.clone()).unwrap_or(name);
                         self.broadcast_state();
@@ -962,12 +1476,35 @@ impl NetLobbyHost {
                 }
                 ClientRequest::Chat(t) => {
                     let text = clean_text(&t, MAX_CHAT_LEN);
-                    if !text.is_empty() {
-                        let from = self.state.peer(id).map(|p| p.name.clone()).unwrap_or_default();
-                        let line = ChatLine { from, text };
-                        push_chat(&mut self.chat, line.clone());
-                        self.broadcast(&LobbyMsg::Chat(line));
+                    if text.is_empty() {
+                        return;
                     }
+                    if self.state.peer(id).is_some_and(|p| p.silenced) {
+                        self.tell(id, "You are muted by the host");
+                        return;
+                    }
+                    let now = Instant::now();
+                    let times = self.chat_times.entry(id).or_default();
+                    while times.front().is_some_and(|t| now.duration_since(*t) > CHAT_WINDOW) {
+                        times.pop_front();
+                    }
+                    if times.len() >= CHAT_BURST {
+                        self.tell(id, "Slow down: too many chat messages");
+                        return;
+                    }
+                    times.push_back(now);
+                    let from = self.state.peer(id).map(|p| p.name.clone()).unwrap_or_default();
+                    let line = ChatLine { from, text };
+                    push_chat(&mut self.chat, line.clone());
+                    self.broadcast(&LobbyMsg::Chat(line));
+                }
+                ClientRequest::VoteMap(m) => {
+                    self.state.set_map_vote(id, &m);
+                    self.broadcast_state();
+                }
+                ClientRequest::VoteMods(v) => {
+                    self.state.set_mod_votes(id, &v);
+                    self.broadcast_state();
                 }
             },
             LobbyMsg::Bye { .. } => {
@@ -986,7 +1523,11 @@ impl NetLobbyHost {
         let route = registration.as_ref().map(|_| self.route.clone());
         let sources = crate::net::RejoinSources { tcp: self.spare.take(), udp: None, registration, route };
         let peers = self.conns.drain(..).filter(|c| c.joined).map(|c| (c.id, c.stream)).collect();
-        NetHostLaunch { state: self.state.clone(), peers, sources }
+        if let Some(tx) = self.publisher.take() {
+            let _ = tx.send(None);
+        }
+        let mods = std::mem::take(&mut self.launch_mods);
+        NetHostLaunch { state: self.state.clone(), mods, peers, sources }
     }
 
     /// Closes the lobby, telling every peer why.
@@ -996,6 +1537,7 @@ impl NetLobbyHost {
         }
         self.closed = true;
         self.stop.store(true, Ordering::Relaxed);
+        self.publisher = None;
         if let Some(mut r) = self.registration.take() {
             r.close();
         }
@@ -1046,8 +1588,19 @@ enum ClientEvent {
     Connected { relayed: bool },
     Welcome { peer_id: u8, host_name: String },
     Msg(LobbyMsg),
-    Handshake(Handshake),
+    Handshake(Handshake, Vec<Mod>),
     Gone(String),
+}
+
+/// Phase 85: how a lobby client presents itself and syncs mods.
+#[derive(Debug, Clone, Default)]
+pub struct ClientOptions {
+    /// Lobby password (empty = none).
+    pub password: String,
+    /// Per-install id for the host's ban list ([`crate::lobby_ii::install_id`]; 0 = none).
+    pub install: u64,
+    /// Explicit mod sync setup (`None` = process-wide mods, synced mods activated).
+    pub mod_sync: Option<LobbyModSync>,
 }
 
 #[derive(Default)]
@@ -1078,6 +1631,8 @@ pub struct NetLobbyClient {
     done: bool,
     /// Phase 64: how the match's lockstep client reaches the host again after a drop.
     pub reconnect: crate::net::Reconnect,
+    /// Phase 85: the match's mods after the start (host order; synced or found locally).
+    pub synced_mods: Vec<Mod>,
 }
 
 fn connect_any(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
@@ -1094,11 +1649,17 @@ fn connect_any(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
 
 impl NetLobbyClient {
     /// Connects in the background; progress arrives through [`Self::poll`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn connect(addr: &str, name: &str) -> Self {
+        Self::connect_with(addr, name, ClientOptions::default())
+    }
+
+    /// Phase 85: [`Self::connect`] with a password / install id / mod sync setup.
+    pub fn connect_with(addr: &str, name: &str, opts: ClientOptions) -> Self {
         let (tx, rx) = mpsc::channel();
         let writer = Arc::new(Mutex::new(Writer::default()));
         let (a, n, w) = (addr.to_string(), name.to_string(), writer.clone());
-        std::thread::spawn(move || client_thread(a, n, w, tx));
+        std::thread::spawn(move || client_thread(a, n, opts, w, tx));
         Self {
             addr: addr.to_string(),
             peer_id: None,
@@ -1112,12 +1673,25 @@ impl NetLobbyClient {
             rx,
             done: false,
             reconnect: crate::net::Reconnect::Tcp(addr.to_string()),
+            synced_mods: Vec::new(),
         }
     }
 
     /// Connects via a Phase 26 invite code (`XXXX-XXXX`), trying direct TCP first and
     /// falling back automatically to the rendezvous relay tunnel.
+    #[allow(dead_code)]
     pub fn connect_code(rendezvous_addr: &str, code: &str, force_relay: bool, name: &str) -> Self {
+        Self::connect_code_with(rendezvous_addr, code, force_relay, name, ClientOptions::default())
+    }
+
+    /// Phase 85: [`Self::connect_code`] with a password / install id / mod sync setup.
+    pub fn connect_code_with(
+        rendezvous_addr: &str,
+        code: &str,
+        force_relay: bool,
+        name: &str,
+        opts: ClientOptions,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let writer = Arc::new(Mutex::new(Writer::default()));
         let rv = rendezvous_addr.to_string();
@@ -1128,7 +1702,7 @@ impl NetLobbyClient {
             match crate::rendezvous::connect_via_code(&rv, &cd, force_relay, Duration::from_millis(800)) {
                 Ok((stream, via)) => {
                     let _ = tx.send(ClientEvent::Connected { relayed: via.is_relayed() });
-                    run_client_stream(stream, nm, wr, tx);
+                    run_client_stream(stream, nm, opts, wr, tx);
                 }
                 Err(e) => {
                     let _ = tx.send(ClientEvent::Gone(e));
@@ -1154,6 +1728,7 @@ impl NetLobbyClient {
                 udp: false,
                 netem: Default::default(),
             },
+            synced_mods: Vec::new(),
         }
     }
 
@@ -1185,6 +1760,22 @@ impl NetLobbyClient {
         if !t.is_empty() {
             self.request(ClientRequest::Chat(t));
         }
+    }
+
+    /// Phase 85: votes for `map_id` (empty = withdraw).
+    pub fn vote_map(&mut self, map_id: &str) {
+        self.request(ClientRequest::VoteMap(map_id.to_string()));
+    }
+
+    /// Phase 85: approves exactly these offered mods (uids).
+    pub fn vote_mods(&mut self, uids: &[String]) {
+        self.request(ClientRequest::VoteMods(uids.to_vec()));
+    }
+
+    /// Phase 85: this client's own entry in the lobby state.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn me(&self) -> Option<&NetPeer> {
+        self.state.as_ref().and_then(|s| s.peer(self.peer_id?))
     }
 
     pub fn leave(&mut self) {
@@ -1232,7 +1823,8 @@ impl NetLobbyClient {
                     self.leave();
                     return ClientPoll::Closed(e);
                 }
-                ClientEvent::Handshake(hs) => {
+                ClientEvent::Handshake(hs, mods) => {
+                    self.synced_mods = mods;
                     let stream = self.writer.lock().ok().and_then(|mut w| {
                         w.started = true;
                         w.stream.take()
@@ -1257,7 +1849,7 @@ impl Drop for NetLobbyClient {
     }
 }
 
-fn client_thread(addr: String, name: String, writer: Arc<Mutex<Writer>>, tx: Sender<ClientEvent>) {
+fn client_thread(addr: String, name: String, opts: ClientOptions, writer: Arc<Mutex<Writer>>, tx: Sender<ClientEvent>) {
     let stream = match connect_any(&addr, Duration::from_secs(5)) {
         Ok(s) => s,
         Err(e) => {
@@ -1266,10 +1858,16 @@ fn client_thread(addr: String, name: String, writer: Arc<Mutex<Writer>>, tx: Sen
         }
     };
     let _ = tx.send(ClientEvent::Connected { relayed: false });
-    run_client_stream(stream, name, writer, tx);
+    run_client_stream(stream, name, opts, writer, tx);
 }
 
-fn run_client_stream(mut stream: TcpStream, name: String, writer: Arc<Mutex<Writer>>, tx: Sender<ClientEvent>) {
+fn run_client_stream(
+    mut stream: TcpStream,
+    name: String,
+    opts: ClientOptions,
+    writer: Arc<Mutex<Writer>>,
+    tx: Sender<ClientEvent>,
+) {
     let fail = |tx: &Sender<ClientEvent>, e: String| {
         let _ = tx.send(ClientEvent::Gone(e));
     };
@@ -1291,9 +1889,9 @@ fn run_client_stream(mut stream: TcpStream, name: String, writer: Arc<Mutex<Writ
     };
     // CLI host (`farust host`): the handshake comes first, sync mods & start right away.
     if lobby_is_handshake(&first) {
-        match lobby_finish_handshake(&mut stream, &first) {
-            Ok(hs) if install(&stream) => {
-                let _ = tx.send(ClientEvent::Handshake(hs));
+        match lobby_finish_handshake_with(&mut stream, &first, opts.mod_sync.as_ref()) {
+            Ok((hs, mods)) if install(&stream) => {
+                let _ = tx.send(ClientEvent::Handshake(hs, mods));
             }
             Ok(_) => fail(&tx, "socket clone failed".into()),
             Err(e) => fail(&tx, e),
@@ -1305,7 +1903,13 @@ fn run_client_stream(mut stream: TcpStream, name: String, writer: Arc<Mutex<Writ
             if version != PROTOCOL_VERSION {
                 return fail(&tx, format!("protocol mismatch: host v{version}, local v{PROTOCOL_VERSION}"));
             }
-            if let Err(e) = send(&mut stream, &LobbyMsg::Hello { version: PROTOCOL_VERSION, name }) {
+            let hello = LobbyMsg::Hello {
+                version: PROTOCOL_VERSION,
+                name,
+                install: opts.install,
+                password: opts.password.clone(),
+            };
+            if let Err(e) = send(&mut stream, &hello) {
                 return fail(&tx, e);
             }
             if !install(&stream) {
@@ -1324,9 +1928,9 @@ fn run_client_stream(mut stream: TcpStream, name: String, writer: Arc<Mutex<Writ
             Err(e) => return fail(&tx, format!("connection to host lost: {e}")),
         };
         if lobby_is_handshake(&raw) {
-            match lobby_finish_handshake(&mut stream, &raw) {
-                Ok(hs) => {
-                    let _ = tx.send(ClientEvent::Handshake(hs));
+            match lobby_finish_handshake_with(&mut stream, &raw, opts.mod_sync.as_ref()) {
+                Ok((hs, mods)) => {
+                    let _ = tx.send(ClientEvent::Handshake(hs, mods));
                 }
                 Err(e) => fail(&tx, e),
             }
@@ -1371,7 +1975,9 @@ pub fn auto_join(stream: &mut TcpStream, first: &[u8]) -> Result<Handshake, Stri
         other => return Err(format!("unexpected greeting {other:?}")),
     }
     let name = format!("CLI {}", std::process::id() % 1000);
-    send(stream, &LobbyMsg::Hello { version: PROTOCOL_VERSION, name })?;
+    // Phase 85: a password-protected menu lobby takes `FARUST_LOBBY_PASSWORD`.
+    let password = std::env::var("FARUST_LOBBY_PASSWORD").unwrap_or_default();
+    send(stream, &LobbyMsg::Hello { version: PROTOCOL_VERSION, name, install: 0, password })?;
     send(stream, &LobbyMsg::Request(ClientRequest::Ready(true)))?;
     println!("joined lobby as a ready CLI peer; waiting for the host to start...");
     let _ = stream.set_read_timeout(None);
@@ -1403,9 +2009,19 @@ mod tests {
         st.add_peer(7, "Alice").unwrap();
         st.cycle_kind(2);
         st.set_ready(7, true);
+        // Phase 85 fields.
+        st.mod_pool = vec![sync_mod().identity()];
+        st.password = true;
+        st.set_map_vote(7, "SCMP_009");
+        st.set_mod_votes(7, &[sync_mod().uid.clone(), "unknown".into()]);
+        assert_eq!(st.peer(7).unwrap().mod_votes, vec![sync_mod().uid.clone()]);
+        st.peers[1].rating = Some(-12);
+        st.peers[1].silenced = true;
         let msgs = vec![
             LobbyMsg::Welcome { version: PROTOCOL_VERSION, peer_id: 3, host_name: "Host".into() },
-            LobbyMsg::Hello { version: 3, name: "Bob".into() },
+            LobbyMsg::Hello { version: 3, name: "Bob".into(), install: 0xfeed, password: "pw".into() },
+            LobbyMsg::Request(ClientRequest::VoteMap("SCMP_007".into())),
+            LobbyMsg::Request(ClientRequest::VoteMods(vec!["a".into(), "b".into()])),
             LobbyMsg::State(st.clone()),
             LobbyMsg::Request(ClientRequest::Ready(true)),
             LobbyMsg::Request(ClientRequest::Faction(3)),
@@ -1803,5 +2419,409 @@ mod tests {
                 assert_eq!(w.join().unwrap(), h_host, "relay={force_relay} lockstep hash mismatch");
             }
         }
+    }
+
+    // ---- Phase 85: Lobby II ---------------------------------------------------
+
+    const SYNC_MOD_INFO: &str = "name = 'Lobby Heavy Tank'\nuid = 'lobby-heavy-tank-v1'\nversion = 1\nauthor = 'Test'\ndescription = 'Boosts UEL0201'\n";
+    const SYNC_MOD_BP: &str = "UnitBlueprint { Merge = true, Defense = { MaxHealth = 500 }, Weapon = { { Damage = 85, MaxRadius = 32, RateOfFire = 2.0, MuzzleVelocity = 48, DamageRadius = 2.5 } } }";
+    const BASE_TANK_BP: &str = r#"UnitBlueprint {
+        Description = 'Light Tank',
+        Categories = {'UEF','MOBILE','LAND','TECH1','DIRECTFIRE'},
+        Defense = { MaxHealth = 250 },
+        Economy = { BuildCostMass = 50, BuildCostEnergy = 250, BuildTime = 200 },
+        Intel = { VisionRadius = 20 },
+        Physics = { MaxSpeed = 3.5, MotionType = 'RULEUMT_Land' },
+        Weapon = { { Label = 'Gun', Damage = 15, MaxRadius = 18, RateOfFire = 0.5, MuzzleVelocity = 25 } },
+    }"#;
+
+    fn sync_mod() -> Mod {
+        Mod::from_memory(
+            SYNC_MOD_INFO,
+            vec![("units/UEL0201/UEL0201_unit.bp".into(), SYNC_MOD_BP.into())],
+            "lobby-heavy",
+        )
+    }
+
+    /// The Phase 51 mod-sync test world: UEL0201 from a base blueprint with `mods` applied; army
+    /// 0's tank attacks a unit of the first army on another team.
+    fn modded_world(hs: &Handshake, mods: &[Mod]) -> crate::skirmish::Skirmish {
+        use crate::pathfinding::PathGrid;
+        use crate::sim::SCALE;
+        use crate::skirmish::{Command, Role, Skirmish, UnitType};
+        let mut cat = crate::skirmish::tests::test_catalog();
+        let mut roots = std::collections::BTreeMap::new();
+        roots.insert("UEL0201".to_string(), crate::blueprint::parse_blueprint(BASE_TANK_BP).unwrap());
+        crate::mods::apply(&mut roots, mods).unwrap();
+        cat.types.insert("UEL0201".into(), UnitType::from_blueprint("UEL0201", Role::Mobile, &roots["UEL0201"]));
+        cat.mods = mods.iter().map(Mod::identity).collect();
+        let grid = PathGrid::new(64, 64, 4 * SCALE);
+        let mut w = Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), vec![], &hs.setups, hs.seed).unwrap();
+        let enemy = hs.setups.iter().position(|s| s.team != hs.setups[0].team).unwrap() as ArmyId;
+        let u0 = w.spawn_unit(0, "UEL0201", (100 * SCALE, 100 * SCALE)).unwrap();
+        let u1 = w.spawn_unit(enemy, "RT", (124 * SCALE, 100 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![u0], target: u1, queue: false });
+        w.issue(enemy, Command::Attack { units: vec![u1], target: u0, queue: false });
+        w
+    }
+
+    fn six_starts() -> Vec<(String, (i64, i64))> {
+        use crate::sim::SCALE;
+        let spots = [(45, 45), (205, 205), (205, 45), (45, 205), (125, 30), (125, 220)];
+        spots.iter().enumerate().map(|(i, &(x, y))| (format!("ARMY_{}", i + 1), (x * SCALE, y * SCALE))).collect()
+    }
+
+    fn wait_launch(c: &mut NetLobbyClient) -> (Handshake, LockstepClient) {
+        let t0 = Instant::now();
+        loop {
+            assert!(t0.elapsed() < Duration::from_secs(15), "client never launched");
+            match c.poll() {
+                ClientPoll::Launch(hs, t) => return (hs, *t),
+                ClientPoll::Closed(e) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+
+    /// Phase 85 exit: six players with known ladder ratings meet in a public invite-code lobby
+    /// (found through the lobby browser), vote a map and a mod in, the host balances the teams by
+    /// rating (the optimal split) and starts; the voted mod is synced to every client that lacks
+    /// it, and all six peers play the match on one hash (which the mod changes).
+    #[test]
+    fn six_player_lobby_balanced_by_rating_votes_a_mod_and_plays_synced() {
+        use crate::lobby_ii::{LobbyFilter, balance_two_teams, team_rating_sums};
+        use crate::net::{LockstepCore, run_headless};
+
+        let (rv, dir) = crate::rendezvous::test_server("lobby2", |_| {});
+        let rv_addr = rv.local_addr().to_string();
+        // Known ratings (mu in milli-points): five 2v2 ladder entries, Fir only rated in 1v1.
+        let ratings = [("Ash", 2000), ("Birch", 1100), ("Cedar", 1800), ("Dune", 1200), ("Elm", 1500), ("Fir", 1300)];
+        let mut store = String::from("FARRT1\n");
+        for (n, mu) in ratings {
+            let mode = if n == "Fir" { "1v1" } else { "2v2" };
+            store.push_str(&format!("r {mode} {n} {} 120000 12 6 6 0\n", mu * 1000));
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ratings.farust-ratings"), store).unwrap();
+        let rating = |name: &str| ratings.iter().find(|(n, _)| *n == name).unwrap().1 as i64;
+
+        let mut st = NetLobbyState::new("LOOP", "Loop", 6, 8585, 6, "Ash", 0);
+        st.mods.clear();
+        for (i, slot) in st.slots.iter_mut().enumerate() {
+            slot.faction = if i % 2 == 0 { 0 } else { 2 }; // test catalog: uef + cybran
+        }
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        let code = host.register_invite(&rv_addr, Duration::from_secs(2)).unwrap();
+        host.set_public(true).unwrap();
+        host.set_mod_pool(vec![sync_mod()]);
+        host.fetch_ratings(&rv_addr);
+
+        // Five clients: Birch already has the mod installed, the others must download it.
+        let tmp = std::env::temp_dir().join(format!("farust_lobby2_exit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let names = ["Birch", "Cedar", "Dune", "Elm", "Fir"];
+        let mut clients: Vec<NetLobbyClient> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let opts = ClientOptions {
+                    password: String::new(),
+                    install: 0x5100 + i as u64,
+                    mod_sync: Some(LobbyModSync {
+                        local: if *n == "Birch" { vec![sync_mod()] } else { Vec::new() },
+                        cache_dir: tmp.join(n),
+                        search_mods_dir: false,
+                    }),
+                };
+                NetLobbyClient::connect_code_with(&rv_addr, &code, false, n, opts)
+            })
+            .collect();
+        let pumped = |host: &mut NetLobbyHost,
+                      clients: &mut Vec<NetLobbyClient>,
+                      what: &str,
+                      done: &dyn Fn(&NetLobbyHost, &[NetLobbyClient]) -> bool| {
+            let t0 = Instant::now();
+            while !done(host, clients) {
+                assert!(t0.elapsed() < Duration::from_secs(15), "timed out waiting for: {what}");
+                assert!(matches!(host.poll(), HostPoll::Idle | HostPoll::Changed));
+                for c in clients.iter_mut() {
+                    assert!(c.poll().is_live(), "a client left");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let synced = |h: &NetLobbyHost, cs: &[NetLobbyClient]| cs.iter().all(|c| c.state.as_ref() == Some(&h.state));
+        pumped(&mut host, &mut clients, "six seated players with ratings", &|h, cs| {
+            h.state.peers.len() == 6 && h.state.peers.iter().all(|p| p.rating.is_some()) && synced(h, cs)
+        });
+        for p in &host.state.peers {
+            assert_eq!(p.rating, Some(rating(&p.name) as i32), "{} rating from the ladder", p.name);
+        }
+
+        // The lobby browser lists it (filters: map, free slots, rating range, no password).
+        let filter = LobbyFilter {
+            map: "loop".into(),
+            rating_min: Some(1400),
+            rating_max: Some(1600),
+            password: crate::lobby_ii::Want::No,
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let listed = loop {
+            let l = crate::rendezvous::query_lobbies(&rv_addr, &filter, 10).unwrap();
+            if l.first().is_some_and(|l| l.players == 6) {
+                break l[0].clone();
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "lobby never listed: {l:?}");
+            let _ = host.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!((listed.code.as_str(), listed.host_name.as_str(), listed.free), (code.as_str(), "Ash", 0));
+        assert_eq!(listed.rating_avg, (2000 + 1100 + 1800 + 1200 + 1500 + 1300) / 6);
+        assert!(
+            crate::rendezvous::query_lobbies(&rv_addr, &LobbyFilter { min_free: 1, ..Default::default() }, 10)
+                .unwrap()
+                .is_empty(),
+            "a full lobby is filtered out by free slots"
+        );
+
+        // Map vote: 3 vs 3 is a tie the host's vote decides (stays), a fourth vote switches.
+        let resolve = |id: &str| (id == "LOOP2").then(|| ("Loop Two".to_string(), 6));
+        host.vote_map("LOOP");
+        for c in clients.iter_mut() {
+            let me = c.me().unwrap().name.clone();
+            c.vote_map(if ["Birch", "Cedar", "Dune"].contains(&me.as_str()) { "LOOP2" } else { "LOOP" });
+        }
+        pumped(&mut host, &mut clients, "map votes", &|h, cs| {
+            h.state.peers.iter().all(|p| !p.map_vote.is_empty()) && synced(h, cs)
+        });
+        assert_eq!(host.apply_votes(resolve), (None, false), "a tie goes to the host's map, no mod votes yet");
+        assert_eq!(host.state.map_id, "LOOP");
+        // Mod vote: three of six approve (exact half, the host votes no) -> stays off.
+        let uid = sync_mod().uid.clone();
+        for c in clients.iter_mut() {
+            let me = c.me().unwrap().name.clone();
+            if ["Birch", "Cedar", "Dune"].contains(&me.as_str()) {
+                c.vote_mods(std::slice::from_ref(&uid));
+            }
+            if me == "Fir" {
+                c.vote_map("LOOP2");
+            }
+        }
+        pumped(&mut host, &mut clients, "mod votes", &|h, cs| {
+            h.state.mod_vote_tally() == vec![(3, false)] && synced(h, cs)
+        });
+        pumped(&mut host, &mut clients, "Fir's map vote", &|h, cs| {
+            h.state.map_vote_winner() == Some(("LOOP2".into(), 4)) && synced(h, cs)
+        });
+        assert_eq!(host.apply_votes(resolve), (Some("LOOP2".into()), false));
+        assert!(host.state.mods.is_empty(), "half the lobby is not a majority without the host");
+        assert!(host.state.peers.iter().all(|p| p.map_vote.is_empty()), "map votes reset after a switch");
+        // A fourth yes passes it.
+        for c in clients.iter_mut() {
+            if c.me().unwrap().name == "Elm" {
+                c.vote_mods(std::slice::from_ref(&uid));
+            }
+        }
+        pumped(&mut host, &mut clients, "the fourth mod vote", &|h, cs| {
+            h.state.mod_vote_tally() == vec![(4, true)] && synced(h, cs)
+        });
+        assert_eq!(host.apply_votes(resolve), (None, true));
+        assert_eq!(host.state.mods, vec![sync_mod().identity()]);
+        assert_eq!((host.state.map_id.as_str(), host.state.slots.len()), ("LOOP2", 6), "nobody evicted");
+
+        // Balance by rating: the exhaustive optimum (gap 100 for these six), deterministic.
+        let slot_ratings: Vec<i64> = crate::lobby_ii::army_ratings(&host.state).iter().map(|(_, r)| *r).collect();
+        assert_eq!(slot_ratings.len(), 6);
+        let best = balance_two_teams(&slot_ratings).unwrap();
+        let b = host.balance_teams().unwrap();
+        assert_eq!(b, best);
+        assert_eq!(b.gap(), 100);
+        assert_eq!(host.balance_teams().unwrap(), b, "balancing again changes nothing");
+        let sums = team_rating_sums(&host.state);
+        assert_eq!(sums.iter().map(|(_, s, n)| (*s, *n)).collect::<Vec<_>>(), vec![(b.sums[0], 3), (b.sums[1], 3)]);
+        assert_eq!(crate::lobby_ii::mode_label(&host.state), "3v3");
+
+        for c in clients.iter_mut() {
+            c.set_ready(true);
+        }
+        pumped(&mut host, &mut clients, "everyone ready", &|h, cs| h.state.start_check().is_ok() && synced(h, cs));
+        for c in &clients {
+            assert_eq!(team_rating_sums(c.state.as_ref().unwrap()), sums, "every client shows the team ratings");
+        }
+
+        host.begin_start().unwrap();
+        let t0 = Instant::now();
+        let launch = loop {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            match host.poll() {
+                HostPoll::Launch(l) => break l,
+                HostPoll::Failed(e) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        assert_eq!(launch.mods.iter().map(Mod::identity).collect::<Vec<_>>(), vec![sync_mod().identity()]);
+        let host_mods = launch.mods.clone();
+        // Handshakes (with mod sync) are sent per peer, so the clients must read concurrently.
+        let starts = six_starts();
+        let host_t = std::thread::spawn(move || launch.into_transport(&starts).unwrap());
+        let mut peers = Vec::new();
+        for c in clients.iter_mut() {
+            let (hs, t) = wait_launch(c);
+            assert_eq!(c.synced_mods.iter().map(Mod::identity).collect::<Vec<_>>(), vec![sync_mod().identity()]);
+            peers.push((c.me().map(|p| p.name.clone()), hs, t, c.synced_mods.clone()));
+        }
+        let (hs_host, mut t_host) = host_t.join().unwrap();
+        assert_eq!(hs_host.map_id, "LOOP2");
+        assert_eq!(hs_host.player_count, 6);
+        assert_eq!(hs_host.mods, vec![sync_mod().identity()]);
+        // Teams in the handshake follow the balance.
+        let team_sum = |t: u8| -> i64 {
+            hs_host.setups.iter().zip(&slot_ratings).filter(|(s, _)| s.team == t).map(|(_, r)| *r).sum()
+        };
+        assert_eq!((team_sum(0), team_sum(1)), (b.sums[0], b.sums[1]));
+        // Birch had the mod: nothing downloaded; everyone else got it in their cache.
+        for n in names {
+            let cached = std::fs::read_dir(tmp.join(n)).map(|d| d.count()).unwrap_or(0);
+            assert_eq!(cached > 0, n != "Birch", "{n}: mod cache");
+        }
+
+        const TICKS: u64 = 200;
+        let workers: Vec<_> = peers
+            .into_iter()
+            .map(|(_, hs, mut t, mods)| {
+                std::thread::spawn(move || {
+                    let mut w = modded_world(&hs, &mods);
+                    let mut core = LockstepCore::from_handshake(&w, &hs);
+                    run_headless(&mut t, &mut core, &mut w, TICKS).unwrap()
+                })
+            })
+            .collect();
+        let mut w = modded_world(&hs_host, &host_mods);
+        let mut core = LockstepCore::from_handshake(&w, &hs_host);
+        let h = run_headless(&mut t_host, &mut core, &mut w, TICKS).unwrap();
+        for wk in workers {
+            assert_eq!(wk.join().unwrap(), h, "all six peers agree on the final hash");
+        }
+        let mut stock = modded_world(&hs_host, &[]);
+        stock.run(TICKS);
+        assert_ne!(stock.state_hash(), h, "the voted mod changes the match");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn wait_closed(c: &mut NetLobbyClient) -> String {
+        let t0 = Instant::now();
+        loop {
+            assert!(t0.elapsed() < Duration::from_secs(10), "client was never refused");
+            match c.poll() {
+                ClientPoll::Closed(e) => return e,
+                ClientPoll::Launch(..) => panic!("unexpected launch"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+
+    /// Phase 85: kick vs persistent ban (by name and by install id, across a host restart),
+    /// lobby password, host chat moderation (mute + flood guard).
+    #[test]
+    fn bans_persist_passwords_gate_and_host_mutes_chat() {
+        let dir = std::env::temp_dir().join(format!("farust_lobby2_bans_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bans = dir.join("bans.txt");
+        let opts = |install: u64, pw: &str| ClientOptions { password: pw.into(), install, mod_sync: None };
+        let st = NetLobbyState::new("LOOP", "Loop", 4, 1, 4, "Host", 0);
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st.clone()).unwrap();
+        host.set_ban_list(crate::lobby_ii::BanList::load(&bans).unwrap());
+        let addr = host.local_addr.to_string();
+        let mut g = NetLobbyClient::connect_with(&addr, "Griefer", opts(0xbad, ""));
+        let mut n = NetLobbyClient::connect_with(&addr, "Nice", opts(0x900d, ""));
+        pump(&mut host, &mut [&mut g, &mut n], |h, cs| {
+            h.state.peers.len() == 3 && cs.iter().all(|c| c.state.as_ref() == Some(&h.state))
+        });
+        // Kick: gone, but may come back.
+        let gid = g.peer_id.unwrap();
+        host.kick(gid);
+        assert!(wait_closed(&mut g).contains("kicked"));
+        let mut g = NetLobbyClient::connect_with(&addr, "Griefer", opts(0xbad, ""));
+        pump(&mut host, &mut [&mut g, &mut n], |h, _| h.state.peers.len() == 3);
+        let gid = loop {
+            if let Some(id) = g.peer_id {
+                break id;
+            }
+            assert!(g.poll().is_live());
+        };
+
+        // Host moderation: a muted peer's chat reaches nobody; the flood guard drops line 6+.
+        host.silence(gid, true);
+        pump(&mut host, &mut [&mut g, &mut n], |h, cs| cs.iter().all(|c| c.state.as_ref() == Some(&h.state)));
+        assert!(n.state.as_ref().unwrap().peer(gid).unwrap().silenced, "everyone sees the mute");
+        g.send_chat("buy gold");
+        pump(&mut host, &mut [&mut g, &mut n], |_, cs| cs[0].chat.iter().any(|l| l.text.contains("muted by the host")));
+        for i in 0..7 {
+            n.send_chat(&format!("line {i}"));
+        }
+        pump(&mut host, &mut [&mut g, &mut n], |_, cs| cs[1].chat.iter().any(|l| l.text.contains("Slow down")));
+        assert!(!n.chat.iter().any(|l| l.text == "buy gold") && !host.chat.iter().any(|l| l.text == "buy gold"));
+        let delivered = host.chat.iter().filter(|l| l.from == "Nice").count();
+        assert_eq!(delivered, 5, "five lines per five seconds");
+        host.silence(gid, false);
+        g.send_chat("sorry");
+        pump(&mut host, &mut [&mut g, &mut n], |_, cs| cs[1].chat.iter().any(|l| l.text == "sorry"));
+
+        // Ban: persisted with name + install id.
+        host.ban(gid).unwrap();
+        assert!(wait_closed(&mut g).contains("banned"));
+        let saved = crate::lobby_ii::BanList::load(&bans).unwrap();
+        assert_eq!(saved.entries.len(), 1);
+        assert_eq!((saved.entries[0].name.as_str(), saved.entries[0].install), ("Griefer", 0xbad));
+        // Same name, other install -> refused; other name, same install -> refused.
+        for (name, install) in [("Griefer", 1), ("Innocent", 0xbad)] {
+            let mut c = NetLobbyClient::connect_with(&addr, name, opts(install, ""));
+            let t0 = Instant::now();
+            let why = loop {
+                assert!(t0.elapsed() < Duration::from_secs(10));
+                let _ = host.poll();
+                match c.poll() {
+                    ClientPoll::Closed(e) => break e,
+                    ClientPoll::Launch(..) => panic!(),
+                    _ => std::thread::sleep(Duration::from_millis(5)),
+                }
+            };
+            assert!(why.contains("banned"), "{name}: {why}");
+        }
+        drop(n);
+        drop(host);
+
+        // A new host (restart) loads the list; unban lets the name back in. Passwords gate.
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        host.set_ban_list(crate::lobby_ii::BanList::load(&bans).unwrap());
+        host.set_password(Some("hunter2"));
+        assert!(host.state.password && host.listing().has_password);
+        let addr = host.local_addr.to_string();
+        let try_join = |host: &mut NetLobbyHost, name: &str, install: u64, pw: &str| -> Result<(), String> {
+            let mut c = NetLobbyClient::connect_with(&addr, name, opts(install, pw));
+            let t0 = Instant::now();
+            loop {
+                assert!(t0.elapsed() < Duration::from_secs(10));
+                let _ = host.poll();
+                match c.poll() {
+                    ClientPoll::Closed(e) => return Err(e),
+                    ClientPoll::Launch(..) => panic!(),
+                    _ if c.state.as_ref().is_some_and(|s| s.peers.iter().any(|p| p.name == name)) => {
+                        c.leave();
+                        return Ok(());
+                    }
+                    _ => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        };
+        assert!(try_join(&mut host, "Griefer", 0xbad, "hunter2").unwrap_err().contains("banned"));
+        assert!(try_join(&mut host, "Friend", 7, "wrong").unwrap_err().contains("password"));
+        try_join(&mut host, "Friend", 7, "hunter2").unwrap();
+        assert!(host.unban("griefer").unwrap());
+        assert!(crate::lobby_ii::BanList::load(&bans).unwrap().entries.is_empty());
+        try_join(&mut host, "Griefer", 0xbad, "hunter2").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
