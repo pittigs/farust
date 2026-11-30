@@ -24,6 +24,7 @@ use std::str::FromStr;
 
 mod air;
 mod navy;
+mod strategic;
 pub use navy::sea_report;
 
 use crate::ai_build::{self, FactoryStep, Step, StepCounts};
@@ -344,6 +345,33 @@ pub struct Profile {
     /// Phase 80 transport drops: air transports kept for drops (0 = none) and units per drop.
     pub drops: usize,
     pub drop_size: usize,
+    /// Phase 81 experimentals ([`strategic`]): once a T3 engineer exists and mass income
+    /// reaches `exp_income`, build the experimental that suits the map (reach, enemy AA) one
+    /// at a time up to `exp_max` alive, escort each with `exp_escort` army units (anti-air
+    /// first), send it at high-value targets / enemy experimentals and pull it home for
+    /// repairs below `exp_retreat` % health. Off: the Phase 19 experimental (faction table
+    /// type, only while mass floats, part of the army).
+    pub exps: bool,
+    pub exp_max: usize,
+    pub exp_escort: usize,
+    pub exp_retreat: i64,
+    /// Phase 81: T3 engineers kept (beyond `eng_max`) for experimentals, launchers and
+    /// artillery once T3 tech is up; they start and assist strategic builds first.
+    pub strat_eng: usize,
+    /// Phase 81 strategic missiles: launchers from `nuke_income` mass/s (a second at three
+    /// times that), energy planned for loading, targets picked by remembered value and known
+    /// anti-nuke coverage.
+    pub nukes: bool,
+    pub nuke_income: i64,
+    /// Phase 81 anti-nukes (SMD): as soon as an enemy launcher or missile is seen, or from
+    /// tick `smd_tick` once enemy T3 was seen (0 = only on sight), with energy storage to
+    /// keep them loaded.
+    pub smd: bool,
+    pub smd_tick: u64,
+    /// Phase 81 heavy artillery: from `arty_income` mass/s when the enemy base is in range
+    /// of a site near ours; targets the most valuable known structures in range.
+    pub arty: bool,
+    pub arty_income: i64,
 }
 
 impl Profile {
@@ -403,6 +431,17 @@ impl Profile {
             air_ctl: 0,
             drops: 0,
             drop_size: 6,
+            exps: false,
+            exp_max: 3,
+            exp_escort: 8,
+            exp_retreat: 35,
+            strat_eng: 10,
+            nukes: false,
+            nuke_income: 120,
+            smd: false,
+            smd_tick: 21_000,
+            arty: false,
+            arty_income: 250,
         };
         match d {
             Difficulty::Easy => Self {
@@ -624,6 +663,17 @@ profile_knobs!(
     air_ctl,
     drops,
     drop_size,
+    exps,
+    exp_max,
+    exp_escort,
+    exp_retreat,
+    strat_eng,
+    nukes,
+    nuke_income,
+    smd,
+    smd_tick,
+    arty,
+    arty_income,
 );
 
 impl Profile {
@@ -1042,6 +1092,9 @@ enum Task {
     Bomber,
     Gunship,
     Drop,
+    /// Phase 81: an experimental and its escort.
+    Exp,
+    Escort,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1231,6 +1284,8 @@ struct Smart {
     sea: Option<navy::Sea>,
     fleet: navy::Fleet,
     air: air::AirOps,
+    /// Phase 81: experimental / strategic weapon state.
+    strat: strategic::Strategic,
 }
 
 impl Smart {
@@ -1276,6 +1331,7 @@ impl Smart {
             sea: None,
             fleet: navy::Fleet::default(),
             air: air::AirOps::default(),
+            strat: strategic::Strategic::default(),
         }
     }
 
@@ -1390,14 +1446,23 @@ impl Smart {
             _ => true,
         };
         self.update_intel(&mut v);
+        if Self::strat_on(&p) {
+            self.strat_intel(&v);
+        }
         self.compute_wants(&mut v);
         self.assign_tasks(&v);
         let bt = self.base_threat(&v);
+        if Self::strat_on(&p) {
+            self.strat_plan(&mut v, &bt);
+        }
         let mut out = Out { cmds: Vec::new(), budget: p.max_cmds };
 
         self.plan_acu(&mut v, &bt, &mut out);
         self.answer_pings(&v, &mut out);
         self.plan_army(&v, &bt, &mut out);
+        if p.exps {
+            self.plan_experimentals(&v, &bt, &mut out);
+        }
         self.plan_factories(&mut v, &mut out);
         self.plan_engineers(&mut v, &mut out);
         self.plan_mex_upgrades(&v, &mut out);
@@ -1406,6 +1471,12 @@ impl Smart {
         self.plan_drops(&v, &mut out);
         self.plan_scouts(&v, &mut out);
         self.plan_silos(&v, &mut out);
+        if p.nukes {
+            self.plan_nukes(&v, &mut out);
+        }
+        if p.arty {
+            self.plan_arty(&v, &mut out);
+        }
         out.cmds
     }
 
@@ -1730,7 +1801,7 @@ impl Smart {
             v.dem_e * v.inc_m.clamp(0, v.dem_m) / v.dem_m
         } else {
             v.dem_e
-        };
+        } + self.strat_energy(v);
         let target = (dem_e * p.energy_margin / 100).max(v.inc_m * p.energy_ratio);
         let deficit = target - v.inc_e - planned_out;
         let full = v.energy_cap > 0 && v.energy * 10 >= v.energy_cap * 9;
@@ -1835,7 +1906,7 @@ impl Smart {
 
     fn assign_tasks(&mut self, v: &View) {
         let p = v.p;
-        let mut n = [0usize; 10];
+        let mut n = [0usize; 12];
         let slot = |t: Task| t as usize;
         for t in self.tasks.values() {
             n[slot(*t)] += 1;
@@ -1848,7 +1919,10 @@ impl Smart {
                 continue;
             }
             let fast_land = u.tier == 1 && u.speed >= 380 && u.max_hp < 150 * U;
-            let t = if u.domain == NavDomain::Air && (self.air.on || p.drops > 0) {
+            let t = if p.exps && u.role == Role::Experimental && u.domain != NavDomain::Naval {
+                // Phase 81: experimentals (land and air) get their own command.
+                Task::Exp
+            } else if u.domain == NavDomain::Air && (self.air.on || p.drops > 0) {
                 // Phase 80: transports stay off the combat tasks (drops use them).
                 match self.air_task(v, u) {
                     None => continue,
@@ -2079,7 +2153,7 @@ impl Smart {
     }
 
     /// Dynamic (post-opening) builder job.
-    fn pick_job(&self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
+    fn pick_job(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
         let w = v.w;
         let f = v.f;
         let bp = pos(b);
@@ -2092,15 +2166,38 @@ impl Smart {
                 v.want.pgens -= 5;
                 return Some(Work::Build(vec![(f.hydro.clone(), h)]));
             }
+            // Phase 81: strategic profiles build T3 power once a T3 builder and the income exist.
+            let t3 = Self::strat_on(&v.p)
+                && b.tier >= 3
+                && has(w, &f.t3_pgen)
+                && v.inc_m >= 6_000
+                && builder_may_build(w, f, b, &f.t3_pgen);
             let t2 = b.tier >= 2 && has(w, &f.t2_pgen) && v.inc_m >= 1_500;
-            let ty = if t2 { f.t2_pgen.clone() } else { f.generator.clone() };
+            let ty = if t3 {
+                f.t3_pgen.clone()
+            } else if t2 {
+                f.t2_pgen.clone()
+            } else {
+                f.generator.clone()
+            };
             if has(w, &ty) {
                 let a = self.pgen_anchor(v);
                 if let Some(s) = self.find_site(v, &ty, a, 10) {
-                    v.want.pgens -= if t2 { 20 } else { 1 };
+                    v.want.pgens -= if t3 {
+                        let one = w.catalog().get(&f.generator).map(|t| t.energy_per_tick).unwrap_or(1).max(1);
+                        (w.catalog().get(&ty).map(|t| t.energy_per_tick).unwrap_or(0) / one).max(20)
+                    } else if t2 {
+                        20
+                    } else {
+                        1
+                    };
                     return Some(Work::Build(vec![(ty, s)]));
                 }
             }
+        }
+        // Phase 81: an anti-nuke against a seen nuke goes before expansion.
+        if let Some(job) = self.strat_urgent_job(v, b, is_acu) {
+            return Some(job);
         }
         // Phase 80: on a sea-lane map the first naval factory goes before further expansion.
         if v.p.navy
@@ -2173,6 +2270,12 @@ impl Smart {
             if let Some(s) = self.find_site(v, ty, anchor, ring) {
                 return Some(Work::Build(vec![(ty.clone(), s)]));
             }
+        }
+        // Phase 81: experimentals, launchers, anti-nukes, heavy artillery.
+        if Self::strat_on(&v.p)
+            && let Some(job) = self.strat_job(v, b, is_acu)
+        {
+            return Some(job);
         }
         // 4. Reclaim battlefield wrecks.
         if !is_acu
@@ -2429,6 +2532,7 @@ impl Smart {
         let top = cands.iter().map(|(_, t)| t.tier).max().unwrap_or(1);
         let raiders = self.tasks.values().filter(|t| **t == Task::Raid).count();
         let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= v.p.raid_start;
+        let escort_aa_short = v.p.exps && self.enemy_air_seen > 0 && self.escort_aa(v) < 2 * self.strat.exps.len();
         let items: Vec<(String, u32)> = cands
             .iter()
             .map(|(id, t)| {
@@ -2448,6 +2552,10 @@ impl Smart {
                 }
                 if self.enemy_air_seen > 0 && t.weapons.iter().any(|w| w.anti_air) {
                     wgt += 40;
+                }
+                // Phase 81: anti-air for experimental escorts.
+                if escort_aa_short && k == Kind::AntiAir {
+                    wgt += 30;
                 }
                 ((*id).clone(), wgt)
             })
@@ -2567,6 +2675,7 @@ impl Smart {
         let first_land = v.factories.iter().filter(|f| f.role == Role::Factory).map(|f| f.id).min();
         let mut eng_total = v.have[Role::Engineer.code() as usize] as usize + v.eng_queued;
         let mut eng_now = v.eng_queued;
+        let mut t3_short = self.t3_engineers_short(v);
         let facs = v.factories.clone();
         for fac in facs {
             if !out.room() {
@@ -2609,6 +2718,11 @@ impl Smart {
                             FactoryStep::Scout => Self::scout_type(v),
                             FactoryStep::Line => self.land_choice(v, fac),
                         }
+                    } else if t3_short > 0 && fac.tier >= 3 && eng_now < p.eng_parallel {
+                        // Phase 81: T3 engineers for strategic builds.
+                        t3_short -= 1;
+                        is_eng = true;
+                        Self::engineer_for(v, fac.tier)
                     } else if eng_total < v.want.eng && eng_now < p.eng_parallel {
                         is_eng = true;
                         Self::engineer_for(v, fac.tier)
@@ -2714,6 +2828,14 @@ impl Smart {
             }
             let idle = is_idle(e);
             let assisting = matches!(e.orders.front(), Some(UnitOrder::Assist(_)));
+            // Phase 81: T3 engineers start or assist strategic builds first.
+            if e.tier >= 3 && Self::strat_on(&p) && (idle || assisting) && !self.recent(e.id, tick, p.reorder) {
+                match self.strat_engineer(v, e, out) {
+                    Some(true) => continue,
+                    Some(false) => break,
+                    None => {}
+                }
+            }
             if !(idle || assisting) || self.recent(e.id, tick, if idle { p.reorder } else { 300 }) {
                 continue;
             }
@@ -3409,6 +3531,10 @@ impl Smart {
             if s.silo_missiles == 0 || !s.orders.is_empty() || self.recent(s.id, v.tick, 50) {
                 continue;
             }
+            // Phase 81: strategic launchers pick their own targets.
+            if v.p.nukes && s.tier >= 3 {
+                continue;
+            }
             let range = v.w.catalog().get(&s.type_id).map(|t| t.missile_range).filter(|r| *r > 0).unwrap_or(200 * U);
             let sp = pos(s);
             let acu = self
@@ -3703,7 +3829,7 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 54);
+        assert_eq!(Profile::KNOBS.len(), 65);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
