@@ -372,7 +372,7 @@ impl ModStore {
             .take(MAX_LIST_ENTRIES)
             .cloned()
             .collect();
-        out.sort_by(|a, b| (a.uid.to_ascii_lowercase(), a.semver()).cmp(&(b.uid.to_ascii_lowercase(), b.semver())));
+        out.sort_by_key(|a| (a.uid.to_ascii_lowercase(), a.semver()));
         Ok(out)
     }
 

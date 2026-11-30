@@ -362,7 +362,7 @@ pub fn detect_conflicts(mods: &[Mod]) -> Vec<ModConflict> {
     // Phase 87: a mod that declares a dependency on an earlier mod of the list builds on it
     // on purpose (e.g. tweaks the unit its dependency adds), so that is not a collision.
     let deps_of = |name: &str| -> Vec<String> {
-        mods.iter().find(|m| m.name == name).map(|m| crate::mod_index::declared_dependency_uids(m)).unwrap_or_default()
+        mods.iter().find(|m| m.name == name).map(crate::mod_index::declared_dependency_uids).unwrap_or_default()
     };
     let uid_of = |name: &str| mods.iter().find(|m| m.name == name).map(|m| m.uid.to_ascii_lowercase());
     for (blueprint_id, list) in by_bp {
