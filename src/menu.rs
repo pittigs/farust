@@ -5,6 +5,7 @@ mod campaign_screens;
 mod first_run_screens;
 mod lobby_ii_screens;
 mod mod_browser_screen;
+mod options_screen;
 mod profile_screen;
 
 use std::collections::BTreeMap;
@@ -112,6 +113,22 @@ pub struct MenuOptions {
     pub autostart: bool,
     /// Optional Steam-compatible `+connect_lobby <CODE|HOST:PORT>` auto-join target.
     pub connect_lobby: Option<String>,
+    /// Phase 93: Options tab to open (`--tab graphics|audio|...`).
+    pub options_tab: Option<options_screen::OptTab>,
+}
+
+/// Phase 93: parses an Options tab name (`--tab`).
+pub fn parse_options_tab(s: &str) -> Result<options_screen::OptTab, String> {
+    options_screen::OptTab::parse(s).ok_or_else(|| {
+        let names: Vec<&str> = options_screen::OptTab::ALL.iter().map(|t| t.key()).collect();
+        format!("unknown options tab '{s}' (use {})", names.join(", "))
+    })
+}
+
+/// Phase 93: `settings.ini` keys some Options row edits.
+#[cfg(test)]
+pub fn options_rows_by_setting_key() -> Vec<&'static str> {
+    options_screen::rows_by_setting_key()
 }
 
 pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
@@ -189,7 +206,7 @@ enum MpSession {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FocusField {
+pub(crate) enum FocusField {
     None,
     MpHostAddr,
     MpRendezvous,
@@ -197,6 +214,10 @@ enum FocusField {
     MpChat,
     OptPlayerName,
     OptLastHost,
+    /// Phase 93: Options -> Network / Interface text rows.
+    OptRendezvous,
+    OptMapsDir,
+    OptModsDir,
     ReplaySearch,
     ReplayDownloadCode,
     ProfileName,
@@ -223,10 +244,6 @@ enum Action {
     CampaignBack,
     /// Phase 70: host the briefed operation as a 2-player co-op lobby.
     CampaignHostCoop,
-    /// Phase 39 accessibility toggles.
-    ToggleColorblind,
-    ToggleMouseSwap,
-    ToggleSubtitles,
     // Skirmish extras
     Skirmish(LobbyAction),
     CycleAiDiff,
@@ -292,32 +309,12 @@ enum Action {
     ToggleSelectedMod,
     DisableAllMods,
     RefreshMods,
-    // Options
-    CycleResolution,
-    ToggleFullscreen,
-    ToggleVsync,
-    CycleShadow,
-    CycleWater,
-    ToggleBloom,
-    CycleAa,
-    SliderGamma(u16),
-    CycleUiTheme,
-    CycleLanguage,
-    /// Phase 90: UI scale preset, gamepad toggle / deadzone / speed / invert.
-    CycleUiScale,
-    ToggleGamepad,
-    SliderPadDeadzone(u8),
-    SliderPadSpeed(u16),
-    TogglePadInvert,
-    SliderMaster(u8),
-    SliderMusic(u8),
-    SliderSfx(u8),
-    CycleDefaultFaction,
-    ToggleEdgeScroll,
+    // Options (Phase 93: one action per row / tab)
+    Opt(options_screen::OptRow),
+    OptTab(options_screen::OptTab),
     SaveOptions,
     ResetOptions,
     // Phase 23 key bindings
-    ToggleCardHotkeys,
     /// Start capturing a key for row `i` of [`crate::keymap::actions`].
     KeyRow(usize),
     KeysReset,
@@ -403,6 +400,8 @@ struct MenuState {
     mod_browser: mod_browser_screen::ModBrowserPage,
     /// Phase 92: first-run wizard.
     first_run: first_run_screens::FirstRunState,
+    /// Phase 93: Options tabs, live preview and the "Detect best settings" benchmark.
+    options: options_screen::OptionsState,
     /// Where Options / the wizard save `settings.ini` (`None` in unit tests).
     settings_file: Option<PathBuf>,
 }
@@ -411,7 +410,7 @@ impl MenuState {
     fn new(game_dir: &Path, opts: &MenuOptions) -> Result<Self, String> {
         #[cfg(not(test))]
         let settings = {
-            let s = settings::settings_path().map(|p| Settings::load_from(&p).0).unwrap_or_default();
+            let s = settings::settings_path().map(|p| settings::load_upgrading(&p)).unwrap_or_default();
             settings::set_active(Some(s.clone()));
             s
         };
@@ -489,6 +488,7 @@ impl MenuState {
                 crate::mods::mods_dir()
             }),
             first_run: first_run_screens::FirstRunState::new(game_dir),
+            options: options_screen::OptionsState::default(),
             settings_file: if cfg!(test) { None } else { settings::settings_path() },
         };
         match st.screen {
@@ -515,6 +515,12 @@ impl MenuState {
                 };
                 for s in path {
                     st.first_run_go(*s);
+                }
+            }
+            ScreenId::Options => {
+                st.navigate(ScreenId::Options);
+                if let Some(t) = opts.options_tab {
+                    st.options.tab = t;
                 }
             }
             ScreenId::ModBrowser => {
@@ -935,6 +941,10 @@ impl MenuState {
         let from = self.screen;
         self.screen = to;
         self.keys_capture = None;
+        // Phase 93: leaving Options / Keys without SAVE & APPLY drops the live preview.
+        if matches!(from, ScreenId::Options | ScreenId::Keys) && !matches!(to, ScreenId::Options | ScreenId::Keys) {
+            self.revert_preview();
+        }
         match to {
             // Options <-> Keys share one draft (unsaved key edits survive the round trip).
             ScreenId::Options if from == ScreenId::Keys => {
@@ -2332,265 +2342,6 @@ impl MenuState {
         c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
     }
 
-    // ---- Options -------------------------------------------------------------
-
-    fn options_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
-        let f = Frame::new(w, h);
-        let c = f.content;
-        let col_w = ((c.w - 24.0) * 0.5).max(320.0);
-        let lx = c.x;
-        let rx = c.x + col_w + 24.0;
-        let lw = 150.0;
-        let ctrl_w = (col_w - lw - 28.0).max(160.0);
-        let y = c.y + 52.0;
-        let step = Self::options_step(c.h);
-        let row_h = (step - 10.0).clamp(22.0, 30.0);
-        let mut out = vec![
-            (Rect::new(lx + 14.0 + lw, y, ctrl_w, row_h), Action::CycleResolution),
-            (Rect::new(lx + 14.0 + lw, y + step, ctrl_w, row_h), Action::ToggleFullscreen),
-            (Rect::new(lx + 14.0 + lw, y + step * 2.0, ctrl_w, row_h), Action::ToggleVsync),
-            (Rect::new(lx + 14.0 + lw, y + step * 3.0, ctrl_w, row_h), Action::CycleShadow),
-            (Rect::new(lx + 14.0 + lw, y + step * 4.0, ctrl_w, row_h), Action::CycleWater),
-            (Rect::new(lx + 14.0 + lw, y + step * 5.0, ctrl_w, row_h), Action::ToggleBloom),
-            (Rect::new(lx + 14.0 + lw, y + step * 6.0, ctrl_w, row_h), Action::CycleAa),
-            (Rect::new(lx + 14.0 + lw, y + step * 7.0, ctrl_w, row_h), Action::SliderGamma(self.draft.gamma_x100)),
-            (Rect::new(lx + 14.0 + lw, y + step * 8.0, ctrl_w, row_h), Action::SliderMaster(self.draft.master_volume)),
-            (Rect::new(lx + 14.0 + lw, y + step * 9.0, ctrl_w, row_h), Action::SliderMusic(self.draft.music_volume)),
-            (Rect::new(lx + 14.0 + lw, y + step * 10.0, ctrl_w, row_h), Action::SliderSfx(self.draft.sfx_volume)),
-            (Rect::new(lx + 14.0 + lw, y + step * 11.0, ctrl_w, row_h), Action::CycleUiTheme),
-            (Rect::new(lx + 14.0 + lw, y + step * 12.0, ctrl_w, row_h), Action::CycleLanguage),
-            (Rect::new(lx + 14.0 + lw, y + step * 13.0, ctrl_w, row_h), Action::CycleUiScale),
-        ];
-        let rstep = step;
-        let rctrl_w = (col_w - lw - 28.0).max(160.0);
-        let right = [
-            Action::Focus(FocusField::OptPlayerName),
-            Action::CycleDefaultFaction,
-            Action::ToggleEdgeScroll,
-            Action::Focus(FocusField::OptLastHost),
-            Action::ToggleCardHotkeys,
-            Action::Go(ScreenId::Keys),
-            Action::ToggleColorblind,
-            Action::ToggleMouseSwap,
-            Action::ToggleSubtitles,
-            Action::ToggleGamepad,
-            Action::SliderPadDeadzone(self.draft.pad_deadzone),
-            Action::SliderPadSpeed(self.draft.pad_speed),
-            Action::TogglePadInvert,
-            Action::RunFirstRun,
-        ];
-        for (i, act) in right.into_iter().enumerate() {
-            out.push((Rect::new(rx + 14.0 + lw, y + rstep * i as f32, rctrl_w, row_h), act));
-        }
-        out.extend([
-            (f.footer_button(0, false, 160.0), Action::BackToMain),
-            (f.footer_button(1, false, 160.0), Action::ResetOptions),
-            (f.footer_button(0, true, 220.0), Action::SaveOptions),
-        ]);
-        out
-    }
-
-    /// Row pitch of the options columns (14 rows must fit the content height).
-    fn options_step(content_h: f32) -> f32 {
-        ((content_h - 68.0) / 14.0).clamp(30.0, 42.0)
-    }
-
-    fn draw_options(&self, c: &mut Canvas) {
-        let lang = self.preview_lang();
-        let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
-        let f = Frame::new(c.w, c.h);
-        let path_lbl =
-            settings::settings_path().map(|p| p.display().to_string()).unwrap_or_else(|| "settings.ini".to_string());
-        c.chrome(&f, &tr("ui.options", "OPTIONS"), &path_lbl);
-        let cnt = f.content;
-        let col_w = ((cnt.w - 24.0) * 0.5).max(320.0);
-        let lx = cnt.x;
-        let rx = cnt.x + col_w + 24.0;
-        let lw = 150.0;
-        c.titled_panel(Rect::new(lx, cnt.y, col_w, cnt.h), &tr("ui.graphics_audio", "GRAPHICS & AUDIO"));
-        c.titled_panel(Rect::new(rx, cnt.y, col_w, cnt.h), &tr("ui.gameplay_controls", "GAMEPLAY & CONTROLS"));
-
-        for (r, act) in self.options_widgets(c.w, c.h) {
-            let st = WState { hover: c.is_hover(r), ..Default::default() };
-            let mut label = |txt: &str| {
-                c.text_in(Rect::new(r.x - lw, r.y, lw - 8.0, r.h), bold(14.0), txt, theme::DIM, Align::Left);
-            };
-            match act {
-                Action::CycleResolution => {
-                    label(&tr("ui.resolution", "Resolution"));
-                    c.cycler(r, &format!("{}x{}", self.draft.resolution.0, self.draft.resolution.1), st);
-                }
-                Action::ToggleFullscreen => {
-                    label(&tr("ui.fullscreen", "Fullscreen"));
-                    c.checkbox(r, self.draft.fullscreen, st);
-                }
-                Action::ToggleVsync => {
-                    label(&tr("ui.vsync", "VSync"));
-                    c.checkbox(r, self.draft.vsync, st);
-                }
-                Action::CycleShadow => {
-                    label(&tr("ui.shadows", "Shadows"));
-                    c.cycler(r, self.draft.shadow_quality.key(), st);
-                }
-                Action::CycleWater => {
-                    label(&tr("ui.water", "Water"));
-                    c.cycler(r, self.draft.water_quality.key(), st);
-                }
-                Action::ToggleBloom => {
-                    label(&tr("ui.bloom", "Bloom"));
-                    c.checkbox(r, self.draft.bloom, st);
-                }
-                Action::CycleAa => {
-                    label(&tr("ui.aa", "Anti-Aliasing"));
-                    c.cycler(r, self.draft.aa.label(), st);
-                }
-                Action::SliderGamma(_) => {
-                    label(&tr("ui.gamma", "Gamma"));
-                    let frac = (self.draft.gamma_x100.saturating_sub(settings::GAMMA_MIN_X100)) as f32
-                        / (settings::GAMMA_MAX_X100 - settings::GAMMA_MIN_X100) as f32;
-                    c.slider(r, frac.clamp(0.0, 1.0), &settings::format_gamma_x100(self.draft.gamma_x100), st);
-                }
-                Action::CycleUiTheme => {
-                    label(&tr("ui.ui_theme", "UI Theme"));
-                    c.cycler(r, self.draft.ui_theme.label(), st);
-                }
-                Action::CycleLanguage => {
-                    label(&tr("ui.language", "Language"));
-                    let shown = crate::loc::language_display_name(&lang);
-                    c.cycler(r, &shown, st);
-                }
-                Action::SliderMaster(_) => {
-                    label(&tr("ui.master_volume", "Master Volume"));
-                    c.slider(r, self.draft.master_volume as f32 / 100.0, &format!("{}%", self.draft.master_volume), st);
-                }
-                Action::SliderMusic(_) => {
-                    label(&tr("ui.music_volume", "Music Volume"));
-                    c.slider(r, self.draft.music_volume as f32 / 100.0, &format!("{}%", self.draft.music_volume), st);
-                }
-                Action::SliderSfx(_) => {
-                    label(&tr("ui.sfx_volume", "SFX Volume"));
-                    c.slider(r, self.draft.sfx_volume as f32 / 100.0, &format!("{}%", self.draft.sfx_volume), st);
-                }
-                Action::Focus(FocusField::OptPlayerName) => {
-                    label(&tr("ui.player_name", "Player Name"));
-                    c.text_field(r, &self.draft.player_name, self.focus == FocusField::OptPlayerName, "Commander", st);
-                }
-                Action::CycleDefaultFaction => {
-                    label(&tr("ui.default_faction", "Default Faction"));
-                    c.cycler(r, &faction_label(self.draft.default_faction), st);
-                }
-                Action::ToggleEdgeScroll => {
-                    label(&tr("ui.edge_scroll", "Edge Scroll"));
-                    c.checkbox(r, self.draft.edge_scroll, st);
-                }
-                Action::Focus(FocusField::OptLastHost) => {
-                    label(&tr("ui.default_host", "Default Host"));
-                    c.text_field(
-                        r,
-                        &self.draft.last_host,
-                        self.focus == FocusField::OptLastHost,
-                        "127.0.0.1:15000",
-                        st,
-                    );
-                }
-                Action::ToggleCardHotkeys => {
-                    label(&tr("ui.card_hotkeys", "Card Grid Keys"));
-                    c.checkbox(r, self.draft.card_hotkeys, st);
-                }
-                Action::ToggleColorblind => {
-                    label(&tr("ui.colorblind", "Colour-blind Mode"));
-                    c.checkbox(r, self.draft.colorblind, st);
-                }
-                Action::ToggleMouseSwap => {
-                    label(&tr("ui.mouse_swap", "Swap Mouse Buttons"));
-                    c.checkbox(r, self.draft.mouse_swap, st);
-                }
-                Action::ToggleSubtitles => {
-                    label(&tr("ui.subtitles", "Subtitles"));
-                    c.checkbox(r, self.draft.subtitles, st);
-                }
-                Action::CycleUiScale => {
-                    label(&tr("ui.ui_scale", "UI Scale"));
-                    // The scale `auto` picks for this window (physical size = logical × scale).
-                    let eff = settings::effective_ui_scale(
-                        self.draft.ui_scale,
-                        (c.w * c.scale).round() as u32,
-                        (c.h * c.scale).round() as u32,
-                        settings::ui_dpi(),
-                    );
-                    let txt = match self.draft.ui_scale {
-                        settings::UiScale::Auto => format!("{} ({:.0}%)", tr("ui.auto", "AUTO"), eff * 100.0),
-                        p => p.label(),
-                    };
-                    c.cycler(r, &txt, st);
-                }
-                Action::ToggleGamepad => {
-                    label(&tr("ui.gamepad", "Gamepad"));
-                    c.checkbox(r, self.draft.gamepad, st);
-                }
-                Action::SliderPadDeadzone(_) => {
-                    label(&tr("ui.pad_deadzone", "Stick Deadzone"));
-                    let frac = f32::from(self.draft.pad_deadzone) / f32::from(settings::PAD_DEADZONE_MAX);
-                    c.slider(r, frac.clamp(0.0, 1.0), &format!("{}%", self.draft.pad_deadzone), st);
-                }
-                Action::SliderPadSpeed(_) => {
-                    label(&tr("ui.pad_speed", "Gamepad Speed"));
-                    let span = f32::from(settings::PAD_SPEED_MAX - settings::PAD_SPEED_MIN);
-                    let frac = f32::from(self.draft.pad_speed.saturating_sub(settings::PAD_SPEED_MIN)) / span;
-                    c.slider(r, frac.clamp(0.0, 1.0), &format!("{}%", self.draft.pad_speed), st);
-                }
-                Action::TogglePadInvert => {
-                    label(&tr("ui.pad_invert", "Invert Stick Y"));
-                    c.checkbox(r, self.draft.pad_invert_y, st);
-                }
-                Action::RunFirstRun => {
-                    label(&tr("ui.fr.run_setup", "Setup Wizard"));
-                    c.button(r, &tr("ui.fr.run", "RUN SETUP"), st);
-                }
-                Action::Go(ScreenId::Keys) => {
-                    label(&tr("ui.key_bindings", "Key Bindings"));
-                    let n = self.draft.keys.conflicts().len();
-                    let edit = tr("ui.edit_keys", "EDIT KEYS");
-                    let txt = if n > 0 {
-                        format!("{edit} ({n} {})", tr("ui.conflicts", "CONFLICTS"))
-                    } else if self.draft.keys.is_default() {
-                        format!("{edit} ({})", tr("ui.keys_default", "DEFAULT"))
-                    } else {
-                        format!("{edit} ({})", tr("ui.keys_custom", "CUSTOM"))
-                    };
-                    c.button(r, &txt, st);
-                }
-                Action::BackToMain => c.button(r, &tr("ui.back", "BACK"), st),
-                Action::ResetOptions => c.button(r, &tr("ui.defaults", "DEFAULTS"), st),
-                Action::SaveOptions => {
-                    c.button(r, &tr("ui.save_apply", "SAVE & APPLY"), WState { primary: true, ..st })
-                }
-                _ => {}
-            }
-        }
-
-        // Mouse legend below the right column's rows when there is room (keys: see EDIT KEYS)
-        let ky0 = cnt.y + 52.0 + Self::options_step(cnt.h) * 14.0 + 12.0;
-        if ky0 + 20.0 < cnt.bottom() - 8.0 {
-            c.text(rx + 14.0, ky0, bold(14.0), "MOUSE", theme::GOLD);
-        }
-        let binds = [
-            "LMB / Box : Select units   Dbl-click : Select same type",
-            "RMB / Drag : Order / Formation   Ctrl+RMB drag : Area",
-            "Card: LMB queue/place, Shift x5, RMB remove one",
-            "Alt+LMB : Alert ping   Alt+Shift+LMB : Attack ping",
-            "Alt+RMB : Move ping   Edge of screen : Scroll",
-        ];
-        for (i, line) in binds.iter().enumerate() {
-            let y = ky0 + 24.0 + i as f32 * 22.0;
-            if y + 20.0 < cnt.bottom() - 8.0 {
-                c.text(rx + 14.0, y, body(13.0), line, theme::TEXT);
-            }
-        }
-
-        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
-    }
-
     // ---- Interaction handling ------------------------------------------------
 
     fn click(&mut self, w: f32, h: f32, px: f32, py: f32) -> MenuEvent {
@@ -2652,21 +2403,7 @@ impl MenuState {
             | Action::FrSkirmish
             | Action::FrCampaign
             | Action::FrMainMenu => return self.first_run_click(act),
-            Action::ToggleColorblind => self.draft.colorblind = !self.draft.colorblind,
-            Action::ToggleMouseSwap => self.draft.mouse_swap = !self.draft.mouse_swap,
-            Action::ToggleSubtitles => self.draft.subtitles = !self.draft.subtitles,
-            Action::CycleUiScale => {
-                self.draft.ui_scale = self.draft.ui_scale.next_preset();
-                self.set_status(
-                    format!("UI scale: {} (click SAVE & APPLY to keep)", self.draft.ui_scale.label()),
-                    false,
-                );
-            }
-            Action::ToggleGamepad => self.draft.gamepad = !self.draft.gamepad,
-            Action::TogglePadInvert => self.draft.pad_invert_y = !self.draft.pad_invert_y,
-            Action::SliderPadDeadzone(_) | Action::SliderPadSpeed(_) => {
-                self.set_pad_slider(act, rect, px);
-            }
+            Action::Opt(_) | Action::OptTab(_) => return self.options_click(act, rect, px),
             Action::Quit => return MenuEvent::Quit,
             Action::BackToMain => self.navigate(ScreenId::Main),
             Action::Skirmish(la) => {
@@ -2918,57 +2655,6 @@ impl MenuState {
                 let en = self.mods_items.iter().filter(|m| m.enabled).count();
                 self.set_status(format!("Refreshed: {} mod(s) found ({en} enabled)", self.mods_items.len()), false);
             }
-            Action::CycleResolution => {
-                let i = RESOLUTIONS.iter().position(|r| *r == self.draft.resolution).unwrap_or(0);
-                self.draft.resolution = RESOLUTIONS[(i + 1) % RESOLUTIONS.len()];
-            }
-            Action::ToggleFullscreen => self.draft.fullscreen = !self.draft.fullscreen,
-            Action::ToggleVsync => self.draft.vsync = !self.draft.vsync,
-            Action::CycleShadow => {
-                let i = ShadowQuality::ALL.iter().position(|q| *q == self.draft.shadow_quality).unwrap_or(0);
-                self.draft.shadow_quality = ShadowQuality::ALL[(i + 1) % ShadowQuality::ALL.len()];
-            }
-            Action::CycleWater => {
-                let i = WaterQuality::ALL.iter().position(|q| *q == self.draft.water_quality).unwrap_or(0);
-                self.draft.water_quality = WaterQuality::ALL[(i + 1) % WaterQuality::ALL.len()];
-            }
-            Action::ToggleBloom => self.draft.bloom = !self.draft.bloom,
-            Action::CycleAa => {
-                let i = settings::AaMode::ALL.iter().position(|m| *m == self.draft.aa).unwrap_or(0);
-                self.draft.aa = settings::AaMode::ALL[(i + 1) % settings::AaMode::ALL.len()];
-            }
-            Action::SliderGamma(_) => {
-                let track_w = (rect.w - 56.0).max(20.0);
-                let frac = ((px - rect.x) / track_w).clamp(0.0, 1.0);
-                let span = (settings::GAMMA_MAX_X100 - settings::GAMMA_MIN_X100) as f32;
-                self.draft.gamma_x100 = settings::GAMMA_MIN_X100 + (frac * span).round() as u16;
-            }
-            Action::CycleUiTheme => {
-                let i = UiTheme::ALL.iter().position(|t| *t == self.draft.ui_theme).unwrap_or(0);
-                self.draft.ui_theme = UiTheme::ALL[(i + 1) % UiTheme::ALL.len()];
-                self.set_status(format!("Theme: {} (click SAVE & APPLY to keep)", self.draft.ui_theme.label()), false);
-            }
-            Action::CycleLanguage => {
-                let langs = crate::loc::available_languages();
-                let i = langs.iter().position(|(c, _)| c == &self.draft.language).unwrap_or(0);
-                let (next_code, next_name) = &langs[(i + 1) % langs.len()];
-                self.draft.language = next_code.clone();
-                self.set_status(format!("Language: {next_name} (click SAVE & APPLY to keep)"), false);
-            }
-            Action::SliderMaster(_) | Action::SliderMusic(_) | Action::SliderSfx(_) => {
-                let track_w = (rect.w - 56.0).max(20.0);
-                let val = (((px - rect.x) / track_w).clamp(0.0, 1.0) * 100.0).round() as u8;
-                match act {
-                    Action::SliderMaster(_) => self.draft.master_volume = val,
-                    Action::SliderMusic(_) => self.draft.music_volume = val,
-                    _ => self.draft.sfx_volume = val,
-                }
-            }
-            Action::CycleDefaultFaction => {
-                self.draft.default_faction = (self.draft.default_faction + 1) % FACTIONS.len();
-            }
-            Action::ToggleEdgeScroll => self.draft.edge_scroll = !self.draft.edge_scroll,
-            Action::ToggleCardHotkeys => self.draft.card_hotkeys = !self.draft.card_hotkeys,
             Action::KeyRow(i) => {
                 if let Some(info) = crate::keymap::actions().get(i) {
                     self.keys_capture = Some((info.action, self.shift_held));
@@ -2990,7 +2676,17 @@ impl MenuState {
             Action::KeysBack => self.navigate(ScreenId::Options),
             Action::KeysScroll(d) => self.scroll_keys(d, h),
             Action::ResetOptions => {
-                self.draft = Settings::default();
+                // Phase 93: the game folder, wizard state, enabled mods and kept unknown keys
+                // are not options; DEFAULTS leaves them alone.
+                let keep = self.draft.clone();
+                self.draft = Settings {
+                    game_dir: keep.game_dir,
+                    first_run_done: keep.first_run_done,
+                    mods: keep.mods,
+                    unknown: keep.unknown,
+                    ..Settings::default()
+                };
+                self.publish_preview();
                 self.set_status("Defaults restored (click SAVE & APPLY)", false);
             }
             Action::SaveOptions => {
@@ -3005,54 +2701,8 @@ impl MenuState {
         MenuEvent::None
     }
 
-    /// Phase 90 gamepad sliders (deadzone `0..=60` %, speed `25..=300` %).
-    fn set_pad_slider(&mut self, act: Action, r: Rect, px: f32) {
-        let track_w = (r.w - 56.0).max(20.0);
-        let frac = ((px - r.x) / track_w).clamp(0.0, 1.0);
-        match act {
-            Action::SliderPadDeadzone(_) => {
-                self.draft.pad_deadzone = (frac * f32::from(settings::PAD_DEADZONE_MAX)).round() as u8;
-            }
-            Action::SliderPadSpeed(_) => {
-                let span = f32::from(settings::PAD_SPEED_MAX - settings::PAD_SPEED_MIN);
-                let v = settings::PAD_SPEED_MIN + (frac * span).round() as u16;
-                self.draft.pad_speed = (v + 2) / 5 * 5;
-            }
-            _ => {}
-        }
-    }
-
     fn drag_slider(&mut self, w: f32, h: f32, px: f32, py: f32) -> bool {
-        if self.screen != ScreenId::Options {
-            return false;
-        }
-        for (r, act) in self.options_widgets(w, h) {
-            if matches!(act, Action::SliderPadDeadzone(_) | Action::SliderPadSpeed(_)) && r.contains(px, py) {
-                self.set_pad_slider(act, r, px);
-                return true;
-            }
-            if matches!(
-                act,
-                Action::SliderMaster(_) | Action::SliderMusic(_) | Action::SliderSfx(_) | Action::SliderGamma(_)
-            ) && r.contains(px, py)
-            {
-                let track_w = (r.w - 56.0).max(20.0);
-                let frac = ((px - r.x) / track_w).clamp(0.0, 1.0);
-                let val = (frac * 100.0).round() as u8;
-                match act {
-                    Action::SliderMaster(_) => self.draft.master_volume = val,
-                    Action::SliderMusic(_) => self.draft.music_volume = val,
-                    Action::SliderSfx(_) => self.draft.sfx_volume = val,
-                    Action::SliderGamma(_) => {
-                        let span = (settings::GAMMA_MAX_X100 - settings::GAMMA_MIN_X100) as f32;
-                        self.draft.gamma_x100 = settings::GAMMA_MIN_X100 + (frac * span).round() as u16;
-                    }
-                    _ => {}
-                }
-                return true;
-            }
-        }
-        false
+        self.screen == ScreenId::Options && self.options_drag(w, h, px, py)
     }
 
     // ---- Phase 23 Keys screen --------------------------------------------------
@@ -3230,14 +2880,39 @@ impl MenuState {
     fn save_options(&mut self) -> Result<(), String> {
         let name = validate_name(&self.draft.player_name)?;
         let last_host = validate_host_addr(&self.draft.last_host)?;
+        let rendezvous = validate_host_addr(&self.draft.rendezvous_server)?;
+        let maps_dir = settings::validate_game_dir(&self.draft.maps_dir)?;
+        let mods_dir = settings::validate_game_dir(&self.draft.mods_dir)?;
         self.draft.player_name = name;
         self.draft.last_host = last_host;
+        self.draft.rendezvous_server = rendezvous;
+        let folders_changed = maps_dir != self.settings.maps_dir || mods_dir != self.settings.mods_dir;
+        self.draft.maps_dir = maps_dir;
+        self.draft.mods_dir = mods_dir;
         if let Some(p) = self.settings_file.as_ref() {
             self.draft.save_to(p)?;
         }
         self.settings = self.draft.clone();
-        settings::set_active(Some(self.settings.clone()));
-        crate::loc::set_language(&self.settings.language);
+        self.options.previewing = false;
+        #[cfg(not(test))]
+        {
+            settings::set_active(Some(self.settings.clone()));
+            crate::loc::set_language(&self.settings.language);
+            // Phase 93: new maps / mods folders are scanned at once.
+            if folders_changed {
+                if let Ok(maps) = lobby::scan_maps(&self.game_dir) {
+                    let cur = self.lobby.as_ref().map(|l| l.map().id.clone()).unwrap_or_else(|| "SCMP_001".into());
+                    let seed = self.lobby.as_ref().map(|l| l.seed).unwrap_or(crate::sim::DEFAULT_SEED);
+                    let s = &self.settings;
+                    let lob =
+                        LobbyState::with_maps(&self.game_dir, maps, &cur, seed, &s.player_name, s.default_faction);
+                    self.map_count = lob.maps.len();
+                    self.lobby = Some(lob);
+                }
+                self.refresh_mods();
+            }
+        }
+        let _ = folders_changed;
         Ok(())
     }
 
@@ -3294,6 +2969,9 @@ impl MenuState {
             FocusField::MpChat => Some(&mut self.mp_chat_input),
             FocusField::OptPlayerName => Some(&mut self.draft.player_name),
             FocusField::OptLastHost => Some(&mut self.draft.last_host),
+            FocusField::OptRendezvous => Some(&mut self.draft.rendezvous_server),
+            FocusField::OptMapsDir => Some(&mut self.draft.maps_dir),
+            FocusField::OptModsDir => Some(&mut self.draft.mods_dir),
             FocusField::ReplaySearch => Some(&mut self.replay_search),
             FocusField::ReplayDownloadCode => Some(&mut self.replay_download_code),
             FocusField::ProfileName => Some(&mut self.profile.name),
@@ -3633,11 +3311,13 @@ impl ApplicationHandler for ShellApp {
         let browser_dirty = self.state.poll_browser();
         let mod_browser_dirty = self.state.poll_mod_browser();
         let (first_run_dirty, ev) = self.state.poll_first_run();
+        // Phase 93: "Detect best settings" progress / result.
+        let bench_dirty = self.state.poll_bench();
         if !matches!(ev, MenuEvent::None) {
             self.handle_menu_event(event_loop, ev);
         }
         if let ActiveMode::Menu(Some(ref gpu)) = self.active {
-            if mp_dirty || profile_dirty || browser_dirty || mod_browser_dirty || first_run_dirty {
+            if mp_dirty || profile_dirty || browser_dirty || mod_browser_dirty || first_run_dirty || bench_dirty {
                 gpu.window.request_redraw();
             }
             let idle = matches!(self.state.mp_session, MpSession::None)
@@ -3799,9 +3479,17 @@ impl ApplicationHandler for ShellApp {
                         _ => {
                             if let Some(t) = &event.text {
                                 let is_search = self.state.focus == FocusField::ReplaySearch;
+                                // Phase 93: folder fields take long, non-ASCII paths.
+                                let is_path =
+                                    matches!(self.state.focus, FocusField::OptMapsDir | FocusField::OptModsDir);
                                 if let Some(f) = self.state.active_field_mut() {
                                     for ch in t.chars() {
-                                        if (ch.is_ascii_graphic() || ch == ' ') && f.len() < 48 {
+                                        let ok = if is_path {
+                                            !ch.is_control() && f.len() < 1024
+                                        } else {
+                                            (ch.is_ascii_graphic() || ch == ' ') && f.len() < 48
+                                        };
+                                        if ok {
                                             f.push(ch);
                                         }
                                     }
@@ -4409,12 +4097,12 @@ mod tests {
         st.navigate(ScreenId::Options);
         let ws = st.options_widgets(1280.0, 800.0);
         let find = |pred: fn(&Action) -> bool| ws.iter().find(|(_, a)| pred(a)).unwrap().0.center();
-        let (rx, ry) = find(|a| matches!(a, Action::CycleResolution));
+        let (rx, ry) = find(|a| matches!(a, Action::Opt(options_screen::OptRow::Resolution)));
         let before = st.draft.resolution;
         st.click(1280.0, 800.0, rx, ry);
         assert_ne!(st.draft.resolution, before);
 
-        let (vx, vy) = find(|a| matches!(a, Action::ToggleVsync));
+        let (vx, vy) = find(|a| matches!(a, Action::Opt(options_screen::OptRow::Vsync)));
         let bv = st.draft.vsync;
         st.click(1280.0, 800.0, vx, vy);
         assert_ne!(st.draft.vsync, bv);
@@ -4548,8 +4236,10 @@ mod tests {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.navigate(ScreenId::Options);
         assert_eq!(st.draft.language, "us");
+        st.options.tab = options_screen::OptTab::Interface;
         let ws = st.options_widgets(1280.0, 800.0);
-        let (cx, cy) = ws.iter().find(|(_, a)| matches!(a, Action::CycleLanguage)).unwrap().0.center();
+        let (cx, cy) =
+            ws.iter().find(|(_, a)| matches!(a, Action::Opt(options_screen::OptRow::Language))).unwrap().0.center();
         st.click(1280.0, 800.0, cx, cy);
         assert_eq!(st.draft.language, "de");
         let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
@@ -4889,6 +4579,139 @@ mod tests {
         assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(60)].join("\n"));
     }
 
+    /// Phase 93: every Options tab lays out at 1280×720 … 4K under every UI scale (no overlaps,
+    /// big enough targets, nothing drawn off-window, each row's label inside the panel), in
+    /// both themes, with an env override marker and a running benchmark shown.
+    #[test]
+    fn options_tabs_fit_every_resolution_and_ui_scale() {
+        use crate::settings::effective_ui_scale;
+        use crate::ui_kit::layout_check::{RESOLUTIONS, SCALES, problems};
+        use options_screen::OptTab;
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Options);
+        let mut errors = Vec::new();
+        for classic in [false, true] {
+            st.draft.ui_theme = if classic { UiTheme::Classic } else { UiTheme::Modern };
+            for tab in OptTab::ALL {
+                st.options.tab = tab;
+                for (w, h) in RESOLUTIONS {
+                    for setting in SCALES {
+                        let sc = effective_ui_scale(setting, w, h, 1.0);
+                        let (lw, lh) = (w as f32 / sc, h as f32 / sc);
+                        let ctx = format!("{tab:?} classic={classic} {w}x{h} {} (scale {sc})", setting.key());
+                        let ws = st.widgets(lw, lh);
+                        let rows = ws.iter().filter(|(_, a)| MenuState::row_of(*a).is_some()).count();
+                        if rows != tab.rows().len() {
+                            errors.push(format!("{ctx}: {rows} of {} rows laid out", tab.rows().len()));
+                        }
+                        let rects: Vec<(String, [f32; 4])> =
+                            ws.iter().map(|(r, a)| (format!("{a:?}"), [r.x, r.y, r.w, r.h])).collect();
+                        for p in problems(&rects, lw, lh, sc, true) {
+                            errors.push(format!("{ctx}: {p}"));
+                        }
+                        let f = Frame::new(lw, lh);
+                        for (r, a) in &ws {
+                            if MenuState::row_of(*a).is_some()
+                                && (r.x - 200.0 < f.content.x || r.bottom() > f.content.bottom())
+                            {
+                                errors.push(format!("{ctx}: row {a:?} at {r:?} leaves the panel"));
+                            }
+                        }
+                        let mut c = Canvas::new_scaled(w as f32, h as f32, sc, &st.fonts, &st.images, None);
+                        st.draw(&mut c);
+                        let outside = c
+                            .batches
+                            .iter()
+                            .flat_map(|b| b.verts.iter())
+                            .filter(|v| v.pos.iter().any(|p| !p.is_finite() || p.abs() > 1.001))
+                            .count();
+                        if outside > 0 {
+                            errors.push(format!("{ctx}: {outside} vertices drawn outside the window"));
+                        }
+                    }
+                }
+            }
+        }
+        errors.dedup();
+        assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(60)].join("\n"));
+    }
+
+    /// Phase 93: rows edit the draft, tabs switch, sliders drag, DEFAULTS keeps the game folder,
+    /// leaving without saving drops the preview, the preset cycler applies whole presets.
+    #[test]
+    fn options_rows_tabs_and_preview() {
+        use crate::first_run::GraphicsPreset;
+        use options_screen::{OptRow, OptTab};
+        let size = (1280.0, 800.0);
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Options);
+        let at = |st: &MenuState, pred: &dyn Fn(&Action) -> bool| {
+            st.options_widgets(size.0, size.1).into_iter().find(|(_, a)| pred(a)).map(|(r, _)| r).unwrap()
+        };
+        // Tabs.
+        let r = at(&st, &|a| *a == Action::OptTab(OptTab::Audio));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(st.options.tab, OptTab::Audio);
+        // A volume slider: click at the left end = 0 %, drag to the right end = 100 %.
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::Voice));
+        st.click(size.0, size.1, r.x + 1.0, r.center().1);
+        assert_eq!(st.draft.voice_volume, 0);
+        assert!(st.options.previewing, "a change is previewed live");
+        assert!(st.drag_slider(size.0, size.1, r.right() - 1.0, r.center().1));
+        assert_eq!(st.draft.voice_volume, 100);
+        // Camera speed slider snaps to 5 %.
+        st.options.tab = OptTab::Camera;
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::ScrollSpeed));
+        st.click(size.0, size.1, r.x + (r.w - 56.0) * 0.37, r.center().1);
+        assert_eq!(st.draft.scroll_speed % 5, 0);
+        assert_ne!(st.draft.scroll_speed, 100);
+        // Graphics preset cycler: whole presets; a single knob makes it CUSTOM.
+        st.options.tab = OptTab::Graphics;
+        assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::High));
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::Preset));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Ultra));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Low));
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::Bloom));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(GraphicsPreset::matching(&st.draft), None);
+        // The status says when a change applies.
+        assert!(st.status.contains("next match"), "{}", st.status);
+        // Network text rows edit their settings.
+        st.options.tab = OptTab::Network;
+        let r = at(&st, &|a| *a == Action::Focus(FocusField::OptRendezvous));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(st.focus, FocusField::OptRendezvous);
+        *st.active_field_mut().unwrap() = "relay.example.org:15050".into();
+        // DEFAULTS keeps the game folder and the wizard state.
+        st.draft.game_dir = "/games/fa".into();
+        st.draft.first_run_done = true;
+        st.click(size.0, size.1, Frame::new(size.0, size.1).footer_button(1, false, 160.0).center().0, size.1 - 32.0);
+        assert_eq!(st.draft.game_dir, "/games/fa");
+        assert!(st.draft.first_run_done);
+        assert_eq!(st.draft.voice_volume, 100);
+        // SAVE validates and keeps; leaving without saving drops the preview.
+        st.draft.rendezvous_server = "bad address".into();
+        assert!(st.save_options().is_err());
+        st.draft.rendezvous_server = "relay.example.org:15050".into();
+        st.draft.music_volume = 33;
+        st.save_options().unwrap();
+        assert_eq!(st.settings.music_volume, 33);
+        assert!(!st.options.previewing);
+        st.draft.music_volume = 5;
+        st.publish_preview();
+        st.navigate(ScreenId::Main);
+        assert!(!st.options.previewing);
+        st.navigate(ScreenId::Options);
+        assert_eq!(st.draft.music_volume, 33, "the unsaved change is gone");
+        // Key bindings and the mod manager open their screens.
+        st.options.tab = OptTab::Controls;
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::KeyBindings));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(st.screen, ScreenId::Keys);
+    }
+
     fn temp_root(tag: &str) -> crate::map_pack::TempDir {
         let p = std::env::temp_dir().join(format!("farust-menu-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
@@ -5032,6 +4855,7 @@ mod tests {
 
         // Options -> Setup wizard runs the full wizard again; the language page switches it.
         st.navigate(ScreenId::Options);
+        st.options.tab = options_screen::OptTab::Interface;
         click_where(&mut st, size, "RUN SETUP", |a| *a == Action::RunFirstRun).unwrap();
         assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
         assert!(st.first_run.full);

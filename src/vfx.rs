@@ -111,17 +111,15 @@ const MAX_PENDING_STEPS: usize = 32;
 
 static DENSITY_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Phase 78: effect density multiplier (`FARUST_FX_DENSITY`, `bench-render --effect-density`):
-/// every particle request places `density` particles (extra ones are jittered copies).
+/// Phase 78: effect density multiplier (`bench-render --effect-density`, else the Phase 93
+/// `effect_density` setting / `FARUST_FX_DENSITY`): every particle request places `density`
+/// particles (extra ones are jittered copies).
 pub fn effect_density() -> f32 {
     let bits = DENSITY_BITS.load(std::sync::atomic::Ordering::Relaxed);
     if bits != 0 {
         return f32::from_bits(bits);
     }
-    let d = std::env::var("FARUST_FX_DENSITY").ok().and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(1.0);
-    let d = sanitize_density(d);
-    DENSITY_BITS.store(d.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    d
+    sanitize_density(crate::settings::effect_density())
 }
 
 pub fn set_effect_density(d: f32) {

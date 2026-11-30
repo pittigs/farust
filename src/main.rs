@@ -20,6 +20,7 @@ mod decals;
 mod desync_bisect;
 mod economy;
 mod effects;
+mod env_vars;
 mod first_run;
 mod flowfield;
 mod fuzz;
@@ -27,6 +28,7 @@ mod gamepad;
 mod gpu_ctx;
 mod gpu_cull;
 mod gpu_particles;
+mod graphics_bench;
 mod hud;
 mod install_check;
 mod jobs;
@@ -65,6 +67,7 @@ mod scene;
 mod scm;
 mod scmap;
 mod settings;
+mod settings_migrate;
 mod sha256;
 mod shadows;
 mod sim;
@@ -93,7 +96,9 @@ fn print_usage() {
     eprintln!();
     eprintln!("usage:");
     eprintln!("  farust [GAME_DIR]                              (launch graphical front-end menu)");
-    eprintln!("  farust menu [GAME_DIR] [--screen NAME] [--map MAP] [--seed S] [--size WxH] [--snapshot OUT.png]");
+    eprintln!(
+        "  farust menu [GAME_DIR] [--screen NAME] [--tab OPTIONS_TAB] [--map MAP] [--seed S] [--size WxH] [--snapshot OUT.png]"
+    );
     eprintln!(
         "  farust campaign [GAME_DIR] [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE] [--snapshots DIR]"
     );
@@ -167,6 +172,10 @@ fn print_usage() {
     eprintln!(
         "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N]"
     );
+    eprintln!("  farust env-vars   (every FARUST_* variable: class, settings key, description)");
+    eprintln!(
+        "  farust detect-preset [GAME_DIR] [--size WxH] [--seconds S]   (Options \"Detect best settings\" benchmark)"
+    );
     eprintln!(
         "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]"
     );
@@ -233,6 +242,7 @@ fn print_usage() {
     eprintln!("  FARUST_SHADOWS      off | low | high (overrides settings.ini shadow_quality)");
     eprintln!("  FARUST_WATER        off | low | high (overrides settings.ini water_quality)");
     eprintln!("  FARUST_FIXED_TIME   pin the shader clock (seconds) for byte-comparable snapshots");
+    eprintln!("  (all FARUST_* variables: `farust env-vars` or docs/SETTINGS.md)");
 }
 
 fn main() {
@@ -445,6 +455,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "bench-multicore" => cmd_bench_multicore(args),
         "bench-scale" => cmd_bench_scale(args),
         "bench-render" => perf_cmds::cmd_bench_render(args),
+        "detect-preset" => graphics_bench::cmd_detect_preset(args),
+        "env-vars" => env_vars::cmd_env_vars(),
         "latency-probe" => perf_cmds::cmd_latency_probe(args),
         "fuzz-parsers" => perf_cmds::cmd_fuzz_parsers(args),
         "sim-profile" => sim_profile::cmd_sim_profile(args),
@@ -1409,6 +1421,7 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--record"
             || a == "--load"
             || a == "--screen"
+            || a == "--tab"
             || a == "--map"
             || a == "--maps"
             || a == "--matchups"
@@ -3054,6 +3067,7 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         seed,
         autostart: has_flag(args, "--lobby-autostart"),
         connect_lobby: connect_lobby.map(str::to_string),
+        options_tab: flag_str(args, "--tab").map(menu::parse_options_tab).transpose()?,
     };
     menu::run(&game_dir, opts)
 }

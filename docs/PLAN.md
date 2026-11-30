@@ -2735,12 +2735,68 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   the menu uses the HUD glyph font (no accents) until a working folder is picked; CJK stays
   unselectable (Phase 90 leftover); the 86 new strings await native review.
 
-### Phase 93 — Settings completeness & presets (planned)
-- One options screen covering every flag/env knob that players need (graphics, audio
+### Phase 93 — Settings completeness & presets (done)
+- Goal: one options screen covering every flag/env knob that players need (graphics, audio
   buses, camera, controls, net, accessibility), live-apply where possible, auto
   preset from a 10-second benchmark, settings schema versioning and migration.
-- Exit: no player-relevant `FARUST_*` env var remains without a menu equivalent; settings
-  files from every earlier schema version migrate in tests.
+- Env-var inventory (`src/env_vars.rs`, `docs/SETTINGS.md`, `farust env-vars`): all 44
+  `FARUST_*` names the sources read, classified — 20 player-relevant (settings key + Options
+  row: language, theme, UI scale, shadows, water, bloom, AA, gamma, colour-blind, card keys,
+  rendezvous, force relay, mods, mods / maps folders, effect density, LOD detail, profiler
+  overlay, replay recording, crash reports), the rest env-only for developers (15), tests /
+  snapshots (4), the rendezvous server (3) and the build (1). Overrides now go through one
+  function (`settings::apply_env_overrides`) that the accessors use (`settings::effective`),
+  so the variable keeps winning over the saved setting; an overridden row shows "SET BY
+  FARUST_…". `loc.rs`'s `FARUST_TABLE_SRC` const became `UI_TABLE_SRC` (not an env var).
+- New settings (`schema 11`): voice / ambience / interface volumes, effect density (25–200 %),
+  detail distance (50–200 %, `lod_bias`), performance overlay, scroll / zoom speed (25–300 %),
+  always-relay, record replays, crash reports, extra maps folder, mods folder. The volume
+  settings now actually reach the mixer (they never did: only `master_volume=0` muted):
+  `Mixer::set_user_volumes` scales the stock bus gains, re-applied by the match audio whenever
+  the settings generation changes; camera speeds scale keyboard / edge pan and wheel zoom.
+- Options screen (`src/menu/options_screen.rs`): seven tabs (Graphics 13 rows, Audio 6,
+  Camera 3, Controls 6 + mouse legend, Network 4, Accessibility 4, Interface 9), one
+  `OptRow` per row with its settings key, widget kind and when it applies. Changes are a
+  live preview (the draft is published as the active settings: UI scale, theme, language,
+  palette, volumes, speeds), BACK without saving restores the saved settings, DEFAULTS keeps
+  the game folder / wizard state / mods. Rows the menu cannot show carry NEXT MATCH (render
+  quality, gamma, effects, detail, overlay, recording) or ON SAVE (resolution, fullscreen,
+  vsync, folders — rescanned on save); nothing needs a restart. 44 new strings in all 11
+  languages (machine-translated, marked). `farust menu --screen options --tab NAME`.
+- Auto preset (`src/graphics_bench.rs`, Options → Detect best settings, first-run hardware
+  page, `farust detect-preset`): a 1,000-unit `bench-render` battle on SCMP_009 (synthetic map
+  without game data) rendered offscreen at the player's resolution through the real
+  renderer, each tier's settings applied to the benchmark thread only
+  (`settings::with_thread_override`) while the menu keeps drawing. HIGH first, then ULTRA (if
+  HIGH ≤ 16.7 ms) or MEDIUM; ≤ 3.2 s / 400 frames per tier, ≤ 10 s in all. `preset_for_timings`
+  picks the highest tier whose p90 frame time fits (ULTRA ≤ 11.1, HIGH ≤ 16.7, MEDIUM ≤ 25 ms,
+  unmeasured tiers estimated by relative cost). New ULTRA preset (HIGH + 150 % effects /
+  detail); LOW / MEDIUM now also lower effects / detail. The wizard's GPU-type guess stands
+  until the measurement finishes, unless the player picked a preset by hand.
+- Schema versioning (`src/settings_migrate.rs`): files start with `schema=11`; earlier files
+  are recognised by their keys (formats 1–10 reconstructed from the history of
+  `src/settings.rs`: Phases 20, 26–27, 37, 39, 42, 51, 75, 76, 90, 92) and stepped up:
+  `shadow_quality=medium` → `high` (Phase 75), a missing `first_run_done` → `true` (Phase 92),
+  `music_volume=80` (the old default that never reached the mixer) → 100 and Phase 92
+  LOW / MEDIUM graphics gain their preset's effects / detail (Phase 93). Unknown keys (newer
+  version, unknown action / pad button) are kept verbatim, written back and reported; a newer
+  schema is read as far as understood. The menu upgrades the file on start and keeps
+  `settings.ini.schema<N>.bak`.
+- Exit results: the inventory test greps `src/`, `examples/`, `packaging/`, `scripts/` and
+  README for `FARUST_[A-Z0-9_]+` and fails on any name missing from the inventory (and on
+  stale entries); every player-relevant variable is checked to have a `settings.ini` key, an
+  Options row editing it, and to override it with its example value; `docs/SETTINGS.md` must
+  list every variable. Nine fixture files (`tests/fixtures/settings/v01…v10`, generated from
+  the per-phase key lists and keymap tables in git history; schema 7 changed only a value)
+  migrate to schema 11 with the expected values and round-trip. Every Options tab passes the
+  Phase 90 layout sweep (1280×720 … 4K × every UI scale, both themes). Benchmark on this
+  machine (RTX 5080, SCMP_009, 1920×1080): HIGH p90 3.8 ms, ULTRA 5.4 ms → ULTRA in 6.8 s.
+  Sim untouched: rules 15, protocol 23, golden hashes unchanged.
+- Leftovers: there is still no in-match options screen, so "live" settings show in the menu
+  and the match picks them up when it starts (the mixer / camera / render caches follow the
+  settings generation, ready for one); the benchmark does not cover CPU-heavy late games
+  (sim cost is excluded from the frame times); folder rows are typed paths (no browse button
+  yet); the 44 new strings await native review.
 
 ### Phase 94 — Low-end & laptop target (planned)
 - Minimum-spec profile (integrated GPU, 4 cores, 8 GB): dynamic resolution, half-rate

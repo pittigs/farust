@@ -1319,6 +1319,8 @@ pub struct GameAudio {
     units: HashMap<UnitId, Tracked>,
     stamp: u32,
     primed: bool,
+    /// Phase 93: settings generation whose volumes the mixer holds (`0` = none yet).
+    volumes_gen: u64,
     last_tick: u64,
     audio_clock: f64,
     selection: Vec<UnitId>,
@@ -1389,6 +1391,7 @@ impl GameAudio {
             units: HashMap::new(),
             stamp: 0,
             primed: false,
+            volumes_gen: 0,
             last_tick: 0,
             audio_clock: 0.0,
             selection: Vec::new(),
@@ -2421,6 +2424,12 @@ pub fn frame(s: &mut PlaySession, scmap: Option<&ScMap>, game_dir: Option<&Path>
         if let Some(m) = scmap {
             ga.set_map(m);
         }
+        // Phase 93: Options -> Audio volumes, re-applied whenever the settings change.
+        let settings_gen = crate::settings::generation();
+        if ga.volumes_gen != settings_gen {
+            ga.volumes_gen = settings_gen;
+            ga.engine.set_user_volumes(&crate::settings::audio_volumes());
+        }
         ga.after_step(s, cam);
         ga.before_step(s);
         let caps = std::mem::take(&mut ga.captions);
@@ -3171,6 +3180,7 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             units: HashMap::new(),
             stamp: 0,
             primed: false,
+            volumes_gen: 0,
             last_tick: 0,
             audio_clock: 0.0,
             selection: Vec::new(),

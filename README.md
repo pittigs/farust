@@ -16,6 +16,23 @@ without FA, a partial install or a damaged archive), picks a graphics preset fro
 language, then offers tutorial / skirmish / campaign. The folder picked there is saved as
 `game_dir=` and used when `FA_PATH` is unset; Options → Setup Wizard runs it again.
 
+## Settings
+
+Options has seven tabs (Graphics, Audio, Camera, Controls, Network, Accessibility, Interface)
+covering every player setting; changes preview live and SAVE & APPLY writes `settings.ini`
+(rows that only take effect in a match or on save are marked). **Detect best settings** (and
+the setup wizard) runs a ~10 s render benchmark and picks LOW / MEDIUM / HIGH / ULTRA
+(`farust detect-preset` in a terminal). `settings.ini` carries `schema=N`; files from every
+earlier version are migrated on load (backup kept). Every `FARUST_*` environment variable is
+listed in [docs/SETTINGS.md](docs/SETTINGS.md) (`farust env-vars`): the player-relevant ones
+have an Options row and still override the saved setting.
+
+```sh
+cargo run --release -- menu --screen options --tab audio --snapshot fa-unpack/renders/options_audio.png
+cargo run --release -- detect-preset --size 1920x1080
+cargo run --release -- env-vars
+```
+
 ## Step 1 — done: read-only .scd inspector
 
 `.scd` files are ZIP archives. Commands:

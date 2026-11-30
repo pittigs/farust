@@ -373,7 +373,8 @@ impl SmoothCamera {
         let pan_y = (if self.pan_up { 1.0 } else { 0.0 }) - (if self.pan_down { 1.0 } else { 0.0 });
         if pan_x != 0.0 || pan_y != 0.0 {
             let norm = if pan_x != 0.0 && pan_y != 0.0 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
-            let s = Self::KEY_PAN_SPEED * dt * norm;
+            // Phase 93: Options -> Camera -> Scroll speed.
+            let s = Self::KEY_PAN_SPEED * crate::settings::camera_speeds().0 * dt * norm;
             self.pan_smooth(cam, pan_x * s, pan_y * s, bounds);
         }
         let orb = (if self.orbit_right { 1.0 } else { 0.0 }) - (if self.orbit_left { 1.0 } else { 0.0 });

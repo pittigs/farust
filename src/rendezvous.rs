@@ -1806,7 +1806,7 @@ pub fn connect_via_code_udp(
 ) -> Result<(RendezvousStream, ConnectVia), String> {
     let code = normalize_code(code_raw)
         .ok_or_else(|| format!("invalid invite code '{}' (expected 8 characters like XXXX-XXXX)", code_raw.trim()))?;
-    let env_relay = std::env::var("FARUST_FORCE_RELAY").is_ok_and(|v| v == "1");
+    let env_relay = crate::settings::force_relay();
     let env_no_punch = std::env::var("FARUST_FORCE_TCP_FALLBACK").is_ok_and(|v| v == "1");
     if !force_relay && !env_relay && !env_no_punch {
         match try_udp_hole_punch(rendezvous_addr, &code, netem, punch_timeout) {
@@ -1886,7 +1886,7 @@ pub fn connect_via_code(
     };
     drop(q);
 
-    let env_relay = std::env::var("FARUST_FORCE_RELAY").is_ok_and(|v| v == "1");
+    let env_relay = crate::settings::force_relay();
     if !force_relay && !env_relay {
         for addr in &addrs {
             if let Ok(s) = TcpStream::connect_timeout(addr, direct_timeout) {

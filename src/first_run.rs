@@ -82,16 +82,31 @@ pub fn parse_meminfo_gib(meminfo: &str) -> Option<f32> {
     Some((kb / (1024.0 * 1024.0)) as f32)
 }
 
-/// Graphics preset offered on the first-run hardware step (Options keeps every knob).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Graphics preset offered on the first-run hardware step and on Options -> Graphics
+/// (every knob stays editable; a changed knob shows the preset as CUSTOM).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GraphicsPreset {
     Low,
     Medium,
     High,
+    /// Phase 93: HIGH plus denser effects and full-detail meshes further out.
+    Ultra,
+}
+
+/// What a preset sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresetValues {
+    pub shadows: ShadowQuality,
+    pub water: WaterQuality,
+    pub bloom: bool,
+    pub aa: AaMode,
+    /// Percent (`effect_density`, `lod_detail`).
+    pub effect_density: u16,
+    pub lod_detail: u16,
 }
 
 impl GraphicsPreset {
-    pub const ALL: [GraphicsPreset; 3] = [Self::Low, Self::Medium, Self::High];
+    pub const ALL: [GraphicsPreset; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
 
     pub fn label(self, lang: &str) -> String {
         let t = |k: &str, fb: &str| crate::loc::tr_lang(lang, k, fb);
@@ -99,33 +114,72 @@ impl GraphicsPreset {
             Self::Low => t("ui.fr.preset_low", "LOW"),
             Self::Medium => t("ui.fr.preset_medium", "MEDIUM"),
             Self::High => t("ui.fr.preset_high", "HIGH"),
+            Self::Ultra => t("ui.fr.preset_ultra", "ULTRA"),
         }
     }
 
-    /// (shadows, water, bloom, anti-aliasing) of the preset.
-    pub fn values(self) -> (ShadowQuality, WaterQuality, bool, AaMode) {
+    pub fn key(self) -> &'static str {
         match self {
-            Self::Low => (ShadowQuality::Off, WaterQuality::Low, false, AaMode::Off),
-            Self::Medium => (ShadowQuality::Low, WaterQuality::Low, true, AaMode::Fxaa),
-            Self::High => (ShadowQuality::High, WaterQuality::High, true, AaMode::Msaa4),
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Ultra => "ultra",
+        }
+    }
+
+    pub fn values(self) -> PresetValues {
+        let v = |shadows, water, bloom, aa, effect_density, lod_detail| PresetValues {
+            shadows,
+            water,
+            bloom,
+            aa,
+            effect_density,
+            lod_detail,
+        };
+        match self {
+            Self::Low => v(ShadowQuality::Off, WaterQuality::Low, false, AaMode::Off, 50, 75),
+            Self::Medium => v(ShadowQuality::Low, WaterQuality::Low, true, AaMode::Fxaa, 75, 90),
+            Self::High => v(ShadowQuality::High, WaterQuality::High, true, AaMode::Msaa4, 100, 100),
+            Self::Ultra => v(ShadowQuality::High, WaterQuality::High, true, AaMode::Msaa4, 150, 150),
         }
     }
 
     pub fn apply(self, s: &mut Settings) {
-        let (sh, wa, bloom, aa) = self.values();
-        s.shadow_quality = sh;
-        s.water_quality = wa;
-        s.bloom = bloom;
-        s.aa = aa;
+        let v = self.values();
+        s.shadow_quality = v.shadows;
+        s.water_quality = v.water;
+        s.bloom = v.bloom;
+        s.aa = v.aa;
+        s.effect_density = v.effect_density;
+        s.lod_detail = v.lod_detail;
+    }
+
+    fn of(s: &Settings) -> PresetValues {
+        PresetValues {
+            shadows: s.shadow_quality,
+            water: s.water_quality,
+            bloom: s.bloom,
+            aa: s.aa,
+            effect_density: s.effect_density,
+            lod_detail: s.lod_detail,
+        }
     }
 
     /// The preset `s` currently matches exactly, if any.
     pub fn matching(s: &Settings) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.values() == (s.shadow_quality, s.water_quality, s.bloom, s.aa))
+        let have = Self::of(s);
+        Self::ALL.into_iter().find(|p| p.values() == have)
+    }
+
+    /// The next preset (wrapping), for the Options cycler.
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|p| *p == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
     }
 }
 
-/// The preset for this machine: dedicated GPUs get HIGH (MEDIUM with few cores or little
+/// The preset for this machine from its hardware class alone (the Phase 92 guess; the Phase 93
+/// benchmark in [`crate::graphics_bench`] replaces it once it has measured): dedicated GPUs get HIGH (MEDIUM with few cores or little
 /// RAM), integrated GPUs MEDIUM (LOW on small machines), software / virtual / unknown LOW.
 pub fn recommend_preset(hw: &HardwareInfo) -> GraphicsPreset {
     let small = hw.cpu_threads < 4 || hw.ram_gib.is_some_and(|g| g < 7.5);

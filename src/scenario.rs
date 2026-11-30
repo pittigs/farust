@@ -214,8 +214,9 @@ pub fn user_map_dirs(game_dir: &Path) -> Vec<(MapSource, PathBuf)> {
         out.push((MapSource::FaUser, root.join("steamapps").join(FA_USER_MAPS)));
     }
     out.push((MapSource::Farust, xdg_data_home().join("farust").join("maps")));
-    if let Some(d) = std::env::var_os("FARUST_MAPS_DIR") {
-        out.push((MapSource::Env, PathBuf::from(d)));
+    // Phase 93: Options -> Interface -> Maps folder (`FARUST_MAPS_DIR` overrides it).
+    if let Some(d) = crate::settings::maps_dir() {
+        out.push((MapSource::Env, d));
     }
     let mut seen = HashSet::new();
     out.retain(|(_, p)| seen.insert(p.clone()));

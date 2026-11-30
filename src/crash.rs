@@ -5,7 +5,8 @@
 //! line, thread, panic message and location, a forced backtrace, and — when the newest
 //! desync dump is less than an hour old — its path and `report.txt`, so a crash right
 //! after a desync ships everything needed to replay it. Nothing is uploaded; the path is
-//! printed for the player to attach. `FARUST_NO_CRASH_REPORT=1` disables it.
+//! printed for the player to attach. `FARUST_NO_CRASH_REPORT=1` or the Phase 93
+//! `crash_reports=false` setting disables it.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -32,6 +33,10 @@ pub fn install() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default_hook(info);
+        // Phase 93: Options -> Interface -> Crash reports (read at panic time).
+        if !crate::settings::crash_reports() {
+            return;
+        }
         let msg = info
             .payload()
             .downcast_ref::<&str>()

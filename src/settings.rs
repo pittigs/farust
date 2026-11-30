@@ -237,6 +237,32 @@ pub struct Settings {
     /// Phase 92: the first-run wizard was completed or skipped. A profile written before
     /// Phase 92 (an existing file without the key) counts as set up.
     pub first_run_done: bool,
+    /// Phase 93 audio buses (percent, `0..=100`; 100 = the stock mix): announcer / unit
+    /// voices, ambience beds and interface sounds.
+    pub voice_volume: u8,
+    pub ambient_volume: u8,
+    pub ui_volume: u8,
+    /// Phase 93 graphics: particle effect density (percent, `25..=200`; `FARUST_FX_DENSITY`),
+    /// mesh detail distance (percent, `50..=200`; `FARUST_LOD_BIAS`) and the F12 performance
+    /// overlay shown from the start of a match (`FARUST_PROFILE=overlay`).
+    pub effect_density: u16,
+    pub lod_detail: u16,
+    pub perf_overlay: bool,
+    /// Phase 93 camera: keyboard / edge pan speed and mouse-wheel zoom speed (percent, `25..=300`).
+    pub scroll_speed: u16,
+    pub zoom_speed: u16,
+    /// Phase 93 network: always tunnel through the rendezvous relay (`FARUST_FORCE_RELAY=1`).
+    pub force_relay: bool,
+    /// Phase 93 interface: write the automatic match replay (`FARUST_NO_RECORD` turns it off),
+    /// write crash reports (`FARUST_NO_CRASH_REPORT`), extra maps folder (`FARUST_MAPS_DIR`) and
+    /// mods folder (`FARUST_MODS_DIR`; empty = the default under the data dir).
+    pub record_replays: bool,
+    pub crash_reports: bool,
+    pub maps_dir: String,
+    pub mods_dir: String,
+    /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
+    /// a key binding for an action that no longer exists), kept verbatim and written back.
+    pub unknown: Vec<(String, String)>,
 }
 
 /// Phase 90 UI scale setting: `auto` picks a scale from the window size and the display's DPI
@@ -327,7 +353,7 @@ impl Default for Settings {
             shadow_quality: ShadowQuality::High,
             water_quality: WaterQuality::High,
             master_volume: 100,
-            music_volume: 80,
+            music_volume: 100,
             sfx_volume: 100,
             default_faction: 0,
             player_name: "Commander".to_string(),
@@ -353,6 +379,20 @@ impl Default for Settings {
             pad: crate::gamepad::PadMap::default(),
             game_dir: String::new(),
             first_run_done: false,
+            voice_volume: 100,
+            ambient_volume: 100,
+            ui_volume: 100,
+            effect_density: 100,
+            lod_detail: 100,
+            perf_overlay: false,
+            scroll_speed: 100,
+            zoom_speed: 100,
+            force_relay: false,
+            record_replays: true,
+            crash_reports: true,
+            maps_dir: String::new(),
+            mods_dir: String::new(),
+            unknown: Vec::new(),
         }
     }
 }
@@ -361,10 +401,14 @@ pub const PAD_DEADZONE_DEFAULT: u8 = 18;
 pub const PAD_DEADZONE_MAX: u8 = 60;
 pub const PAD_SPEED_MIN: u16 = 25;
 pub const PAD_SPEED_MAX: u16 = 300;
+/// Phase 93 ranges (percent).
+pub const EFFECT_DENSITY_RANGE: (u16, u16) = (25, 200);
+pub const LOD_DETAIL_RANGE: (u16, u16) = (50, 200);
+pub const CAMERA_SPEED_RANGE: (u16, u16) = (25, 300);
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 30] = [
+pub const KEYS: [&str; 43] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -395,6 +439,19 @@ pub const KEYS: [&str; 30] = [
     "pad_invert_y",
     "game_dir",
     "first_run_done",
+    "voice_volume",
+    "ambient_volume",
+    "ui_volume",
+    "effect_density",
+    "lod_detail",
+    "perf_overlay",
+    "scroll_speed",
+    "zoom_speed",
+    "force_relay",
+    "record_replays",
+    "crash_reports",
+    "maps_dir",
+    "mods_dir",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -416,6 +473,15 @@ pub fn parse_gamma_x100(v: &str) -> Result<u16, String> {
 pub fn format_gamma_x100(g: u16) -> String {
     let clamped = g.clamp(GAMMA_MIN_X100, GAMMA_MAX_X100);
     format!("{:.2}", clamped as f32 / 100.0)
+}
+
+/// A percentage inside `range` (inclusive; a trailing `%` is allowed).
+pub fn parse_pct_range(v: &str, range: (u16, u16)) -> Result<u16, String> {
+    let t = v.trim().trim_end_matches('%').trim();
+    t.parse::<u16>()
+        .ok()
+        .filter(|p| (range.0..=range.1).contains(p))
+        .ok_or_else(|| format!("'{t}' is not {}..={}", range.0, range.1))
 }
 
 fn parse_percent(v: &str) -> Result<u8, String> {
@@ -566,6 +632,19 @@ impl Settings {
             "pad_invert_y" => self.pad_invert_y = parse_bool(v)?,
             "game_dir" => self.game_dir = validate_game_dir(v)?,
             "first_run_done" => self.first_run_done = parse_bool(v)?,
+            "voice_volume" => self.voice_volume = parse_percent(v)?,
+            "ambient_volume" => self.ambient_volume = parse_percent(v)?,
+            "ui_volume" => self.ui_volume = parse_percent(v)?,
+            "effect_density" => self.effect_density = parse_pct_range(v, EFFECT_DENSITY_RANGE)?,
+            "lod_detail" => self.lod_detail = parse_pct_range(v, LOD_DETAIL_RANGE)?,
+            "perf_overlay" => self.perf_overlay = parse_bool(v)?,
+            "scroll_speed" => self.scroll_speed = parse_pct_range(v, CAMERA_SPEED_RANGE)?,
+            "zoom_speed" => self.zoom_speed = parse_pct_range(v, CAMERA_SPEED_RANGE)?,
+            "force_relay" => self.force_relay = parse_bool(v)?,
+            "record_replays" => self.record_replays = parse_bool(v)?,
+            "crash_reports" => self.crash_reports = parse_bool(v)?,
+            "maps_dir" => self.maps_dir = validate_game_dir(v)?,
+            "mods_dir" => self.mods_dir = validate_game_dir(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -613,6 +692,19 @@ impl Settings {
             "pad_invert_y" => b(self.pad_invert_y),
             "game_dir" => self.game_dir.clone(),
             "first_run_done" => b(self.first_run_done),
+            "voice_volume" => self.voice_volume.to_string(),
+            "ambient_volume" => self.ambient_volume.to_string(),
+            "ui_volume" => self.ui_volume.to_string(),
+            "effect_density" => self.effect_density.to_string(),
+            "lod_detail" => self.lod_detail.to_string(),
+            "perf_overlay" => b(self.perf_overlay),
+            "scroll_speed" => self.scroll_speed.to_string(),
+            "zoom_speed" => self.zoom_speed.to_string(),
+            "force_relay" => b(self.force_relay),
+            "record_replays" => b(self.record_replays),
+            "crash_reports" => b(self.crash_reports),
+            "maps_dir" => self.maps_dir.clone(),
+            "mods_dir" => self.mods_dir.clone(),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -624,36 +716,37 @@ impl Settings {
         })
     }
 
-    /// Parses `settings.ini` text on top of the defaults. Returns the settings plus one
-    /// warning per ignored line (unknown key, invalid value, missing `=`).
+    /// Parses `settings.ini` text on top of the defaults, migrating files of every earlier
+    /// format first ([`crate::settings_migrate`]). Returns the settings plus one warning per
+    /// ignored line (invalid value, missing `=`) and per kept unknown key.
     pub fn parse(text: &str) -> (Self, Vec<String>) {
+        let m = crate::settings_migrate::migrate(text);
         let mut s = Self::default();
-        let mut warnings = Vec::new();
-        let (mut any_key, mut saw_first_run) = (false, false);
-        for (n, raw) in text.lines().enumerate() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with(';') || line.starts_with('[') {
+        let mut warnings = m.warnings;
+        for e in m.entries {
+            let key = e.key.trim().to_ascii_lowercase();
+            if s.get(&key).is_none() {
+                // Unknown here (a newer version's key, a removed one, an unknown action):
+                // keep the line verbatim so saving does not lose it.
+                warnings.push(format!("line {}: unknown key '{}' (kept)", e.line, e.key.trim()));
+                if !s.unknown.iter().any(|(k, _)| k.eq_ignore_ascii_case(e.key.trim())) {
+                    s.unknown.push((e.key.trim().to_string(), e.value.trim().to_string()));
+                }
                 continue;
             }
-            let Some((k, v)) = line.split_once('=') else {
-                warnings.push(format!("line {}: missing '='", n + 1));
-                continue;
-            };
-            any_key = true;
-            saw_first_run |= k.trim().eq_ignore_ascii_case("first_run_done");
-            if let Err(e) = s.set(k, v) {
-                warnings.push(format!("line {}: {e}", n + 1));
+            if let Err(err) = s.set(&key, &e.value) {
+                warnings.push(format!("line {}: {err}", e.line));
             }
-        }
-        // Phase 92: a profile from before the first-run wizard is already set up.
-        if any_key && !saw_first_run {
-            s.first_run_done = true;
         }
         (s, warnings)
     }
 
     pub fn to_ini(&self) -> String {
         let mut out = String::from("# FARust settings (written by the options screen)\n");
+        out.push_str(&format!(
+            "# schema: settings format version (older files are migrated on load)\nschema={}\n",
+            crate::settings_migrate::SCHEMA_VERSION
+        ));
         for k in KEYS {
             out.push_str(k);
             out.push('=');
@@ -674,6 +767,15 @@ impl Settings {
             out.push_str(&v);
             out.push('\n');
         }
+        if !self.unknown.is_empty() {
+            out.push_str("# Unknown keys (kept from another farust version)\n");
+            for (k, v) in &self.unknown {
+                out.push_str(k);
+                out.push('=');
+                out.push_str(v);
+                out.push('\n');
+            }
+        }
         out
     }
 
@@ -683,6 +785,12 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Self::default(), Vec::new()),
             Err(e) => (Self::default(), vec![format!("cannot read {}: {e}", path.display())]),
         }
+    }
+
+    /// Phase 93: what [`Self::parse`] would migrate in `text`: `(format read, notes)`.
+    pub fn migration_of(text: &str) -> (u32, Vec<String>) {
+        let m = crate::settings_migrate::migrate(text);
+        (m.from, m.notes)
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
@@ -723,6 +831,36 @@ pub fn settings_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join(FILE_NAME))
 }
 
+/// Phase 93: loads `path` and, when it was written in an earlier format, upgrades the file in
+/// place (the original is kept as `settings.ini.schema<N>.bak`). Prints the warnings and what
+/// the migration changed.
+pub fn load_upgrading(path: &Path) -> Settings {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Settings::load_from(path).0;
+    };
+    let (s, warnings) = Settings::parse(&text);
+    for w in &warnings {
+        eprintln!("settings: {}: {w}", path.display());
+    }
+    let (from, notes) = Settings::migration_of(&text);
+    if from < crate::settings_migrate::SCHEMA_VERSION {
+        let bak = path.with_extension(format!("ini.schema{from}.bak"));
+        let backed_up = bak.exists() || std::fs::write(&bak, &text).is_ok();
+        for n in &notes {
+            println!("settings: migrated {}: {n}", path.display());
+        }
+        if backed_up && s.save_to(path).is_ok() {
+            println!(
+                "settings: upgraded {} from schema {from} to {} (backup {})",
+                path.display(),
+                crate::settings_migrate::SCHEMA_VERSION,
+                bak.display()
+            );
+        }
+    }
+    s
+}
+
 /// Phase 92: the game folder saved in `settings.ini` (`None` when unset or no file).
 pub fn saved_game_dir() -> Option<PathBuf> {
     let (s, _) = Settings::load_from(&settings_path()?);
@@ -736,7 +874,8 @@ pub fn saved_game_dir() -> Option<PathBuf> {
 static ACTIVE: RwLock<Option<Settings>> = RwLock::new(None);
 
 /// Publishes the settings window creation should honor (`None` = stock behavior, used by
-/// the plain CLI commands).
+/// the plain CLI commands). Bumps [`generation`] so live consumers (audio mixer, camera,
+/// effects) pick the change up on their next frame.
 pub fn set_active(s: Option<Settings>) {
     if let Ok(mut g) = ACTIVE.write() {
         *g = s;
@@ -744,6 +883,262 @@ pub fn set_active(s: Option<Settings>) {
     ACCESS_FLAGS.store(0, std::sync::atomic::Ordering::Relaxed);
     RENDER_POST_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
     UI_SCALE_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
+    LIVE_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
+    CRASH_FLAG.store(0, std::sync::atomic::Ordering::Relaxed);
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+thread_local! {
+    /// Phase 93: settings the graphics accessors use on this thread instead of the active ones
+    /// (the preset benchmark renders each tier on its worker thread while the menu draws on).
+    static THREAD_OVERRIDE: std::cell::RefCell<Option<Settings>> = const { std::cell::RefCell::new(None) };
+    /// Packed [`live_packed`] / [`render_post_packed`] values of the override (`0` = none).
+    static THREAD_PACKED: std::cell::Cell<(u64, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Runs `f` with `s` as this thread's graphics settings (render post, shadows, water, effect
+/// density, detail): see [`THREAD_OVERRIDE`].
+pub fn with_thread_override<R>(s: Settings, f: impl FnOnce() -> R) -> R {
+    let packed = (pack_live(&s), pack_post(&s));
+    let prev = THREAD_OVERRIDE.with(|o| o.borrow_mut().replace(s));
+    let prev_packed = THREAD_PACKED.with(|c| c.replace(packed));
+    struct Restore(Option<Settings>, (u64, u32));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            THREAD_OVERRIDE.with(|o| *o.borrow_mut() = prev);
+            THREAD_PACKED.with(|c| c.set(self.1));
+        }
+    }
+    let _restore = Restore(prev, prev_packed);
+    f()
+}
+
+fn thread_override() -> Option<Settings> {
+    THREAD_OVERRIDE.with(|o| o.borrow().clone())
+}
+
+/// Phase 93: bumped by every [`set_active`]; consumers re-read the settings when it changes.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 93: environment overrides
+// ---------------------------------------------------------------------------
+
+/// Applies every player-relevant `FARUST_*` environment override (see
+/// [`crate::env_vars::ENV_VARS`]) to `s`, reading variables through `get`. Returns the names of
+/// the variables that changed something. Invalid values are ignored (the setting stays).
+pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String>) -> Vec<&'static str> {
+    let mut applied = Vec::new();
+    let mut env = |name: &'static str, f: &mut dyn FnMut(&str) -> bool| {
+        if let Some(v) = get(name)
+            && f(&v)
+        {
+            applied.push(name);
+        }
+    };
+    env("FARUST_LANG", &mut |v| validate_language(v).map(|c| s.language = c).is_ok());
+    env("FARUST_UI_THEME", &mut |v| UiTheme::parse(v).map(|t| s.ui_theme = t).is_some());
+    env("FARUST_UI_SCALE", &mut |v| UiScale::parse(v).map(|u| s.ui_scale = u).is_some());
+    env("FARUST_SHADOWS", &mut |v| ShadowQuality::parse(v).map(|q| s.shadow_quality = q).is_some());
+    env("FARUST_WATER", &mut |v| WaterQuality::parse(v).map(|q| s.water_quality = q).is_some());
+    env("FARUST_BLOOM", &mut |v| parse_bool(v).map(|b| s.bloom = b).is_ok());
+    env("FARUST_AA", &mut |v| AaMode::parse(v).map(|a| s.aa = a).is_some());
+    env("FARUST_GAMMA", &mut |v| parse_gamma_x100(v).map(|g| s.gamma_x100 = g).is_ok());
+    env("FARUST_COLORBLIND", &mut |v| parse_bool(v).map(|b| s.colorblind = b).is_ok());
+    env("FARUST_CARD_HOTKEYS", &mut |v| parse_bool(v).map(|b| s.card_hotkeys = b).is_ok());
+    env("FARUST_RENDEZVOUS", &mut |v| {
+        let t = v.trim();
+        (!t.is_empty()).then(|| s.rendezvous_server = t.to_string()).is_some()
+    });
+    env("FARUST_FORCE_RELAY", &mut |v| parse_bool(v).map(|b| s.force_relay = b).is_ok());
+    env("FARUST_MODS", &mut |v| parse_mod_list(v).map(|m| s.mods = m).is_ok());
+    env("FARUST_MODS_DIR", &mut |v| (!v.trim().is_empty()).then(|| s.mods_dir = v.trim().to_string()).is_some());
+    env("FARUST_MAPS_DIR", &mut |v| (!v.trim().is_empty()).then(|| s.maps_dir = v.trim().to_string()).is_some());
+    // Multipliers (`1.5`) map onto the percentage settings, clamped to the menu's range.
+    env("FARUST_FX_DENSITY", &mut |v| {
+        let pct = |f: f32| (f * 100.0).round().clamp(EFFECT_DENSITY_RANGE.0 as f32, EFFECT_DENSITY_RANGE.1 as f32);
+        v.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .map(|f| s.effect_density = pct(f) as u16)
+            .is_some()
+    });
+    env("FARUST_LOD_BIAS", &mut |v| {
+        let pct = |f: f32| (f * 100.0).round().clamp(LOD_DETAIL_RANGE.0 as f32, LOD_DETAIL_RANGE.1 as f32);
+        v.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .map(|f| s.lod_detail = pct(f) as u16)
+            .is_some()
+    });
+    // Presence flags: any value (the historical behaviour).
+    env("FARUST_PROFILE", &mut |v| {
+        s.perf_overlay = v.trim().eq_ignore_ascii_case("overlay");
+        true
+    });
+    env("FARUST_NO_RECORD", &mut |_| {
+        s.record_replays = false;
+        true
+    });
+    env("FARUST_NO_CRASH_REPORT", &mut |_| {
+        s.crash_reports = false;
+        true
+    });
+    applied
+}
+
+fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// `s` with this process's environment overrides applied.
+pub fn with_env(mut s: Settings) -> Settings {
+    apply_env_overrides(&mut s, &process_env);
+    s
+}
+
+/// Phase 93: the settings in effect for in-match code: [`input_settings`] plus the
+/// environment overrides.
+pub fn effective() -> Settings {
+    with_env(input_settings())
+}
+
+/// Phase 93 live values (bit 63 = known): effect density % (bits 0..16), LOD detail %
+/// (bits 16..32), scroll % (32..48), zoom % (48..63).
+static LIVE_CACHE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn pack_live(s: &Settings) -> u64 {
+    (1u64 << 63)
+        | u64::from(s.effect_density)
+        | u64::from(s.lod_detail) << 16
+        | u64::from(s.scroll_speed) << 32
+        | u64::from(s.zoom_speed & 0x7FFF) << 48
+}
+
+fn live_packed() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let t = THREAD_PACKED.with(|c| c.get()).0;
+    if t != 0 {
+        return t;
+    }
+    let c = LIVE_CACHE.load(Relaxed);
+    if c >> 63 != 0 {
+        return c;
+    }
+    let p = pack_live(&effective());
+    LIVE_CACHE.store(p, Relaxed);
+    p
+}
+
+/// Phase 93: particle effect density multiplier (`effect_density` / `FARUST_FX_DENSITY`).
+pub fn effect_density() -> f32 {
+    f32::from((live_packed() & 0xFFFF) as u16) / 100.0
+}
+
+/// Phase 93: LOD detail multiplier (`lod_detail` / `FARUST_LOD_BIAS`; `2.0` keeps the full
+/// meshes twice as far away). A `FARUST_LOD_BIAS` outside the menu range still applies as
+/// given (it is a tuning knob too).
+pub fn lod_detail() -> f32 {
+    static ENV: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let env = ENV.get_or_init(|| {
+        std::env::var("FARUST_LOD_BIAS")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|f| f.is_finite() && *f > 0.0)
+    });
+    if let Some(f) = *env {
+        return f;
+    }
+    f32::from(((live_packed() >> 16) & 0xFFFF) as u16) / 100.0
+}
+
+/// Phase 93: camera `(pan, zoom)` speed multipliers (`scroll_speed`, `zoom_speed`).
+pub fn camera_speeds() -> (f32, f32) {
+    let p = live_packed();
+    (f32::from(((p >> 32) & 0xFFFF) as u16) / 100.0, f32::from(((p >> 48) & 0x7FFF) as u16) / 100.0)
+}
+
+/// Phase 93: linear gains `0.0..=1.0` of the audio buses (1.0 = the stock mix).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioVolumes {
+    pub master: f32,
+    pub music: f32,
+    pub sfx: f32,
+    pub voice: f32,
+    pub ambient: f32,
+    pub ui: f32,
+}
+
+impl Settings {
+    pub fn audio_volumes(&self) -> AudioVolumes {
+        let g = |v: u8| f32::from(v.min(100)) / 100.0;
+        AudioVolumes {
+            master: g(self.master_volume),
+            music: g(self.music_volume),
+            sfx: g(self.sfx_volume),
+            voice: g(self.voice_volume),
+            ambient: g(self.ambient_volume),
+            ui: g(self.ui_volume),
+        }
+    }
+}
+
+/// Phase 93: bus volumes of the settings in effect.
+pub fn audio_volumes() -> AudioVolumes {
+    input_settings().audio_volumes()
+}
+
+/// Phase 93: always relay through the rendezvous server (`force_relay`, `FARUST_FORCE_RELAY`).
+pub fn force_relay() -> bool {
+    effective().force_relay
+}
+
+/// Phase 93: the F12 overlay is shown from the start of a match (`perf_overlay`,
+/// `FARUST_PROFILE=overlay`).
+pub fn perf_overlay() -> bool {
+    effective().perf_overlay
+}
+
+/// Phase 93: write the automatic match replay (`record_replays`; `FARUST_NO_RECORD` and
+/// `--no-record` turn it off).
+pub fn record_replays() -> bool {
+    effective().record_replays && !std::env::args().any(|a| a == "--no-record")
+}
+
+/// Phase 93: crash reports on (`crash_reports`, `FARUST_NO_CRASH_REPORT`). Read at panic time,
+/// so it never takes the settings lock: the active settings publish it through an atomic.
+pub fn crash_reports() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    match CRASH_FLAG.load(Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = effective().crash_reports;
+            CRASH_FLAG.store(if on { 2 } else { 1 }, Relaxed);
+            on
+        }
+    }
+}
+
+static CRASH_FLAG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Phase 93: extra maps folder (`maps_dir`, `FARUST_MAPS_DIR`).
+pub fn maps_dir() -> Option<PathBuf> {
+    let d = effective().maps_dir;
+    (!d.is_empty()).then(|| PathBuf::from(d))
+}
+
+/// Phase 93: mods folder override (`mods_dir`, `FARUST_MODS_DIR`).
+pub fn mods_dir() -> Option<PathBuf> {
+    let d = effective().mods_dir;
+    (!d.is_empty()).then(|| PathBuf::from(d))
 }
 
 /// Phase 90: cached UI scale setting (bit 31 = known, low 16 bits = percent, 0 = auto).
@@ -760,10 +1155,7 @@ pub fn ui_scale_setting() -> UiScale {
         let p = (c & 0xFFFF) as u16;
         return if p == 0 { UiScale::Auto } else { UiScale::Percent(p) };
     }
-    let s = std::env::var("FARUST_UI_SCALE")
-        .ok()
-        .and_then(|v| UiScale::parse(&v))
-        .unwrap_or_else(|| active().map(|s| s.ui_scale).unwrap_or_else(|| input_settings().ui_scale));
+    let s = effective().ui_scale;
     let p = match s {
         UiScale::Auto => 0,
         UiScale::Percent(p) => u32::from(p),
@@ -796,26 +1188,27 @@ static ACCESS_FLAGS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 /// bits 2..=3 = AaMode, bits 8..=15 = gamma_x100). Read per frame without locking/cloning.
 static RENDER_POST_CACHE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-fn render_post_packed() -> u32 {
-    use std::sync::atomic::Ordering::Relaxed;
-    let p = RENDER_POST_CACHE.load(Relaxed);
-    if p & 1 != 0 {
-        return p;
-    }
-    let s = input_settings();
-    let bloom = std::env::var("FARUST_BLOOM").ok().and_then(|v| parse_bool(&v).ok()).unwrap_or(s.bloom);
-    let aa = std::env::var("FARUST_AA").ok().and_then(|v| AaMode::parse(&v)).unwrap_or(s.aa);
-    let gamma_x100 = std::env::var("FARUST_GAMMA")
-        .ok()
-        .and_then(|v| parse_gamma_x100(&v).ok())
-        .unwrap_or(s.gamma_x100)
-        .clamp(GAMMA_MIN_X100, GAMMA_MAX_X100);
-    let aa_bits: u32 = match aa {
+fn pack_post(s: &Settings) -> u32 {
+    let gamma_x100 = s.gamma_x100.clamp(GAMMA_MIN_X100, GAMMA_MAX_X100);
+    let aa_bits: u32 = match s.aa {
         AaMode::Off => 0,
         AaMode::Fxaa => 1,
         AaMode::Msaa4 => 2,
     };
-    let packed = 1 | (u32::from(bloom) << 1) | (aa_bits << 2) | (u32::from(gamma_x100) << 8);
+    1 | (u32::from(s.bloom) << 1) | (aa_bits << 2) | (u32::from(gamma_x100) << 8)
+}
+
+fn render_post_packed() -> u32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let t = THREAD_PACKED.with(|c| c.get()).1;
+    if t != 0 {
+        return t;
+    }
+    let p = RENDER_POST_CACHE.load(Relaxed);
+    if p & 1 != 0 {
+        return p;
+    }
+    let packed = pack_post(&effective());
     RENDER_POST_CACHE.store(packed, Relaxed);
     packed
 }
@@ -854,8 +1247,8 @@ fn access_flags() -> u8 {
     if f & 1 != 0 {
         return f;
     }
-    let s = input_settings();
-    let cb = s.colorblind || std::env::var("FARUST_COLORBLIND").is_ok_and(|v| v == "1");
+    let s = effective();
+    let cb = s.colorblind;
     let f = 1 | u8::from(cb) << 1 | u8::from(s.mouse_swap) << 2 | u8::from(s.subtitles) << 3;
     ACCESS_FLAGS.store(f, Relaxed);
     f
@@ -885,23 +1278,13 @@ pub fn present_mode() -> wgpu::PresentMode {
 /// Shadow quality for the active settings (`High` when none are active); `FARUST_SHADOWS=off|low|high`
 /// overrides both.
 pub fn shadow_quality() -> ShadowQuality {
-    if let Ok(v) = std::env::var("FARUST_SHADOWS")
-        && let Some(q) = ShadowQuality::parse(&v)
-    {
-        return q;
-    }
-    active().map(|s| s.shadow_quality).unwrap_or(ShadowQuality::High)
+    thread_override().unwrap_or_else(|| with_env(active().unwrap_or_default())).shadow_quality
 }
 
 /// Phase 76 water quality for the active settings (`High` when none are active);
 /// `FARUST_WATER=off|low|high` overrides both.
 pub fn water_quality() -> WaterQuality {
-    if let Ok(v) = std::env::var("FARUST_WATER")
-        && let Some(q) = WaterQuality::parse(&v)
-    {
-        return q;
-    }
-    active().map(|s| s.water_quality).unwrap_or(WaterQuality::High)
+    thread_override().unwrap_or_else(|| with_env(active().unwrap_or_default())).water_quality
 }
 
 /// Whether camera edge scrolling is enabled (defaults to on without active settings).
@@ -929,7 +1312,7 @@ pub fn input_settings() -> Settings {
 /// Whether the command card grid hotkeys are enabled (`card_hotkeys`, or
 /// `FARUST_CARD_HOTKEYS=1`).
 pub fn card_hotkeys_enabled() -> bool {
-    input_settings().card_hotkeys || std::env::var("FARUST_CARD_HOTKEYS").is_ok_and(|v| v == "1")
+    effective().card_hotkeys
 }
 
 /// Phase 39: colour-blind safe army colours (`FARUST_COLORBLIND=1` overrides).
@@ -949,33 +1332,17 @@ pub fn subtitles() -> bool {
 
 /// Active UI visual theme (`FARUST_UI_THEME` env var overrides `settings.ini`, default `Modern`).
 pub fn ui_theme() -> UiTheme {
-    if let Ok(v) = std::env::var("FARUST_UI_THEME")
-        && let Some(t) = UiTheme::parse(&v)
-    {
-        return t;
-    }
-    input_settings().ui_theme
+    effective().ui_theme
 }
 
 /// Active localization language (`FARUST_LANG` env var overrides `settings.ini`, default `"us"`).
 pub fn language() -> String {
-    if let Ok(v) = std::env::var("FARUST_LANG")
-        && let Ok(code) = validate_language(&v)
-    {
-        return code;
-    }
-    input_settings().language
+    effective().language
 }
 
 /// Active rendezvous server address (`FARUST_RENDEZVOUS` env var overrides `settings.ini`).
 pub fn effective_rendezvous(override_s: Option<&Settings>) -> String {
-    if let Ok(v) = std::env::var("FARUST_RENDEZVOUS") {
-        let t = v.trim();
-        if !t.is_empty() {
-            return t.to_string();
-        }
-    }
-    override_s.map(|s| s.rendezvous_server.clone()).unwrap_or_else(|| input_settings().rendezvous_server)
+    with_env(override_s.cloned().unwrap_or_else(input_settings)).rendezvous_server
 }
 
 #[cfg(test)]
@@ -1027,6 +1394,20 @@ mod tests {
             },
             game_dir: "/games/Supreme Commander Forged Alliance".into(),
             first_run_done: true,
+            voice_volume: 55,
+            ambient_volume: 0,
+            ui_volume: 80,
+            effect_density: 150,
+            lod_detail: 75,
+            perf_overlay: true,
+            scroll_speed: 250,
+            zoom_speed: 40,
+            force_relay: true,
+            record_replays: false,
+            crash_reports: false,
+            maps_dir: "/srv/fa maps".into(),
+            mods_dir: "C:\\Games\\farust mods".into(),
+            unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();
         for k in KEYS {
@@ -1037,7 +1418,9 @@ mod tests {
         assert!(text.contains("\nkey.bookmark_save_1=Ctrl+F7\n"), "{text}");
         assert_eq!(s.get("key.build_factory").as_deref(), Some("Ctrl+Shift+K"));
         let (back, warnings) = Settings::parse(&text);
-        assert!(warnings.is_empty(), "{warnings:?}");
+        // The kept unknown key is reported on every load, nothing else.
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("unknown key 'hud_glow' (kept)"), "{warnings:?}");
         assert_eq!(back, s);
         // Defaults round-trip too.
         assert_eq!(Settings::parse(&Settings::default().to_ini()).0, Settings::default());
@@ -1137,6 +1520,59 @@ mod tests {
             assert_eq!(water_quality(), WaterQuality::Off);
         }
         set_active(prev);
+    }
+
+    /// Phase 93: an old file is upgraded in place on load, with a backup of the original.
+    #[test]
+    fn load_upgrading_rewrites_old_files_with_a_backup() {
+        let dir = std::env::temp_dir().join(format!("farust-settings-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        let old = "# FARust settings\nshadow_quality=medium\nmusic_volume=80\nplayer_name=Old\n";
+        std::fs::write(&path, old).unwrap();
+        let s = load_upgrading(&path);
+        assert_eq!((s.shadow_quality, s.music_volume, s.player_name.as_str()), (ShadowQuality::High, 100, "Old"));
+        assert!(s.first_run_done);
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert!(now.contains(&format!("\nschema={}\n", crate::settings_migrate::SCHEMA_VERSION)), "{now}");
+        assert_eq!(std::fs::read_to_string(dir.join("settings.ini.schema1.bak")).unwrap(), old);
+        assert_eq!(Settings::migration_of(&now), (crate::settings_migrate::SCHEMA_VERSION, Vec::new()));
+        // A current file is left alone.
+        let again = load_upgrading(&path);
+        assert_eq!(again, s);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), now);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 93: env overrides map onto settings; the live caches follow `set_active`.
+    #[test]
+    fn env_overrides_and_live_values() {
+        let mut s = Settings::default();
+        let env = |n: &str| match n {
+            "FARUST_SHADOWS" => Some("off".to_string()),
+            "FARUST_FX_DENSITY" => Some("9".to_string()),
+            "FARUST_NO_RECORD" => Some(String::new()),
+            "FARUST_GAMMA" => Some("bogus".to_string()),
+            _ => None,
+        };
+        let applied = apply_env_overrides(&mut s, &env);
+        assert_eq!(applied, vec!["FARUST_SHADOWS", "FARUST_FX_DENSITY", "FARUST_NO_RECORD"]);
+        assert_eq!(s.shadow_quality, ShadowQuality::Off);
+        assert_eq!(s.effect_density, EFFECT_DENSITY_RANGE.1, "clamped to the menu range");
+        assert!(!s.record_replays);
+        assert_eq!(s.gamma_x100, GAMMA_DEFAULT_X100, "invalid values are ignored");
+        // Thread override: only this thread sees it.
+        let fast = Settings { effect_density: 50, aa: AaMode::Off, ..Settings::default() };
+        with_thread_override(fast, || {
+            assert!((effect_density() - 0.5).abs() < 1e-6);
+            assert_eq!(render_post().1, AaMode::Off);
+            std::thread::spawn(|| assert_eq!(effect_density() > 0.5, std::env::var_os("FARUST_FX_DENSITY").is_none()))
+                .join()
+                .unwrap();
+        });
+        let v = Settings { music_volume: 40, ui_volume: 0, ..Settings::default() }.audio_volumes();
+        assert_eq!((v.master, v.music, v.ui), (1.0, 0.4, 0.0));
     }
 
     #[test]

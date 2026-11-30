@@ -2817,6 +2817,8 @@ impl PlayApp {
         height: u32,
     ) -> Self {
         meshes.living.enable_wall_clock();
+        // Phase 93: Options -> Graphics -> Performance overlay shows F12 from the start.
+        crate::profiler::apply_settings();
         PlayApp {
             game_dir: game_dir.map(Path::to_path_buf),
             session,
@@ -3734,7 +3736,7 @@ impl ApplicationHandler for PlayApp {
             );
             if dx != 0.0 || dy != 0.0 {
                 self.session.caster.follow = None;
-                let speed = 1.1 * dt as f32;
+                let speed = 1.1 * dt as f32 * crate::settings::camera_speeds().0;
                 st.smooth_cam.pan_smooth(&st.camera, dx * speed, dy * speed, bounds);
             }
         }
@@ -4371,7 +4373,8 @@ impl ApplicationHandler for PlayApp {
                     self.session
                         .latency_probe
                         .begin_input(crate::pending_orders::ProbeKind::CameraZoom, st.frame_index);
-                    st.smooth_cam.add_zoom(&mut st.camera, steps);
+                    // Phase 93: Options -> Camera -> Zoom speed.
+                    st.smooth_cam.add_zoom(&mut st.camera, steps * crate::settings::camera_speeds().1);
                     self.session.latency_probe.end_input(self.session.selected.len());
                     st.resources.update_camera(&st.queue, &st.camera);
                     sync_hover_world(&mut self.session, st, &self.map.scmap);
