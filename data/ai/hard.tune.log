@@ -1,0 +1,64 @@
+# ai-tune --maps SCMP_001,SCMP_002,SCMP_005,SCMP_009,SCMP_014 --seeds 1-4 --factions uef:cybran,aeon:seraphim,cybran:aeon,seraphim:uef --pool hard52,hard19 --start hard52 --iters 80 --rng 79 --max-ticks 30000
+start  elo    +0.2  vs hard52 16-16-8 vs hard19 13-14-13  avg 20507t
+iter   1  elo   -27.4 (best    +0.2)  vs hard52 15-18-7 vs hard19 14-18-8  avg 20511t  [mex_danger 150->90, exp_income 70->80, hurt_pct 25->20]  257s
+iter   2  elo   -56.2 (best    +0.2)  vs hard52 11-21-8 vs hard19 14-14-12  avg 20458t  [fac_per_income 4->6, mex_parallel 2->4]  357s
+iter   3  elo    -6.1 (best    +0.2)  vs hard52 17-16-7 vs hard19 9-14-17  avg 20961t  [exp_income 70->50, fac_t2_income 15->12, raid_start 2400->3600]  533s
+iter   4  elo    -5.8 (best    +0.2)  vs hard52 15-15-10 vs hard19 15-18-7  avg 20491t  [fac_upgrade 1->0]  663s
+iter   5  elo   -14.5 (best    +0.2)  vs hard52 13-14-13 vs hard19 13-17-10  avg 20784t  [max_land_fac 8->9, energy_ratio 5->6]  803s
+iter   6  elo   -26.8 (best    +0.2)  vs hard52 13-15-12 vs hard19 13-19-8  avg 20703t  [energy_margin 100->110, retreat_ratio 180->160, mex_t3_income 40->30]  988s
+iter   7  elo    +9.3 (best    +0.2)  vs hard52 16-14-10 vs hard19 15-17-8  avg 20735t  [energy_margin 100->90, mex_danger 150->180]  ACCEPT  1100s
+iter   8  elo    +8.0 (best    +9.3)  vs hard52 16-16-8 vs hard19 15-13-12  avg 20760t  [tech_push 1->0, fac_t3_income 35->25, defend_urgent 80->60]  1197s
+iter   9  elo   -59.1 (best    +9.3)  vs hard52 9-16-15 vs hard19 12-19-9  avg 21606t  [energy_ratio 5->7]  1346s
+iter  10  elo   -38.0 (best    +9.3)  vs hard52 14-18-8 vs hard19 13-20-7  avg 19682t  [guards 3->5, fac_t2_income 15->9]  1434s
+iter  11  elo   -37.6 (best    +9.3)  vs hard52 14-18-8 vs hard19 13-18-9  avg 20410t  [eng_max 14->10, eng_parallel 3->1]  1593s
+iter  12  elo   -14.7 (best    +9.3)  vs hard52 16-18-6 vs hard19 14-16-10  avg 20620t  [energy_ratio 5->4, guards 3->4]  1710s
+iter  13  elo   -12.5 (best    +9.3)  vs hard52 12-16-12 vs hard19 13-11-16  avg 21756t  [scouting 1->0, tech_push 1->0, mex_t3_income 40->35]  1823s
+iter  14  elo   -42.1 (best    +9.3)  vs hard52 14-18-8 vs hard19 10-17-13  avg 20807t  [mex_upgrade_income 14->12, pd_income 10->12]  1931s
+iter  15  elo    +2.4 (best    +9.3)  vs hard52 18-16-6 vs hard19 14-18-8  avg 19470t  [energy_margin 90->100, max_pgen_batch 2->1]  2056s
+iter  16  elo   +14.4 (best    +9.3)  vs hard52 18-14-8 vs hard19 14-18-8  avg 20715t  [eng_parallel 3->2]  ACCEPT  2152s
+iter  17  elo   -14.1 (best   +14.4)  vs hard52 14-16-10 vs hard19 14-16-10  avg 20440t  [eng_base 4->5, tech_push 1->0, hurt_pct 25->30]  2281s
+iter  18  elo   +14.1 (best   +14.4)  vs hard52 18-14-8 vs hard19 13-17-10  avg 20880t  [energy_ratio 5->3]  2391s
+iter  19  elo    -5.8 (best   +14.4)  vs hard52 16-15-9 vs hard19 12-17-11  avg 20883t  [fac_per_income 4->5]  2494s
+iter  20  elo   +14.4 (best   +14.4)  vs hard52 18-14-8 vs hard19 14-18-8  avg 20715t  [fac_t3_income 35->40]  2590s
+iter  21  elo   +14.4 (best   +14.4)  vs hard52 18-14-8 vs hard19 14-18-8  avg 20715t  [defend_urgent 80->70]  2687s
+iter  22  elo   +14.4 (best   +14.4)  vs hard52 18-14-8 vs hard19 14-18-8  avg 20531t  [attack_ratio 110->100, defend_urgent 80->90]  2781s
+iter  23  elo   +14.4 (best   +14.4)  vs hard52 18-14-8 vs hard19 14-18-8  avg 20715t  [mex_t3_income 40->35]  2877s
+iter  24  elo   -24.9 (best   +14.4)  vs hard52 14-18-8 vs hard19 14-16-10  avg 20743t  [guards 3->4]  2995s
+iter  25  elo    -3.7 (best   +14.4)  vs hard52 17-17-6 vs hard19 13-15-12  avg 20480t  [eng_base 4->5, eng_max 14->16, raid_start 2400->1800]  3146s
+iter  26  elo   -58.5 (best   +14.4)  vs hard52 13-18-9 vs hard19 10-20-10  avg 20397t  [scouting 1->0, mex_upgrade_income 14->12]  3261s
+iter  27  elo    +5.7 (best   +14.4)  vs hard52 16-14-10 vs hard19 15-18-7  avg 20731t  [naval 1->0]  3365s
+iter  28  elo   -29.0 (best   +14.4)  vs hard52 15-19-6 vs hard19 14-17-9  avg 21083t  [raids 1->2]  3496s
+iter  29  elo   -51.1 (best   +14.4)  vs hard52 14-21-5 vs hard19 10-14-16  avg 20627t  [eng_parallel 2->1, fac_per_income 4->5]  3622s
+iter  30  elo    +1.0 (best   +14.4)  vs hard52 15-15-10 vs hard19 15-16-9  avg 20571t  [naval 1->0, hurt_pct 25->30]  3743s
+iter  31  elo   +12.1 (best   +14.4)  vs hard52 20-15-5 vs hard19 12-19-9  avg 20621t  [raid_start 2400->3000]  3862s
+iter  32  elo   -30.7 (best   +14.4)  vs hard52 13-18-9 vs hard19 14-15-11  avg 20814t  [retreat_ratio 180->200, min_attack_power 900->750, exp_income 70->80]  3993s
+iter  33  elo   +26.9 (best   +14.4)  vs hard52 19-14-7 vs hard19 14-16-10  avg 20631t  [max_pgen_batch 2->3, air_income 18->14]  ACCEPT  4090s
+iter  34  elo   +42.7 (best   +26.9)  vs hard52 16-12-12 vs hard19 18-13-9  avg 20632t  [max_pgen_batch 3->4, mex_parallel 2->1, tech_push 1->0]  ACCEPT  4188s
+iter  35  elo    -8.1 (best   +42.7)  vs hard52 15-17-8 vs hard19 15-15-10  avg 20928t  [min_attack_power 900->1350]  4338s
+iter  36  elo   +34.1 (best   +42.7)  vs hard52 17-15-8 vs hard19 18-12-10  avg 20661t  [mex_parallel 1->2, raid_start 2400->3000]  4470s
+iter  37  elo   +52.9 (best   +42.7)  vs hard52 16-11-13 vs hard19 18-11-11  avg 21437t  [queue_opening 3->1]  ACCEPT  4586s
+iter  38  elo   +23.8 (best   +52.9)  vs hard52 16-14-10 vs hard19 16-13-11  avg 20858t  [scouting 1->0]  4688s
+iter  39  elo   +38.0 (best   +52.9)  vs hard52 19-12-9 vs hard19 13-15-12  avg 21057t  [min_attack_power 900->600, exp_income 70->90]  4916s
+iter  40  elo   +53.6 (best   +52.9)  vs hard52 17-9-14 vs hard19 14-13-13  avg 22167t  [guards 3->5, mex_t3_income 40->35]  ACCEPT  5048s
+iter  41  elo   +35.7 (best   +53.6)  vs hard52 17-10-13 vs hard19 15-17-8  avg 20217t  [energy_ratio 5->7]  5152s
+iter  42  elo   +51.3 (best   +53.6)  vs hard52 18-12-10 vs hard19 14-9-17  avg 21968t  [eng_max 14->16, retreat_ratio 180->200, exp_income 70->50]  5300s
+iter  43  elo   +62.3 (best   +53.6)  vs hard52 18-11-11 vs hard19 17-11-12  avg 21032t  [energy_margin 90->110]  ACCEPT  5574s
+iter  44  elo   -52.5 (best   +62.3)  vs hard52 14-17-9 vs hard19 10-22-8  avg 19234t  [eng_parallel 2->5, mex_upgrade_income 14->8, fac_t3_income 35->30]  5673s
+iter  45  elo   +56.2 (best   +62.3)  vs hard52 16-9-15 vs hard19 16-12-12  avg 21210t  [fac_t3_income 35->30, pd_income 10->12]  5811s
+iter  46  elo   +74.2 (best   +62.3)  vs hard52 19-10-11 vs hard19 17-11-12  avg 20924t  [fac_per_income 4->3]  ACCEPT  5926s
+iter  47  elo   +68.6 (best   +74.2)  vs hard52 18-10-12 vs hard19 17-11-12  avg 20871t  [mex_danger 180->240]  6042s
+iter  48  elo   +60.1 (best   +74.2)  vs hard52 19-13-8 vs hard19 17-10-13  avg 20654t  [queue_opening 1->3, attack_ratio 110->120, mex_t3_income 35->25]  6183s
+iter  49  elo   +77.1 (best   +74.2)  vs hard52 19-11-10 vs hard19 19-10-11  avg 20502t  [eng_parallel 2->3]  ACCEPT  6293s
+iter  50  elo   +50.6 (best   +77.1)  vs hard52 17-11-12 vs hard19 18-14-8  avg 20353t  [retreat_ratio 180->240]  6413s
+# ai-tune --maps SCMP_001,SCMP_002,SCMP_005,SCMP_009,SCMP_014 --seeds 1-4 --factions uef:uef,aeon:aeon,cybran:cybran,seraphim:seraphim --pool hard52,hard19 --start stage1.profile --iters 80 --rng 80 --max-ticks 30000 --race 3
+start  elo   +22.7  vs hard52 11-7-22 vs hard19 15-11-14  avg 24114t
+iter   1  elo   +21.2 (best   +22.7)  vs hard52 11-8-21 vs hard19 16-11-13  avg 23730t  [mex_danger 180->120]  433s
+iter   2  elo    -inf (best   +22.7)  vs hard52 9-15-16  avg 22956t  [air 1->0]  (raced out)  490s
+iter   3  elo   +44.1 (best   +22.7)  vs hard52 14-9-17 vs hard19 15-7-18  avg 23293t  [eng_parallel 3->5, raids 1->3, fac_t2_income 15->12]  ACCEPT  652s
+iter   4  elo   +29.3 (best   +44.1)  vs hard52 14-10-16 vs hard19 14-9-17  avg 23050t  [eng_parallel 5->3]  821s
+iter   5  elo   +14.1 (best   +44.1)  vs hard52 15-12-13 vs hard19 15-11-14  avg 21634t  [max_land_fac 8->11, mex_upgrade_income 14->10, raid_start 2400->600]  973s
+iter   6  elo   +44.8 (best   +44.1)  vs hard52 13-6-21 vs hard19 14-10-16  avg 23575t  [energy_ratio 5->6]  ACCEPT  1128s
+iter   7  elo   +50.1 (best   +44.8)  vs hard52 14-7-19 vs hard19 15-8-17  avg 23621t  [scouting 1->0]  ACCEPT  1274s
+iter   8  elo   +54.9 (best   +50.1)  vs hard52 14-8-18 vs hard19 17-8-15  avg 23213t  [raid_start 2400->1200]  ACCEPT  1419s
+iter   9  elo   +53.4 (best   +54.9)  vs hard52 13-5-22 vs hard19 16-11-13  avg 23137t  [attack_ratio 110->120, tech_push 0->1, fac_t3_income 35->45]  1561s
+iter  10  elo    -inf (best   +54.9)  vs hard52 11-13-16  avg 23507t  [mex_danger 180->270, mex_parallel 1->4, defend_urgent 80->70]  (raced out)  1662s

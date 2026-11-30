@@ -400,6 +400,23 @@ cargo run --release -- join HOST:15000 --play
 cargo run --release -- mission missions/x1ca_001.farust-mission --coop 2 --human-ai hard
 ```
 
+## Step 79 — self-play AI tuner
+
+- AI profiles are data (`key = value` files over a base difficulty); the `hard` AI is the
+  self-play tuned `data/ai/hard.profile`, the hand-written Phase 52 hard stays available as
+  `hard52`. Lockstep peers compare an AI profile digest in the handshake.
+- `farust ai-tune` hill-climbs profile knobs with a seeded (1+1)-ES against an Elo ladder
+  of fixed opponents (parallel matches, `--race` early rejection, checkpoints + log);
+  `farust ai-tune eval A B` plays held-out head-to-heads.
+- Held-out (200 games on maps / seeds not used in tuning): tuned hard 113 – 55 – 32 vs
+  hard52 (64.5 % score, 67.3 % of decisive games).
+
+```sh
+cargo run --release -- ai-tune --pool hard52,hard19 --seeds 1-4 --iters 60 --threads 16 --out tuned.profile --log tune.log
+cargo run --release -- ai-tune eval hard hard52 --maps SCMP_003,SCMP_004,SCMP_006,SCMP_007,SCMP_010 \
+  --seeds 101-120 --factions uef:uef,aeon:aeon,cybran:cybran,seraphim:seraphim --threads 16
+```
+
 ## License
 
 FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).

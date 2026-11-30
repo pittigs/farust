@@ -98,7 +98,9 @@ impl Difficulty {
             Difficulty::Legacy => "original Phase 6-12 scripted AI",
             Difficulty::Easy => "slow decisions, loose opening, fixed waves, no micro",
             Difficulty::Normal => "faction openings, threat-map targeting, scouting, retreats",
-            Difficulty::Hard => "self-play tuned: fast APM, tight queued openings, raids, overcharge & focus-fire micro",
+            Difficulty::Hard => {
+                "self-play tuned: fast APM, tight queued openings, raids, overcharge & focus-fire micro"
+            }
             Difficulty::Adaptive => "normal that plays harder while losing and softer while winning",
             Difficulty::Hard19 => "the Phase 19 hard AI, kept as a benchmark",
             Difficulty::Hard52 => "the hand-written Phase 52 hard AI, kept as a benchmark",
@@ -624,7 +626,7 @@ impl Profile {
     }
 
     /// Profile file listing every key over `base`; keys that differ from it are marked.
-    pub fn to_text(&self, base: Difficulty, header: &str) -> String {
+    pub fn to_text(self, base: Difficulty, header: &str) -> String {
         let b = Self::of(base);
         let mut out = String::new();
         for l in header.lines() {
@@ -3324,8 +3326,12 @@ mod tests {
     fn golden_hashes_pin_cross_platform_determinism() {
         let (_, rep) = crate::sim::run_selftest(10_000, crate::sim::DEFAULT_SEED);
         assert_eq!(rep.hash, 0x35db_8f2b_d7a6_faf2, "Phase 4 synthetic sim");
+        // Phase 79: the frozen hard52 keeps the pre-tuning pin; the self-play tuned `hard`
+        // (data/ai/hard.profile) re-baselined the AI match hash deliberately.
+        let w = play(4242, [Difficulty::Hard52, Difficulty::Normal], 3_000);
+        assert_eq!(w.state_hash(), 0x7f12_b2d3_2c96_8cc9, "hard52 match on the test catalog: {:016x}", w.state_hash());
         let w = play(4242, [Difficulty::Hard, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x7f12_b2d3_2c96_8cc9, "AI match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0x5476_d7ca_cdbf_3aab, "AI match on the test catalog: {:016x}", w.state_hash());
         let atan: Vec<i64> = [(1, 0), (0, 1), (-7, 3), (12345, -6789), (-1, -1)]
             .iter()
             .map(|&(y, x)| crate::combat::atan2_mrad(y, x))
@@ -3475,7 +3481,8 @@ mod tests {
     #[test]
     fn profiles_scale_with_difficulty() {
         // Phase 79: the hand-written ladder; the tuned `hard` is checked below.
-        let (e, n, h) = (Profile::of(Difficulty::Easy), Profile::of(Difficulty::Normal), Profile::of(Difficulty::Hard52));
+        let (e, n, h) =
+            (Profile::of(Difficulty::Easy), Profile::of(Difficulty::Normal), Profile::of(Difficulty::Hard52));
         assert!(e.think > n.think && n.think > h.think, "decision cadence");
         assert!(e.max_cmds < n.max_cmds && n.max_cmds < h.max_cmds, "APM");
         assert!(e.eng_max < n.eng_max && n.eng_max < h.eng_max);
@@ -3568,7 +3575,8 @@ mod tests {
         // An explicit profile plays exactly like the difficulty it was taken from.
         let mut w1 = crate::skirmish::tests::test_world(11);
         let mut w2 = w1.clone();
-        let mut a = [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Normal)];
+        let mut a =
+            [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Normal)];
         let mut b = [ScriptedAi::with_profile(0, h), ScriptedAi::with_difficulty(1, Difficulty::Normal)];
         for _ in 0..800 {
             for ai in &mut a {

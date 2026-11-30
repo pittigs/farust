@@ -30,7 +30,7 @@ pub struct Contestant {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Level(Difficulty),
-    Custom(Profile),
+    Custom(Box<Profile>),
 }
 
 impl Contestant {
@@ -39,7 +39,7 @@ impl Contestant {
     }
 
     pub fn custom(name: &str, p: Profile) -> Self {
-        Self { name: name.to_string(), kind: Kind::Custom(p) }
+        Self { name: name.to_string(), kind: Kind::Custom(Box::new(p)) }
     }
 
     /// A difficulty name (`hard`, `hard52`, …) or the path of a profile file.
@@ -47,7 +47,8 @@ impl Contestant {
         if let Ok(d) = spec.parse::<Difficulty>() {
             return Ok(Self::level(d));
         }
-        let src = std::fs::read_to_string(spec).map_err(|e| format!("'{spec}' is no difficulty or profile file: {e}"))?;
+        let src =
+            std::fs::read_to_string(spec).map_err(|e| format!("'{spec}' is no difficulty or profile file: {e}"))?;
         let p = Profile::parse_text(&src).map_err(|e| format!("{spec}: {e}"))?;
         let name = Path::new(spec).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or(spec.into());
         Ok(Self::custom(&name, p))
@@ -57,14 +58,14 @@ impl Contestant {
     pub fn profile(&self) -> Profile {
         match &self.kind {
             Kind::Level(d) => Profile::of(*d),
-            Kind::Custom(p) => *p,
+            Kind::Custom(p) => **p,
         }
     }
 
     fn ai(&self, army: u8) -> ScriptedAi {
         match &self.kind {
             Kind::Level(d) => ScriptedAi::with_difficulty(army, *d),
-            Kind::Custom(p) => ScriptedAi::with_profile(army, *p),
+            Kind::Custom(p) => ScriptedAi::with_profile(army, **p),
         }
     }
 }
@@ -414,6 +415,10 @@ pub struct Tuned {
     pub iterations: usize,
 }
 
+/// Per-iteration callback of [`tune`]: `(iteration, candidate, its rating, mutation,
+/// accepted, incumbent rating before this iteration)`.
+pub type OnIter<'a> = dyn FnMut(usize, &Profile, &Rating, &str, bool, &Rating) + 'a;
+
 /// Seeded (1+1)-ES: `iters` mutations of `start`, kept when the ladder rating improves.
 /// `on_iter` sees every iteration (for logging / checkpointing the incumbent).
 pub fn tune(
@@ -422,7 +427,7 @@ pub fn tune(
     iters: usize,
     rng_seed: u64,
     deadline: Option<Instant>,
-    on_iter: &mut dyn FnMut(usize, &Profile, &Rating, &str, bool, &Profile, &Rating),
+    on_iter: &mut OnIter<'_>,
 ) -> Result<Tuned, String> {
     let ladder = setup.ladder()?;
     let mut best = explicit(start);
@@ -450,7 +455,7 @@ pub fn tune(
         let bar = setup.race.map(|m| points(&best_r.vs[0]) - m);
         let r = setup.rate(&cand, &ladder, bar)?;
         let keep = r.elo > best_r.elo;
-        on_iter(it, &cand, &r, &desc, keep, &best, &best_r);
+        on_iter(it, &cand, &r, &desc, keep, &best_r);
         if keep {
             best = cand;
             best_r = r;
@@ -586,7 +591,9 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--seeds" => c.seeds = value(args, &mut i, a)?.into(),
             "--factions" => c.factions = value(args, &mut i, a)?.into(),
             "--max-ticks" => c.max_ticks = value(args, &mut i, a)?.parse().map_err(|_| "invalid --max-ticks")?,
-            "--threads" => c.threads = value(args, &mut i, a)?.parse::<usize>().map_err(|_| "invalid --threads")?.max(1),
+            "--threads" => {
+                c.threads = value(args, &mut i, a)?.parse::<usize>().map_err(|_| "invalid --threads")?.max(1)
+            }
             "--iters" => iters = value(args, &mut i, a)?.parse().map_err(|_| "invalid --iters")?,
             "--pool" => pool = value(args, &mut i, a)?.into(),
             "--start" => start = value(args, &mut i, a)?.into(),
@@ -612,7 +619,9 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     }
     if eval {
         if names.len() != 2 {
-            return Err("usage: farust ai-tune eval A B [--maps ..] [--seeds ..] (A/B: difficulty or profile file)".into());
+            return Err(
+                "usage: farust ai-tune eval A B [--maps ..] [--seeds ..] (A/B: difficulty or profile file)".into()
+            );
         }
         return cmd_eval(&c, &names[0], &names[1], json.as_deref(), options);
     }
@@ -624,7 +633,8 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let start = Contestant::parse(&start)?;
     let l = load(&c)?;
     let make = world_fn(&l, options);
-    let setup = TuneSetup { slots: l.slots.clone(), pool, threads: c.threads, max_ticks: c.max_ticks, make: &make, race };
+    let setup =
+        TuneSetup { slots: l.slots.clone(), pool, threads: c.threads, max_ticks: c.max_ticks, make: &make, race };
     let per_iter = setup.slots.len() * 2 * setup.pool.len();
     let flags = format!(
         "--maps {} --seeds {} --factions {} --pool {} --start {} --iters {iters} --rng {rng} --max-ticks {}{}",
@@ -657,9 +667,8 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let t0 = Instant::now();
     let deadline = minutes.map(|m| t0 + std::time::Duration::from_secs_f64(m * 60.0));
     let pool_names: Vec<String> = setup.pool.iter().map(|p| p.name.clone()).collect();
-    let fmt_vs = |r: &Rating| {
-        r.vs.iter().zip(&pool_names).map(|(t, n)| format!("vs {n} {t}")).collect::<Vec<_>>().join(" ")
-    };
+    let fmt_vs =
+        |r: &Rating| r.vs.iter().zip(&pool_names).map(|(t, n)| format!("vs {n} {t}")).collect::<Vec<_>>().join(" ");
     let out_path = out.clone();
     let write_profile = |p: &Profile, r: &Rating, it: usize| -> Result<(), String> {
         let Some(path) = &out_path else { return Ok(()) };
@@ -672,10 +681,11 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             pool_names[0],
             fmt_vs(r)
         );
-        std::fs::write(path, p.to_text(Difficulty::Hard52, &header)).map_err(|e| format!("write {}: {e}", path.display()))
+        std::fs::write(path, p.to_text(Difficulty::Hard52, &header))
+            .map_err(|e| format!("write {}: {e}", path.display()))
     };
     let mut ckpt_err: Option<String> = None;
-    let res = tune(&setup, start.profile(), iters, rng, deadline, &mut |it, cand, r, desc, keep, _best, best_r| {
+    let res = tune(&setup, start.profile(), iters, rng, deadline, &mut |it, cand, r, desc, keep, best_r| {
         if it == 1 {
             emit(&format!("start  elo {:+7.1}  {}  avg {}t", best_r.elo, fmt_vs(best_r), best_r.ticks));
         }
@@ -742,15 +752,12 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, options: GameOpti
         c.max_ticks,
         c.threads
     );
-    let mut per_map: Vec<Tally> = vec![Tally::default(); l.maps.len()];
-    for m in 0..l.maps.len() {
+    for (m, map) in l.maps.iter().enumerate() {
         let idx: Vec<usize> = (0..games.len()).filter(|&k| games[k].map == m).collect();
         let g: Vec<Game> = idx.iter().map(|&k| games[k]).collect();
         let o: Vec<Outcome> = idx.iter().map(|&k| out[k]).collect();
-        per_map[m] = Tally::of(&g, &o, 0);
-    }
-    for (m, t) in per_map.iter().enumerate() {
-        println!("  {:<9} {} {t}  ({:.0} % wins)", l.maps[m].map_id, who[0].name, t.win_pct());
+        let t = Tally::of(&g, &o, 0);
+        println!("  {:<9} {} {t}  ({:.0} % wins)", map.map_id, who[0].name, t.win_pct());
     }
     let elo = elo_ratings(&games.iter().zip(&out).map(|(g, o)| (g.left, g.right, o.winner)).collect::<Vec<_>>());
     println!(
@@ -827,7 +834,8 @@ mod tests {
     fn explicit_defaults_play_identically() {
         // exp_income / pd_income 0 derive to what `explicit` writes, so the tuner's start
         // point plays exactly like the profile it came from.
-        let who = [Contestant::level(Difficulty::Hard52), Contestant::custom("x", explicit(Profile::of(Difficulty::Hard52)))];
+        let who =
+            [Contestant::level(Difficulty::Hard52), Contestant::custom("x", explicit(Profile::of(Difficulty::Hard52)))];
         let games = [
             Game { map: 0, seed: 5, factions: (0, 0), left: 0, right: 0 },
             Game { map: 0, seed: 5, factions: (0, 0), left: 1, right: 1 },
@@ -858,7 +866,7 @@ mod tests {
             race: Some(0.5),
         };
         let mut seen = Vec::new();
-        let res = tune(&setup, Profile::of(Difficulty::Hard52), 3, 1, None, &mut |it, _, r, _, keep, _, best| {
+        let res = tune(&setup, Profile::of(Difficulty::Hard52), 3, 1, None, &mut |it, _, r, _, keep, best| {
             seen.push((it, r.elo, keep, best.elo));
         })
         .unwrap();
