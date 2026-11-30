@@ -70,6 +70,7 @@ mod settings;
 mod settings_migrate;
 mod sha256;
 mod shadows;
+mod soak;
 mod sim;
 mod sim_profile;
 mod skirmish;
@@ -180,6 +181,9 @@ fn print_usage() {
         "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]"
     );
     eprintln!("  farust fuzz-parsers [GAME_DIR] [--iters N] [--seed S] [--no-real]");
+    eprintln!(
+        "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B]"
+    );
     eprintln!(
         "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]"
     );
@@ -459,6 +463,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "env-vars" => env_vars::cmd_env_vars(),
         "latency-probe" => perf_cmds::cmd_latency_probe(args),
         "fuzz-parsers" => perf_cmds::cmd_fuzz_parsers(args),
+        "soak" => soak::cmd_soak(args),
         "sim-profile" => sim_profile::cmd_sim_profile(args),
         "perf-gate" => sim_profile::cmd_perf_gate(args),
         "desync-bisect" => desync_bisect::cmd_desync_bisect(args),

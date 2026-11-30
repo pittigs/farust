@@ -76,13 +76,13 @@ impl Report {
 }
 
 /// Small deterministic xorshift64* generator.
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x >> 12;
         x ^= x << 25;
@@ -90,13 +90,13 @@ impl Rng {
         self.0 = x;
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         if n == 0 { 0 } else { (self.next() % n as u64) as usize }
     }
 }
 
 /// Applies 1..=3 seeded mutations, returning a short description.
-fn mutate(rng: &mut Rng, data: &mut Vec<u8>) -> String {
+pub(crate) fn mutate(rng: &mut Rng, data: &mut Vec<u8>) -> String {
     let mut desc = Vec::new();
     let n = 1 + rng.below(3);
     for _ in 0..n {
@@ -284,16 +284,16 @@ pub fn exercise(kind: Kind, data: &[u8]) -> bool {
 
 thread_local! {
     /// Set while this thread exercises a parser in [`run`]: its panics are findings.
-    static FUZZING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FUZZING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Message of this thread's last caught panic.
-    static LAST_PANIC: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static LAST_PANIC: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Installs (once per process) a panic hook that records panics of fuzzing threads and
 /// hands every other panic to the previous hook. Swapping the global hook per run instead
 /// raced with parallel tests: their panics went silent, and two overlapping runs could
 /// restore each other's hook and leave panics silenced for good.
-fn install_fuzz_panic_hook() {
+pub(crate) fn install_fuzz_panic_hook() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let prev = std::panic::take_hook();
@@ -752,12 +752,17 @@ pub fn format_report(r: &Report) -> String {
     s
 }
 
-#[cfg(test)]
 pub(crate) mod alloc_guard {
-    //! Test-only allocator that records the largest single allocation made by the current
-    //! thread while armed, so the fuzz test can flag allocations driven by corrupt counts.
+    //! Allocator that records the largest single allocation made by the current thread while
+    //! armed, so the fuzzers (`fuzz-parsers` tests, Phase 95 `fuzz-net`) can flag allocations
+    //! driven by corrupt counts. It is the process allocator in every build: unarmed, an
+    //! allocation costs one relaxed atomic load on top of the system allocator.
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Threads currently armed (fast path: zero means nobody is measuring).
+    static ARMED_THREADS: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
         static ARMED: Cell<bool> = const { Cell::new(false) };
@@ -768,6 +773,9 @@ pub(crate) mod alloc_guard {
 
     #[inline]
     fn note(size: usize) {
+        if ARMED_THREADS.load(Ordering::Relaxed) == 0 {
+            return;
+        }
         let _ = ARMED.try_with(|a| {
             if a.get() {
                 let _ = PEAK.try_with(|p| p.set(p.get().max(size)));
@@ -797,12 +805,16 @@ pub(crate) mod alloc_guard {
     static GLOBAL: Guard = Guard;
 
     pub fn arm() {
-        ARMED.with(|a| a.set(true));
         PEAK.with(|p| p.set(0));
+        if !ARMED.with(|a| a.replace(true)) {
+            ARMED_THREADS.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub fn disarm() -> usize {
-        ARMED.with(|a| a.set(false));
+        if ARMED.with(|a| a.replace(false)) {
+            ARMED_THREADS.fetch_sub(1, Ordering::Relaxed);
+        }
         PEAK.with(|p| p.get())
     }
 }
