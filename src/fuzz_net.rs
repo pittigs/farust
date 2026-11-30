@@ -55,11 +55,19 @@ pub struct Target {
     pub run: fn(&[u8]) -> Outcome,
     /// Structure-aware generator of (mostly) valid encodings.
     pub generate: Option<fn(&mut Rng) -> Vec<u8>>,
+    /// Seeds must be accepted (off for session targets where a lone valid message may get
+    /// no reply).
+    pub seeds_accepted: bool,
 }
 
 impl Target {
     pub fn new(name: &'static str, seeds: Vec<Vec<u8>>, run: fn(&[u8]) -> Outcome) -> Self {
-        Self { name, seeds, run, generate: None }
+        Self { name, seeds, run, generate: None, seeds_accepted: true }
+    }
+
+    pub fn seeds_may_be_rejected(mut self) -> Self {
+        self.seeds_accepted = false;
+        self
     }
 
     pub fn with_generator(mut self, g: fn(&mut Rng) -> Vec<u8>) -> Self {
@@ -376,7 +384,12 @@ pub fn run_target(t: &Target, cases: u64, seed: u64, threads: usize) -> TargetRe
             Ok(true) => {
                 accepted.fetch_add(1, Ordering::Relaxed);
             }
-            Ok(false) => record(i as u64, "seed-rejected", s, Failure::RoundTrip("valid seed rejected".into())),
+            Ok(false) if t.seeds_accepted => {
+                record(i as u64, "seed-rejected", s, Failure::RoundTrip("valid seed rejected".into()))
+            }
+            Ok(false) => {
+                rejected.fetch_add(1, Ordering::Relaxed);
+            }
             Err(f) => record(i as u64, "seed", s, f),
         }
     }
@@ -503,8 +516,22 @@ pub fn gen_addr(rng: &mut Rng) -> std::net::SocketAddr {
 
 /// A random lockstep / replay `Command` (every tag, boundary coordinates and ids).
 pub fn gen_command(rng: &mut Rng) -> crate::skirmish::Command {
+    gen_command_with(rng, &mut gen_u32, &mut gen_i64, &mut gen_string)
+}
+
+/// [`gen_command`] with caller-chosen unit ids, coordinates and type names (e.g. ids of
+/// units that exist, coordinates on the map, blueprint ids of the catalog).
+pub fn gen_command_with(
+    rng: &mut Rng,
+    id: &mut dyn FnMut(&mut Rng) -> u32,
+    coord: &mut dyn FnMut(&mut Rng) -> i64,
+    name: &mut dyn FnMut(&mut Rng) -> String,
+) -> crate::skirmish::Command {
     use crate::skirmish::Command as C;
-    let ids = |rng: &mut Rng| -> Vec<u32> { (0..rng.below(6)).map(|_| gen_u32(rng)).collect() };
+    let mut gen_u32 = |rng: &mut Rng| id(rng);
+    let mut gen_i64 = |rng: &mut Rng| coord(rng);
+    let mut gen_string = |rng: &mut Rng| name(rng);
+    let mut ids = |rng: &mut Rng| -> Vec<u32> { (0..rng.below(6)).map(|_| gen_u32(rng)).collect() };
     let q = |rng: &mut Rng| rng.below(2) == 0;
     match rng.below(31) {
         0 => C::Move { units: ids(rng), x: gen_i64(rng), y: gen_i64(rng), queue: q(rng) },
@@ -578,6 +605,7 @@ pub fn all_targets() -> Vec<Target> {
     v.extend(crate::rendezvous::fuzz_targets());
     v.extend(crate::net_lobby::fuzz_targets());
     v.extend(file_targets());
+    v.extend(crate::fuzz_sim::targets());
     v
 }
 
@@ -717,12 +745,15 @@ mod tests {
         let mut reports = Vec::new();
         for t in &targets {
             assert!(!t.seeds.is_empty(), "{} has no seeds", t.name);
-            reports.push(run_target(t, 20_000, 0x95, threads));
+            // Live server sessions cost a TCP connection each.
+            let cases = if t.name == "rv.server" { 2_000 } else { 20_000 };
+            reports.push(run_target(t, cases, 0x95, threads));
         }
         let text = format_report(&reports);
         for r in &reports {
             assert_eq!(r.failures(), 0, "{}:\n{text}", r.name);
-            assert!(r.rejected > 0, "{} never rejected an input:\n{text}", r.name);
+            // Settings parsing is total (bad lines become warnings); every decoder rejects.
+            assert!(r.rejected > 0 || r.name == "text.settings", "{} never rejected an input:\n{text}", r.name);
         }
     }
 }

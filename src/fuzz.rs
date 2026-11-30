@@ -312,6 +312,21 @@ thread_local! {
     pub(crate) static LAST_PANIC: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Phase 95: `message at file:line` of recent panics on threads that were not fuzzing (e.g. a
+/// server connection thread fed by a fuzz case), newest last, at most 64.
+pub(crate) static FOREIGN_PANICS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn panic_text(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let loc = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
+    let msg = info
+        .payload()
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| info.payload().downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".to_string());
+    format!("{msg}{loc}")
+}
+
 /// Installs (once per process) a panic hook that records panics of fuzzing threads and
 /// hands every other panic to the previous hook. Swapping the global hook per run instead
 /// raced with parallel tests: their panics went silent, and two overlapping runs could
@@ -322,16 +337,15 @@ pub(crate) fn install_fuzz_panic_hook() {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if !FUZZING.with(std::cell::Cell::get) {
+                if let Ok(mut v) = FOREIGN_PANICS.lock() {
+                    if v.len() >= 64 {
+                        v.remove(0);
+                    }
+                    v.push(panic_text(info));
+                }
                 return prev(info);
             }
-            let loc = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
-            let msg = info
-                .payload()
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| info.payload().downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "panic".to_string());
-            LAST_PANIC.with(|p| *p.borrow_mut() = Some(format!("{msg}{loc}")));
+            LAST_PANIC.with(|p| *p.borrow_mut() = Some(panic_text(info)));
         }));
     });
 }

@@ -1249,7 +1249,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             };
             let ctrl_writer = Arc::new(Mutex::new(writer_clone));
             {
-                let mut rooms = state.rooms.lock().unwrap();
+                let mut rooms = state.rooms.lock().unwrap_or_else(|p| p.into_inner());
                 if rooms.contains_key(&norm) {
                     let _ = send_msg(&mut stream, &RvMsg::Error(format!("code {norm} already in use")));
                     return;
@@ -1323,7 +1323,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 let _ = send_msg(&mut stream, &RvMsg::Error(format!("invalid invite code '{code}'")));
                 return;
             };
-            let reply = match state.rooms.lock().unwrap().get(&norm) {
+            let reply = match state.rooms.lock().unwrap_or_else(|p| p.into_inner()).get(&norm) {
                 Some(r) => RvMsg::Found {
                     code: norm,
                     addrs: r.addrs.clone(),
@@ -1340,7 +1340,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             };
             let (token, ctrl_writer, host_addr) = {
-                let rooms = state.rooms.lock().unwrap();
+                let rooms = state.rooms.lock().unwrap_or_else(|p| p.into_inner());
                 let Some(r) = rooms.get(&norm) else {
                     drop(rooms);
                     let _ = send_msg(&mut stream, &RvMsg::Error(format!("unknown or expired invite code '{norm}'")));
@@ -1350,18 +1350,22 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             };
             let tunnel_id = state.next_tunnel.fetch_add(1, Ordering::Relaxed);
             let (tx, rx) = mpsc::sync_channel::<TcpStream>(1);
-            state.tunnels.lock().unwrap().insert((norm.clone(), tunnel_id), PendingTunnel { token, tx });
+            state
+                .tunnels
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert((norm.clone(), tunnel_id), PendingTunnel { token, tx });
             let ask_res = ctrl_writer
                 .lock()
                 .map_err(|_| "host control poisoned".to_string())
                 .and_then(|mut w| send_msg(&mut w, &RvMsg::OpenTunnel { tunnel_id, client_addr: peer }));
             if ask_res.is_err() {
-                state.tunnels.lock().unwrap().remove(&(norm, tunnel_id));
+                state.tunnels.lock().unwrap_or_else(|p| p.into_inner()).remove(&(norm, tunnel_id));
                 let _ = send_msg(&mut stream, &RvMsg::Error("host control connection lost".into()));
                 return;
             }
             let Ok(mut host_stream) = rx.recv_timeout(RELAY_HANDSHAKE_TIMEOUT) else {
-                state.tunnels.lock().unwrap().remove(&(norm, tunnel_id));
+                state.tunnels.lock().unwrap_or_else(|p| p.into_inner()).remove(&(norm, tunnel_id));
                 let _ = send_msg(&mut stream, &RvMsg::Error("host did not respond to relay request".into()));
                 return;
             };
@@ -1389,7 +1393,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             };
             let tx = {
-                let mut tunnels = state.tunnels.lock().unwrap();
+                let mut tunnels = state.tunnels.lock().unwrap_or_else(|p| p.into_inner());
                 match tunnels.get(&(norm.clone(), tunnel_id)) {
                     Some(p) if p.token == token => tunnels.remove(&(norm, tunnel_id)).map(|p| p.tx),
                     _ => None,
@@ -1405,7 +1409,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             };
             let (ctrl_writer, host_targets) = {
-                let rooms = state.rooms.lock().unwrap();
+                let rooms = state.rooms.lock().unwrap_or_else(|p| p.into_inner());
                 let Some(r) = rooms.get(&norm) else {
                     drop(rooms);
                     let _ = send_msg(&mut stream, &RvMsg::Error(format!("unknown or expired invite code '{norm}'")));
@@ -2088,7 +2092,103 @@ fn fuzz_samples() -> Vec<RvMsg> {
     v
 }
 
-/// Rendezvous messages of every id, the frame reader, and cached player profiles.
+/// Client streams: each sample message as one frame, and register / lookup sequences.
+fn session_seeds(msgs: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let frame = |m: &[u8]| {
+        let mut f = (m.len() as u32).to_le_bytes().to_vec();
+        f.extend_from_slice(m);
+        f
+    };
+    let mut out: Vec<Vec<u8>> = msgs.iter().map(|m| frame(m)).collect();
+    let mut reg = frame(&msgs[0]);
+    reg.extend(frame(&encode_msg(&RvMsg::Ping)));
+    reg.extend(frame(&encode_msg(&RvMsg::Unregister { code: "ABCD-EFGH".into(), token: 7 })));
+    out.push(reg);
+    out
+}
+
+struct FuzzServer {
+    srv: RendezvousServer,
+    addr: String,
+    dir: PathBuf,
+    cases: u64,
+}
+
+impl Drop for FuzzServer {
+    fn drop(&mut self) {
+        self.srv.shutdown();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+thread_local! {
+    /// One live rendezvous server per fuzz thread (temp stores, removed with the thread).
+    static FUZZ_SERVER: std::cell::RefCell<Option<FuzzServer>> = const { std::cell::RefCell::new(None) };
+}
+
+fn rendezvous_panics_since(mark: usize) -> Option<String> {
+    let v = crate::fuzz::FOREIGN_PANICS.lock().ok()?;
+    v.iter().skip(mark).find(|p| p.contains("rendezvous")).cloned()
+}
+
+/// Phase 95 stateful protocol fuzzing: the case is the byte stream of one client
+/// connection to a live server (any number of frames). The server must neither panic in its
+/// connection thread nor stop answering (checked every 64 cases with a lookup).
+fn fuzz_server_session(d: &[u8]) -> crate::fuzz_net::Outcome {
+    use crate::fuzz_net::Outcome;
+    FUZZ_SERVER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let dir = std::env::temp_dir().join(format!("farust_fuzz_rv_{}_{}", std::process::id(), generate_token()));
+            let replays = ReplayStoreConfig { dir: dir.join("replays"), ..ReplayStoreConfig::default() };
+            let mm = MatchmakingConfig {
+                ratings_dir: dir.join("ratings"),
+                setup_timeout: Duration::from_millis(500),
+                report_timeout: Duration::from_millis(500),
+                ..MatchmakingConfig::default()
+            };
+            let mods = ModStoreConfig { dir: dir.join("mods"), ..ModStoreConfig::default() };
+            let Ok(srv) = RendezvousServer::bind_full("127.0.0.1:0", replays, mm, mods) else {
+                return Outcome::Rejected;
+            };
+            let addr = srv.local_addr().to_string();
+            *slot = Some(FuzzServer { srv, addr, dir, cases: 0 });
+        }
+        let fs = slot.as_mut().expect("server");
+        let mark = crate::fuzz::FOREIGN_PANICS.lock().map(|v| v.len()).unwrap_or(0);
+        let Ok(mut s) = TcpStream::connect(&fs.addr) else { return Outcome::Rejected };
+        let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
+        let _ = s.set_read_timeout(Some(Duration::from_millis(25)));
+        let _ = s.write_all(d);
+        let _ = s.shutdown(Shutdown::Write);
+        let mut buf = [0u8; 4096];
+        let mut got = 0usize;
+        let t0 = Instant::now();
+        while let Ok(n) = s.read(&mut buf) {
+            if n == 0 || t0.elapsed() > Duration::from_millis(100) {
+                break;
+            }
+            got += n;
+        }
+        drop(s);
+        if let Some(p) = rendezvous_panics_since(mark) {
+            panic!("rendezvous server thread panicked: {p}");
+        }
+        fs.cases += 1;
+        if fs.cases.is_multiple_of(64) {
+            let alive = TcpStream::connect(&fs.addr).map_err(|e| e.to_string()).and_then(|mut c| {
+                let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
+                send_msg(&mut c, &RvMsg::Lookup { code: "ZZZZ-ZZZZ".into() })?;
+                recv_msg(&mut c)
+            });
+            assert!(alive.is_ok(), "rendezvous server stopped answering: {alive:?}");
+        }
+        if got > 0 { Outcome::Accepted } else { Outcome::Rejected }
+    })
+}
+
+/// Rendezvous messages of every id, the frame reader, cached player profiles, and live
+/// server sessions.
 pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
     use crate::fuzz_net::{Outcome, Target};
     let msgs: Vec<Vec<u8>> = fuzz_samples().iter().map(encode_msg).collect();
@@ -2106,7 +2206,7 @@ pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
         })
         .collect();
     vec![
-        Target::new("rv.msg", msgs, |d| Outcome::encoded(decode_msg(d), encode_msg)),
+        Target::new("rv.msg", msgs.clone(), |d| Outcome::encoded(decode_msg(d), encode_msg)),
         Target::new("rv.frame", frames, |d| {
             let mut r = d;
             let mut n = 0;
@@ -2119,12 +2219,25 @@ pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
             if n > 0 { Outcome::Accepted } else { Outcome::Rejected }
         }),
         Target::new("rv.profile", profiles, |d| Outcome::encoded(profile_from_bytes(d), profile_to_bytes)),
+        Target::new("rv.server", session_seeds(&msgs), fuzz_server_session).seeds_may_be_rejected(),
     ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–59), so
+    /// `farust fuzz-net --decoder rv.msg` mutates real encodings of all of them.
+    #[test]
+    fn fuzz_corpus_covers_every_message_id() {
+        let ids: std::collections::BTreeSet<u8> = fuzz_samples().iter().map(|m| encode_msg(m)[2]).collect();
+        let want: std::collections::BTreeSet<u8> = (1..=mods_index::MSG_MOD_DATA).collect();
+        assert_eq!(ids, want);
+        for m in fuzz_samples() {
+            assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);
+        }
+    }
     use crate::net::{lobby_read_frame, lobby_write_frame};
 
     #[test]

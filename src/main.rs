@@ -26,6 +26,7 @@ mod flowfield;
 mod fuzz;
 mod fuzz_files;
 mod fuzz_net;
+mod fuzz_sim;
 mod gamepad;
 mod gpu_ctx;
 mod gpu_cull;

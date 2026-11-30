@@ -229,3 +229,167 @@ pub fn targets() -> Vec<Target> {
         Target::new("text.settings", settings_seeds(), fuzz_settings),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    /// `f` on every proper prefix of `data` must return an error with a message (no panic).
+    fn every_prefix_fails<T>(what: &str, data: &[u8], f: impl Fn(&[u8]) -> Result<T, String>) {
+        for cut in 0..data.len() {
+            match catch_unwind(AssertUnwindSafe(|| f(&data[..cut]))) {
+                Ok(Ok(_)) => panic!("{what} truncated to {cut} of {} bytes still decoded", data.len()),
+                Ok(Err(e)) => assert!(!e.trim().is_empty(), "{what} @{cut}: empty error message"),
+                Err(_) => panic!("{what} truncated to {cut} of {} bytes panicked", data.len()),
+            }
+        }
+        assert!(f(data).is_ok(), "{what}: the intact file decodes");
+    }
+
+    /// Random byte corruption (1–8 bytes overwritten, or one bit flipped) never panics.
+    fn corruption_never_panics<T>(what: &str, data: &[u8], cases: usize, f: impl Fn(&[u8]) -> Result<T, String>) {
+        let mut rng = Rng::new(0xC0DE ^ data.len() as u64);
+        for case in 0..cases {
+            let mut d = data.to_vec();
+            if rng.below(2) == 0 {
+                let i = rng.below(d.len());
+                d[i] ^= 1 << rng.below(8);
+            } else {
+                for _ in 0..1 + rng.below(8) {
+                    let i = rng.below(d.len());
+                    d[i] = rng.next() as u8;
+                }
+            }
+            if catch_unwind(AssertUnwindSafe(|| f(&d))).is_err() {
+                panic!("{what}: corruption case {case} panicked");
+            }
+        }
+    }
+
+    #[test]
+    fn truncated_or_corrupted_saves_and_replays_give_errors_not_panics() {
+        let mut rng = Rng::new(7);
+        let save = sample_save(&mut rng);
+        let bytes = save.to_bytes();
+        every_prefix_fails("save", &bytes, |d| SaveGame::from_bytes(d).map(|_| ()));
+        corruption_never_panics("save", &bytes, 20_000, |d| SaveGame::from_bytes(d).map(|_| ()));
+        let replay = sample_replay(&mut rng, 20).to_bytes();
+        every_prefix_fails("replay", &replay, |d| Replay::from_bytes(d).map(|_| ()));
+        corruption_never_panics("replay", &replay, 20_000, |d| Replay::from_bytes(d).map(|_| ()));
+        // A replay file loads as a save too; its prefixes fail the same way.
+        every_prefix_fails("replay as save", &replay, |d| SaveGame::from_bytes(d).map(|_| ()));
+
+        // Through the files: a truncated save on disk is an error naming the problem.
+        let dir = std::env::temp_dir().join(format!("farust_p95_trunc_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cut.farust-save");
+        std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
+        let e = SaveGame::read(&path).unwrap_err();
+        assert!(e.contains("truncated") || e.contains("EOF"), "{e}");
+        let rpath = dir.join("cut.farust-replay");
+        std::fs::write(&rpath, &replay[..replay.len() - 3]).unwrap();
+        assert!(Replay::load(&rpath).is_err());
+        assert!(Replay::load(&dir.join("missing.farust-replay")).unwrap_err().contains("failed to read"));
+        // A desync dump whose replay is cut short fails to load with an error.
+        let dump = dir.join("dump");
+        std::fs::create_dir_all(&dump).unwrap();
+        std::fs::write(dump.join(crate::desync_bisect::REPLAY_FILE), &replay[..40]).unwrap();
+        std::fs::write(dump.join(crate::desync_bisect::HASH_TRAIL_FILE), "# farust-hash-trail 1\n3 ab").unwrap();
+        assert!(crate::desync_bisect::DumpInput::load(&dump).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn truncated_or_corrupted_packs_and_indexes_give_errors_not_panics() {
+        let map = map_bundle_seed();
+        let decode_map = |d: &[u8]| -> Result<(), String> {
+            match fuzz_map_bundle(d) {
+                Outcome::Rejected => Err("rejected".into()),
+                _ => Ok(()),
+            }
+        };
+        every_prefix_fails("map bundle", &map, decode_map);
+        corruption_never_panics("map bundle", &map, 5_000, decode_map);
+        for m in mod_bundle_seeds() {
+            every_prefix_fails("mod bundle", &m, |d| crate::mods::decode_mod_bundle_any(d).map(|_| ()));
+            corruption_never_panics("mod bundle", &m, 5_000, |d| crate::mods::decode_mod_bundle_any(d).map(|_| ()));
+        }
+        let vault = crate::vault::fuzz_sample_index().to_bytes();
+        every_prefix_fails("vault index", &vault, |d| crate::vault::VaultIndex::from_bytes(d).map(|_| ()));
+        corruption_never_panics("vault index", &vault, 5_000, |d| crate::vault::VaultIndex::from_bytes(d).map(|_| ()));
+    }
+
+    #[test]
+    fn damaged_settings_keep_their_readable_lines() {
+        let mut s = crate::settings::Settings::default();
+        s.game_dir = "/games/fa".into();
+        let ini = s.to_ini();
+        // Every prefix parses (missing keys fall back to defaults) without panicking.
+        for cut in (0..ini.len()).filter(|&c| ini.is_char_boundary(c)) {
+            let _ = crate::settings::Settings::parse(&ini[..cut]);
+        }
+        // A file with a damaged (non-UTF-8) line keeps every other setting.
+        let dir = std::env::temp_dir().join(format!("farust_p95_settings_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.ini");
+        let mut bytes = ini.clone().into_bytes();
+        bytes.extend_from_slice(b"\nbroken=\xff\xfe\n");
+        std::fs::write(&path, &bytes).unwrap();
+        let (loaded, warnings) = crate::settings::Settings::load_from(&path);
+        assert_eq!(loaded.game_dir, "/games/fa", "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("not valid UTF-8")), "{warnings:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save whose commands were corrupted but still decode (bit rot inside a coordinate or
+    /// unit id) loads: the re-simulation finishes (hash mismatch reported), never panics.
+    #[test]
+    fn decodable_but_corrupted_save_loads_without_panicking() {
+        use crate::skirmish_ai::ScriptedAi;
+        let mut world = crate::skirmish::tests::test_world(5);
+        let origin = world.clone();
+        let setups = world
+            .armies()
+            .iter()
+            .map(|a| ArmySetup { name: a.name.clone(), faction: a.faction, start: a.start, team: a.team })
+            .collect();
+        let mut rec = crate::replay::ReplayRecorder::new("TEST", 5, setups);
+        let mut ais = [ScriptedAi::new(0), ScriptedAi::new(1)];
+        for _ in 0..300 {
+            for ai in &mut ais {
+                for c in ai.decide(&world) {
+                    rec.record(world.tick(), ai.army, &c);
+                    world.issue(ai.army, c);
+                }
+            }
+            world.step();
+        }
+        let mut replay = rec.finish(world.tick(), world.state_hash());
+        assert!(!replay.commands.is_empty());
+        let mut rng = Rng::new(99);
+        let ids: Vec<u32> = world.units().map(|u| u.id).collect();
+        for rc in replay.commands.iter_mut().step_by(2) {
+            let mut id = |rng: &mut Rng| ids[rng.below(ids.len())];
+            rc.command = crate::fuzz_net::gen_command_with(&mut rng, &mut id, &mut gen_i64, &mut gen_string);
+        }
+        let save = SaveGame {
+            replay,
+            human_army: 0,
+            spectate: false,
+            fog_of_war: false,
+            from_net: false,
+            speed: 1,
+            ai_events: vec![(0, 1, true)],
+            label: "corrupt".into(),
+        };
+        let loaded = SaveGame::from_bytes(&save.to_bytes()).unwrap();
+        let mut sess = loaded.into_session(origin).unwrap();
+        let res = loop {
+            if let Some(r) = sess.pump_load(std::time::Duration::from_secs(5)) {
+                break r;
+            }
+        };
+        assert_eq!(res.tick, 300);
+    }
+}
