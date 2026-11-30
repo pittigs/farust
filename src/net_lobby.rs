@@ -317,7 +317,7 @@ impl NetLobbyState {
     /// Phase 85: records the offered mods `id` approves (unknown uids are ignored).
     pub fn set_mod_votes(&mut self, id: u8, uids: &[String]) {
         let mut votes: Vec<String> =
-            self.mod_pool.iter().filter(|m| uids.iter().any(|u| *u == m.uid)).map(|m| m.uid.clone()).collect();
+            self.mod_pool.iter().filter(|m| uids.contains(&m.uid)).map(|m| m.uid.clone()).collect();
         votes.dedup();
         if let Some(p) = self.peers.iter_mut().find(|p| p.id == id) {
             p.mod_votes = votes;

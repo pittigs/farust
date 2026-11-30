@@ -2120,10 +2120,81 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   is trusted as-is); no per-map stats or opponent head-to-head; history paging beyond the last
   1000 entries per mode; menu has no queue button yet (Phase 85).
 
-### Phase 85 — Lobby II (planned)
-- Map/mod vote, team balance by rating, chat moderation (mute), lobby browser
-  filters, kick/ban list per host.
-- Exit: 6-player lobby balanced by rating, starts and plays with mods synced.
+### Phase 85 — Lobby II (done)
+- Rules in `src/lobby_ii.rs` (pure, unit-tested), wire in `src/net_lobby.rs`, browser server in
+  `src/rendezvous_lobby.rs` (child of the rendezvous), menu in `src/menu/lobby_ii_screens.rs`.
+- **Team balance by rating**: the host fetches every seated player's Phase 83 ladder entry from
+  the rendezvous on a worker thread (`NetLobbyHost::fetch_ratings`; later joiners on arrival);
+  a player's lobby rating is `mu` (points) of the mode with more rated games (2v2 wins ties),
+  unrated players and AI slots count 1500. BALANCE TEAMS tries every split of the seated
+  armies (2..=8, team sizes differ by at most one, army 0 always on T1 → ≤ 128 masks) and keeps
+  the smallest rating-sum gap, ties to the lowest mask, so it is deterministic. The lobby shows
+  each player's rating and a `TEAM RATINGS: T1 … (n) · T2 … (n)` line on every peer.
+- **Map / mod vote**: every peer may vote for one map (cycles through its own map list) and
+  approve any of the mods the host offers (the host's installed mods, ≤ 16, `mod_pool` in the
+  lobby state). The host's APPLY VOTES switches to the winning map when it has it installed
+  (most votes; tie → the host's vote, then the current map, then the smallest id; map votes
+  reset after a switch) and enables exactly the pool mods with a strict majority of the seated
+  players (an exact half passes only with the host's yes); mods the host enabled outside the
+  pool stay. At START the voted identities are resolved to the host's loaded mods and handed to
+  `LockstepHost::from_lobby_with_mods` (the host activates them before loading its catalog);
+  clients sync missing ones exactly as in Phase 51.
+- **Moderation**: per-player client-side MUTE (persisted `<data>/lobby/mutes.txt`, `FARMUTE1`;
+  muted names' chat lines are hidden, system lines never); host HUSH silences a peer's lobby
+  chat for everyone (shown as `(hushed)`, the peer is told); a flood guard drops a peer's
+  chat beyond 5 lines per 5 s. KICK (may rejoin) and BAN: the host's persistent ban list
+  (`<data>/lobby/bans.txt`, `FARBAN1`: name + per-install id + time) refuses a joiner whose
+  name (case-insensitive) or install id matches. The install id is a domain-separated hash of
+  the Phase 83 install key (`lobby_ii::install_id`; the key never leaves the machine and the id
+  differs from the rendezvous name binding). `farust lobby-bans [list | unban NAME | ban NAME]`.
+  Optional lobby password (hub field: the host sets it, joiners present it; browser shows it).
+- **Lobby browser**: a menu host with an invite code lists its lobby by default (LISTED /
+  UNLISTED toggle): `LobbyListing` (code, host, map, mode label `1v1`/`3v3`/`2v2v2`/`ffa`/`coop`
+  from the slot teams, players / max / free slots, mod names, password flag, avg/min/max
+  rating) published on one-shot connections authenticated by the code's registration token
+  (`HostRegistration::listing_handle`), coalesced on a worker thread whenever it changes. The
+  listing lives in the code's room, so it vanishes with the registration (start, close, host
+  gone). Queries filter on the server (`LobbyFilter`: map substring, mode, min free slots,
+  average-rating range, with/without mods or a mod name, password yes/no, host substring;
+  joinable and fuller lobbies first, ≤ 200). Menu: MULTIPLAYER → BROWSE PUBLIC LOBBIES
+  (`farust menu --screen lobbies`): filter bar, list, password field, JOIN by code; offline it
+  keeps the last list with a note. CLI: `farust lobbies [--map M] [--mode 3v3] [--free N]
+  [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]`.
+- Wire: rendezvous ids `48..=52` (lobby publish / unpublish / ok / query / list) after
+  Phase 84's (`29..=47` unchanged). Lobby protocol: `MSG_HELLO_V2` (18: + install id +
+  password), request kinds 3/4 (map vote, mod ballot), lobby state with per-peer hushed /
+  rating / votes and the mod pool + password flag → `PROTOCOL_VERSION` 22 (lockstep handshake
+  and turn stream unchanged; the menu lobby carries the protocol version in `Welcome`).
+  `RULES_VERSION` 14 and golden hashes unchanged (no sim change).
+- Exit met. `six_player_lobby_balanced_by_rating_votes_a_mod_and_plays_synced` (loopback,
+  synthetic world): a rendezvous seeded with six known ratings (Ash 2000, Birch 1100, Cedar
+  1800, Dune 1200, Elm 1500, Fir 1300 — Fir 1v1-only); Ash hosts with an invite code and
+  lists the lobby, five clients join by code (each with its own mod cache; Birch already has
+  the mod). The host sees all six ratings; the lobby browser finds it with map / rating-range /
+  password filters (average 1483, 0 free) and drops it from a `free ≥ 1` query. Map vote 3:3 →
+  the host's map stays; a fourth vote switches to `LOOP2` without evicting anyone. Mod vote
+  3/6 with the host against → off; 4/6 → enabled. BALANCE TEAMS equals the exhaustive optimum
+  (gap 100 for these six; again → unchanged), every client shows the same team sums, the
+  handshake's teams match. START: launch mods = the voted mod, four clients download it (Birch
+  doesn't), all six peers play 200 ticks on one hash, which differs from the unmodded world.
+  `bans_persist_passwords_gate_and_host_mutes_chat` (kick may rejoin; hush → nobody sees the
+  line and the peer is told, unhush works; flood guard delivers 5 of 7; ban persisted with
+  install id; same name / other install and other name / same install refused; a restarted
+  host reloads the list; wrong password refused; unban readmits),
+  `published_lobbies_are_filtered_and_vanish_with_the_registration` (3 hosts, every filter,
+  order, limit, forged token refused, unpublish, listing gone after close), codec round trips
+  (lobby + rendezvous), `balance_finds_the_optimal_split_deterministically` (vs brute force,
+  2..=8 armies × 40 random sets), vote tallies, ban/mute list persistence, filter matching,
+  mode labels; menu `lobby_room_lays_out_votes_balance_and_moderation` and
+  `lobby_browser_lays_out_filters_rows_and_join` (3 window sizes, clicks), browser added to the
+  all-screens draw/hit tests. 533/533 release tests pass.
+- Leftovers: the install id is self-reported (a new key file evades an install ban; the
+  name ban still applies); a menu peer's vote needs the map installed on the host (others are
+  reported, not applied) and mods outside the host's pool cannot be proposed (Phase 87 mod
+  browser); no automatic re-balance on join/leave; ratings are not shown to clients before the
+  host fetches them; the browser has no paging beyond 200 and no ping / region column; hush is
+  lobby-only (in-game chat moderation is Phase 110); no server-side abuse limits on publish
+  rate; still no ranked-queue button in the menu (Phase 84 leftover).
 
 ### Phase 86 — Steamworks (planned, blocked; was 46)
 - Steam lobbies, friend invites, rich presence, Steam Datagram Relay transport.
