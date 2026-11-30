@@ -3,6 +3,7 @@
 
 mod campaign_screens;
 mod lobby_ii_screens;
+mod mod_browser_screen;
 mod profile_screen;
 
 use std::collections::BTreeMap;
@@ -62,6 +63,8 @@ pub enum ScreenId {
     Profile,
     /// Phase 85: public lobby browser (rendezvous listings with filters).
     LobbyBrowser,
+    /// Phase 87: MODS -> BROWSE ONLINE (the rendezvous mod index).
+    ModBrowser,
 }
 
 impl FromStr for ScreenId {
@@ -82,8 +85,9 @@ impl FromStr for ScreenId {
             "debrief" => Ok(ScreenId::Debrief),
             "profile" | "stats" => Ok(ScreenId::Profile),
             "lobbies" | "browser" | "lobby-browser" => Ok(ScreenId::LobbyBrowser),
+            "mod-browser" | "modbrowser" | "browse-mods" | "mod-index" => Ok(ScreenId::ModBrowser),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies)"
+                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser)"
             )),
         }
     }
@@ -185,6 +189,8 @@ enum FocusField {
     MpPassword,
     /// Phase 85: lobby browser map filter.
     BrowserMap,
+    /// Phase 87: mod browser search text.
+    ModSearch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +256,12 @@ enum Action {
     BrowserPassword,
     BrowserSelect(usize),
     BrowserJoin,
+    // Phase 87 mod browser
+    ModBrowserRefresh,
+    ModBrowserSort,
+    ModBrowserPage(i8),
+    ModBrowserSelect(usize),
+    ModBrowserInstall,
     // Replays
     SelectReplay(usize),
     VerifyReplay,
@@ -348,6 +360,8 @@ struct MenuState {
     mutes: crate::lobby_ii::MuteList,
     /// Phase 85: public lobby browser.
     browser: lobby_ii_screens::BrowserPage,
+    /// Phase 87: mod index browser.
+    mod_browser: mod_browser_screen::ModBrowserPage,
 }
 
 impl MenuState {
@@ -437,6 +451,11 @@ impl MenuState {
                 crate::lobby_ii::MuteList::load_default()
             },
             browser: lobby_ii_screens::BrowserPage::new(),
+            mod_browser: mod_browser_screen::ModBrowserPage::new(if cfg!(test) {
+                std::env::temp_dir().join("farust-menu-test-no-mods")
+            } else {
+                crate::mods::mods_dir()
+            }),
         };
         match st.screen {
             ScreenId::Briefing => st.navigate(ScreenId::Briefing),
@@ -448,6 +467,17 @@ impl MenuState {
                 while st.snapshot_mode && st.profile.busy() && t0.elapsed() < Duration::from_secs(15) {
                     st.poll_profile();
                     std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            ScreenId::ModBrowser => {
+                st.navigate(ScreenId::ModBrowser);
+                let t0 = Instant::now();
+                while st.snapshot_mode && st.mod_browser.busy() && t0.elapsed() < Duration::from_secs(15) {
+                    st.poll_mod_browser();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if st.snapshot_mode && !st.mod_browser.page.entries.is_empty() {
+                    st.mod_browser_click(Action::ModBrowserSelect(0));
                 }
             }
             _ => {}
@@ -913,6 +943,15 @@ impl MenuState {
                     self.profile.start_fetch(&rv);
                 }
             }
+            ScreenId::ModBrowser => {
+                self.mod_browser.refresh_local();
+                self.set_status("Mods on the rendezvous - search, select one and INSTALL", false);
+                #[cfg(not(test))]
+                if self.mod_browser.page.entries.is_empty() && !self.mod_browser.busy() {
+                    let rv = settings::effective_rendezvous(Some(&self.settings));
+                    self.mod_browser.start_search(&rv);
+                }
+            }
             ScreenId::LobbyBrowser => {
                 self.set_status("Public lobbies - pick filters, select a lobby and JOIN", false);
                 #[cfg(not(test))]
@@ -973,6 +1012,7 @@ impl MenuState {
             ScreenId::Debrief => self.draw_debrief(c),
             ScreenId::Profile => self.draw_profile(c),
             ScreenId::LobbyBrowser => self.draw_browser(c),
+            ScreenId::ModBrowser => self.draw_mod_browser(c),
         }
     }
 
@@ -991,6 +1031,7 @@ impl MenuState {
             ScreenId::Debrief => self.debrief_widgets(w, h),
             ScreenId::Profile => self.profile_widgets(w, h),
             ScreenId::LobbyBrowser => self.browser_widgets(w, h),
+            ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
         }
     }
 
@@ -1927,7 +1968,7 @@ impl MenuState {
                 break;
             }
             let ry = row_y0 + r as f32 * row_step;
-            if ry + 56.0 > c.bottom() - 6.0 {
+            if ry + 56.0 > c.bottom() - 52.0 {
                 break;
             }
             let row_x = c.x + 12.0;
@@ -1939,6 +1980,8 @@ impl MenuState {
 
         out.push((f.footer_button(0, false, 150.0), Action::BackToMain));
         out.push((f.footer_button(1, false, 150.0), Action::RefreshMods));
+        // Phase 87: the online mod index, below the list.
+        out.push((Rect::new(c.x + 12.0, c.bottom() - 46.0, list_w - 24.0, 34.0), Action::Go(ScreenId::ModBrowser)));
         if self.mods_items.iter().any(|m| m.enabled) {
             out.push((f.footer_button(1, true, 165.0), Action::DisableAllMods));
         }
@@ -2014,6 +2057,14 @@ impl MenuState {
                     ),
                     ("UID", m.uid.clone(), theme::TEXT),
                     ("Author", if m.author.is_empty() { "-".into() } else { m.author.clone() }, theme::TEXT),
+                    (
+                        "Depends on",
+                        {
+                            let (deps, _) = crate::mod_index::declared(&m.mod_info);
+                            if deps.is_empty() { "-".into() } else { deps.join(", ") }
+                        },
+                        theme::TEXT,
+                    ),
                     (
                         "Blueprints",
                         format!(
@@ -2182,6 +2233,7 @@ impl MenuState {
                 }
                 Action::BackToMain => c.button(r, "BACK", st),
                 Action::RefreshMods => c.button(r, "REFRESH", st),
+                Action::Go(ScreenId::ModBrowser) => c.button(r, "BROWSE ONLINE MODS", st),
                 Action::DisableAllMods => c.button(r, "DISABLE ALL", st),
                 Action::ToggleSelectedMod => {
                     let on = self.mods_items.get(self.mods_selected).is_some_and(|m| m.enabled);
@@ -2432,6 +2484,11 @@ impl MenuState {
             | Action::BrowserPassword
             | Action::BrowserSelect(_)
             | Action::BrowserJoin => self.browser_click(act),
+            Action::ModBrowserRefresh
+            | Action::ModBrowserSort
+            | Action::ModBrowserPage(_)
+            | Action::ModBrowserSelect(_)
+            | Action::ModBrowserInstall => self.mod_browser_click(act),
             Action::CampaignSelect(_)
             | Action::CampaignDifficulty
             | Action::CampaignBriefing
@@ -3043,6 +3100,7 @@ impl MenuState {
             FocusField::ProfileName => Some(&mut self.profile.name),
             FocusField::MpPassword => Some(&mut self.mp_password),
             FocusField::BrowserMap => Some(&mut self.browser.filter.map),
+            FocusField::ModSearch => Some(&mut self.mod_browser.query.text),
             FocusField::None => None,
         }
     }
@@ -3363,13 +3421,15 @@ impl ApplicationHandler for ShellApp {
         let mp_dirty = self.poll_mp(event_loop);
         let profile_dirty = self.state.poll_profile();
         let browser_dirty = self.state.poll_browser();
+        let mod_browser_dirty = self.state.poll_mod_browser();
         if let ActiveMode::Menu(Some(ref gpu)) = self.active {
-            if mp_dirty || profile_dirty || browser_dirty {
+            if mp_dirty || profile_dirty || browser_dirty || mod_browser_dirty {
                 gpu.window.request_redraw();
             }
             let idle = matches!(self.state.mp_session, MpSession::None)
                 && !self.state.profile.busy()
-                && !self.state.browser.busy();
+                && !self.state.browser.busy()
+                && !self.state.mod_browser.busy();
             let wait_ms = if idle { 100 } else { 20 };
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(wait_ms)));
         }
@@ -3488,6 +3548,10 @@ impl ApplicationHandler for ShellApp {
                             } else if self.state.focus == FocusField::BrowserMap {
                                 self.state.focus = FocusField::None;
                                 self.state.browser_click(Action::BrowserRefresh);
+                            } else if self.state.focus == FocusField::ModSearch {
+                                self.state.focus = FocusField::None;
+                                self.state.mod_browser.query.page = 0;
+                                self.state.mod_browser_click(Action::ModBrowserRefresh);
                             } else {
                                 self.state.focus = FocusField::None;
                             }
@@ -3534,6 +3598,7 @@ impl ApplicationHandler for ShellApp {
                                 }
                                 ScreenId::Keys => self.state.navigate(ScreenId::Options),
                                 ScreenId::LobbyBrowser => self.state.navigate(ScreenId::Multiplayer),
+                                ScreenId::ModBrowser => self.state.navigate(ScreenId::Mods),
                                 ScreenId::Briefing | ScreenId::Debrief => self.state.navigate(ScreenId::Campaign),
                                 _ => self.state.navigate(ScreenId::Main),
                             }
@@ -3919,6 +3984,7 @@ mod tests {
         assert_eq!(ScreenId::from_str("keys").unwrap(), ScreenId::Keys);
         assert_eq!(ScreenId::from_str("profile").unwrap(), ScreenId::Profile);
         assert_eq!(ScreenId::from_str("lobbies").unwrap(), ScreenId::LobbyBrowser);
+        assert_eq!(ScreenId::from_str("mod-browser").unwrap(), ScreenId::ModBrowser);
         assert!(ScreenId::from_str("bogus").is_err());
     }
 
@@ -3967,6 +4033,7 @@ mod tests {
             ScreenId::Keys,
             ScreenId::Profile,
             ScreenId::LobbyBrowser,
+            ScreenId::ModBrowser,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -4105,6 +4172,7 @@ mod tests {
                 ScreenId::Keys,
                 ScreenId::Profile,
                 ScreenId::LobbyBrowser,
+                ScreenId::ModBrowser,
             ] {
                 st.screen = screen;
                 let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));

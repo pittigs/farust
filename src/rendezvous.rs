@@ -98,8 +98,6 @@ pub use lobby_list::{ListingHandle, query_lobbies};
 /// Phase 87 mod index (child module: same framing; hash-addressed mod bundles).
 #[path = "rendezvous_mods.rs"]
 mod mods_index;
-#[cfg(test)]
-pub use mods_index::publish_bundle;
 pub use mods_index::{ModStoreConfig, download_mod_bundle, mod_versions, publish_mod, search_mods};
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);

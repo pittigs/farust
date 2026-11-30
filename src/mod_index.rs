@@ -1355,4 +1355,200 @@ mod tests {
                 .any(|c| matches!(c, crate::mods::ModConflict::Dependency { .. }))
         );
     }
+
+    const BASE_TANK_BP: &str = r#"UnitBlueprint {
+        Description = 'Light Tank',
+        Categories = {'UEF','MOBILE','LAND','TECH1','DIRECTFIRE'},
+        Defense = { MaxHealth = 250 },
+        Economy = { BuildCostMass = 50, BuildCostEnergy = 250, BuildTime = 200 },
+        Intel = { VisionRadius = 20 },
+        Physics = { MaxSpeed = 3.5, MotionType = 'RULEUMT_Land' },
+        Weapon = { { Label = 'Gun', Damage = 15, MaxRadius = 18, RateOfFire = 0.5, MuzzleVelocity = 25 } },
+    }"#;
+
+    /// Writes an author's working copy of a mod to disk (what `farust mod publish DIR` reads).
+    fn write_mod(root: &Path, folder: &str, info: &str, bp: &str) -> Mod {
+        let dir = root.join(folder);
+        std::fs::create_dir_all(dir.join("units/UEL0201")).unwrap();
+        std::fs::write(dir.join("mod_info.lua"), info).unwrap();
+        std::fs::write(dir.join("units/UEL0201/UEL0201_unit.bp"), bp).unwrap();
+        Mod::load_dir(&dir).unwrap()
+    }
+
+    /// The Phase 51/85 mod-sync test world: UEL0201 from a base blueprint with `mods` applied in
+    /// order; army 0's tank attacks an army-1 unit.
+    fn modded_world(hs: &crate::net::Handshake, mods: &[Mod]) -> crate::skirmish::Skirmish {
+        use crate::pathfinding::PathGrid;
+        use crate::sim::SCALE;
+        use crate::skirmish::{Command, Role, Skirmish, UnitType};
+        let mut cat = crate::skirmish::tests::test_catalog();
+        let mut roots = BTreeMap::new();
+        roots.insert("UEL0201".to_string(), crate::blueprint::parse_blueprint(BASE_TANK_BP).unwrap());
+        crate::mods::apply(&mut roots, mods).unwrap();
+        cat.types.insert("UEL0201".into(), UnitType::from_blueprint("UEL0201", Role::Mobile, &roots["UEL0201"]));
+        cat.mods = mods.iter().map(Mod::identity).collect();
+        let grid = PathGrid::new(64, 64, 4 * SCALE);
+        let mut w = Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), vec![], &hs.setups, hs.seed).unwrap();
+        let u0 = w.spawn_unit(0, "UEL0201", (100 * SCALE, 100 * SCALE)).unwrap();
+        let u1 = w.spawn_unit(1, "RT", (124 * SCALE, 100 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![u0], target: u1, queue: false });
+        w.issue(1, Command::Attack { units: vec![u1], target: u0, queue: false });
+        w
+    }
+
+    /// Phase 87 exit: client A publishes a mod and its dependency (two versions of the
+    /// dependency, two of the mod); client B finds the mod by searching the index, installs it
+    /// (the resolver picks the highest versions the constraints allow, the dependency comes
+    /// along, every download is SHA-256 + content-hash verified), enables both in dependency
+    /// order, and A and B play a match with the mods: the lockstep handshake finds B's
+    /// installed copies (nothing synced), both peers end on one hash, which the mods change.
+    /// Then A publishes a fix and B's next install is an update of just that mod.
+    #[test]
+    fn publish_from_a_install_from_b_with_dependency_and_play_synced() {
+        use crate::net::{
+            DEFAULT_INPUT_DELAY, Handshake, LockstepClient, LockstepCore, LockstepHost, TURN_TICKS, run_headless,
+        };
+        use crate::sim::SCALE;
+        use crate::skirmish::ArmySetup;
+
+        let (srv, dir) = crate::rendezvous::test_server("modexit", |_| {});
+        let rv = srv.local_addr().to_string();
+        let a_src = dir.join("a-src");
+        let base_info = |v: &str| {
+            format!(
+                "name = 'Base Pack'\nuid = 'base-pack'\nversion = '{v}'\nauthor = 'Ash'\ndescription = 'Tougher light tanks'\n"
+            )
+        };
+        let strike_info = |v: &str, dep: &str| {
+            format!(
+                "name = 'Strike Pack'\nuid = 'strike-pack'\nversion = '{v}'\nauthor = 'Ash'\ndescription = 'Heavy guns for the base pack tank'\ndependencies = {{ \"{dep}\" }}\n"
+            )
+        };
+        let base_bp = "UnitBlueprint { Merge = true, Defense = { MaxHealth = 500 } }";
+        let strike_bp = "UnitBlueprint { Merge = true, Weapon = { { Damage = 85, MaxRadius = 32, RateOfFire = 2.0, MuzzleVelocity = 48, DamageRadius = 2.5 } } }";
+        let base10 = write_mod(&a_src, "base-1.0", &base_info("1.0.0"), base_bp);
+        let base12 = write_mod(
+            &a_src,
+            "base-1.2",
+            &base_info("1.2.0"),
+            "UnitBlueprint { Merge = true, Defense = { MaxHealth = 900 } }",
+        );
+        let strike10 = write_mod(&a_src, "strike-1.0", &strike_info("1.0.0", "base-pack ^1.0"), strike_bp);
+        let strike11 = write_mod(&a_src, "strike-1.1", &strike_info("1.1.0", "base-pack >=1.0, <1.2"), strike_bp);
+
+        // A publishes (dependency first: the index refuses unresolvable dependencies).
+        let key_a = 0xA11CE;
+        assert!(crate::rendezvous::publish_mod(&rv, "Ash", key_a, &strike10).unwrap_err().contains("publish it first"));
+        for m in [&base10, &base12, &strike10, &strike11] {
+            let e = crate::rendezvous::publish_mod(&rv, "Ash", key_a, m).unwrap();
+            assert_eq!((e.uid.as_str(), e.version.as_str(), e.mod_hash), (m.uid.as_str(), m.version.as_str(), m.hash));
+        }
+
+        // B searches the index: one result per mod (latest version), with its dependencies.
+        let page =
+            crate::rendezvous::search_mods(&rv, &ModQuery { text: "strike".into(), ..ModQuery::default() }).unwrap();
+        assert_eq!(page.total, 1);
+        let hit = &page.entries[0];
+        assert_eq!((hit.uid.as_str(), hit.version.as_str(), hit.publisher.as_str()), ("strike-pack", "1.1.0", "Ash"));
+        assert_eq!(hit.dependencies, vec!["base-pack >=1.0, <1.2".to_string()]);
+
+        // B installs it: strike-pack 1.1.0 needs base-pack <1.2, so 1.0.0 (not the newer 1.2.0).
+        let b_mods = dir.join("b-mods");
+        let b_cache = dir.join("b-cache");
+        let plan = plan_install(&rv, &Dependency::parse(&hit.uid).unwrap(), &b_mods).unwrap();
+        assert_eq!(plan.summary(), "base-pack 1.0.0 (install), strike-pack 1.1.0 (install)");
+        let installed = execute_plan(&rv, &plan, &b_mods).unwrap();
+        assert_eq!(
+            installed.iter().map(Mod::identity).collect::<Vec<_>>(),
+            vec![base10.identity(), strike11.identity()]
+        );
+        for m in &installed {
+            let d = m.dir.as_ref().unwrap();
+            assert!(d.starts_with(&b_mods) && d.join(INSTALL_MARKER).is_file(), "{}", d.display());
+        }
+        // B enables both, dependency first; the mod manager sees no dependency problem or conflict
+        // (strike-pack builds on base-pack's tank on purpose).
+        let b_settings = dir.join("b-settings.ini");
+        assert_eq!(enable_in_order(&plan.uids(), &b_settings).unwrap(), ["base-pack", "strike-pack"]);
+        let specs = crate::settings::Settings::load_from(&b_settings).0.mods;
+        let b_active: Vec<Mod> = specs.iter().map(|s| crate::mods::resolve_in(s, &b_mods).unwrap()).collect();
+        assert!(crate::mods::detect_conflicts(&b_active).is_empty(), "{:?}", crate::mods::detect_conflicts(&b_active));
+        // The index counted the downloads.
+        let popular =
+            crate::rendezvous::search_mods(&rv, &ModQuery { sort: ModSort::Downloads, ..ModQuery::default() }).unwrap();
+        assert_eq!(
+            popular.entries.iter().map(|e| (e.uid.as_str(), e.downloads)).collect::<Vec<_>>(),
+            [("base-pack", 1), ("strike-pack", 1)]
+        );
+
+        // A hosts with the same two mods; B joins with its installed copies.
+        let a_active = vec![base10.clone(), strike11.clone()];
+        let setups: Vec<ArmySetup> = [(45, 45), (205, 205)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| ArmySetup {
+                name: format!("ARMY_{}", i + 1),
+                faction: i % 2,
+                start: (x * SCALE, y * SCALE),
+                team: i as u8,
+            })
+            .collect();
+        let hs = Handshake {
+            observers: 0,
+            join_turn: 0,
+            map_id: "LOOP".into(),
+            seed: 8787,
+            setups,
+            player_count: 2,
+            turn_ticks: TURN_TICKS,
+            input_delay: DEFAULT_INPUT_DELAY,
+            tick_limit: 240,
+            assigned_army: 0,
+            mods: a_active.iter().map(Mod::identity).collect(),
+            mission: None,
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (hs_a, mods_a) = (hs.clone(), a_active.clone());
+        let host = std::thread::spawn(move || {
+            let mut t = LockstepHost::accept_players_with_mods(listener, &hs_a, &mods_a, &mut |_, _| {}).unwrap();
+            let mut w = modded_world(&hs_a, &mods_a);
+            let mut core = LockstepCore::from_handshake(&w, &hs_a);
+            run_headless(&mut t, &mut core, &mut w, hs_a.tick_limit).unwrap()
+        });
+        let (mut client, hs_b, synced) = LockstepClient::connect_with_mods(&addr, &b_active, &b_cache).unwrap();
+        assert_eq!(synced.iter().map(Mod::identity).collect::<Vec<_>>(), hs.mods);
+        assert!(
+            synced.iter().all(|m| m.dir.as_ref().is_some_and(|d| d.starts_with(&b_mods))),
+            "B used its installed copies"
+        );
+        assert!(!b_cache.exists(), "nothing had to be synced from the host");
+        let mut w_b = modded_world(&hs_b, &synced);
+        let mut core_b = LockstepCore::from_handshake(&w_b, &hs_b);
+        let h_b = run_headless(&mut client, &mut core_b, &mut w_b, hs_b.tick_limit).unwrap();
+        let h_a = host.join().unwrap();
+        assert_eq!(h_a, h_b, "A and B end the modded match on one hash");
+        let mut stock = modded_world(&hs, &[]);
+        stock.run(hs.tick_limit);
+        assert_ne!(stock.state_hash(), h_a, "the installed mods change the match");
+        let mut base_only = modded_world(&hs, &a_active[..1]);
+        base_only.run(hs.tick_limit);
+        assert_ne!(base_only.state_hash(), h_a, "both mods take part");
+
+        // A publishes a fix; B's next install updates only strike-pack.
+        let strike111 = write_mod(&a_src, "strike-1.1.1", &strike_info("1.1.1", "base-pack >=1.0, <1.2"), strike_bp);
+        crate::rendezvous::publish_mod(&rv, "Ash", key_a, &strike111).unwrap();
+        let plan2 = plan_install(&rv, &Dependency::parse("strike-pack").unwrap(), &b_mods).unwrap();
+        assert_eq!(plan2.summary(), "base-pack 1.0.0 (installed), strike-pack 1.1.0 -> 1.1.1");
+        let after = execute_plan(&rv, &plan2, &b_mods).unwrap();
+        assert_eq!(after[1].identity(), strike111.identity());
+        assert_eq!(crate::mods::discover_in(&b_mods).len(), 2, "the update replaced the old folder");
+        let plan3 = plan_install(&rv, &Dependency::parse("strike-pack@=1.1.1").unwrap(), &b_mods).unwrap();
+        assert!(plan3.steps.iter().all(|s| s.action == StepAction::Keep));
+        // An unsatisfiable request explains itself.
+        let e = plan_install(&rv, &Dependency::parse("strike-pack@>=2").unwrap(), &b_mods).unwrap_err();
+        assert!(e.contains("available: 1.0.0, 1.1.0, 1.1.1"), "{e}");
+        drop(srv);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
