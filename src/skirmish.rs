@@ -32,6 +32,8 @@ use crate::spatial::{SPATIAL_CELL_MILLI, SpatialGrid};
 use crate::terrain::HeightField;
 
 mod abilities;
+#[cfg(test)]
+mod ability_tests;
 mod state_dump;
 pub use abilities::{
     ActiveBuff, AuraSpec, BuffAffect, BuffDef, BuffMod, BuffRef, BuffStacks, MissileSpec, ShieldSpec, ShieldTiming,
@@ -6727,7 +6729,12 @@ impl Skirmish {
                     }
                     self.units.get_mut(&id).unwrap().build = Some(job);
                 }
-            } else if role.is_builder() || role == Role::EngStation || mobile_builder {
+            } else if role.is_builder()
+                || role == Role::EngStation
+                || mobile_builder
+                || matches!(head, Some(UnitOrder::Enhance(_)))
+            {
+                // Phase 89: any unit with blueprint `Enhancements` installs them in place.
                 match head {
                     Some(UnitOrder::Build { unit_type, x, y }) => {
                         let target_r = self.catalog.get(&unit_type).map(|t| t.radius).unwrap_or(0);

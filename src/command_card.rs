@@ -592,6 +592,8 @@ pub enum OrderKind {
     PauseBuild,
     /// Phase 36: ferry route (click pick-up, then drop-off).
     Ferry,
+    /// Phase 89: charge the teleporter, then warp to the clicked point.
+    Teleport,
 }
 
 impl OrderKind {
@@ -619,6 +621,7 @@ impl OrderKind {
             OrderKind::FireState => "FIRE",
             OrderKind::PauseBuild => "HOLD BLD",
             OrderKind::Ferry => "FERRY",
+            OrderKind::Teleport => "TELEPORT",
         }
     }
 
@@ -647,6 +650,7 @@ impl OrderKind {
             OrderKind::FireState => "fire_state",
             OrderKind::PauseBuild => "pause_construction",
             OrderKind::Ferry => "ferry",
+            OrderKind::Teleport => "teleport",
         }
     }
 
@@ -690,6 +694,7 @@ impl OrderKind {
                 | OrderKind::LaunchMissile
                 | OrderKind::AttackGround
                 | OrderKind::Ferry
+                | OrderKind::Teleport
         )
     }
 
@@ -715,7 +720,11 @@ impl OrderKind {
             OrderKind::Fog => A::ToggleFog,
             OrderKind::Ai => A::ToggleAi,
             OrderKind::IdleEngineer => A::IdleEngineer,
-            OrderKind::AttackGround | OrderKind::FireState | OrderKind::PauseBuild | OrderKind::Ferry => return None,
+            OrderKind::AttackGround
+            | OrderKind::FireState
+            | OrderKind::PauseBuild
+            | OrderKind::Ferry
+            | OrderKind::Teleport => return None,
         })
     }
 
@@ -729,6 +738,7 @@ impl OrderKind {
             }
             OrderKind::Assist | OrderKind::Guard | OrderKind::Repair => [0.45, 1.0, 0.55],
             OrderKind::Reclaim => [1.0, 0.85, 0.35],
+            OrderKind::Teleport => [0.72, 0.50, 1.0],
             _ => [0.9, 0.92, 0.96],
         }
     }
@@ -1270,8 +1280,14 @@ impl PlaySession {
             .collect()
     }
 
+    /// Loaded missile silos and (Phase 89) loaded enhancement launchers.
     fn selected_silos(&self) -> Vec<UnitId> {
-        self.selected_with(|u| u.role == Role::MissileSilo && u.silo_missiles > 0)
+        self.selected_with(|u| (u.role == Role::MissileSilo || u.enh.missile.is_some()) && u.silo_missiles > 0)
+    }
+
+    /// Phase 89: selected units able to teleport.
+    fn selected_teleporters(&self) -> Vec<UnitId> {
+        self.selected_with(|u| self.world.can_teleport(u))
     }
 
     fn selected_passengers(&self) -> Vec<UnitId> {
@@ -1293,6 +1309,7 @@ impl PlaySession {
             let mut has_transports = false;
             let mut has_commander = false;
             let mut has_silo = false;
+            let mut has_teleport = false;
             let mut has_armed = false;
             let mut has_gunners = false;
             let mut holding_fire = false;
@@ -1339,8 +1356,11 @@ impl PlaySession {
                 if u.role == Role::Commander {
                     has_commander = true;
                 }
-                if u.role == Role::MissileSilo {
+                if u.role == Role::MissileSilo || u.enh.missile.is_some() {
                     has_silo = true;
+                }
+                if !has_teleport && (u.enh.teleport || cat.get(&u.type_id).is_some_and(|t| t.ext.teleport_cap)) {
+                    has_teleport = true;
                 }
                 if u.can_fire_surface {
                     has_armed = true;
@@ -1413,6 +1433,7 @@ impl PlaySession {
             push(OrderKind::Ferry, has_transports);
             push(OrderKind::Overcharge, has_commander);
             push(OrderKind::LaunchMissile, has_silo);
+            push(OrderKind::Teleport, has_teleport);
             push(OrderKind::AttackGround, has_armed);
             if has_gunners {
                 out.push((OrderKind::FireState, holding_fire));
@@ -1593,6 +1614,14 @@ impl PlaySession {
                 Some(unit) => (Some(Command::LaunchMissile { unit, x: p.0, y: p.1 }), "Missile launched".into()),
                 None => (None, "No loaded missile silo selected".into()),
             },
+            OrderKind::Teleport => {
+                let units = self.selected_teleporters();
+                if units.is_empty() {
+                    (None, "No unit with a teleporter selected".into())
+                } else {
+                    (Some(Command::Teleport { units, x: p.0, y: p.1 }), "Teleporting".into())
+                }
+            }
             _ => (None, String::new()),
         };
         if let Some(c) = cmd {
