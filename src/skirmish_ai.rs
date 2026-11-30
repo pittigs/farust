@@ -22,6 +22,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+mod air;
+mod navy;
+pub use navy::sea_report;
+
 use crate::ai_build::{self, FactoryStep, Step, StepCounts};
 use crate::ai_legacy::LegacyAi;
 use crate::ai_threat::{self, Power, Reach, ThreatMap, VIS_RADAR, VIS_SIGHT};
@@ -322,6 +326,21 @@ pub struct Profile {
     /// While mass-stalled, plan energy for the construction drain scaled by the share of the
     /// mass drain income covers (stalled builds draw less energy) instead of the full drain.
     pub energy_by_mass: bool,
+    /// Phase 80 naval depth ([`navy`]): on maps with a sea lane to the focus enemy, naval
+    /// factories scale with income (one per `naval_fac_income` mass/s, at most
+    /// `max_naval_fac`) and upgrade, fleets mix line ships / anti-air / sub hunters, sortie
+    /// once their power reaches `fleet_power`, hunt enemy fleets and subs and bombard the
+    /// shore; no navy without a sea lane. Off: the Phase 19 navy.
+    pub navy: bool,
+    pub naval_fac_income: i64,
+    pub max_naval_fac: usize,
+    pub fleet_power: i64,
+    /// Phase 80 air control ([`air`]): fighter screens over the army and fleet, bomber runs
+    /// on single targets, gunship raids on outlying eco, a mixed strike wing.
+    pub air_ctl: bool,
+    /// Phase 80 transport drops: air transports kept for drops (0 = none) and units per drop.
+    pub drops: usize,
+    pub drop_size: usize,
 }
 
 impl Profile {
@@ -373,6 +392,13 @@ impl Profile {
             defend_urgent: 80,
             pd_income: 0,
             energy_by_mass: false,
+            navy: false,
+            naval_fac_income: 15,
+            max_naval_fac: 3,
+            fleet_power: 600,
+            air_ctl: false,
+            drops: 0,
+            drop_size: 6,
         };
         match d {
             Difficulty::Easy => Self {
@@ -586,6 +612,13 @@ profile_knobs!(
     defend_urgent,
     pd_income,
     energy_by_mass,
+    navy,
+    naval_fac_income,
+    max_naval_fac,
+    fleet_power,
+    air_ctl,
+    drops,
+    drop_size,
 );
 
 impl Profile {
@@ -971,6 +1004,10 @@ enum Task {
     AirDef,
     AirStrike,
     Naval,
+    /// Phase 80 air control / drops.
+    Bomber,
+    Gunship,
+    Drop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -999,6 +1036,9 @@ struct Contact {
     structure: bool,
     power: Power,
     eco: i32,
+    /// Phase 80: a ship / a submarine.
+    naval: bool,
+    sub: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1152,6 +1192,11 @@ struct Smart {
     lent: BTreeMap<UnitId, u64>,
     /// Phase 79: explicit profile overriding the difficulty's (tuner candidates).
     custom: Option<Profile>,
+    /// Phase 80: sea lanes (charted on the first think of a navy profile), fleet command and
+    /// air / drop operations.
+    sea: Option<navy::Sea>,
+    fleet: navy::Fleet,
+    air: air::AirOps,
 }
 
 impl Smart {
@@ -1194,6 +1239,9 @@ impl Smart {
             ping_seen: (0, 0),
             lent: BTreeMap::new(),
             custom: None,
+            sea: None,
+            fleet: navy::Fleet::default(),
+            air: air::AirOps::default(),
         }
     }
 
@@ -1297,6 +1345,9 @@ impl Smart {
         }
         self.adapt(w);
         let p = self.personality.apply(self.profile());
+        if p.navy && self.sea.is_none() {
+            self.sea = Some(navy::Sea::chart(w, self.army, self.tm()));
+        }
         self.prune(w, tick);
         let mut v = self.view(w, f, p);
         self.update_intel(&mut v);
@@ -1313,6 +1364,7 @@ impl Smart {
         self.plan_mex_upgrades(&v, &mut out);
         self.plan_air_naval(&v, &bt, &mut out);
         self.plan_raids(&v, &mut out);
+        self.plan_drops(&v, &mut out);
         self.plan_scouts(&v, &mut out);
         self.plan_silos(&v, &mut out);
         out.cmds
@@ -1513,6 +1565,8 @@ impl Smart {
                         structure: u.role.is_structure(),
                         power: ai_threat::unit_power(u),
                         eco: eco_value(w, u),
+                        naval: u.domain == NavDomain::Naval,
+                        sub: u.domain == NavDomain::Naval && w.catalog().get(&u.type_id).is_some_and(navy::is_sub),
                     };
                     tm.add_enemy(p, c.power, c.air, c.structure, c.eco);
                     if c.air {
@@ -1674,6 +1728,13 @@ impl Smart {
                 want.naval = (2 + (inc / 30) as u32).min(5);
             }
         }
+        // Phase 80: a navy only where a sea lane reaches the enemy; air scales on island maps.
+        if p.navy {
+            self.navy_wants(v, &mut want);
+        }
+        if p.air_ctl && p.air && has(w, &f.air_factory) && lands >= 1 && inc >= 8 && self.land_locked(v) {
+            want.air = want.air.max((2 + (inc / 30) as u32).min(4));
+        }
         if has(w, &f.point_defense) {
             let attacked = self.base_hit_tick > 0 && v.tick < self.base_hit_tick + 1_500;
             let base_inc = if p.pd_income > 0 {
@@ -1735,7 +1796,7 @@ impl Smart {
 
     fn assign_tasks(&mut self, v: &View) {
         let p = v.p;
-        let mut n = [0usize; 7];
+        let mut n = [0usize; 10];
         let slot = |t: Task| t as usize;
         for t in self.tasks.values() {
             n[slot(*t)] += 1;
@@ -1748,7 +1809,15 @@ impl Smart {
                 continue;
             }
             let fast_land = u.tier == 1 && u.speed >= 380 && u.max_hp < 150 * U;
-            let t = if u.domain == NavDomain::Air {
+            let t = if u.domain == NavDomain::Air && (p.air_ctl || p.drops > 0) {
+                // Phase 80: transports stay off the combat tasks (drops use them).
+                match self.air_task(v, u) {
+                    None => continue,
+                    Some(t) if p.air_ctl => t,
+                    Some(_) if u.can_fire_surface && p.raids > 0 && u.speed >= AIR_STRIKE_SPEED => Task::AirStrike,
+                    Some(_) => Task::AirDef,
+                }
+            } else if u.domain == NavDomain::Air {
                 if u.can_fire_surface && p.raids > 0 && u.speed >= AIR_STRIKE_SPEED {
                     Task::AirStrike
                 } else {
@@ -2412,6 +2481,9 @@ impl Smart {
                 (Role::Factory, 1) => inc >= p.fac_t2_income,
                 (Role::Factory, 2) => inc >= p.fac_t3_income,
                 (Role::AirFactory, 1) => p.micro && inc >= 30,
+                // Phase 80: destroyers / battleships need upgraded naval factories.
+                (Role::NavalFactory, 1) => p.navy && inc >= p.fac_t2_income + 5,
+                (Role::NavalFactory, 2) => p.navy && inc >= p.fac_t3_income + 10,
                 _ => false,
             })
             .collect();
@@ -2493,7 +2565,9 @@ impl Smart {
                         self.land_choice(v, fac)
                     }
                 }
+                Role::AirFactory if p.air_ctl => self.air_ctl_choice(v, fac),
                 Role::AirFactory => self.air_choice(v, fac),
+                Role::NavalFactory if p.navy => self.fleet_choice(v, fac),
                 Role::NavalFactory => self.naval_choice(v, fac),
                 _ => None,
             };
@@ -3174,6 +3248,20 @@ impl Smart {
     }
 
     fn plan_air_naval(&mut self, v: &View, bt: &BaseThreat, out: &mut Out) {
+        let p = v.p;
+        if p.air_ctl {
+            self.plan_air_ctl(v, bt, out);
+        } else {
+            self.plan_air_phase19(v, bt, out);
+        }
+        if p.navy {
+            self.plan_fleet(v, out);
+        } else {
+            self.plan_navy_phase19(v, out);
+        }
+    }
+
+    fn plan_air_phase19(&mut self, v: &View, bt: &BaseThreat, out: &mut Out) {
         let tick = v.tick;
         let p = v.p;
         // Air cover: chase air intruders, otherwise patrol over the base.
@@ -3223,6 +3311,11 @@ impl Smart {
                 strikers.iter().filter(|u| self.needs(u, goal, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
             self.push_group(out, ids, goal, 0, tick);
         }
+    }
+
+    fn plan_navy_phase19(&mut self, v: &View, out: &mut Out) {
+        let tick = v.tick;
+        let p = v.p;
         // Navy: push toward water near the focus enemy once a squadron exists.
         let navy = self.task_units(v, Task::Naval);
         if navy.is_empty() {
@@ -3559,7 +3652,7 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 46);
+        assert_eq!(Profile::KNOBS.len(), 53);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 

@@ -86,7 +86,12 @@ pub struct Outcome {
     pub winner: Option<u8>,
     pub ticks: u64,
     pub hash: u64,
+    /// Phase 80: ship-vs-ship kills and naval units lost (both sides).
+    pub naval: (u64, u64),
 }
+
+/// Phase 80: a game counts as having a naval battle with at least this many ship-vs-ship kills.
+pub const NAVAL_BATTLE_KILLS: u64 = 3;
 
 /// Builds the world of a game (real maps in the CLI, the test catalog in tests).
 pub type WorldFn<'a> = dyn Fn(&Game) -> Result<Skirmish, String> + Sync + 'a;
@@ -112,7 +117,7 @@ pub fn play_games(
             Some(GameResult::Victory(a)) => Some(a),
             _ => None,
         };
-        Ok(Outcome { winner, ticks: w.tick(), hash: w.state_hash() })
+        Ok(Outcome { winner, ticks: w.tick(), hash: w.state_hash(), naval: w.naval_stats() })
     })
     .into_iter()
     .collect()
@@ -565,6 +570,7 @@ fn world_fn<'a>(l: &'a Loaded, options: GameOptions) -> impl Fn(&Game) -> Result
 /// `farust ai-tune ...` / `farust ai-tune eval A B ...`.
 pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let eval = args.get(2).is_some_and(|a| a == "eval");
+    let water = args.get(2).is_some_and(|a| a == "water");
     let mut c = Common {
         game_dir: None,
         maps: "SCMP_001,SCMP_002,SCMP_005,SCMP_009,SCMP_014".into(),
@@ -583,7 +589,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let mut json: Option<PathBuf> = None;
     let mut race: Option<f64> = None;
     let mut names: Vec<String> = Vec::new();
-    let mut i = if eval { 3 } else { 2 };
+    let mut i = if eval || water { 3 } else { 2 };
     while i < args.len() {
         let a = args[i].as_str();
         match a {
@@ -616,6 +622,56 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             }
         }
         i += 1;
+    }
+    if water {
+        // Phase 80: which maps have sea lanes between the starts (navy-worthy water)?
+        let l = load(&c)?;
+        if std::env::var("FARUST_TMP_ROSTER").is_ok() {
+            for t in l.catalog.types.values() {
+                if t.domain == crate::flowfield::NavDomain::Naval
+                    || t.ext.transport.is_some()
+                    || t.domain == crate::flowfield::NavDomain::Air
+                {
+                    let ws: Vec<String> = t
+                        .weapons
+                        .iter()
+                        .map(|w| {
+                            format!(
+                                "{}[aa{} s{} r{} d{}]",
+                                w.label,
+                                w.anti_air as u8,
+                                w.anti_surface as u8,
+                                w.range / 1000,
+                                w.damage
+                            )
+                        })
+                        .collect();
+                    println!(
+                        "{} {:?} t{} {:?} {} hp{} m{} bomber{} circ{} spd{} tr{} : {}",
+                        t.id,
+                        t.role,
+                        t.tier,
+                        t.domain,
+                        t.name,
+                        t.max_hp / 1000,
+                        t.cost_mass / 1000,
+                        t.motion.bomber as u8,
+                        t.motion.circling_air as u8,
+                        t.speed_per_tick,
+                        t.ext.transport.is_some() as u8,
+                        ws.join(" ")
+                    );
+                }
+            }
+        }
+        for (m, map) in l.maps.iter().enumerate() {
+            let w = world_fn(&l, options)(&Game { map: m, seed: 1, factions: (0, 0), left: 0, right: 1 })?;
+            println!("{} ({})", map.map_id, map.map_name);
+            for line in crate::skirmish_ai::sea_report(&w) {
+                println!("  {line}");
+            }
+        }
+        return Ok(());
     }
     if eval {
         if names.len() != 2 {
@@ -757,7 +813,22 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, options: GameOpti
         let g: Vec<Game> = idx.iter().map(|&k| games[k]).collect();
         let o: Vec<Outcome> = idx.iter().map(|&k| out[k]).collect();
         let t = Tally::of(&g, &o, 0);
-        println!("  {:<9} {} {t}  ({:.0} % wins)", map.map_id, who[0].name, t.win_pct());
+        let battles = o.iter().filter(|x| x.naval.0 >= NAVAL_BATTLE_KILLS).count();
+        let ship_kills: u64 = o.iter().map(|x| x.naval.0).sum();
+        let naval = if o.iter().any(|x| x.naval.1 > 0) {
+            format!("  naval battles {battles}/{} ({ship_kills} ship-vs-ship kills)", o.len())
+        } else {
+            String::new()
+        };
+        println!("  {:<9} {} {t}  ({:.0} % wins){naval}", map.map_id, who[0].name, t.win_pct());
+    }
+    let battles = out.iter().filter(|x| x.naval.0 >= NAVAL_BATTLE_KILLS).count();
+    if battles > 0 {
+        println!(
+            "naval: {battles} of {} games had a naval battle (>= {NAVAL_BATTLE_KILLS} ship-vs-ship kills); {} kills total",
+            out.len(),
+            out.iter().map(|x| x.naval.0).sum::<u64>()
+        );
     }
     let elo = elo_ratings(&games.iter().zip(&out).map(|(g, o)| (g.left, g.right, o.winner)).collect::<Vec<_>>());
     println!(
@@ -775,13 +846,15 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, options: GameOpti
             .zip(&out)
             .map(|(g, o)| {
                 format!(
-                    "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{},\"ticks\":{},\"hash\":\"{:016x}\"}}",
+                    "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{},\"ticks\":{},\"ship_kills\":{},\"naval_lost\":{},\"hash\":\"{:016x}\"}}",
                     l.maps[g.map].map_id,
                     g.seed,
                     who[g.left].name,
                     who[g.right].name,
                     o.winner.map(|w| w.to_string()).unwrap_or("null".into()),
                     o.ticks,
+                    o.naval.0,
+                    o.naval.1,
                     o.hash
                 )
             })
