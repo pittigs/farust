@@ -35,7 +35,10 @@ pub enum Problem {
     /// Some required archives or the stock maps are missing.
     PartialInstall(Vec<String>),
     /// A required archive is not a readable `.scd` (zip): truncated, zero bytes, still downloading.
-    CorruptArchive { file: String, detail: String },
+    CorruptArchive {
+        file: String,
+        detail: String,
+    },
     /// `units.scd` opens but holds no unit blueprints.
     UnitDataMissing,
 }
@@ -46,9 +49,9 @@ pub enum Warning {
     /// No `loc_*.scd`: FA's own text (unit names etc.) falls back to blueprint English.
     NoGameText,
     /// No `fonts/ARIAL.TTF`: the menus use farust's built-in glyph font.
-    NoFonts,
+    FallbackFont,
     /// No `sounds/` folder: no music, voices or effects.
-    NoSounds,
+    Silent,
 }
 
 /// Result of [`diagnose`].
@@ -162,15 +165,15 @@ impl Diagnosis {
         self.warnings
             .iter()
             .map(|w| match w {
-                Warning::NoGameText => tr_lang(
-                    lang,
-                    "ui.install.warn_loc",
-                    "No game text (loc_*.scd): unit names fall back to English.",
-                ),
-                Warning::NoFonts => {
+                Warning::NoGameText => {
+                    tr_lang(lang, "ui.install.warn_loc", "No game text (loc_*.scd): unit names fall back to English.")
+                }
+                Warning::FallbackFont => {
                     tr_lang(lang, "ui.install.warn_fonts", "No fonts folder: the menus use farust's built-in font.")
                 }
-                Warning::NoSounds => tr_lang(lang, "ui.install.warn_sounds", "No sounds folder: the game will be silent."),
+                Warning::Silent => {
+                    tr_lang(lang, "ui.install.warn_sounds", "No sounds folder: the game will be silent.")
+                }
             })
             .collect()
     }
@@ -178,7 +181,10 @@ impl Diagnosis {
     /// `Found it here: <path>` for [`Diagnosis::suggestion`].
     pub fn suggestion_line(&self, lang: &str) -> Option<String> {
         let p = self.suggestion.as_ref()?;
-        Some(tr_lang(lang, "ui.install.suggest", "Forged Alliance is here: {p}").replace("{p}", &p.display().to_string()))
+        Some(
+            tr_lang(lang, "ui.install.suggest", "Forged Alliance is here: {p}")
+                .replace("{p}", &p.display().to_string()),
+        )
     }
 }
 
@@ -199,27 +205,38 @@ fn child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
 /// directories of the required archives (not their contents).
 pub fn diagnose(path: &Path) -> Diagnosis {
     let mut d = Diagnosis { path: path.to_path_buf(), problem: None, warnings: Vec::new(), suggestion: None };
-    d.problem = classify(path, &mut d.suggestion);
+    d.problem = classify(path, &mut Some(&mut d.suggestion));
     if d.problem.is_none() {
         d.warnings = warnings(path);
     }
     d
 }
 
-fn classify(path: &Path, suggestion: &mut Option<PathBuf>) -> Option<Problem> {
+/// A folder that passes every check (used for suggestions; does not search further).
+fn working_install(p: &Path) -> bool {
+    platform::is_fa_install(p) && classify(p, &mut None).is_none()
+}
+
+/// `suggestion`: where to put a nearby working install (`None` = do not search, which keeps
+/// the suggestion search from recursing).
+fn classify(path: &Path, suggestion: &mut Option<&mut Option<PathBuf>>) -> Option<Problem> {
     if path.as_os_str().is_empty() {
         return Some(Problem::Empty);
     }
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            *suggestion = nearby_install(path);
+            if let Some(s) = suggestion {
+                **s = nearby_install(path);
+            }
             return Some(Problem::NotFound);
         }
         Err(e) => return Some(Problem::Unreadable(e.kind().to_string())),
     };
     if !meta.is_dir() {
-        *suggestion = path.parent().filter(|p| platform::is_fa_install(p)).map(Path::to_path_buf);
+        if let Some(s) = suggestion {
+            **s = path.parent().filter(|p| working_install(p)).map(Path::to_path_buf);
+        }
         return Some(Problem::NotADirectory);
     }
     if let Err(e) = std::fs::read_dir(path) {
@@ -244,12 +261,15 @@ fn classify(path: &Path, suggestion: &mut Option<PathBuf>) -> Option<Problem> {
         match archive_names(units) {
             Err(e) => return Some(Problem::CorruptArchive { file: "gamedata/units.scd".into(), detail: e }),
             Ok(names) => {
-                let blueprints: Vec<&String> = names.iter().filter(|n| n.to_ascii_lowercase().ends_with("_unit.bp")).collect();
+                let blueprints: Vec<&String> =
+                    names.iter().filter(|n| n.to_ascii_lowercase().ends_with("_unit.bp")).collect();
                 if blueprints.is_empty() {
                     return Some(Problem::UnitDataMissing);
                 }
                 if !blueprints.iter().any(|n| is_seraphim_unit(n)) {
-                    *suggestion = sibling_fa_install(path);
+                    if let Some(s) = suggestion {
+                        **s = sibling_fa_install(path);
+                    }
                     return Some(Problem::VanillaSupCom);
                 }
             }
@@ -269,14 +289,25 @@ fn classify(path: &Path, suggestion: &mut Option<PathBuf>) -> Option<Problem> {
     None
 }
 
-fn classify_without_gamedata(path: &Path, suggestion: &mut Option<PathBuf>) -> Problem {
+fn classify_without_gamedata(path: &Path, suggestion: &mut Option<&mut Option<PathBuf>>) -> Problem {
+    let mut found: Option<PathBuf> = None;
+    let problem = classify_without_gamedata_inner(path, &mut found, suggestion.is_some());
+    if let Some(s) = suggestion {
+        **s = found;
+    }
+    problem
+}
+
+fn classify_without_gamedata_inner(path: &Path, suggestion: &mut Option<PathBuf>, search: bool) -> Problem {
     let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     // One level too deep (gamedata/, bin/, maps/ of an install).
     if INSTALL_SUBDIRS.contains(&name.as_str())
         && let Some(parent) = path.parent()
         && child_ci(parent, "gamedata").is_some_and(|g| g.is_dir())
     {
-        *suggestion = Some(parent.to_path_buf());
+        if search && working_install(parent) {
+            *suggestion = Some(parent.to_path_buf());
+        }
         return Problem::InsideInstall;
     }
     // A Steam library root, its steamapps folder or steamapps/common.
@@ -284,7 +315,8 @@ fn classify_without_gamedata(path: &Path, suggestion: &mut Option<PathBuf>) -> P
         Some(path.join("steamapps"))
     } else if name == "steamapps" {
         Some(path.to_path_buf())
-    } else if name == "common" && path.parent().and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
+    } else if name == "common"
+        && path.parent().and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
     {
         path.parent().map(Path::to_path_buf)
     } else {
@@ -298,13 +330,17 @@ fn classify_without_gamedata(path: &Path, suggestion: &mut Option<PathBuf>) -> P
         {
             dirs.insert(0, common.join(d));
         }
-        *suggestion = dirs.into_iter().find(|p| platform::is_fa_install(p));
+        if search {
+            *suggestion = dirs.into_iter().find(|p| working_install(p));
+        }
         return Problem::SteamLibraryRoot;
     }
     // The install may be one level down (picked "GOG Games" or a drive root).
-    *suggestion = std::fs::read_dir(path)
-        .ok()
-        .and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.is_dir() && platform::is_fa_install(p)));
+    if search {
+        *suggestion = std::fs::read_dir(path)
+            .ok()
+            .and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.is_dir() && working_install(p)));
+    }
     Problem::WrongFolder
 }
 
@@ -356,10 +392,10 @@ fn warnings(path: &Path) -> Vec<Warning> {
         w.push(Warning::NoGameText);
     }
     if child_ci(path, "fonts").and_then(|f| child_ci(&f, "ARIAL.TTF")).is_none() {
-        w.push(Warning::NoFonts);
+        w.push(Warning::FallbackFont);
     }
     if !child_ci(path, "sounds").is_some_and(|p| p.is_dir()) {
-        w.push(Warning::NoSounds);
+        w.push(Warning::Silent);
     }
     w
 }
@@ -368,26 +404,14 @@ fn warnings(path: &Path) -> Vec<Warning> {
 fn nearby_install(path: &Path) -> Option<PathBuf> {
     let parent = path.ancestors().skip(1).find(|p| p.is_dir())?;
     let rd = std::fs::read_dir(parent).ok()?;
-    rd.flatten().map(|e| e.path()).find(|p| p.is_dir() && platform::is_fa_install(p))
+    rd.flatten().map(|e| e.path()).find(|p| p.is_dir() && working_install(p))
 }
 
-/// Next to an original Supreme Commander folder: a Forged Alliance one (same library).
+/// Next to an original Supreme Commander folder: a working Forged Alliance one (same library).
 fn sibling_fa_install(path: &Path) -> Option<PathBuf> {
     let parent = path.parent()?;
     let rd = std::fs::read_dir(parent).ok()?;
-    rd.flatten()
-        .map(|e| e.path())
-        .filter(|p| p.as_path() != path)
-        .find(|p| p.is_dir() && diagnose_quick_fa(p))
-}
-
-/// `is_fa_install` plus "has Seraphim units" without recursing into [`diagnose`].
-fn diagnose_quick_fa(p: &Path) -> bool {
-    platform::is_fa_install(p)
-        && child_ci(p, "gamedata")
-            .and_then(|g| child_ci(&g, "units.scd"))
-            .and_then(|u| archive_names(&u).ok())
-            .is_some_and(|names| names.iter().any(|n| n.to_ascii_lowercase().ends_with("_unit.bp") && is_seraphim_unit(n)))
+    rd.flatten().map(|e| e.path()).filter(|p| p.as_path() != path).find(|p| p.is_dir() && working_install(p))
 }
 
 /// One install candidate found on this machine.
@@ -531,6 +555,47 @@ pub(crate) mod fixtures {
         crate::map_pack::write_test_map(&dir.join("maps"), "SCMP_001", 0);
         dir
     }
+
+    /// The six broken installs of the Phase 92 exit under `root`: (folder, diagnosis code,
+    /// English headline). Random folder, Steam library root, the original Supreme Commander,
+    /// a partial install, a damaged archive, FA without unit data.
+    pub fn broken_fixtures(root: &Path) -> Vec<(PathBuf, &'static str, &'static str)> {
+        // 1. A random folder.
+        let random = root.join("Documents");
+        std::fs::create_dir_all(random.join("Photos")).unwrap();
+        std::fs::write(random.join("notes.txt"), b"hi").unwrap();
+        // 2. A Steam library root (FA installed inside it).
+        let lib = root.join("SteamLibrary");
+        fa_install(&lib.join("steamapps").join("common"));
+        // 3. The original Supreme Commander (no Seraphim units).
+        let vanilla = root.join("Supreme Commander");
+        for name in REQUIRED_ARCHIVES {
+            zip_with(&vanilla.join("gamedata").join(name), &["units/UEL0001/UEL0001_unit.bp"]);
+        }
+        crate::map_pack::write_test_map(&vanilla.join("maps"), "SCMP_001", 0);
+        // 4. Partial install: two archives and the maps never finished downloading.
+        let partial = fa_install(&root.join("partial"));
+        std::fs::remove_file(partial.join("gamedata").join("env.scd")).unwrap();
+        std::fs::remove_file(partial.join("gamedata").join("textures.scd")).unwrap();
+        std::fs::remove_dir_all(partial.join("maps")).unwrap();
+        // 5. A damaged archive (truncated units.scd).
+        let corrupt = fa_install(&root.join("corrupt"));
+        let units = corrupt.join("gamedata").join("units.scd");
+        let bytes = std::fs::read(&units).unwrap();
+        std::fs::write(&units, &bytes[..bytes.len() / 2]).unwrap();
+        // 6. FA, but units.scd without unit blueprints (and no loc).
+        let no_units = fa_install(&root.join("nounits"));
+        zip_with(&no_units.join("gamedata").join("units.scd"), &["units/readme.txt"]);
+        std::fs::remove_file(no_units.join("gamedata").join("loc_US.scd")).unwrap();
+        vec![
+            (random, "wrong_folder", "No Forged Alliance data in this folder"),
+            (lib, "steam_library_root", "This is a Steam library, not the game folder"),
+            (vanilla, "supcom_without_fa", "Supreme Commander without Forged Alliance"),
+            (partial, "partial_install", "Incomplete installation"),
+            (corrupt, "corrupt_archive", "Damaged game archive"),
+            (no_units, "unit_data_missing", "Forged Alliance found, but its unit data is missing"),
+        ]
+    }
 }
 
 #[cfg(test)]
@@ -554,49 +619,23 @@ mod tests {
         let root = &t.0;
         let fa = fa_install(&root.join("good"));
 
-        // 1. A random folder.
-        let random = root.join("Documents");
-        std::fs::create_dir_all(random.join("Photos")).unwrap();
-        std::fs::write(random.join("notes.txt"), b"hi").unwrap();
-        // 2. A Steam library root (FA installed inside it).
-        let lib = root.join("SteamLibrary");
-        let lib_fa = fa_install(&lib.join("steamapps").join("common"));
-        // 3. The original Supreme Commander.
-        let vanilla = root.join("Supreme Commander");
-        for name in REQUIRED_ARCHIVES {
-            zip_with(&vanilla.join("gamedata").join(name), &["units/UEL0001/UEL0001_unit.bp"]);
-        }
-        crate::map_pack::write_test_map(&vanilla.join("maps"), "SCMP_001", 0);
-        // 4. Partial install: two archives and the maps never finished downloading.
-        let partial = fa_install(&root.join("partial"));
-        std::fs::remove_file(partial.join("gamedata").join("env.scd")).unwrap();
-        std::fs::remove_file(partial.join("gamedata").join("textures.scd")).unwrap();
-        std::fs::remove_dir_all(partial.join("maps")).unwrap();
-        // 5. A damaged archive (truncated units.scd).
-        let corrupt = fa_install(&root.join("corrupt"));
-        let units = corrupt.join("gamedata").join("units.scd");
-        let bytes = std::fs::read(&units).unwrap();
-        std::fs::write(&units, &bytes[..bytes.len() / 2]).unwrap();
-        // 6. FA, but units.scd without unit blueprints (and no loc).
-        let no_units = fa_install(&root.join("nounits"));
-        zip_with(&no_units.join("gamedata").join("units.scd"), &["units/readme.txt"]);
-        std::fs::remove_file(no_units.join("gamedata").join("loc_US.scd")).unwrap();
+        let six = broken_fixtures(root);
+        let random = six[0].0.clone();
+        let lib = six[1].0.clone();
+        let lib_fa = lib.join("steamapps").join("common").join("Supreme Commander Forged Alliance");
+        let partial = six[3].0.clone();
+        let corrupt = six[4].0.clone();
         // Extra: picked gamedata/, a file, a missing path, an empty lua.scd.
         let empty_lua = fa_install(&root.join("emptylua"));
         std::fs::write(empty_lua.join("gamedata").join("lua.scd"), b"").unwrap();
 
-        let cases: Vec<(PathBuf, &str, &str)> = vec![
-            (random.clone(), "wrong_folder", "No Forged Alliance data in this folder"),
-            (lib.clone(), "steam_library_root", "This is a Steam library, not the game folder"),
-            (vanilla.clone(), "supcom_without_fa", "Supreme Commander without Forged Alliance"),
-            (partial.clone(), "partial_install", "Incomplete installation"),
-            (corrupt.clone(), "corrupt_archive", "Damaged game archive"),
-            (no_units.clone(), "unit_data_missing", "Forged Alliance found, but its unit data is missing"),
+        let mut cases: Vec<(PathBuf, &str, &str)> = six.clone();
+        cases.extend([
             (fa.join("gamedata"), "inside_install", "This is a folder inside the game"),
             (random.join("notes.txt"), "not_a_directory", "This is a file, not a folder"),
             (root.join("nowhere"), "not_found", "Folder does not exist"),
             (empty_lua.clone(), "corrupt_archive", "Damaged game archive"),
-        ];
+        ]);
         let mut headlines = std::collections::BTreeSet::new();
         for (p, code, headline) in &cases {
             let d = diagnose(p);
@@ -613,11 +652,23 @@ mod tests {
 
         // Details name what is missing / damaged and suggest the right folder.
         let d = diagnose(&partial);
-        assert_eq!(d.problem, Some(Problem::PartialInstall(vec!["gamedata/textures.scd".into(), "gamedata/env.scd".into(), "maps/".into()])));
+        assert_eq!(
+            d.problem,
+            Some(Problem::PartialInstall(vec![
+                "gamedata/textures.scd".into(),
+                "gamedata/env.scd".into(),
+                "maps/".into()
+            ]))
+        );
         assert!(d.detail("us").contains("gamedata/env.scd") && d.detail("us").contains("maps/"), "{}", d.detail("us"));
         let d = diagnose(&corrupt);
         assert!(d.detail("us").starts_with("gamedata/units.scd cannot be opened"), "{}", d.detail("us"));
         assert_eq!(diagnose(&lib).suggestion.as_deref(), Some(lib_fa.as_path()));
+        assert_eq!(diagnose(&six[2].0).suggestion, None, "broken siblings are never suggested");
+        let partial_lib = root.join("PartialLib");
+        let pl = fa_install(&partial_lib.join("steamapps").join("common"));
+        std::fs::remove_file(pl.join("gamedata").join("lua.scd")).unwrap();
+        assert_eq!(diagnose(&partial_lib).suggestion, None);
         assert_eq!(diagnose(&lib.join("steamapps")).code(), "steam_library_root");
         assert_eq!(diagnose(&lib.join("steamapps").join("common")).code(), "steam_library_root");
         assert_eq!(diagnose(&fa.join("gamedata")).suggestion.as_deref(), Some(fa.as_path()));
@@ -633,7 +684,7 @@ mod tests {
         std::fs::remove_file(fa.join("gamedata").join("loc_US.scd")).unwrap();
         let w = diagnose(&fa);
         assert!(w.ok());
-        assert_eq!(w.warnings, vec![Warning::NoGameText, Warning::NoSounds]);
+        assert_eq!(w.warnings, vec![Warning::NoGameText, Warning::Silent]);
         assert_eq!(w.warning_lines("us").len(), 2);
     }
 
@@ -658,6 +709,40 @@ mod tests {
             std::fs::write(c.join("gamedata").join(name), vec![i as u8; 64 + i]).unwrap();
         }
         assert_eq!(diagnose(&c).code(), "corrupt_archive");
+    }
+
+    /// Startup-path audit: the menu fonts load from damaged TrueType files (random bytes,
+    /// truncations and byte flips of FA's own Arial when installed) without panicking.
+    #[test]
+    fn damaged_fonts_fall_back_without_panicking() {
+        let t = tmp("fonts");
+        let fonts = t.0.join("fonts");
+        std::fs::create_dir_all(&fonts).unwrap();
+        let real = std::fs::read(crate::scd::default_game_dir().join("fonts").join("ARIAL.TTF")).ok();
+        let mut samples: Vec<Vec<u8>> =
+            vec![Vec::new(), vec![0; 12], (0..4096u32).map(|i| ((i * 2654435761u32) >> 13) as u8).collect()];
+        if let Some(r) = &real {
+            for k in 1..24 {
+                samples.push(r[..r.len() * k / 24].to_vec());
+            }
+            let mut x = 0x9e37_79b9_7f4a_7c15u64;
+            for _ in 0..24 {
+                let mut m = r.clone();
+                for _ in 0..64 {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    let i = (x as usize) % m.len();
+                    m[i] = (x >> 32) as u8;
+                }
+                samples.push(m);
+            }
+        }
+        for s in &samples {
+            std::fs::write(fonts.join("ARIAL.TTF"), s).unwrap();
+            let f = crate::ui_kit::Fonts::load(&t.0);
+            let _ = f.measure(crate::ui_kit::body(15.0), "Forged Alliance");
+        }
     }
 
     /// The real install on this machine (skipped when there is none).

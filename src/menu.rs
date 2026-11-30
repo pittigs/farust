@@ -2571,7 +2571,9 @@ impl MenuState {
 
         // Mouse legend below the right column's rows when there is room (keys: see EDIT KEYS)
         let ky0 = cnt.y + 52.0 + Self::options_step(cnt.h) * 14.0 + 12.0;
-        c.text(rx + 14.0, ky0, bold(14.0), "MOUSE", theme::GOLD);
+        if ky0 + 20.0 < cnt.bottom() - 8.0 {
+            c.text(rx + 14.0, ky0, bold(14.0), "MOUSE", theme::GOLD);
+        }
         let binds = [
             "LMB / Box : Select units   Dbl-click : Select same type",
             "RMB / Drag : Order / Formation   Ctrl+RMB drag : Area",
@@ -4040,7 +4042,8 @@ fn first_run_to_skirmish(
     }
     let mut clicks = 0usize;
     on_screen(st, clicks)?;
-    let plan: [(&str, fn(&Action) -> bool); 5] = [
+    type Pred = fn(&Action) -> bool;
+    let plan: [(&str, Pred); 5] = [
         ("NEXT (game folder)", |a| *a == Action::FrNext),
         ("NEXT (graphics)", |a| *a == Action::FrNext),
         ("NEXT (language)", |a| *a == Action::FrNext),
@@ -4332,6 +4335,8 @@ mod tests {
         assert_eq!(ScreenId::from_str("profile").unwrap(), ScreenId::Profile);
         assert_eq!(ScreenId::from_str("lobbies").unwrap(), ScreenId::LobbyBrowser);
         assert_eq!(ScreenId::from_str("mod-browser").unwrap(), ScreenId::ModBrowser);
+        assert_eq!(ScreenId::from_str("first-run").unwrap(), ScreenId::FirstRun(FirstRunStep::Install));
+        assert_eq!(ScreenId::from_str("first-run-start").unwrap(), ScreenId::FirstRun(FirstRunStep::Start));
         assert!(ScreenId::from_str("bogus").is_err());
     }
 
@@ -4807,8 +4812,28 @@ mod tests {
             ScreenId::Profile,
             ScreenId::LobbyBrowser,
             ScreenId::ModBrowser,
+            ScreenId::FirstRun(FirstRunStep::Install),
+            ScreenId::FirstRun(FirstRunStep::Browse),
+            ScreenId::FirstRun(FirstRunStep::Hardware),
+            ScreenId::FirstRun(FirstRunStep::Language),
+            ScreenId::FirstRun(FirstRunStep::Start),
         ];
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        // Phase 92 wizard with a suggestion, detected installs, a browser and probed hardware.
+        st.start_first_run(true);
+        st.first_run.diagnosis.suggestion = Some(PathBuf::from("/games/Supreme Commander Forged Alliance"));
+        st.first_run.found = (0..6)
+            .map(|i| crate::install_check::Found {
+                source: "Steam",
+                diagnosis: crate::install_check::diagnose(Path::new(&format!("/nonexistent/fa{i}"))),
+            })
+            .collect();
+        st.first_run_go(FirstRunStep::Browse);
+        if let Some(b) = st.first_run.browser.as_mut() {
+            b.entries = (0..60).map(|i| format!("Folder {i:02}")).collect();
+            b.scroll = 3;
+        }
+        st.first_run_go(FirstRunStep::Hardware);
         // Dense states: an 8-player skirmish lobby and a replay list with entries.
         let maps = (0..12)
             .map(|i| crate::lobby::LobbyMap {
@@ -4862,6 +4887,168 @@ mod tests {
         }
         errors.dedup();
         assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(60)].join("\n"));
+    }
+
+    fn temp_root(tag: &str) -> crate::map_pack::TempDir {
+        let p = std::env::temp_dir().join(format!("farust-menu-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        crate::map_pack::TempDir(p)
+    }
+
+    /// Phase 92 exit: a clean profile reaches a started skirmish in <= 5 clicks with the
+    /// preselected defaults; the wizard's choices are saved and it does not come back.
+    #[test]
+    fn first_run_reaches_first_skirmish_in_five_clicks() {
+        let t = temp_root("first-run");
+        let fa = crate::install_check::fixtures::fa_install(&t.0);
+        for size in [(1280.0, 720.0), (1280.0, 800.0), (1920.0, 1080.0)] {
+            let profile = t.0.join("profile").join("settings.ini");
+            let _ = std::fs::remove_file(&profile);
+            let mut st = MenuState::new(&fa, &MenuOptions::default()).unwrap();
+            st.settings_file = Some(profile.clone());
+            assert!(!st.settings.first_run_done, "clean profile");
+            let mut screens = Vec::new();
+            let (clicks, launch) = first_run_to_skirmish(&mut st, size, |st, _| {
+                screens.push(st.screen);
+                Ok(())
+            })
+            .unwrap();
+            assert!(clicks <= 5, "{clicks} clicks");
+            assert_eq!(
+                screens,
+                vec![
+                    ScreenId::FirstRun(FirstRunStep::Install),
+                    ScreenId::FirstRun(FirstRunStep::Hardware),
+                    ScreenId::FirstRun(FirstRunStep::Language),
+                    ScreenId::FirstRun(FirstRunStep::Start),
+                    ScreenId::Skirmish,
+                ]
+            );
+            assert_eq!(launch.map_id, "SCMP_001");
+            assert!(launch.armies.len() >= 2);
+            assert_eq!(st.ai_difficulty, Difficulty::Easy, "first skirmish vs an easy AI");
+            // Saved: done flag, the recommended preset (test probe: integrated GPU -> MEDIUM).
+            let saved = Settings::load_from(&profile).0;
+            assert!(saved.first_run_done);
+            assert_eq!(
+                crate::first_run::GraphicsPreset::matching(&saved),
+                Some(crate::first_run::GraphicsPreset::Medium)
+            );
+            // The next start goes straight to the main menu.
+            let mut again = MenuState::new(&fa, &MenuOptions::default()).unwrap();
+            again.settings = saved;
+            assert!(!again.maybe_start_first_run());
+            assert_eq!(again.screen, ScreenId::Main);
+        }
+    }
+
+    /// Phase 92 exit: each of the six broken-install fixtures goes through the real startup
+    /// path (menu state, maps, art, fonts, wizard) and shows its own message, never a panic;
+    /// starting a match from it fails with an error instead of a crash.
+    #[test]
+    fn broken_install_fixtures_show_their_message_at_startup() {
+        let t = temp_root("broken");
+        let fixtures = crate::install_check::fixtures::broken_fixtures(&t.0);
+        assert_eq!(fixtures.len(), 6);
+        for (dir, code, headline) in &fixtures {
+            let mut st = MenuState::new(dir, &MenuOptions::default()).unwrap();
+            st.settings.first_run_done = true; // an existing profile: only the folder check
+            assert!(st.maybe_start_first_run(), "{code}: no folder check");
+            assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
+            assert!(!st.first_run.full);
+            assert_eq!(st.first_run.diagnosis.code(), *code);
+            let lines = st.first_run_install_lines("us");
+            assert_eq!(lines[0], *headline, "{code}");
+            assert!(lines.len() >= 2 && !lines[1].is_empty());
+            // German players read it in German.
+            assert_ne!(st.first_run_install_lines("de")[0], *headline);
+            for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+                let mut c = Canvas::new(w, h, &st.fonts, &st.images, Some((w * 0.5, h * 0.5)));
+                st.draw(&mut c);
+                assert!(c.batches.iter().map(|b| b.idx.len()).sum::<usize>() > 100, "{code}");
+            }
+            // CONTINUE ANYWAY -> main menu; every screen still draws without game data.
+            click_where(&mut st, (1280.0, 800.0), "NEXT", |a| *a == Action::FrNext).unwrap();
+            assert_eq!(st.screen, ScreenId::Main);
+            for screen in [ScreenId::Main, ScreenId::Skirmish, ScreenId::Campaign, ScreenId::Options] {
+                st.navigate(screen);
+                let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
+                st.draw(&mut c);
+            }
+            // The match builders report errors for broken data.
+            let launch = crate::lobby::LobbyLaunch {
+                map_id: "SCMP_001".into(),
+                seed: 1,
+                armies: vec![(0, "uef", 1), (1, "cybran", 2)],
+                human: Some(0),
+            };
+            let _ = build_skirmish_from_menu(dir, &launch, Difficulty::Easy, GameOptions::default()).err();
+            assert!(build_tutorial_from_menu(dir).is_err(), "{code}: tutorial built from broken data");
+        }
+    }
+
+    /// Phase 92: the folder page offers the suggested folder, the browser picks a folder by
+    /// clicks, a working pick switches the menu to it, and the wizard re-runs from Options.
+    #[test]
+    fn first_run_folder_picking_and_rerun_from_options() {
+        let t = temp_root("pick");
+        let lib = t.0.join("SteamLibrary");
+        let fa = crate::install_check::fixtures::fa_install(&lib.join("steamapps").join("common"));
+        let mut st = MenuState::new(&lib, &MenuOptions::default()).unwrap();
+        st.settings.first_run_done = true;
+        assert!(st.maybe_start_first_run());
+        assert_eq!(st.first_run.diagnosis.code(), "steam_library_root");
+        assert_eq!(st.map_count, 0);
+        let size = (1280.0, 800.0);
+        let ev = click_where(&mut st, size, "USE SUGGESTED", |a| *a == Action::FrUseSuggested).unwrap();
+        assert!(matches!(ev, MenuEvent::GameDirChanged));
+        assert_eq!(st.game_dir, fa);
+        assert!(st.first_run.diagnosis.ok());
+        assert_eq!(st.map_count, 1, "maps of the new folder");
+
+        // Browse from the library root: steamapps -> common -> the install, USE THIS FOLDER.
+        st.first_run.selected = lib.clone();
+        click_where(&mut st, size, "BROWSE", |a| *a == Action::FrBrowse).unwrap();
+        assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Browse));
+        for name in ["steamapps", "common", "Supreme Commander Forged Alliance"] {
+            let i = st.first_run.browser.as_ref().unwrap().entries.iter().position(|e| e == name).unwrap();
+            click_where(&mut st, size, name, |a| *a == Action::FrBrowser(crate::ui_kit::DirBrowserAction::Open(i)))
+                .unwrap();
+        }
+        assert!(st.first_run.browse_diag.as_ref().unwrap().ok());
+        // Into gamedata/ (one level too deep): USE THIS FOLDER still takes the install.
+        let i = st.first_run.browser.as_ref().unwrap().entries.iter().position(|e| e == "gamedata").unwrap();
+        click_where(&mut st, size, "gamedata", |a| *a == Action::FrBrowser(crate::ui_kit::DirBrowserAction::Open(i)))
+            .unwrap();
+        assert_eq!(st.first_run.browse_diag.as_ref().unwrap().code(), "inside_install");
+        click_where(&mut st, size, "USE", |a| *a == Action::FrBrowserUse).unwrap();
+        assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
+        assert_eq!(st.first_run.selected, fa);
+        assert!(st.first_run.picked && st.first_run.diagnosis.ok());
+        click_where(&mut st, size, "DONE", |a| *a == Action::FrNext).unwrap();
+        assert_eq!(st.screen, ScreenId::Main);
+        assert_eq!(st.settings.game_dir, fa.display().to_string(), "picked folder remembered");
+
+        // Options -> Setup wizard runs the full wizard again; the language page switches it.
+        st.navigate(ScreenId::Options);
+        click_where(&mut st, size, "RUN SETUP", |a| *a == Action::RunFirstRun).unwrap();
+        assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
+        assert!(st.first_run.full);
+        click_where(&mut st, size, "NEXT", |a| *a == Action::FrNext).unwrap();
+        click_where(&mut st, size, "LOW", |a| *a == Action::FrPreset(0)).unwrap();
+        click_where(&mut st, size, "NEXT", |a| *a == Action::FrNext).unwrap();
+        let de = st.first_run.languages.iter().position(|(c, _)| c == "de").unwrap();
+        click_where(&mut st, size, "Deutsch", |a| *a == Action::FrLanguage(de)).unwrap();
+        click_where(&mut st, size, "NEXT", |a| *a == Action::FrNext).unwrap();
+        assert_eq!(st.status, "Einrichtung abgeschlossen - wie möchtest du beginnen?");
+        click_where(&mut st, size, "CAMPAIGN", |a| *a == Action::FrCampaign).unwrap();
+        assert_eq!(st.screen, ScreenId::Campaign);
+        assert_eq!(st.settings.language, "de");
+        assert_eq!(
+            crate::first_run::GraphicsPreset::matching(&st.settings),
+            Some(crate::first_run::GraphicsPreset::Low)
+        );
     }
 
     /// Phase 90: the Keys screen reaches every bindable action by scrolling, at 720p and 4K.

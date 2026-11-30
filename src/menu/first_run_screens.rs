@@ -146,13 +146,13 @@ impl MenuState {
             self.settings.language.clone()
         };
         fr.preset = GraphicsPreset::matching(&self.settings).unwrap_or(GraphicsPreset::High);
-        // The current folder is broken but another detected one works: preselect that one.
+        // The current folder is broken but a detected one works: offer it (one click), while
+        // the page still says what is wrong with the current one.
         if !fr.diagnosis.ok()
-            && let Some(good) = fr.found.iter().find(|f| f.diagnosis.ok()).map(|f| f.diagnosis.clone())
+            && fr.diagnosis.suggestion.is_none()
+            && let Some(good) = fr.found.iter().find(|f| f.diagnosis.ok())
         {
-            fr.selected = good.path.clone();
-            fr.diagnosis = good;
-            fr.picked = true;
+            fr.diagnosis.suggestion = Some(good.diagnosis.path.clone());
         }
         self.first_run = fr;
         self.focus = FocusField::None;
@@ -164,11 +164,6 @@ impl MenuState {
             crate::loc::tr_lang(&lang, "ui.fr.status_pick", "Pick the Forged Alliance folder")
         };
         self.set_status(msg, !self.first_run.diagnosis.ok());
-        // A picked working folder replaces the broken one right away.
-        if self.first_run.picked && self.first_run.selected != self.game_dir {
-            let p = self.first_run.selected.clone();
-            self.apply_game_dir(&p);
-        }
     }
 
     /// Startup: the wizard on a clean profile, the folder check alone when the game folder is
@@ -200,7 +195,14 @@ impl MenuState {
         self.images = load_menu_images(dir);
         let seed = self.lobby.as_ref().map_or(crate::sim::DEFAULT_SEED, |l| l.seed);
         self.lobby = lobby::scan_maps(dir).ok().map(|maps| {
-            LobbyState::with_maps(dir, maps, "SCMP_001", seed, &self.settings.player_name, self.settings.default_faction)
+            LobbyState::with_maps(
+                dir,
+                maps,
+                "SCMP_001",
+                seed,
+                &self.settings.player_name,
+                self.settings.default_faction,
+            )
         });
         self.map_count = self.lobby.as_ref().map_or(0, |l| l.maps.len());
         self.ensure_lobby_preview_image();
@@ -208,7 +210,10 @@ impl MenuState {
 
     /// Considers `dir` on the folder page: diagnose, and switch to it when it works.
     fn first_run_pick(&mut self, dir: PathBuf) -> MenuEvent {
-        let d = install_check::diagnose(&dir);
+        let mut d = install_check::diagnose(&dir);
+        if !d.ok() && d.suggestion.is_none() {
+            d.suggestion = self.first_run.found.iter().find(|f| f.diagnosis.ok()).map(|f| f.diagnosis.path.clone());
+        }
         let lang = self.first_run.language.clone();
         self.first_run.selected = dir.clone();
         self.first_run.picked = true;
@@ -240,7 +245,10 @@ impl MenuState {
                 };
                 self.first_run.browser = Some(DirBrowser::new(&start, browser_places(&lang)));
                 self.refresh_browse_diag();
-                self.set_status(tr("ui.fr.status_browse", "Open folders until the verdict is green, then USE THIS FOLDER"), false);
+                self.set_status(
+                    tr("ui.fr.status_browse", "Open folders until the verdict is green, then USE THIS FOLDER"),
+                    false,
+                );
             }
             FirstRunStep::Hardware => {
                 if self.first_run.hardware.is_none() {
@@ -262,7 +270,10 @@ impl MenuState {
                     }
                     self.first_run.hardware = Some(hw);
                 }
-                self.set_status(tr("ui.fr.status_preset", "Recommended preset selected - change it or click NEXT"), false);
+                self.set_status(
+                    tr("ui.fr.status_preset", "Recommended preset selected - change it or click NEXT"),
+                    false,
+                );
             }
             FirstRunStep::Language => {
                 self.set_status(tr("ui.fr.status_language", "Pick a language - the wizard switches at once"), false);
@@ -295,8 +306,12 @@ impl MenuState {
         };
         self.settings = s.clone();
         self.draft = s;
-        settings::set_active(Some(self.settings.clone()));
-        crate::loc::set_language(&self.settings.language);
+        // Process-wide state (unit tests run in parallel and keep the defaults).
+        #[cfg(not(test))]
+        {
+            settings::set_active(Some(self.settings.clone()));
+            crate::loc::set_language(&self.settings.language);
+        }
         if let Err(e) = saved {
             self.set_status(format!("Settings not saved: {e}"), true);
         }
@@ -360,8 +375,7 @@ impl MenuState {
             Action::FrBrowse => self.first_run_go(FirstRunStep::Browse),
             Action::FrNative => {
                 if self.first_run.native.is_none() {
-                    let title =
-                        crate::loc::tr_lang(&self.first_run.language, "ui.fr.folder", "FORGED ALLIANCE FOLDER");
+                    let title = crate::loc::tr_lang(&self.first_run.language, "ui.fr.folder", "FORGED ALLIANCE FOLDER");
                     self.first_run.native = crate::first_run::spawn_native_dialog(&title);
                 }
             }
@@ -446,22 +460,39 @@ impl MenuState {
         (Rect::new(bd.x, bd.y, lw, bd.h), Rect::new(bd.x + lw + 24.0, bd.y, bd.w - lw - 24.0, bd.h))
     }
 
-    /// Install page: buttons along the bottom of the folder panel.
+    /// Label of a folder-page button in the wizard's language.
+    fn fr_button_label(&self, act: Action) -> String {
+        let t = |k: &str, fb: &str| crate::loc::tr_lang(&self.first_run.language, k, fb);
+        match act {
+            Action::FrBrowse => t("ui.fr.browse", "BROWSE..."),
+            Action::FrNative => t("ui.fr.system_dialog", "SYSTEM DIALOG"),
+            Action::FrRecheck => t("ui.fr.recheck", "RE-CHECK"),
+            Action::FrUseSuggested => t("ui.fr.use_suggested", "USE SUGGESTED FOLDER"),
+            _ => String::new(),
+        }
+    }
+
+    /// Install page: buttons along the bottom of the folder panel, sized to their labels.
     fn fr_install_buttons(&self, left: Rect) -> Vec<(Rect, Action)> {
         let y = left.bottom() - 52.0;
+        let width = |a: Action, min: f32, max: f32| {
+            (self.fonts.measure(bold(18.0), &self.fr_button_label(a)) + 30.0).clamp(min, max.max(min))
+        };
         let mut out = Vec::new();
         let mut x = left.x + 16.0;
-        let mut acts = vec![(Action::FrBrowse, 170.0)];
+        let mut acts = vec![Action::FrBrowse];
         if self.first_run.native_available {
-            acts.push((Action::FrNative, 190.0));
+            acts.push(Action::FrNative);
         }
-        acts.push((Action::FrRecheck, 150.0));
-        for (a, w) in acts {
+        acts.push(Action::FrRecheck);
+        for a in acts {
+            let w = width(a, 130.0, (left.w - 56.0) / 3.0);
             out.push((Rect::new(x, y, w, 38.0), a));
             x += w + 12.0;
         }
         if self.first_run.diagnosis.suggestion.is_some() {
-            out.push((Rect::new(left.x + 16.0, y - 50.0, (left.w - 32.0).min(260.0), 38.0), Action::FrUseSuggested));
+            let w = width(Action::FrUseSuggested, 220.0, left.w - 32.0);
+            out.push((Rect::new(left.x + 16.0, y - 50.0, w, 38.0), Action::FrUseSuggested));
         }
         out
     }
@@ -470,12 +501,14 @@ impl MenuState {
         let top = right.y + 44.0;
         let row_h = 58.0;
         let fit = ((right.bottom() - 8.0 - top) / row_h).floor().max(0.0) as usize;
-        (0..n.min(fit)).map(|i| Rect::new(right.x + 10.0, top + i as f32 * row_h, right.w - 20.0, row_h - 6.0)).collect()
+        (0..n.min(fit))
+            .map(|i| Rect::new(right.x + 10.0, top + i as f32 * row_h, right.w - 20.0, row_h - 6.0))
+            .collect()
     }
 
     fn fr_preset_rows(right: Rect) -> Vec<Rect> {
         let top = right.y + 44.0;
-        let h = ((right.h - 44.0 - 56.0) / 3.0 - 10.0).clamp(56.0, 96.0);
+        let h = ((right.h - 44.0 - 56.0) / 3.0 - 10.0).clamp(56.0, 74.0);
         (0..3).map(|i| Rect::new(right.x + 14.0, top + i as f32 * (h + 10.0), right.w - 28.0, h)).collect()
     }
 
@@ -498,7 +531,7 @@ impl MenuState {
     fn fr_start_cards(bd: Rect) -> [Rect; 3] {
         let gap = 24.0;
         let w = (bd.w - 2.0 * gap) / 3.0;
-        let h = (bd.h - 30.0).min(300.0);
+        let h = (bd.h - 60.0).min(210.0);
         let y = bd.y + 10.0;
         [0.0, 1.0, 2.0].map(|i| Rect::new(bd.x + i * (w + gap), y, w, h))
     }
@@ -518,7 +551,7 @@ impl MenuState {
                     out.push((r, Action::FrPickFound(i)));
                 }
                 out.push((f.footer_button(0, false, 180.0), Action::FrSkip));
-                out.push((f.footer_button(0, true, 240.0), Action::FrNext));
+                out.push((f.footer_button(0, true, 260.0), Action::FrNext));
             }
             FirstRunStep::Browse => {
                 if let Some(b) = &self.first_run.browser {
@@ -526,27 +559,27 @@ impl MenuState {
                     out.extend(b.widgets(r).into_iter().map(|(r, a)| (r, Action::FrBrowser(a))));
                 }
                 out.push((f.footer_button(0, false, 160.0), Action::FrBack));
-                out.push((f.footer_button(0, true, 240.0), Action::FrBrowserUse));
+                out.push((f.footer_button(0, true, 260.0), Action::FrBrowserUse));
             }
             FirstRunStep::Hardware => {
                 for (i, r) in Self::fr_preset_rows(right).into_iter().enumerate() {
                     out.push((r, Action::FrPreset(i)));
                 }
                 out.push((f.footer_button(0, false, 160.0), Action::FrBack));
-                out.push((f.footer_button(0, true, 240.0), Action::FrNext));
+                out.push((f.footer_button(0, true, 260.0), Action::FrNext));
             }
             FirstRunStep::Language => {
                 for (i, r) in self.fr_language_cells(bd).into_iter().enumerate() {
                     out.push((r, Action::FrLanguage(i)));
                 }
                 out.push((f.footer_button(0, false, 160.0), Action::FrBack));
-                out.push((f.footer_button(0, true, 240.0), Action::FrNext));
+                out.push((f.footer_button(0, true, 260.0), Action::FrNext));
             }
             FirstRunStep::Start => {
                 let [a, b, c] = Self::fr_start_cards(bd);
                 out.extend([(a, Action::FrTutorial), (b, Action::FrSkirmish), (c, Action::FrCampaign)]);
                 out.push((f.footer_button(0, false, 160.0), Action::FrBack));
-                out.push((f.footer_button(0, true, 240.0), Action::FrMainMenu));
+                out.push((f.footer_button(0, true, 260.0), Action::FrMainMenu));
             }
         }
         out
@@ -579,9 +612,7 @@ impl MenuState {
             tr("ui.fr.step_start", "START"),
         ];
         let sub = if self.first_run.full {
-            tr("ui.fr.step", "Step {n} of {t}")
-                .replace("{n}", &(step.index() + 1).to_string())
-                .replace("{t}", "4")
+            tr("ui.fr.step", "Step {n} of {t}").replace("{n}", &(step.index() + 1).to_string()).replace("{t}", "4")
                 + " - "
                 + &names[step.index()]
         } else {
@@ -687,14 +718,7 @@ impl MenuState {
         }
         for (r, act) in buttons {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
-            let label = match act {
-                Action::FrBrowse => tr("ui.fr.browse", "BROWSE..."),
-                Action::FrNative => tr("ui.fr.system_dialog", "SYSTEM DIALOG"),
-                Action::FrRecheck => tr("ui.fr.recheck", "RE-CHECK"),
-                Action::FrUseSuggested => tr("ui.fr.use_suggested", "USE SUGGESTED FOLDER"),
-                _ => continue,
-            };
-            c.button(r, &label, WState { primary: act == Action::FrUseSuggested, ..st });
+            c.button(r, &self.fr_button_label(act), WState { primary: act == Action::FrUseSuggested, ..st });
         }
 
         // Detected installs.
@@ -765,7 +789,10 @@ impl MenuState {
                     if hw.gpu_name.is_empty() { "-".to_string() } else { hw.gpu_name.clone() },
                 ),
                 (tr("ui.fr.gpu_type", "Type"), hw.gpu.label(lang)),
-                (tr("ui.fr.backend", "Graphics API"), if hw.backend.is_empty() { "-".into() } else { hw.backend.clone() }),
+                (
+                    tr("ui.fr.backend", "Graphics API"),
+                    if hw.backend.is_empty() { "-".into() } else { hw.backend.clone() },
+                ),
                 (tr("ui.fr.cpu", "CPU threads"), hw.cpu_threads.to_string()),
                 (tr("ui.fr.ram", "Memory"), hw.ram_gib.map_or("-".to_string(), |g| format!("{g:.1} GiB"))),
             ];
@@ -787,7 +814,16 @@ impl MenuState {
             let p = GraphicsPreset::ALL[i];
             let sel = p == fr.preset;
             let hover = c.is_hover(*r);
-            c.rect(*r, if sel { theme::BTN_PRIMARY } else if hover { theme::BTN_HOVER } else { theme::BTN });
+            c.rect(
+                *r,
+                if sel {
+                    theme::BTN_PRIMARY
+                } else if hover {
+                    theme::BTN_HOVER
+                } else {
+                    theme::BTN
+                },
+            );
             c.outline(*r, 1.0, if sel { theme::ACCENT } else { theme::BORDER });
             c.text(r.x + 14.0, r.y + 8.0, bold(19.0), &p.label(lang), theme::TEXT);
             if p == fr.recommended {
@@ -857,10 +893,14 @@ impl MenuState {
             let hover = c.is_hover(*r);
             let primary = i == 1;
             c.rect(*r, if hover { theme::BTN_HOVER } else { theme::PANEL });
-            c.outline(*r, if primary { 2.0 } else { 1.0 }, if primary || hover { theme::ACCENT } else { theme::BORDER });
+            c.outline(
+                *r,
+                if primary { 2.0 } else { 1.0 },
+                if primary || hover { theme::ACCENT } else { theme::BORDER },
+            );
             let (t, d) = &items[i];
             c.text_in(Rect::new(r.x, r.y + 22.0, r.w, 44.0), title(26.0), t, theme::TEXT, Align::Center);
-            let mut y = r.y + 92.0;
+            let mut y = r.y + 84.0;
             for line in wrap(c.fonts, body(15.0), d, r.w - 40.0, 5) {
                 if y + 20.0 > r.bottom() - 8.0 {
                     break;

@@ -1051,7 +1051,7 @@ impl DirBrowser {
         let (list, places) = Self::panels(r);
         let mut out = Vec::new();
         let top = list.y + 40.0;
-        out.push((Rect::new(list.x + 10.0, list.y + 6.0, 90.0, 28.0), DirBrowserAction::Up));
+        out.push((Rect::new(list.x + 10.0, list.y + 6.0, 150.0, 28.0), DirBrowserAction::Up));
         let rows = (((list.bottom() - 40.0) - top) / DIR_ROW_H).floor().max(1.0) as usize;
         self.visible_rows.set(rows);
         for (k, i) in (self.scroll..self.entries.len()).take(rows).enumerate() {
@@ -1083,10 +1083,16 @@ impl DirBrowser {
         c.panel(list);
         c.panel(places);
         let path = self.cwd.display().to_string();
-        let path_r = Rect::new(list.x + 110.0, list.y + 6.0, list.w - 120.0, 28.0);
+        let path_r = Rect::new(list.x + 172.0, list.y + 6.0, list.w - 182.0, 28.0);
         let shown = c.fonts.fit(bold(14.0), &path, path_r.w);
         c.text_in(path_r, bold(14.0), &shown, theme::ACCENT, Align::Left);
-        c.text_in(Rect::new(places.x + 12.0, places.y + 6.0, places.w - 24.0, 28.0), bold(14.0), labels.places, theme::DIM, Align::Left);
+        c.text_in(
+            Rect::new(places.x + 12.0, places.y + 6.0, places.w - 24.0, 28.0),
+            bold(14.0),
+            labels.places,
+            theme::DIM,
+            Align::Left,
+        );
         for (wr, a) in self.widgets(r) {
             let hover = c.is_hover(wr);
             match a {
@@ -1096,8 +1102,18 @@ impl DirBrowser {
                 }
                 DirBrowserAction::Open(i) => {
                     c.list_row(wr, false, hover);
-                    let name = c.fonts.fit(body(15.0), &format!("{}{}", self.entries[i], std::path::MAIN_SEPARATOR), wr.w - 16.0);
-                    c.text_in(Rect::new(wr.x + 8.0, wr.y, wr.w - 16.0, wr.h), body(15.0), &name, theme::TEXT, Align::Left);
+                    let name = c.fonts.fit(
+                        body(15.0),
+                        &format!("{}{}", self.entries[i], std::path::MAIN_SEPARATOR),
+                        wr.w - 16.0,
+                    );
+                    c.text_in(
+                        Rect::new(wr.x + 8.0, wr.y, wr.w - 16.0, wr.h),
+                        body(15.0),
+                        &name,
+                        theme::TEXT,
+                        Align::Left,
+                    );
                 }
                 DirBrowserAction::Place(i) => {
                     let (name, p) = &self.places[i];
@@ -1109,9 +1125,21 @@ impl DirBrowser {
         }
         if let Some(ref e) = self.error {
             let t = c.fonts.fit(body(15.0), e, list.w - 24.0);
-            c.text_in(Rect::new(list.x + 12.0, list.y + 44.0, list.w - 24.0, 26.0), body(15.0), &t, theme::bad(), Align::Left);
+            c.text_in(
+                Rect::new(list.x + 12.0, list.y + 44.0, list.w - 24.0, 26.0),
+                body(15.0),
+                &t,
+                theme::bad(),
+                Align::Left,
+            );
         } else if self.entries.is_empty() {
-            c.text_in(Rect::new(list.x + 12.0, list.y + 44.0, list.w - 24.0, 26.0), body(15.0), labels.empty, theme::DIM, Align::Left);
+            c.text_in(
+                Rect::new(list.x + 12.0, list.y + 44.0, list.w - 24.0, 26.0),
+                body(15.0),
+                labels.empty,
+                theme::DIM,
+                Align::Left,
+            );
         }
     }
 }

@@ -421,16 +421,14 @@ mod tests {
 
     #[test]
     fn parses_steam_manifests_and_registry_output() {
-        let acf = "\"AppState\"\n{\n\t\"appid\"\t\t\"9420\"\n\t\"installdir\"\t\t\"Supreme Commander Forged Alliance\"\n}";
+        let acf =
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"9420\"\n\t\"installdir\"\t\t\"Supreme Commander Forged Alliance\"\n}";
         assert_eq!(steam_app_installdir(acf).as_deref(), Some("Supreme Commander Forged Alliance"));
         assert_eq!(steam_app_installdir("\"installdir\" \"\""), None);
         let reg = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\GOG.com\\Games\\1207658769\r\n    path    REG_SZ    D:\\GOG Games\\Supreme Commander - Forged Alliance\\\r\n    gameName    REG_SZ    Supreme Commander: Forged Alliance\r\n    InstallationDirectory    REG_SZ    C:\\THQ\\FA\r\n";
         assert_eq!(
             parse_reg_query(reg),
-            vec![
-                PathBuf::from("D:\\GOG Games\\Supreme Commander - Forged Alliance"),
-                PathBuf::from("C:\\THQ\\FA")
-            ]
+            vec![PathBuf::from("D:\\GOG Games\\Supreme Commander - Forged Alliance"), PathBuf::from("C:\\THQ\\FA")]
         );
         assert!(parse_reg_query("ERROR: The system was unable to find the specified registry key").is_empty());
     }

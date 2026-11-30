@@ -164,8 +164,15 @@ pub fn locale_to_lang(locale: &str) -> Option<String> {
     Some(code)
 }
 
-/// The language the wizard preselects: the OS locale when farust offers it, else `current`.
+/// The language the wizard preselects: `FARUST_LANG`, else the OS locale when farust offers
+/// it, else `current`.
 pub fn default_language(current: &str, offered: &[String]) -> String {
+    if let Ok(v) = std::env::var("FARUST_LANG")
+        && let Ok(code) = crate::settings::validate_language(&v)
+        && offered.contains(&code)
+    {
+        return code;
+    }
     match os_language() {
         Some(l) if offered.contains(&l) => l,
         _ => current.to_string(),
@@ -201,7 +208,10 @@ pub fn native_dialog_command(title: &str) -> Option<(String, Vec<String>)> {
         ));
     }
     if in_path("kdialog") {
-        return Some(("kdialog".into(), vec!["--getexistingdirectory".into(), ".".into(), "--title".into(), title.into()]));
+        return Some((
+            "kdialog".into(),
+            vec!["--getexistingdirectory".into(), ".".into(), "--title".into(), title.into()],
+        ));
     }
     None
 }
@@ -276,6 +286,15 @@ mod tests {
         ] {
             assert_eq!(locale_to_lang(loc).as_deref(), want, "{loc}");
         }
+    }
+
+    /// The probe runs through the shared instance and never panics (no GPU = class `None`).
+    #[test]
+    fn hardware_probe_reports_something() {
+        let hw = probe_hardware();
+        assert!(hw.cpu_threads >= 1);
+        assert_eq!(hw.gpu == GpuClass::None, hw.gpu_name.is_empty() && hw.backend.is_empty());
+        let _ = recommend_preset(&hw);
     }
 
     #[test]
