@@ -44,10 +44,10 @@ UnitBlueprint {
         move = 'factions/bloom/audio/movement/bloom_gnat_move.wav',
         select = 'factions/bloom/audio/voice/bloom_gnat_select.wav',
     },
-    SizeX = 0.672, SizeY = 1.042, SizeZ = 0.621,
+    SizeX = 0.68, SizeY = 0.927, SizeZ = 0.681,
     Import = {
         Source = 'bloom_gnat.glb',
-        SourceSha256 = 'c6e3f2cbaf0940f5ec80b70280a1e01aff411300dc75f83263c1c7fa6ff508c3',
+        SourceSha256 = '0b3da7efca02b18f4767c22c6d1b1c962cd8a7304d2bd94ee4192e9214409cdd',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

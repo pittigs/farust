@@ -6,8 +6,18 @@ rosters and mechanics: [`docs/FACTIONS.md`](../FACTIONS.md). Engine side: Phase 
 [`docs/PLAN.md`](../PLAN.md) (glTF 2.0 → engine meshes/skeletons/animations, PNG/KTX2 →
 textures with team masks, LOD chain, package verified by hash).
 
-The import and check commands named below (`farust content import`, `farust content check`)
-are **planned for Phase 123**; the conventions in this file are what they will enforce.
+The commands are implemented (Phase 123): `farust asset import` converts one unit's sources,
+`farust asset pack | check | bundle | install | view` handle the package (`farust content …`
+is an alias). They enforce the conventions in this file; which rule is an error and which a
+warning is listed in [`docs/ART_STYLE.md`](../ART_STYLE.md) §7. The worked example is the sample
+unit in `content/farust-content/src/bloom/bloom_gnat/`.
+
+```sh
+farust asset import content/farust-content/src/bloom/bloom_gnat --package content/farust-content \
+    --id bloom_gnat --class t1 --name Gnat --previews /tmp/gnat   # report, warnings, silhouettes
+farust asset pack content/farust-content                         # refresh SHA-256 list
+farust asset view content/farust-content bloom_gnat --distance 3 --snapshot gnat.png
+```
 
 **Free tools assumed:** Blender 4.x LTS (built-in glTF 2.0 exporter), Krita or GIMP for
 textures, ArmorPaint or Material Maker for painting/procedural materials, Inkscape or a text
@@ -104,7 +114,9 @@ sim moves the unit). The importer rejects unknown names, except variants written
 | `swap_hardpoint` | one-shot | Rustborn modular units, Field Depot (jib), Crawlers (gantry) | **5 s**, the sim swap time; cassette detaches at 1.5 s, new one locks at 4 s |
 
 Durations that the sim also knows (`deploy`, `swap_hardpoint`) must match it within one frame;
-`farust content check` warns otherwise. Branch meshes (`_ripper`, `_bulwark`, `_siegeshell`,
+`farust asset import` warns when `swap_hardpoint` is not 5 s (`deploy` lengths are per unit and
+are checked against the blueprint by the faction framework, Phase 122). Clips with other names
+are rejected; the `root` bone must not move (clips are in place). Branch meshes (`_ripper`, `_bulwark`, `_siegeshell`,
 `_hornet_nest`) carry their own full clip set.
 
 ### 2.5 Export settings
@@ -120,8 +132,9 @@ shading on facets with split normals**, not smoothing across 60° edges.
 ## 3. Textures
 
 ### 3.1 Files and naming
-Per material, three maps (ART_STYLE §1.5), committed as PNG source; the importer encodes the
-KTX2 shipping copies. Never commit hand-made KTX2/DDS.
+Per material, three maps (ART_STYLE §1.5), committed as PNG source (uncompressed RGBA8 KTX2 is
+accepted too); the importer writes the shipping copies. Never commit hand-made KTX2/DDS. Sources
+live next to the `.glb` in `src/<faction>/<unit_id>/`.
 
 ```
 <unit_id>_albedo_team.png   RGBA8   sRGB RGB = base colour, linear A = team mask
@@ -130,8 +143,12 @@ KTX2 shipping copies. Never commit hand-made KTX2/DDS.
 <unit_id>_cutout_albedo.png RGBA8   only for the cut-out material: A = opacity (threshold 0.35)
 <faction>_trim_<name>_{albedo_team,normal,rme}.png   shared trim sheets
 ```
-Shipping encodings (done by the importer): `_albedo_team` and `_rme` → KTX2 BC7,
-`_normal` → KTX2 BC5 (RG), full mip chain.
+Shipping encodings (done by the importer, full mip chain): `textures/<unit_id>_Albedo.dds`
+(RGB), `textures/<unit_id>_SpecTeam.dds` (R metallic, G legacy specular
+`(1 − rough) × (0.35 + 0.65 × metal)`, B emissive, A team mask: the layout the unit shader
+already reads for FA units) and `textures/<unit_id>_normalsTS.dds`, all uncompressed BGRA8 for
+now; BC7 / BC5 KTX2 shipping copies are a later step. `_rme` must have the size of
+`_albedo_team`; the normal map may be smaller.
 
 ### 3.2 Painting rules (summary of ART_STYLE §1.3–1.6)
 - **Albedo** between `#282A2E` and `#D2D5DC`; chassis saturation ≤ 45 % HSV; no lighting
@@ -164,15 +181,23 @@ tileable greyscale masks `overlay_<name>.png`; the engine colours them.
   then fix silhouettes by hand. **Keep mechanic geometry to LOD2**: hopper pile, cassette,
   cocoon, branch parts, node rings, drone slit.
 - **LOD1 is the shadow caster**: closed, no holes.
-- Same average brightness and glow on every level (the importer renders a grey-card test and
-  flags a luminance drift above 5 %).
+- Same average brightness and glow on every level: every level shares the one texture set.
+- **Missing levels are generated** by the importer (quadric simplification to the class
+  budget; UV / normal seams, open borders and bone borders stay fixed; the team-mask zone is
+  collapsed last so it survives to the coarsest level). Author a level by hand when the report
+  says a generated level stopped above its budget (too many seams) or the silhouette suffers.
 - `LODCutoff` distances go in the unit blueprint (suggested values in ART_STYLE §1.4).
 
 ### 4.2 Strategic icons
-- Source: one SVG per faction, `icons/src/<faction>.svg`, drawn on a 32×32 grid with the
-  frames and glyphs of [`docs/art/icons.svg`](icons.svg) (copy its `<defs>`). Snap straight
-  edges to whole or half pixels.
-- Per unit two states, 32×32 RGBA PNG: `icons/<unit_id>_rest.png`, `icons/<unit_id>_sel.png`.
+- Source: an SVG per unit and state, drawn on a 32×32 grid with the frames and glyphs of
+  [`docs/art/icons.svg`](icons.svg) (copy its `<defs>`), next to the unit's other sources:
+  `src/<faction>/<unit_id>/<unit_id>_icon_rest.svg` / `_icon_sel.svg`. Snap straight edges to
+  whole or half pixels.
+- Per unit two states, 32×32 RGBA PNG rasterised next to the SVG (`<unit_id>_icon_rest.png`,
+  `<unit_id>_icon_sel.png`); the importer validates them (size, clear count corner, light fill +
+  dark contour) and ships `icons/<unit_id>_rest.png` / `_sel.png`. Without a `:sel` PNG it
+  derives one (fill → white, ink → gold); without any icon it generates a placeholder from the
+  top-down silhouette and warns.
   Optional 2× copies for high-DPI: `icons/<unit_id>_rest@2x.png`.
 - Rasterise: `rsvg-convert -w 32 -h 32 -o icons/<unit_id>_rest.png <one-icon>.svg`.
 - State pips (mutated A/B, severed, hold levels, `:off`) are one shared atlas
@@ -190,13 +215,17 @@ baked in.
 ## 5. `farust-content` package layout
 
 Matches FACTIONS.md ("Data"): one directory per faction with `faction.toml`, blueprints, AI
-tables, loc files and assets.
+tables, loc files and assets. The runtime part holds **engine-native files written by
+`farust asset import`**; the artist sources stay under `src/` and are never shipped. The
+package is also a Phase 24/87 mod (`mod_info.lua`, uid and version equal to `package.toml`);
+it has no root `units/` folder, so enabling it changes no Forged Alliance roster.
 
 ```
 farust-content/
-├── package.toml                 name, version, engine version range, licence summary,
-│                                SHA-256 of every shipped file (Phase 123 hash check)
-├── LICENSE-CC-BY-SA-4.0.txt     full legal text
+├── package.toml                 [package] name, uid, version, licence (CC0-1.0 | CC-BY-SA-4.0),
+│                                engine range; [files] SHA-256 of every shipped file (`pack`)
+├── mod_info.lua                 mod identity for the Phase 87 install path
+├── LICENSE-CC-BY-SA-4.0.txt     full legal text (LICENSE-<licence id>.txt)
 ├── CREDITS.toml                 per-file attribution (§6)
 ├── ATTRIBUTION.md               generated from CREDITS.toml for the in-game credits screen
 ├── shared/
@@ -208,23 +237,32 @@ farust-content/
 │   ├── bloom/
 │   │   ├── faction.toml         mechanics config (root reach, biomass, mutation…)
 │   │   ├── theme.toml           UI theme tokens (ART_STYLE §2.4), fonts, overlay colours
-│   │   ├── units/<unit_id>.bp   blueprints (Phase 89 ability blocks)
+│   │   ├── units/<unit_id>.bp   blueprints: the importer writes the asset part (LODs, clips,
+│   │   │                        icon, audio, source hash); gameplay = Phase 89 ability blocks
 │   │   ├── ai/                  build tables, strategy templates
 │   │   ├── loc/<lang>.toml      unit names, tooltips, voice line text
-│   │   ├── meshes/<unit_id>.glb
-│   │   ├── textures/<unit_id>_{albedo_team,normal,rme}.png  (+ trim/)
+│   │   ├── meshes/<unit_id>_lod{0..3}.scm     (generated levels included)
+│   │   ├── anims/<unit_id>_<clip>.sca
+│   │   ├── textures/<unit_id>_{Albedo,SpecTeam,normalsTS}.dds  (+ trim/)
 │   │   ├── decals/
 │   │   ├── icons/<unit_id>_{rest,sel}.png
 │   │   ├── cards/<unit_id>.png
 │   │   ├── vfx/                 particle/beam definitions and their textures
-│   │   └── audio/{weapons,movement,ambience,voice,announcer,music}/<name>.ogg
+│   │   └── audio/{weapons,movement,ambience,voice,announcer,music}/<unit_id>_<event>.wav
 │   ├── rustborn/  (same layout)
 │   └── lattice/   (same layout)
-└── src/                         optional sources, not in the runtime package:
-    └── <faction>/<unit_id>.blend, layered texture sources, icon SVG sources
+└── src/                         sources, not in the runtime package:
+    └── <faction>/<unit_id>/     <unit_id>.glb (or .gltf + .bin), .blend / authoring script,
+                                 <unit_id>_{albedo_team,rme,normal}.png, icon SVG + PNG,
+                                 <unit_id>_<event>.{wav,ogg}
 ```
-Audio: Ogg Vorbis, 48 kHz, mono for 3D sounds, stereo for music and UI; loudness −16 LUFS
-integrated for music, peaks ≤ −1 dBTP.
+Audio sources: WAV (PCM 8/16/24/32-bit or float) or Ogg Vorbis, mono for 3D sounds, stereo for
+music and UI; loudness −16 LUFS integrated for music, peaks ≤ −1 dBTP. The importer decodes them
+to 48 kHz 16-bit WAV (`<unit_id>_<event>`: `fire*`, `death*`, `impact*` → `weapons/`;
+`select*`, `ack*`, `voice*` → `voice/`; `ambient*` → `ambience/`; everything else →
+`movement/`). Install: `farust asset bundle DIR --out X.farc` prints the bundle's SHA-256;
+`farust asset install X.farc --sha256 <hash>` verifies it and every file before writing
+`<mods dir>/<uid>/`.
 
 ---
 
@@ -233,7 +271,7 @@ integrated for music, peaks ≤ −1 dBTP.
 - Art, audio, text and blueprints in the package: **CC-BY-SA 4.0**. Base materials and raw
   foley may be **CC0 1.0**. Fonts stay under their own licence (SIL OFL 1.1) in `shared/fonts`.
 - Every shipped file must be matched by at least one `[[asset]]` entry (globs allowed);
-  `farust content check` fails on unmatched files, missing fields or incompatible source
+  `farust asset check` fails on unmatched files, missing fields or incompatible source
   licences.
 - Allowed third-party sources: CC0, CC-BY 4.0, CC-BY-SA 4.0 (and earlier CC-BY/-SA versions
   that allow relicensing to 4.0). Not allowed: NC or ND licences, "free for personal use",
@@ -248,8 +286,8 @@ licence = "CC-BY-SA-4.0"
 attribution = "farust-content contributors"
 
 [[asset]]
-paths = ["factions/bloom/meshes/bloom_thornback*.glb",
-         "factions/bloom/textures/bloom_thornback_*.png"]
+paths = ["factions/bloom/meshes/bloom_thornback*.scm",
+         "factions/bloom/textures/bloom_thornback_*.dds"]
 title = "Thornback (T1 main tank) with Ripper and Bulwark branches"
 authors = ["A. Modeller (@handle)", "B. Painter (@handle)"]
 licence = "CC-BY-SA-4.0"
@@ -259,7 +297,7 @@ ai_assisted = false      # true requires a note naming the tool and how it was u
 notes = ""
 
 [[asset]]
-paths = ["factions/bloom/textures/trim/bloom_trim_bark_*.png"]
+paths = ["factions/bloom/textures/trim/bloom_trim_bark_*.dds"]
 title = "Bloom bark trim sheet"
 authors = ["B. Painter (@handle)"]
 licence = "CC-BY-SA-4.0"
@@ -337,7 +375,8 @@ unless the row says otherwise. Work strictly top to bottom.
 | 12 | Lattice icon, card and presentation kit | — | icons for 1–11 incl. `:off`, supply meter UI, `theme.toml`, chorus voice core lines, SFX |
 
 ### Definition of done (every slice asset)
-1. Passes `farust content check` (names, budgets, clips, credits).
+1. `farust asset import … --strict` passes (names, budgets, clips, team mask, silhouettes) and
+   `farust asset check` passes (hashes, licence, credits).
 2. Silhouette test: solid black at 48×48 px in 3/4 and top-down, recognisable by role.
 3. `farust view-unit` at 25 m and 180 m, temperate / tundra / volcanic light, four army colours
    (default, yellow, navy, `#CC79A7`).

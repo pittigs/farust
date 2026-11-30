@@ -104,9 +104,9 @@ def radial(a, r, y):
     return [math.sin(a) * r, y, math.cos(a) * r]
 
 
-ANT_BASE = [0.0, 0.595, -0.13]
-ANT_MID = [0.0, 0.80, -0.19]
-ANT_TIP = [0.0, 1.00, -0.24]
+ANT_BASE = [0.0, 0.625, -0.15]
+ANT_MID = [0.0, 0.76, -0.22]
+ANT_TIP = [0.0, 0.87, -0.27]
 
 # name, parent, global rest position
 BONES = [("root", None, [0.0, 0.0, 0.0]), ("body", "root", [0.0, BODY_Y, 0.0])]
@@ -232,27 +232,27 @@ UV_TIPFROND = (0.77, 0.76, 0.98, 0.98)
 def build_mesh():
     m = Mesh()
     # Seed shell: fluted almond, nose slightly down.
-    lens(m, [0.0, 0.53, 0.0], (0.125, 0.085, 0.215), UV_SHELL, "body", rings=12, segs=16, flute=0.06, lean=-0.03)
+    lens(m, [0.0, 0.53, 0.0], (0.175, 0.11, 0.26), UV_SHELL, "body", rings=12, segs=16, flute=0.06, lean=-0.03)
     # Cockpit blister (seed glass) at the front.
-    lens(m, [0.0, 0.555, 0.175], (0.045, 0.04, 0.05), UV_BLISTER, "body", rings=6, segs=10, pointed=0.5)
+    lens(m, [0.0, 0.57, 0.22], (0.055, 0.05, 0.06), UV_BLISTER, "body", rings=6, segs=10, pointed=0.5)
     # Two veined frond plates on the back: the team-colour zone.
-    for z, yaw in ((0.045, 0.10), (-0.075, -0.12)):
+    for z, yaw in ((0.055, 0.10), (-0.09, -0.12)):
         c, s = math.cos(yaw), math.sin(yaw)
         frame = ([c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c])
-        y = 0.605 if z > 0 else 0.6
-        lens(m, [0.0, y, z], (0.078, 0.014, 0.093), UV_FROND, "body", rings=7, segs=10, pointed=0.6, frame=frame)
+        y = 0.632 if z > 0 else 0.627
+        lens(m, [0.0, y, z], (0.104, 0.017, 0.112), UV_FROND, "body", rings=7, segs=10, pointed=0.6, frame=frame)
     # Arched root legs with graft collars at the knees.
     for leg, a in LEGS:
         hip, knee, foot = GLOBAL[leg + "_01"], GLOBAL[leg + "_02"], radial(a, FOOT_R, FOOT_Y)
         upper = bezier(hip, radial(a, 0.15, 0.71), knee, 4)
         lower = bezier(knee, radial(a, 0.37, 0.45), foot, 5)
-        tube(m, upper, [0.024, 0.022, 0.02, 0.018, 0.017], UV_LEG, leg + "_01")
-        tube(m, lower, [0.017, 0.016, 0.014, 0.012, 0.009, 0.006], UV_LEG, leg + "_02")
-        lens(m, knee, (0.026, 0.026, 0.026), UV_COLLAR, leg + "_02", rings=4, segs=6, pointed=0.5)
+        tube(m, upper, [0.04, 0.036, 0.033, 0.03, 0.028], UV_LEG, leg + "_01")
+        tube(m, lower, [0.028, 0.027, 0.025, 0.022, 0.017, 0.011], UV_LEG, leg + "_02")
+        lens(m, knee, (0.042, 0.042, 0.042), UV_COLLAR, leg + "_02", rings=4, segs=6, pointed=0.5)
     # Whip antenna with a small frond at the tip.
-    tube(m, bezier(ANT_BASE, [0.0, 0.70, -0.15], ANT_MID, 3), [0.012, 0.011, 0.01, 0.009], UV_ANTENNA, "antenna_01", sides=5)
-    tube(m, bezier(ANT_MID, [0.0, 0.92, -0.20], ANT_TIP, 3), [0.009, 0.007, 0.006, 0.004], UV_ANTENNA, "antenna_02", sides=5)
-    lens(m, add(ANT_TIP, [0.0, 0.015, -0.03]), (0.03, 0.006, 0.045), UV_TIPFROND, "antenna_02", rings=5, segs=8, pointed=0.6,
+    tube(m, bezier(ANT_BASE, [0.0, 0.71, -0.17], ANT_MID, 3), [0.017, 0.016, 0.015, 0.014], UV_ANTENNA, "antenna_01", sides=5)
+    tube(m, bezier(ANT_MID, [0.0, 0.85, -0.22], ANT_TIP, 3), [0.014, 0.012, 0.01, 0.008], UV_ANTENNA, "antenna_02", sides=5)
+    lens(m, add(ANT_TIP, [0.0, 0.02, -0.04]), (0.042, 0.008, 0.06), UV_TIPFROND, "antenna_02", rings=5, segs=8, pointed=0.6,
          frame=([1.0, 0.0, 0.0], norm([0.0, 0.8, 0.6]), norm([0.0, -0.6, 0.8])))
     return m
 

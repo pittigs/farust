@@ -510,7 +510,9 @@ pub fn import_gltf(g: &Gltf, opts: &ImportOptions) -> Result<ImportedUnit, Strin
         bone: u8,
         blended: bool,
     }
-    let mut levels: BTreeMap<usize, (Vec<RawVertex>, Vec<u32>, Vec<String>)> = BTreeMap::new();
+    /// Vertices, indices and node labels of one LOD level.
+    type Level = (Vec<RawVertex>, Vec<u32>, Vec<String>);
+    let mut levels: BTreeMap<usize, Level> = BTreeMap::new();
     let mut materials: Vec<usize> = Vec::new();
     for &node in &mesh_nodes {
         let n = &g.nodes[node];
@@ -571,7 +573,7 @@ pub fn import_gltf(g: &Gltf, opts: &ImportOptions) -> Result<ImportedUnit, Strin
                 Some(a) => g.read_uints(a)?,
                 None => (0..count as u32).collect(),
             };
-            if indices.len() % 3 != 0 {
+            if !indices.len().is_multiple_of(3) {
                 return Err(format!("'{label}' primitive {pi}: index count is not a multiple of 3"));
             }
             if let Some(&bad) = indices.iter().find(|&&i| i as usize >= count) {
@@ -616,7 +618,7 @@ pub fn import_gltf(g: &Gltf, opts: &ImportOptions) -> Result<ImportedUnit, Strin
             if nrm.is_none() {
                 // Area-weighted face normals per vertex.
                 let verts = &mut entry.0;
-                for t in indices.chunks_exact(3) {
+                for t in indices.as_chunks::<3>().0 {
                     let [a, b, c] = [t[0], t[1], t[2]].map(|i| (base + i) as usize);
                     let (pa, pb, pc) = (verts[a].p, verts[b].p, verts[c].p);
                     let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
@@ -624,8 +626,8 @@ pub fn import_gltf(g: &Gltf, opts: &ImportOptions) -> Result<ImportedUnit, Strin
                     let fn_ =
                         [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
                     for k in [a, b, c] {
-                        for d in 0..3 {
-                            verts[k].n[d] += fn_[d];
+                        for (d, f) in fn_.iter().enumerate() {
+                            verts[k].n[d] += f;
                         }
                     }
                 }
@@ -707,7 +709,7 @@ pub fn import_gltf(g: &Gltf, opts: &ImportOptions) -> Result<ImportedUnit, Strin
             }
             let mut idx16 = Vec::with_capacity(idx.len());
             let mut degenerate = 0;
-            for t in idx.chunks_exact(3) {
+            for t in idx.as_chunks::<3>().0 {
                 let (a, b, c) = (raw[t[0] as usize].p, raw[t[1] as usize].p, raw[t[2] as usize].p);
                 let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
                 let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
@@ -986,7 +988,7 @@ pub fn import_gltf(g: &Gltf, opts: &ImportOptions) -> Result<ImportedUnit, Strin
 fn compute_tangents(verts: &mut [ScmVertex], idx: &[u16]) {
     let mut tan = vec![[0.0f32; 3]; verts.len()];
     let mut bit = vec![[0.0f32; 3]; verts.len()];
-    for t in idx.chunks_exact(3) {
+    for t in idx.as_chunks::<3>().0 {
         let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
         let (p0, p1, p2) = (verts[a].position, verts[b].position, verts[c].position);
         let (w0, w1, w2) = (verts[a].uv0, verts[b].uv0, verts[c].uv0);
@@ -1028,7 +1030,7 @@ fn compute_tangents(verts: &mut [ScmVertex], idx: &[u16]) {
 // ---------------------------------------------------------------------------
 
 fn pad16(out: &mut Vec<u8>) {
-    while out.len() % 16 != 0 {
+    while !out.len().is_multiple_of(16) {
         out.push(0xC5);
     }
 }
@@ -1108,7 +1110,7 @@ pub fn write_sca(a: &ScaAnimation) -> Vec<u8> {
         out.extend_from_slice(n.as_bytes());
         out.push(0);
     }
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
     let links_off = out.len() as u32;
@@ -1189,7 +1191,7 @@ pub fn write_dds_bgra(img: &RgbaImage) -> Vec<u8> {
         out.extend_from_slice(&d.to_le_bytes());
     }
     for m in &mips {
-        for p in m.pixels.chunks_exact(4) {
+        for p in m.pixels.as_chunks::<4>().0 {
             out.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
         }
     }
@@ -1227,8 +1229,10 @@ pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage, String> {
     let raw = &buf[..info.buffer_size()];
     let px: Vec<u8> = match info.color_type {
         png::ColorType::Rgba => raw.to_vec(),
-        png::ColorType::Rgb => raw.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => raw.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Rgb => raw.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => {
+            raw.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
+        }
         png::ColorType::Grayscale => raw.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         png::ColorType::Indexed => return Err("PNG palette was not expanded".into()),
     };
@@ -1275,7 +1279,7 @@ pub fn decode_ktx2(bytes: &[u8]) -> Result<RgbaImage, String> {
     let pixels = if comps == 4 {
         data[..need].to_vec()
     } else {
-        data[..need].chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect()
+        data[..need].as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect()
     };
     Ok(RgbaImage { width: w, height: h, pixels })
 }
@@ -1330,7 +1334,7 @@ pub fn rasterize_top(lod: &ImportedLod, res: u32) -> Vec<Option<[f32; 2]>> {
     };
     let mut depth = vec![f32::NEG_INFINITY; (res * res) as usize];
     let mut out = vec![None; (res * res) as usize];
-    for t in lod.indices.chunks_exact(3) {
+    for t in lod.indices.as_chunks::<3>().0 {
         let vs = [t[0], t[1], t[2]].map(|i| &lod.vertices[i as usize]);
         let p = vs.map(|v| to_px(v.position));
         let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
@@ -1510,7 +1514,7 @@ pub fn generate_icon(lod0: &ImportedLod, tier: u8) -> RgbaImage {
     // Close one-pixel gaps (thin legs) so the silhouette reads as one shape.
     let dil: Vec<bool> = (0..32 * 32)
         .map(|k| {
-            let (x, y) = ((k % 32) as i32, (k / 32) as i32);
+            let (x, y) = (k % 32, k / 32);
             [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| {
                 let (nx, ny) = (x + dx, y + dy);
                 (0..32).contains(&nx) && (0..32).contains(&ny) && solid[(ny * 32 + nx) as usize]
@@ -1572,7 +1576,7 @@ pub fn generate_icon(lod0: &ImportedLod, tier: u8) -> RgbaImage {
 /// The `:sel` state of a `:rest` icon: light fill → white, dark ink → warm gold.
 pub fn selected_icon(rest: &RgbaImage) -> RgbaImage {
     let mut out = rest.clone();
-    for p in out.pixels.chunks_exact_mut(4) {
+    for p in out.pixels.as_chunks_mut::<4>().0 {
         if p[3] == 0 {
             continue;
         }
@@ -1598,7 +1602,7 @@ pub fn validate_icon(img: &RgbaImage, what: &str) -> Result<Vec<String>, String>
             "{what}: {corner} pixels in the bottom-right 10×10 count corner; keep it clear for stack counts"
         ));
     }
-    let opaque: Vec<&[u8]> = img.pixels.chunks_exact(4).filter(|p| p[3] > 128).collect();
+    let opaque: Vec<&[u8; 4]> = img.pixels.as_chunks::<4>().0.iter().filter(|p| p[3] > 128).collect();
     if opaque.len() < 64 {
         return Err(format!("{what} is almost empty ({} opaque pixels)", opaque.len()));
     }
@@ -1610,6 +1614,102 @@ pub fn validate_icon(img: &RgbaImage, what: &str) -> Result<Vec<String>, String>
         ));
     }
     Ok(w)
+}
+
+// ---------------------------------------------------------------------------
+// Silhouette readability (ART_STYLE §1.2 two-angle test)
+// ---------------------------------------------------------------------------
+
+/// Edge of the silhouette test image (ART_STYLE §1.2: solid black on white at 48×48).
+pub const SILHOUETTE_PX: u32 = 48;
+/// Below this share of the frame a silhouette reads as noise at operational / strategic zoom.
+pub const SILHOUETTE_MIN_FILL: f32 = 0.10;
+
+/// Solid orthographic silhouette of `lod` fitted into `res × res` (2 px margin): `top` = straight
+/// down (+Z up the image), otherwise the 3/4 gameplay view (30° yaw, 35° pitch).
+pub fn silhouette(lod: &ImportedLod, top: bool, res: u32) -> Vec<bool> {
+    let (yaw, pitch) =
+        if top { (0.0f32, std::f32::consts::FRAC_PI_2) } else { (30f32.to_radians(), 35f32.to_radians()) };
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    // Camera looks from yaw/pitch towards the origin: right and up axes of the image plane.
+    let right = [cy, 0.0, -sy];
+    let fwd = [-sy * cp, -sp, -cy * cp];
+    let up = [
+        right[1] * fwd[2] - right[2] * fwd[1],
+        right[2] * fwd[0] - right[0] * fwd[2],
+        right[0] * fwd[1] - right[1] * fwd[0],
+    ];
+    let proj: Vec<[f32; 2]> = lod
+        .vertices
+        .iter()
+        .map(|v| {
+            let p = v.position;
+            [p[0] * right[0] + p[1] * right[1] + p[2] * right[2], p[0] * up[0] + p[1] * up[1] + p[2] * up[2]]
+        })
+        .collect();
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for p in &proj {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-6);
+    let inner = res as f32 - 4.0;
+    let c = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+    let px = |p: [f32; 2]| {
+        [(p[0] - c[0]) / span * inner + res as f32 * 0.5, (c[1] - p[1]) / span * inner + res as f32 * 0.5]
+    };
+    let mut out = vec![false; (res * res) as usize];
+    for t in lod.indices.as_chunks::<3>().0 {
+        let q = [px(proj[t[0] as usize]), px(proj[t[1] as usize]), px(proj[t[2] as usize])];
+        let area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]);
+        if area.abs() < 1e-12 {
+            continue;
+        }
+        let x0 = q.iter().map(|v| v[0]).fold(f32::INFINITY, f32::min).floor().max(0.0) as u32;
+        let x1 = q.iter().map(|v| v[0]).fold(f32::NEG_INFINITY, f32::max).ceil().min(res as f32) as u32;
+        let y0 = q.iter().map(|v| v[1]).fold(f32::INFINITY, f32::min).floor().max(0.0) as u32;
+        let y1 = q.iter().map(|v| v[1]).fold(f32::NEG_INFINITY, f32::max).ceil().min(res as f32) as u32;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (sx, sy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let w0 = ((q[1][0] - sx) * (q[2][1] - sy) - (q[2][0] - sx) * (q[1][1] - sy)) / area;
+                let w1 = ((q[2][0] - sx) * (q[0][1] - sy) - (q[0][0] - sx) * (q[2][1] - sy)) / area;
+                if w0 >= -1e-4 && w1 >= -1e-4 && 1.0 - w0 - w1 >= -1e-4 {
+                    out[(y * res + x) as usize] = true;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Black-on-white image of a silhouette mask.
+pub fn silhouette_image(mask: &[bool], res: u32) -> RgbaImage {
+    RgbaImage {
+        width: res,
+        height: res,
+        pixels: mask.iter().flat_map(|&m| if m { [0, 0, 0, 255] } else { [255; 4] }).collect(),
+    }
+}
+
+/// `(top-down fill, 3/4 fill)` of LOD0 at 48×48 plus warnings for silhouettes too thin to read.
+pub fn silhouette_check(lod0: &ImportedLod) -> ((f32, f32), Vec<String>) {
+    let fill = |top| {
+        let m = silhouette(lod0, top, SILHOUETTE_PX);
+        m.iter().filter(|&&b| b).count() as f32 / m.len() as f32
+    };
+    let (t, q) = (fill(true), fill(false));
+    let mut w = Vec::new();
+    for (name, f) in [("top-down", t), ("3/4", q)] {
+        if f < SILHOUETTE_MIN_FILL {
+            w.push(format!(
+                "{name} silhouette fills only {:.0} % of 48×48: too thin to read at strategic zoom (ART_STYLE §1.2: bolder primary massing, exaggerate role parts 1.25–1.6×)",
+                f * 100.0
+            ));
+        }
+    }
+    ((t, q), w)
 }
 
 // ---------------------------------------------------------------------------
@@ -1651,16 +1751,22 @@ pub fn decode_wav(bytes: &[u8]) -> Result<PcmClip, String> {
     }
     let samples: Vec<f32> = match (tag, bits) {
         (1, 8) => data.iter().map(|&b| (f32::from(b) - 128.0) / 128.0).collect(),
-        (1, 16) => data.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect(),
+        (1, 16) => {
+            data.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect()
+        }
         (1, 24) => data
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0)
             .collect(),
         (1, 32) => data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0)
             .collect(),
-        (3, 32) => data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
+        (3, 32) => data.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
         _ => {
             return Err(format!("WAV format tag {tag} with {bits} bits is not supported (PCM 8/16/24/32 or float 32)"));
         }
@@ -1771,6 +1877,8 @@ pub struct ImportFiles {
     pub files: Vec<(String, Vec<u8>)>,
     pub report: Vec<String>,
     pub warnings: Vec<String>,
+    /// Review images that are not part of the package (silhouette tests), by file name.
+    pub previews: Vec<(String, RgbaImage)>,
 }
 
 /// Full import of one unit from its source folder: `<src>/<id>.glb|.gltf`, textures
@@ -1899,6 +2007,14 @@ pub fn import_unit(
     out.files.push((rest_out.clone(), png_bytes(&rest)?));
     out.files.push((sel_out.clone(), png_bytes(&sel)?));
     out.report.push(format!("icon: {}", if generated { "generated from silhouette" } else { "authored" }));
+    // Silhouette readability (two-angle test at 48×48).
+    let ((top, three_q), sil_w) = silhouette_check(&unit.lods[0]);
+    out.warnings.extend(sil_w);
+    out.report.push(format!("silhouette 48×48: top-down {:.0} %, 3/4 {:.0} % filled", top * 100.0, three_q * 100.0));
+    for (name, is_top) in [("top", true), ("three_quarter", false)] {
+        let img = silhouette_image(&silhouette(&unit.lods[0], is_top, SILHOUETTE_PX), SILHOUETTE_PX);
+        out.previews.push((format!("{id}_silhouette_{name}.png"), img));
+    }
     // Sounds.
     let mut sounds: Vec<PathBuf> = std::fs::read_dir(src)
         .map_err(|e| format!("cannot list {}: {e}", src.display()))?
@@ -2187,7 +2303,7 @@ pub fn load_content_unit(pkg: &Path, id: &str) -> Result<ContentUnit, String> {
 
 /// `farust asset import SRC.glb|SRC_DIR --id ID --package DIR [--faction F] [--class C] [--name N] [--dry-run]`.
 pub fn cmd_import(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust asset import <SRC.glb|SRC.gltf|SRC_DIR> --package DIR [--id ID] [--faction F] [--class swarm|t1|t2|t3|acu|experimental|projectile] [--name NAME] [--dry-run] [--strict]";
+    let usage = "usage: farust asset import <SRC.glb|SRC.gltf|SRC_DIR> --package DIR [--id ID] [--faction F] [--class swarm|t1|t2|t3|acu|experimental|projectile] [--name NAME] [--previews DIR] [--dry-run] [--strict]";
     let src = args.get(3).filter(|a| !a.starts_with("--")).ok_or(usage)?;
     let src = PathBuf::from(src);
     let id = match crate::flag_str(args, "--id") {
@@ -2218,6 +2334,14 @@ pub fn cmd_import(args: &[String]) -> Result<(), String> {
     }
     if crate::has_flag(args, "--strict") && !files.warnings.is_empty() {
         return Err(format!("{} warning(s) with --strict", files.warnings.len()));
+    }
+    if let Some(dir) = crate::flag_str(args, "--previews") {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir}: {e}"))?;
+        for (name, img) in &files.previews {
+            let p = Path::new(dir).join(name);
+            std::fs::write(&p, png_bytes(img)?).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+            println!("  preview {}", p.display());
+        }
     }
     if crate::has_flag(args, "--dry-run") {
         println!("dry run: {} file(s) not written", files.files.len());
@@ -2270,7 +2394,7 @@ mod tests {
         let mut views = Vec::new();
         let mut accs = Vec::new();
         let mut push = |data: Vec<u8>, ctype: u32, count: usize, ty: &str, minmax: Option<(Vec<f32>, Vec<f32>)>| {
-            while buf.len() % 4 != 0 {
+            while !buf.len().is_multiple_of(4) {
                 buf.push(0);
             }
             views.push(format!(r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#, buf.len(), data.len()));
@@ -2334,7 +2458,7 @@ mod tests {
         if s.joints1 {
             attrs.push_str(&format!(r#","JOINTS_1":{a_j},"WEIGHTS_1":{a_w}"#));
         }
-        let mut channels = format!(r#"{{"sampler":0,"target":{{"node":3,"path":"rotation"}}}}"#);
+        let mut channels = String::from(r#"{"sampler":0,"target":{"node":3,"path":"rotation"}}"#);
         let mut samplers = format!(r#"{{"input":{a_t},"output":{a_r}}}"#);
         if s.root_motion {
             channels.push_str(r#",{"sampler":1,"target":{"node":2,"path":"translation"}}"#);
@@ -2399,6 +2523,9 @@ mod tests {
         let pal = rig.palette_from_pose(&rig.bind_pose(), crate::sca::AimPose::default());
         let p = crate::sca::skin_point(&pal[1], [0.3, 0.6, 0.3]);
         assert!((p[0] - 0.3).abs() < 1e-5 && (p[1] - 0.6).abs() < 1e-5, "{p:?}");
+        // A box reads as a solid block in both silhouette views.
+        let ((top, q), w) = silhouette_check(&u.lods[0]);
+        assert!(top > 0.5 && q > 0.5 && w.is_empty(), "{top} {q} {w:?}");
         // DDS round trip keeps every texel (mip 0).
         let img = RgbaImage { width: 4, height: 2, pixels: (0..32).map(|i| (i * 7) as u8).collect() };
         assert_eq!(crate::dds_decode::decode_dds_rgba8(&write_dds_bgra(&img)).unwrap(), img);
@@ -2463,7 +2590,7 @@ mod tests {
         let icon = generate_icon(&u.lods[0], 2);
         assert!(validate_icon(&icon, "generated").unwrap().is_empty(), "{:?}", validate_icon(&icon, "generated"));
         let sel = selected_icon(&icon);
-        assert!(sel.pixels.chunks_exact(4).any(|p| p[..3] == ICON_SEL_INK));
+        assert!(sel.pixels.as_chunks::<4>().0.iter().any(|p| p[..3] == ICON_SEL_INK));
         // WAV: 8/16/24-bit PCM and float decode to the same signal; resampling keeps the length.
         let sig: Vec<f32> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
         let w16 = crate::xact::wav_bytes_i16(44_100, 1, &sig.iter().map(|s| (s * 32767.0) as i16).collect::<Vec<_>>());

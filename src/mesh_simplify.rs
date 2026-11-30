@@ -137,7 +137,7 @@ pub fn simplify(input: &SimplifyInput<'_>, target_tris: usize) -> Vec<u32> {
     }
     let np = point_pos.len();
 
-    let mut tris: Vec<[u32; 3]> = input.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    let mut tris: Vec<[u32; 3]> = input.indices.as_chunks::<3>().0.to_vec();
     let mut alive = vec![true; tris.len()];
     let mut point_tris: Vec<Vec<u32>> = vec![Vec::new(); np];
     let mut quadric = vec![Quadric::default(); np];

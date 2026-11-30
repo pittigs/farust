@@ -831,11 +831,11 @@ pub(crate) mod tests {
         let raw = Gltf::parse(text.as_bytes(), None).unwrap().buffers[0].clone();
         let json = text.replace(&format!(",\"uri\":\"{}\"", embed(&raw)), "");
         let mut jb = json.into_bytes();
-        while jb.len() % 4 != 0 {
+        while !jb.len().is_multiple_of(4) {
             jb.push(b' ');
         }
         let mut bin = raw.clone();
-        while bin.len() % 4 != 0 {
+        while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
         let mut glb = b"glTF".to_vec();

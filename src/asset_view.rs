@@ -272,12 +272,15 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
     };
     let ndc: Vec<Option<[f32; 2]>> = positions.iter().map(|p| project([p[0], p[1] + center_y, p[2]])).collect();
     if icon_alpha > 0.0 {
-        let mut atlas = RgbaImage { width: 64, height: 32, pixels: vec![0; 64 * 32 * 4] };
+        // `:rest` and `:sel` cells 48 px apart: the transparent gutter keeps bilinear filtering
+        // at the quad edge from picking up the neighbouring cell.
+        const ATLAS_W: usize = 96;
+        let mut atlas = RgbaImage { width: ATLAS_W as u32, height: 32, pixels: vec![0; ATLAS_W * 32 * 4] };
         for (k, icon) in [&unit.icon_rest, &unit.icon_sel].into_iter().enumerate() {
             for y in 0..32usize {
                 for x in 0..32usize {
                     let s = (y * icon.width as usize + x) * 4;
-                    let d = (y * 64 + k * 32 + x) * 4;
+                    let d = (y * ATLAS_W + k * 48 + x) * 4;
                     if x < icon.width as usize && y < icon.height as usize {
                         atlas.pixels[d..d + 4].copy_from_slice(&icon.pixels[s..s + 4]);
                     }
@@ -291,7 +294,7 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
             .filter_map(|(n, rgb)| {
                 n.map(|ndc| crate::mesh_lod::ScreenIcon {
                     ndc,
-                    uv: [0.0, 0.0, 0.5, 1.0],
+                    uv: [0.0, 0.0, 32.0 / ATLAS_W as f32, 1.0],
                     color: [rgb[0], rgb[1], rgb[2], icon_alpha],
                     px: 32.0,
                     count: 1,
@@ -381,7 +384,7 @@ fn parse_rgb(s: &str) -> Result<[f32; 3], String> {
 /// `farust asset view PKG UNIT_ID [--distance D] [--pitch R] [--yaw R] [--anim CLIP] [--anim-time T]
 /// [--armies '#RRGGBB,#RRGGBB'] [--telephoto] [--size WxH] --snapshot OUT.png`.
 pub fn cmd_view(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust asset view PKG_DIR UNIT_ID [--distance D] [--pitch RAD] [--yaw RAD] [--anim idle|move|fire|build|death|none] [--anim-time T] [--armies '#7AB82E,#CC79A7'] [--telephoto] [--size WxH] --snapshot OUT.png";
+    let usage = "usage: farust asset view PKG_DIR UNIT_ID [--distance D] [--pitch RAD] [--yaw RAD] [--anim idle|move|fire|build|death|none] [--anim-time T] [--armies '#7AB82E,#CC79A7'] [--spacing M] [--telephoto] [--size WxH] --snapshot OUT.png";
     let pkg = args.get(3).filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or(usage)?;
     let id = args.get(4).filter(|a| !a.starts_with("--")).ok_or(usage)?;
     let out = crate::flag_str(args, "--snapshot").ok_or("asset view renders headless: pass --snapshot OUT.png")?;
@@ -398,6 +401,7 @@ pub fn cmd_view(args: &[String]) -> Result<(), String> {
     cfg.pitch = f("--pitch")?.unwrap_or(cfg.pitch);
     cfg.yaw = f("--yaw")?.unwrap_or(cfg.yaw);
     cfg.anim_time = f("--anim-time")?.unwrap_or(0.0);
+    cfg.spacing = f("--spacing")?.unwrap_or(if cfg.distance > 300.0 { 40.0 } else { cfg.spacing });
     cfg.telephoto = crate::has_flag(args, "--telephoto");
     cfg.clip = match crate::flag_str(args, "--anim") {
         Some("none") => None,
@@ -483,14 +487,17 @@ mod tests {
 
     fn differing(a: &RgbaImage, b: &RgbaImage) -> usize {
         a.pixels
-            .chunks_exact(4)
-            .zip(b.pixels.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.pixels.as_chunks::<4>().0)
             .filter(|(p, q)| (0..3).map(|k| (i32::from(p[k]) - i32::from(q[k])).abs()).max().unwrap_or(0) > 24)
             .count()
     }
 
-    /// Re-importing the committed sources reproduces the committed engine files (float data
-    /// within 1e-5: transcendental functions may differ by an ulp between platforms).
+    /// Re-importing the committed sources reproduces the committed engine files (SCM/SCA floats
+    /// within 1e-5 and WAV samples within 2 LSB: transcendental functions in slerp and the Ogg
+    /// decoder may differ by an ulp between platforms; everything else byte for byte).
     #[test]
     fn committed_sample_matches_a_fresh_import() {
         let pkg = repo_package();
@@ -527,6 +534,19 @@ mod tests {
                         }
                     }
                 }
+            } else if rel.ends_with(".wav") {
+                // Ogg decoding runs an IMDCT with libm sin/cos: allow an LSB or two across platforms.
+                let (a, b) = (
+                    crate::asset_import::decode_wav(bytes).unwrap(),
+                    crate::asset_import::decode_wav(&committed).unwrap(),
+                );
+                assert_eq!(
+                    (a.sample_rate, a.channels, a.samples.len()),
+                    (b.sample_rate, b.channels, b.samples.len()),
+                    "{rel}"
+                );
+                let worst = a.samples.iter().zip(&b.samples).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+                assert!(worst <= 2.0 / 32768.0, "{rel}: samples differ by {worst}");
             } else {
                 assert!(*bytes == committed, "{rel} differs from a fresh import (re-run `farust asset import`)");
             }

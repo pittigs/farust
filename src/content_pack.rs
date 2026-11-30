@@ -580,8 +580,7 @@ pub fn decode_bundle(data: &[u8]) -> Result<(Manifest, BTreeMap<String, Vec<u8>>
     let mut manifest = None;
     let mut files = BTreeMap::new();
     let mut count = 0;
-    loop {
-        let Ok(len) = take(4) else { break };
+    while let Ok(len) = take(4) {
         let len = u32::from_le_bytes([len[0], len[1], len[2], len[3]]) as usize;
         if len > 512 {
             return Err("bundle path too long".into());
