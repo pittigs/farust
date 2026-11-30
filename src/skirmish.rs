@@ -331,6 +331,13 @@ fn strip_loc(s: &str) -> String {
 const EXCLUDED_WEAPONS: &[&str] =
     &["OverCharge", "AutoOverCharge", "DeathWeapon", "DeathImpact", "ChronoDampener", "MLG", "AntiTorpedo"];
 
+/// Weapons that FA only switches on once an ACU/SCU enhancement is installed
+/// (`EnabledByEnhancement`, e.g. Cybran `Torpedo` / `NMissile` / `MLG`, UEF `TacMissile`).
+/// The sim does not model enhancement-enabled weapons, so they never fire.
+fn weapon_enhancement_gated(w: &Value) -> bool {
+    w.get_str("EnabledByEnhancement").is_some_and(|e| !e.is_empty())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
     Commander,
@@ -497,7 +504,9 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// 12 = Phase 60 rectangular structure boxes & grid snapping;
 /// 13 = Phase 70 lend units to allies (`Command::GiveUnits`) and up to 16 armies (co-op);
 /// 14 = Phase 71 campaign AI base managers (rebuild, factory waves, base defence, base economy).
-pub const RULES_VERSION: u32 = 14;
+/// 15 = `ManualFire` / `EnabledByEnhancement` weapons never auto-fire (Seraphim ACU/SCU
+///      Laanse missile, Cybran ACU torpedo, Cybran SCU nanite missile).
+pub const RULES_VERSION: u32 = 15;
 
 /// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
 /// operations that already declare 8 armies).
@@ -1137,7 +1146,7 @@ impl UnitType {
             .iter()
             .filter_map(|t| {
                 let label = t.get_str("Label").unwrap_or("").to_string();
-                if EXCLUDED_WEAPONS.iter().any(|x| label.contains(x)) {
+                if EXCLUDED_WEAPONS.iter().any(|x| label.contains(x)) || weapon_enhancement_gated(t) {
                     return None;
                 }
                 let r = t.get_f64("MaxRadius")?;
@@ -1170,6 +1179,12 @@ impl UnitType {
                     }
                 }
                 if label.contains("TacMissile") || label.contains("TacNuke") {
+                    return None;
+                }
+                // `ManualFire` weapons only fire on an explicit player order (FA silo-style
+                // launchers: ACU/SCU tactical missiles); silos/nukes were handled above, and
+                // the sim has no manual-fire order for any other weapon, so they never auto-fire.
+                if t.get_bool("ManualFire").unwrap_or(false) {
                     return None;
                 }
 
@@ -10723,6 +10738,88 @@ pub(crate) mod tests {
                 (lo..=hi).contains(&rt),
                 "UEA0102 crossed SCMP_001 ({dist_m} m) in {rt} ticks, expected {fa_ticks:.1} ± 10% ({lo}..={hi})"
             );
+        }
+    }
+
+    /// Regression: the Seraphim ACU's `Missile` (Laanse TML: 6000 damage, MaxRadius 256,
+    /// `ManualFire`, switched on only by the `Missile` enhancement) used to be an
+    /// always-on auto weapon, so Seraphim ACUs sniped enemy ACUs from ~207 units at 0:13.
+    /// Same class: `EnabledByEnhancement` weapons (Cybran ACU `Torpedo`, SCU `NMissile`).
+    #[test]
+    fn manual_fire_and_enhancement_weapons_are_not_auto_weapons() {
+        let src = "UnitBlueprint { Categories = {'SERAPHIM','COMMAND','MOBILE','LAND'}, \
+            Defense = { MaxHealth = 11000 }, Physics = { MaxSpeed = 1.7, MotionType = 'RULEUMT_Amphibious' }, \
+            Enhancements = { Slots = { Back = {}, LCH = {}, RCH = {} }, \
+              Missile = { BuildCostEnergy = 30000, BuildCostMass = 1200, BuildTime = 600, Slot = 'Back' } }, \
+            Weapon = { \
+              { Label = 'ChronotronCannon', Damage = 100, MaxRadius = 22, RateOfFire = 1, MuzzleVelocity = 40, \
+                WeaponCategory = 'Direct Fire', FireTargetLayerCapsTable = { Land = 'Land|Water|Seabed' } }, \
+              { Label = 'OverCharge', Damage = 12000, DamageRadius = 2.5, MaxRadius = 22, RateOfFire = 0.3, \
+                ManualFire = true, WeaponCategory = 'Direct Fire' }, \
+              { Label = 'DeathWeapon', Damage = 0, DamageRadius = 0, FireOnDeath = true, MaxRadius = 1, \
+                NukeInnerRingDamage = 45000, NukeInnerRingRadius = 30, NukeOuterRingDamage = 5000, \
+                NukeOuterRingRadius = 40, RateOfFire = 1, WeaponCategory = 'Death' }, \
+              { Label = 'Missile', Damage = 6000, DamageRadius = 3, MaxRadius = 256, MinRadius = 5, \
+                ManualFire = true, MaxProjectileStorage = 1, MuzzleVelocity = 5, RateOfFire = 1, \
+                RangeCategory = 'UWRC_IndirectFire', WeaponCategory = 'Missile', \
+                FireTargetLayerCapsTable = { Land = 'Land|Water|Seabed' } }, \
+              { Label = 'Torpedo', Damage = 250, MaxRadius = 60, RateOfFire = 0.25, \
+                EnabledByEnhancement = 'NaniteTorpedoTube', WeaponCategory = 'Anti Navy', \
+                FireTargetLayerCapsTable = { Land = 'Seabed|Sub|Water' } } } }";
+        let root = blueprint::parse_blueprint(src).unwrap();
+        let acu = UnitType::from_blueprint("XSL0001", Role::Commander, &root);
+        let labels: Vec<&str> = acu.weapons.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(labels, ["ChronotronCannon"], "only the main gun auto-fires");
+        assert_eq!(acu.weapons[0].range, 22 * SCALE);
+        assert_eq!(acu.weapons[0].damage, 100 * SCALE);
+        assert_eq!(acu.missile_range, 0, "a commander is no missile silo");
+        assert_eq!((acu.ext.death_damage, acu.ext.death_radius), (45_000 * SCALE, 30 * SCALE));
+        assert!(acu.ext.enhancement("Missile").is_some(), "the enhancement itself is still listed");
+
+        // A missile silo's `ManualFire` launcher still feeds the silo missile stats.
+        let silo_src = "UnitBlueprint { Categories = {'SERAPHIM','STRUCTURE','SILO','TECH2'}, \
+            Weapon = { { Label = 'CruiseMissile', Damage = 6000, DamageRadius = 3, MaxRadius = 256, \
+              ManualFire = true, RateOfFire = 1, WeaponCategory = 'Missile' } } }";
+        let silo =
+            UnitType::from_blueprint("XSB2108", Role::MissileSilo, &blueprint::parse_blueprint(silo_src).unwrap());
+        assert!(silo.weapons.is_empty());
+        assert_eq!((silo.missile_damage, silo.missile_range), (6_000 * SCALE, 256 * SCALE));
+    }
+
+    /// Regression (needs FA game data, skipped otherwise): on the SCMP_013 duel map no
+    /// commander dies in the first two minutes, for every faction pairing with Seraphim and
+    /// with the scripted AI playing, and every real ACU's auto weapons reach <= 22.
+    #[test]
+    fn fa_seraphim_acu_cannot_snipe_on_scmp_013() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let (Ok(cat), Ok(map)) = (Catalog::load(&game_dir), MapContext::load(&game_dir, "SCMP_013")) else {
+            return;
+        };
+        for id in ["UEL0001", "UAL0001", "URL0001", "XSL0001"] {
+            let t = cat.get(id).unwrap();
+            let max = t.weapons.iter().map(|w| w.range).max().unwrap_or(0);
+            assert_eq!(max, 22 * SCALE, "{id} auto-weapon range");
+        }
+        let sera = cat.faction_index("seraphim").unwrap();
+        for other in 0..cat.factions.len() {
+            let mut w = Skirmish::on_map(cat.clone(), &map, &[(0, sera), (1, other)], 7).unwrap();
+            let mut ais: Vec<crate::skirmish_ai::ScriptedAi> =
+                (0..2).map(|a| crate::skirmish_ai::ScriptedAi::new(a as ArmyId)).collect();
+            for _ in 0..120 * TICK_HZ {
+                for ai in &mut ais {
+                    for cmd in ai.decide(&w) {
+                        w.issue(ai.army, cmd);
+                    }
+                }
+                w.step();
+            }
+            assert!(w.result().is_none(), "seraphim vs faction {other}: {:?}", w.result());
+            for a in 0..2 {
+                assert!(w.commander_of(a).is_some(), "seraphim vs faction {other}: army {a} lost its ACU");
+            }
         }
     }
 
