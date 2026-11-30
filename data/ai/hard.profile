@@ -4,9 +4,11 @@
 # Stage 1 of two (50 iterations, 9 accepted); a stage 2 continuation with mirror factions
 # (--rng 80 --race 3) scored lower on validation (held-out maps, seeds 201-204), so stage 1
 # was kept: vs hard52 27-8-5 (73.8 % score) on that validation set.
-# exp_income 70 / pd_income 10 are what hard52's 0 ("derived") resolves to — same behaviour.
+# pd_income 10 is what hard52's 0 ("derived") resolves to (so was exp_income 70 before Phase 81).
 # Phase 80: naval depth (navy), air control (air_ctl) and island transport drops (drops)
 # switched on; their numeric knobs keep the defaults.
+# Phase 81: experimentals (exps, from exp_income 100 mass/s), strategic missiles (nukes,
+# from nuke_income 200) and anti-nukes (smd) switched on; heavy artillery (arty) stays off.
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10
@@ -45,7 +47,7 @@ naval = 1
 tech_push = 0  # hard52 1
 turtle = 0
 air_focus = 0
-exp_income = 70  # hard52 0
+exp_income = 100  # hard52 0
 fac_t2_income = 15
 fac_t3_income = 35
 air_income = 14  # hard52 18
@@ -63,3 +65,14 @@ fleet_power = 600
 air_ctl = 1  # hard52 0
 drops = 1  # hard52 0
 drop_size = 6
+exps = 1  # hard52 0
+exp_max = 3
+exp_escort = 8
+exp_retreat = 35
+strat_eng = 10
+nukes = 1  # hard52 0
+nuke_income = 200  # hard52 120
+smd = 1  # hard52 0
+smd_tick = 21000
+arty = 0
+arty_income = 250

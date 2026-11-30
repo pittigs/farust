@@ -30,7 +30,7 @@ const START_VALUE: i64 = 3_000;
 /// Missiles a launcher stores (the sim stops loading at four).
 const SILO_FULL: u32 = 4;
 /// Planned nuke loading: one missile per this many ticks (energy budget).
-const NUKE_PERIOD: i64 = 4_800;
+const NUKE_PERIOD: i64 = 3_000;
 /// Planned SMD loading: one interceptor per this many ticks.
 const SMD_PERIOD: i64 = 1_800;
 /// Engineers sent to repair a retreating experimental.
@@ -374,20 +374,13 @@ impl Smart {
                     v.w.units().filter(|u| u.army == self.army && cat.get(&u.type_id).is_some_and(mobile_exp)).count();
                 let building = (self.count_where(v, mobile_exp) as usize).saturating_sub(alive);
                 let parallel = 1 + usize::from(inc >= p.exp_income * 3);
-                if std::env::var("FARUST_AI81_DEBUG").is_ok() && tick.is_multiple_of(1500) {
-                    eprintln!(
-                        "dbg a{} exp alive {alive} building {building} choose {:?}",
-                        self.army,
-                        self.choose_experimental(v)
-                    );
-                }
                 if alive + building < p.exp_max && building < parallel {
                     self.strat.want_exp = self.choose_experimental(v);
                 }
             }
         }
         if p.nukes && has(v.w, &v.f.strat_missile) && inc >= p.nuke_income && !attacked {
-            let n = 1 + u32::from(inc >= p.nuke_income * 2);
+            let n = 1 + u32::from(inc >= p.nuke_income * 3);
             if self.count_where(v, is_strat_silo) < n && self.can_build_now(v, &v.f.strat_missile) {
                 self.strat.want_nuke = n;
             }
@@ -413,21 +406,6 @@ impl Smart {
             if have < n {
                 self.strat.want_arty = self.arty_site(v);
             }
-        }
-        if std::env::var("FARUST_AI81_DEBUG").is_ok() && tick.is_multiple_of(1500) {
-            let t3e = v.engineers.iter().filter(|e| e.tier >= 3).count();
-            eprintln!(
-                "dbg a{} t{tick} inc {inc} t3eng {t3e}/{} attacked {attacked} stall {} exp {:?} nuke {} smd {} arty {:?} mass {} cap {}",
-                self.army,
-                v.engineers.len(),
-                v.mass_stall(),
-                self.strat.want_exp,
-                self.strat.want_nuke,
-                self.strat.want_smd,
-                self.strat.want_arty,
-                v.mass / SCALE,
-                v.mass_cap / SCALE
-            );
         }
         // Energy storage for one loading step (nuke 1/150 of the missile, SMD 1/150 of an
         // interceptor) plus a third.

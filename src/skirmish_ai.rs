@@ -358,8 +358,8 @@ pub struct Profile {
     /// Phase 81: T3 engineers kept (beyond `eng_max`) for experimentals, launchers and
     /// artillery once T3 tech is up; they start and assist strategic builds first.
     pub strat_eng: usize,
-    /// Phase 81 strategic missiles: launchers from `nuke_income` mass/s (a second at twice
-    /// that), energy planned for loading, targets picked by remembered value and known
+    /// Phase 81 strategic missiles: launchers from `nuke_income` mass/s (a second at three
+    /// times that), energy planned for loading, targets picked by remembered value and known
     /// anti-nuke coverage.
     pub nukes: bool,
     pub nuke_income: i64,
