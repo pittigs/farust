@@ -110,10 +110,13 @@ impl Smart {
         self.sea.as_ref()?.lane(fid)
     }
 
-    /// Phase 80: no enemy base can be reached by land.
+    /// Phase 80 island map: a sea lane reaches the focus enemy and no land path does, not even
+    /// within [`ISLAND_REACH`] of an enemy start (start markers often sit on blocked base cells;
+    /// Phase 68). The land grid alone is not enough: slope-blocked dry maps split it too.
     pub(super) fn land_locked(&self, v: &View) -> bool {
-        !v.enemy_starts.is_empty()
-            && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near(*s, 2)))
+        let lane = v.focus.is_some_and(|(fid, _)| self.sea.as_ref().is_some_and(|s| s.lane(fid).is_some()));
+        lane && !v.enemy_starts.is_empty()
+            && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near_world(*s, ISLAND_REACH)))
     }
 
     /// Phase 80 naval factory wants: only with a sea lane, scaled with income.
@@ -416,14 +419,7 @@ mod tests {
     }
 
     pub(super) fn navy_profile() -> Profile {
-        Profile {
-            navy: true,
-            air_ctl: true,
-            drops: 1,
-            fleet_power: 1,
-            naval_income: 2,
-            ..Profile::of(Difficulty::Hard)
-        }
+        Profile { navy: true, air_ctl: 2, drops: 1, fleet_power: 1, naval_income: 2, ..Profile::of(Difficulty::Hard) }
     }
 
     #[test]
@@ -497,7 +493,7 @@ mod tests {
     fn phase80_knobs_are_off_for_every_shipped_benchmark() {
         for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard19, Difficulty::Hard52] {
             let p = Profile::of(d);
-            assert!(!p.navy && !p.air_ctl && p.drops == 0, "{d}");
+            assert!(!p.navy && p.air_ctl == 0 && p.drops == 0, "{d}");
         }
         // Without the knobs the AI builds no navy at all on the sea map's start (Phase 19
         // naval logic needs a 2nd land factory and income first) and charts nothing.

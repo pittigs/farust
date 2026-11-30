@@ -1,7 +1,7 @@
 //! Phase 80: air control (fighter screens, bomber runs, gunship raids) and transport drops.
 //!
-//! Runs only for profiles with `air_ctl = 1` / `drops > 0`; older profiles keep the Phase 19
-//! air cover and strikes.
+//! Runs only for profiles with `air_ctl` (1: on water maps, 2: everywhere) / `drops > 0`;
+//! older profiles — and `air_ctl = 1` on land maps — keep the Phase 19 air cover and strikes.
 
 use super::*;
 
@@ -28,6 +28,8 @@ pub(super) struct AirOps {
     /// Bomber runs and gunship raids started (statistics).
     pub runs: u32,
     pub raids: u32,
+    /// Air control in effect this think (`air_ctl` resolved for the map).
+    pub on: bool,
 }
 
 /// One transport drop: board → fly → unload.
@@ -68,6 +70,11 @@ pub(super) fn air_class(t: &UnitType) -> AirClass {
 }
 
 impl Smart {
+    /// Phase 80: a water map — a sea lane reaches the focus enemy.
+    pub(super) fn wet(&self, v: &View) -> bool {
+        v.focus.is_some_and(|(fid, _)| self.sea.as_ref().is_some_and(|s| s.lane(fid).is_some()))
+    }
+
     /// Phase 80 task of an air unit (`None`: not a combat task, e.g. transports).
     pub(super) fn air_task(&self, v: &View, u: &Unit) -> Option<Task> {
         let t = v.w.catalog().get(&u.type_id)?;
@@ -363,7 +370,7 @@ impl Smart {
         self.push_group(out, ids, goal, mode, tick);
     }
 
-    /// Phase 80 transport drops (island maps: no enemy base reachable by land): an idle
+    /// Phase 80 transport drops (island maps, [`Smart::land_locked`]): an idle
     /// transport picks up `drop_size` army units at the gather point and drops them on poorly
     /// defended enemy eco; landed units raid on their own.
     pub(super) fn plan_drops(&mut self, v: &View, out: &mut Out) {

@@ -296,7 +296,7 @@ pub const SEARCH: &[Range] = &[
     r("naval_fac_income", 6, 45, 3),
     r("max_naval_fac", 1, 6, 1),
     r("fleet_power", 200, 3000, 200),
-    r("air_ctl", 0, 1, 1),
+    r("air_ctl", 0, 2, 1),
     r("drops", 0, 3, 1),
     r("drop_size", 2, 12, 2),
 ];

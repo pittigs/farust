@@ -338,8 +338,9 @@ pub struct Profile {
     pub max_naval_fac: usize,
     pub fleet_power: i64,
     /// Phase 80 air control ([`air`]): fighter screens over the army and fleet, bomber runs
-    /// on single targets, gunship raids on outlying eco, a mixed strike wing.
-    pub air_ctl: bool,
+    /// on single targets, gunship raids on outlying eco, a mixed strike wing. 0 = off (the
+    /// Phase 19 air), 1 = on water maps only (a sea lane to the focus enemy), 2 = everywhere.
+    pub air_ctl: usize,
     /// Phase 80 transport drops: air transports kept for drops (0 = none) and units per drop.
     pub drops: usize,
     pub drop_size: usize,
@@ -399,7 +400,7 @@ impl Profile {
             naval_fac_income: 15,
             max_naval_fac: 3,
             fleet_power: 600,
-            air_ctl: false,
+            air_ctl: 0,
             drops: 0,
             drop_size: 6,
         };
@@ -1378,11 +1379,16 @@ impl Smart {
         }
         self.adapt(w);
         let p = self.personality.apply(self.profile());
-        if p.navy && self.sea.is_none() {
+        if (p.navy || p.air_ctl == 1) && self.sea.is_none() {
             self.sea = Some(navy::Sea::chart(w, self.army, self.tm()));
         }
         self.prune(w, tick);
         let mut v = self.view(w, f, p);
+        self.air.on = match p.air_ctl {
+            0 => false,
+            1 => self.wet(&v),
+            _ => true,
+        };
         self.update_intel(&mut v);
         self.compute_wants(&mut v);
         self.assign_tasks(&v);
@@ -1765,7 +1771,7 @@ impl Smart {
         if p.navy {
             self.navy_wants(v, &mut want);
         }
-        if p.air_ctl && p.air && has(w, &f.air_factory) && lands >= 1 && inc >= 8 && self.land_locked(v) {
+        if self.air.on && p.air && has(w, &f.air_factory) && lands >= 1 && inc >= 8 && self.land_locked(v) {
             want.air = want.air.max((2 + (inc / 30) as u32).min(4));
         }
         if has(w, &f.point_defense) {
@@ -1842,11 +1848,11 @@ impl Smart {
                 continue;
             }
             let fast_land = u.tier == 1 && u.speed >= 380 && u.max_hp < 150 * U;
-            let t = if u.domain == NavDomain::Air && (p.air_ctl || p.drops > 0) {
+            let t = if u.domain == NavDomain::Air && (self.air.on || p.drops > 0) {
                 // Phase 80: transports stay off the combat tasks (drops use them).
                 match self.air_task(v, u) {
                     None => continue,
-                    Some(t) if p.air_ctl => t,
+                    Some(t) if self.air.on => t,
                     Some(_) if u.can_fire_surface && p.raids > 0 && u.speed >= AIR_STRIKE_SPEED => Task::AirStrike,
                     Some(_) => Task::AirDef,
                 }
@@ -2610,7 +2616,7 @@ impl Smart {
                         self.land_choice(v, fac)
                     }
                 }
-                Role::AirFactory if p.air_ctl => self.air_ctl_choice(v, fac),
+                Role::AirFactory if self.air.on => self.air_ctl_choice(v, fac),
                 Role::AirFactory => self.air_choice(v, fac),
                 Role::NavalFactory if p.navy => self.fleet_choice(v, fac),
                 Role::NavalFactory => self.naval_choice(v, fac),
@@ -3294,7 +3300,7 @@ impl Smart {
 
     fn plan_air_naval(&mut self, v: &View, bt: &BaseThreat, out: &mut Out) {
         let p = v.p;
-        if p.air_ctl {
+        if self.air.on {
             self.plan_air_ctl(v, bt, out);
         } else {
             self.plan_air_phase19(v, bt, out);
