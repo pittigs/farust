@@ -283,8 +283,13 @@ fn fa_acu_enhancements_enable_weapons_launchers_and_teleport() {
         w.catalog.get("URL0001").unwrap().ext.enh_weapons.iter().find(|(e, _)| e == "NaniteTorpedoTube").unwrap();
     assert!(torp.1.naval_only && torp.1.range == 60 * SCALE);
 
-    // UEF: Zephyr Amplifier → gun range 30, damage +100; Overcharge follows the gun.
+    // UEF: blueprint `Defense.RegenRate` 10 hp/s.
     let uef = spawn(&mut w, "UEL0001", 80);
+    let max = w.units[&uef].max_hp;
+    w.units.get_mut(&uef).unwrap().hp = max - 500 * SCALE;
+    w.run(10);
+    assert_eq!(w.units[&uef].hp, max - 490 * SCALE, "ACU regenerates 10 hp/s");
+    // Zephyr Amplifier → gun range 30, damage +100; Overcharge follows the gun.
     let dmg0 = w.units[&uef].weapons[0].damage;
     finish(&mut w, uef, "HeavyAntiMatterCannon");
     assert_eq!(range(&w, uef, 0), 30 * SCALE);

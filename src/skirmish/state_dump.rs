@@ -182,6 +182,13 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
     w.put(f("shield_upkeep"), u.shield_upkeep);
     w.put(f("shield_regen"), u.shield_regen);
     w.put(f("shield_recharge_cd"), u.shield_recharge_cd);
+    w.put(f("shield_timing"), format!("{:?}", u.shield_timing));
+    w.put(f("shield_regen_wait"), u.shield_regen_wait);
+    w.put(f("shield_refill"), u.shield_refill);
+    w.put(f("teleport_progress"), u.teleport_progress);
+    for (i, b) in u.buffs.iter().enumerate() {
+        w.put(f(&format!("buffs[{i}]")), format!("{} until {}", b.def.name, b.expires));
+    }
     w.put(f("intercept_cd"), u.intercept_cd);
     w.put(f("vet_kills"), u.vet_kills);
     w.put(f("vet_level"), u.vet_level);

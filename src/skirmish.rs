@@ -6118,6 +6118,10 @@ impl Skirmish {
         u.shield_upkeep = new_t.shield_energy_upkeep;
         u.shield_regen = new_t.shield_regen_per_tick;
         u.shield_personal = false;
+        // Phase 89: the new blueprint's shield timing, regen and auras.
+        u.shield_timing = new_t.ext.shield_timing;
+        u.enh.regen_per_tick = new_t.ext.regen_per_sec / TICK_HZ as i64;
+        u.enh.auras = new_t.ext.auras.clone();
         u.omni_radius = new_t.ext.intel.omni_radius;
         if new_t.shield_max_hp > 0 {
             u.shield_on = true;
