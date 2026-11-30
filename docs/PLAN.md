@@ -1987,7 +1987,7 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   `naval_fac_income` (15), `max_naval_fac` (3), `fleet_power` (600), `air_ctl` (0 off, 1 water
   maps, 2 everywhere), `drops`, `drop_size` (6). `data/ai/hard.profile` sets `navy = 1`,
   `air_ctl = 1`, `drops = 1`. 54 knobs; the AI profile digest in the handshake changes
-  (protocol unchanged at v22, `RULES_VERSION` 15 unchanged).
+  (protocol unchanged — v23 after Phase 88, `RULES_VERSION` 15 unchanged).
 - Water detection (`Sea::chart`, once per army): flood the naval grid from the coast within
   90 m of the start; a *sea lane* to an enemy exists when that water body is ≥ 0.19 km²
   (12 000 FA path cells) and reaches within 110 m of the enemy start. Per threat-map cell it
