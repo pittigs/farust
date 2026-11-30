@@ -363,7 +363,11 @@ impl Smart {
         let cat = v.w.catalog();
         if p.exps {
             let threat = self.strat.enemy_exps.values().any(|(_, _, t)| tick < *t + EXP_MEMORY);
-            let bar = if threat { p.exp_income * 2 / 3 } else { p.exp_income };
+            // Near the unit cap (or floating mass) factories cannot spend the income, so an
+            // experimental is nearly free: half the bar.
+            let cap = v.w.options().unit_cap;
+            let capped = cap > 0 && v.w.army_unit_count(self.army) * 100 >= cap * 85;
+            let bar = if threat || capped || v.mass_float() { p.exp_income / 2 } else { p.exp_income };
             if inc >= bar.max(1) && !attacked {
                 let mobile_exp = |t: &UnitType| t.tier >= 4 && t.speed_per_tick > 0;
                 let alive =
@@ -988,6 +992,9 @@ impl Smart {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pathfinding::PathGrid;
+    use crate::skirmish::ArmySetup;
+    use crate::skirmish::tests::test_catalog;
 
     #[test]
     fn segment_distance() {
@@ -995,5 +1002,177 @@ mod tests {
         assert_eq!(seg_d2((-3, 4), (0, 0), (10, 0)), 25);
         assert_eq!(seg_d2((13, 4), (0, 0), (10, 0)), 25);
         assert_eq!(seg_d2((3, 4), (0, 0), (0, 0)), 25);
+    }
+
+    /// The test catalog plus a red strategic launcher (`RNUKE`, cheap fast-loading missiles),
+    /// a blue anti-nuke (`BSMD`, no ammo needed), a valuable blue structure (`BVAL`) and a red
+    /// experimental (`REXP`).
+    fn strat_world(seed: u64) -> Skirmish {
+        let mut cat = test_catalog();
+        let mut nuke = cat.types["RP"].clone();
+        nuke.id = "RNUKE".into();
+        nuke.role = Role::MissileSilo;
+        nuke.tier = 3;
+        nuke.energy_per_tick = 0;
+        nuke.missile_damage = 100_000 * U;
+        nuke.missile_splash = 15 * U;
+        nuke.missile_range = 1_000 * U;
+        nuke.missile_cost_mass = U;
+        nuke.missile_cost_energy = 10 * U;
+        let mut smd = cat.types["BP"].clone();
+        smd.id = "BSMD".into();
+        smd.role = Role::MissileDefense;
+        smd.tier = 3;
+        smd.energy_per_tick = 0;
+        smd.intercept_radius = 40 * U;
+        smd.ext.intercept_strategic = true;
+        smd.ext.intercept_tactical = false;
+        smd.ext.intercept_reset = 20;
+        smd.ext.ammo_cap = 0;
+        let mut val = cat.types["BP"].clone();
+        val.id = "BVAL".into();
+        val.cost_mass = 4_000 * U;
+        let mut exp = cat.types["RT"].clone();
+        exp.id = "REXP".into();
+        exp.role = Role::Experimental;
+        exp.tier = 4;
+        exp.max_hp *= 60;
+        for w in &mut exp.weapons {
+            w.damage *= 20;
+        }
+        for t in [nuke, smd, val, exp] {
+            cat.types.insert(t.id.clone(), t);
+        }
+        cat.factions[0].strat_missile = "RNUKE".into();
+        cat.factions[1].strat_defense = "BSMD".into();
+        Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * U),
+            (256 * U, 256 * U),
+            vec![(40 * U, 40 * U), (210 * U, 210 * U)],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (50 * U, 50 * U), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (200 * U, 200 * U), team: 1 },
+            ],
+            seed,
+        )
+        .unwrap()
+    }
+
+    fn smart(ai: &ScriptedAi) -> &Smart {
+        match &ai.brain {
+            Brain::Smart(s) => s,
+            Brain::Legacy(_) => panic!("smart AI expected"),
+        }
+    }
+
+    #[test]
+    fn nukes_avoid_known_anti_nukes_and_anti_nukes_answer_launchers() {
+        let run = || {
+            let mut w = strat_world(5);
+            let silo = w.spawn_unit(0, "RNUKE", (40 * U, 70 * U)).unwrap();
+            // Covered cluster (anti-nuke) and an open one, both seen by red scouts.
+            let smd = w.spawn_unit(1, "BSMD", (200 * U, 120 * U)).unwrap();
+            let covered: Vec<UnitId> =
+                [195, 205].iter().map(|&x| w.spawn_unit(1, "BVAL", (x * U, 126 * U)).unwrap()).collect();
+            let open: Vec<UnitId> =
+                [115, 125].iter().map(|&x| w.spawn_unit(1, "BVAL", (x * U, 200 * U)).unwrap()).collect();
+            for p in [(200, 138), (120, 182)] {
+                w.spawn_unit(0, "RRAD", (p.0 * U, p.1 * U)).unwrap();
+            }
+            // A blue scout sees the launcher.
+            w.spawn_unit(1, "BT", (48 * U, 80 * U)).unwrap();
+            let red = Profile { nukes: true, ..Profile::of(Difficulty::Hard) };
+            let blue = Profile { smd: true, ..Profile::of(Difficulty::Hard) };
+            let mut ais = [ScriptedAi::with_profile(0, red), ScriptedAi::with_profile(1, blue)];
+            let mut launches: Vec<(i64, i64)> = Vec::new();
+            for _ in 0..700 {
+                for (a, ai) in ais.iter_mut().enumerate() {
+                    for c in ai.decide(&w) {
+                        if let Command::LaunchMissile { unit, x, y } = &c
+                            && *unit == silo
+                        {
+                            launches.push((*x, *y));
+                        }
+                        w.issue(a as u8, c);
+                    }
+                }
+                w.step();
+            }
+            (w, ais, launches, smd, covered, open)
+        };
+        let (w, ais, launches, smd, covered, open) = run();
+        let first = *launches.first().expect("the launcher fired");
+        assert!(
+            launches.iter().all(|p| d2(*p, (200 * U, 126 * U)) > sq(48 * U)),
+            "never into the anti-nuke: {launches:?}"
+        );
+        assert!(d2(first, (120 * U, 200 * U)) <= sq(10 * U), "the open cluster first: {first:?}");
+        assert!(open.iter().all(|id| w.unit(*id).is_none_or(|u| !u.alive)), "open cluster destroyed");
+        assert!(covered.iter().chain([&smd]).all(|id| w.unit(*id).is_some_and(|u| u.alive)), "covered cluster stands");
+        assert_eq!(smart(&ais[0]).strat.nukes_fired as usize, launches.len());
+        // Blue saw the launcher: anti-nukes are urgent.
+        let b = smart(&ais[1]);
+        assert!(b.strat.nuke_seen > 0 && b.strat.smd_urgent, "blue answers the launcher");
+        // The sim intercepts a missile aimed into the anti-nuke's cover (fresh world, no AI).
+        let mut w2 = strat_world(5);
+        let silo2 = w2.spawn_unit(0, "RNUKE", (40 * U, 70 * U)).unwrap();
+        w2.spawn_unit(1, "BSMD", (200 * U, 120 * U)).unwrap();
+        let target = w2.spawn_unit(1, "BVAL", (200 * U, 126 * U)).unwrap();
+        let free = w2.spawn_unit(1, "BVAL", (120 * U, 200 * U)).unwrap();
+        for _ in 0..320 {
+            w2.step();
+        }
+        assert!(w2.unit(silo2).unwrap().silo_missiles >= 2);
+        w2.issue(0, Command::LaunchMissile { unit: silo2, x: 200 * U, y: 126 * U });
+        w2.issue(0, Command::LaunchMissile { unit: silo2, x: 120 * U, y: 200 * U });
+        for _ in 0..400 {
+            w2.step();
+        }
+        assert!(w2.unit(target).is_some_and(|u| u.alive), "intercepted");
+        assert!(w2.unit(free).is_none_or(|u| !u.alive), "uncovered target destroyed");
+        // Deterministic.
+        let (w3, _, launches3, ..) = run();
+        assert_eq!((w.state_hash(), &launches), (w3.state_hash(), &launches3));
+    }
+
+    #[test]
+    fn experimentals_gather_an_escort_then_attack() {
+        let mut w = strat_world(9);
+        let exp = w.spawn_unit(0, "REXP", (70 * U, 70 * U)).unwrap();
+        for i in 0..14 {
+            w.spawn_unit(0, "RT", ((60 + 3 * i) * U, 64 * U)).unwrap();
+        }
+        let p = Profile { exps: true, exp_escort: 4, ..Profile::of(Difficulty::Hard) };
+        let mut ai = ScriptedAi::with_profile(0, p);
+        let mut guarded = false;
+        let mut attack = false;
+        for _ in 0..1_200 {
+            for c in ai.decide(&w) {
+                match &c {
+                    Command::Guard { target, .. } if *target == exp => guarded = true,
+                    Command::AttackMove { units, .. } if units.contains(&exp) => attack = true,
+                    _ => {}
+                }
+                w.issue(0, c);
+            }
+            w.step();
+            if attack {
+                break;
+            }
+        }
+        let s = smart(&ai);
+        assert_eq!(s.tasks.get(&exp), Some(&Task::Exp));
+        assert_eq!(s.strat.escort.values().filter(|x| **x == exp).count(), 4, "escort recruited");
+        assert!(guarded, "escorts guard the experimental");
+        assert!(attack, "the experimental attacks");
+        assert_eq!(s.strat.exps_fielded, 1);
+    }
+
+    #[test]
+    fn phase81_knobs_are_off_for_every_shipped_benchmark() {
+        for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard19, Difficulty::Hard52] {
+            assert!(!Smart::strat_on(&Profile::of(d)), "{d}");
+        }
     }
 }

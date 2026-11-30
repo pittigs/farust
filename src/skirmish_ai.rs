@@ -1919,7 +1919,10 @@ impl Smart {
                 continue;
             }
             let fast_land = u.tier == 1 && u.speed >= 380 && u.max_hp < 150 * U;
-            let t = if u.domain == NavDomain::Air && (self.air.on || p.drops > 0) {
+            let t = if p.exps && u.role == Role::Experimental && u.domain != NavDomain::Naval {
+                // Phase 81: experimentals (land and air) get their own command.
+                Task::Exp
+            } else if u.domain == NavDomain::Air && (self.air.on || p.drops > 0) {
                 // Phase 80: transports stay off the combat tasks (drops use them).
                 match self.air_task(v, u) {
                     None => continue,
@@ -1935,8 +1938,6 @@ impl Smart {
                 }
             } else if u.domain == NavDomain::Naval || naval_types.contains(&u.type_id) {
                 Task::Naval
-            } else if u.role == Role::Experimental && p.exps {
-                Task::Exp
             } else if u.role == Role::Experimental {
                 Task::Army
             } else if p.scouting
@@ -3828,7 +3829,7 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 54);
+        assert_eq!(Profile::KNOBS.len(), 65);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
