@@ -1,0 +1,30 @@
+# farust content package manifest (Phase 123).
+# [package] is edited by hand; [files] is rewritten by `farust asset pack`.
+
+[package]
+name = "farust-content"
+uid = "farust-content"
+version = "0.1.0"
+licence = "CC-BY-SA-4.0"
+attribution = "farust-content contributors"
+description = "Original art for the farust factions (Verdant Bloom, Rustborn, Lattice)."
+engine = ">=0.1"
+
+[files]
+"CREDITS.toml" = "259aa7a1be7d6fedac95dc75082b97e6abc5b01a0c5202e7c6d055f7470ce61b"
+"LICENSE-CC-BY-SA-4.0.txt" = "28a9529c7d0bb4dc51f4bf5c116a3d16ef247a052f7591466768ddf563fd1cf5"
+"README.md" = "b33eaa8e23eba3fcb05feb70dcb6def64d40112aaf9aa07bec000397af72fea6"
+"factions/bloom/anims/bloom_gnat_idle.sca" = "80155b64887543b5393959532270c4df8947d1d47e7d748474a09143df0dadc3"
+"factions/bloom/anims/bloom_gnat_move.sca" = "9e620e0303a91270b0c659f76793a97c99836b02db8a0ac2aabb90e132426986"
+"factions/bloom/audio/movement/bloom_gnat_move.wav" = "0c71967db85fbdcc61a4feae2585cede116e7ed84e650f159a1b7b5094deb147"
+"factions/bloom/audio/voice/bloom_gnat_select.wav" = "bfa916dea445968853716e841c61b54ce17a715e4c91cfaf6fb1ad8691b23bfc"
+"factions/bloom/icons/bloom_gnat_rest.png" = "84c2d9d5c731752d3d7651920069c51bccac49b6d139e142861f4a0e72f16b9c"
+"factions/bloom/icons/bloom_gnat_sel.png" = "c5be8b5f75a85ca6b188003c5ca16cfe9d9dcce1ebfa6adc0c2fbcc1b89f5132"
+"factions/bloom/meshes/bloom_gnat_lod0.scm" = "b49e79e28e0cb346e753a62b421f2864c3b48ec87765821cd727bd5d2e8b86d5"
+"factions/bloom/meshes/bloom_gnat_lod1.scm" = "74070e71c607e649ef79989d459865fbdc8489b2bc1fbf565f775149b2ed4995"
+"factions/bloom/meshes/bloom_gnat_lod2.scm" = "951555b0f9be65e151868c92ec03367801d02f3398bb7a7e55c4dd7d8e3a6e1f"
+"factions/bloom/textures/bloom_gnat_Albedo.dds" = "b1c7d97dc8e9ce507aa1111eefb8e8259ed37076e65588db7b1f35eba239118e"
+"factions/bloom/textures/bloom_gnat_SpecTeam.dds" = "5caec25a1ae9679d00be4c1a3668dace5daecba1cb9057f37c0b1ffd597da5ea"
+"factions/bloom/textures/bloom_gnat_normalsTS.dds" = "32e5543f0b9c9a862fbd3cef0dc7deb6d9cf820205eff72504e1267b715da4f0"
+"factions/bloom/units/bloom_gnat.bp" = "85a68c6b8af2f255c8c70ce75d277d05db00e383ca8c083236656b4804381695"
+"mod_info.lua" = "39b77315c09319b1cf7dfdccf852df7de9dccce9278b7fcdf50bcc3c66811096"

@@ -1040,3 +1040,83 @@ tri-hull blade, Hydra Bloom is three pod turrets, Kraken Seed has no tentacles).
   exhausts, oil at hydraulics).
 - **Lattice:** flat facets and open split channels; nodes tall and open, drones low and solid;
   the unpowered pose reads at 180 m; no opaque purple domes over the terrain.
+
+---
+
+## 7. Pipeline conventions (Phase 123, enforced by `farust asset import`)
+
+The rules of sections 1 and 5 as the importer checks them. **Errors** stop the import with a
+fix hint; **warnings** are printed in the report and fail only with `--strict` (vertical-slice
+assets must import with zero warnings). Production steps: [`docs/art/PIPELINE.md`](art/PIPELINE.md);
+worked example: `content/farust-content/src/bloom/bloom_gnat/` (Gnat, Bloom T1 scout).
+
+### 7.1 Units, axes, origin
+| Rule | Value | Check |
+|---|---|---|
+| Scale | 1 Blender unit = 1 world unit (`m`); apply scale | error above 50 units across ("centimetres?") or below 0.02; warning outside `0.5×–2×` of the class size band (§1.4 / PIPELINE §2.1) |
+| Axes | glTF +Y up, unit faces **+Z**; +X is the unit's left. This is the frame of every FA `.scm`, so assets stand next to FA units without mirroring | error when the model stands on Z = 0 and is centred in Y (exported Z-up) |
+| Origin | centre of the ground footprint at ground height | warning when the lowest point is off y = 0 by > 10 % of the height or the model is off-centre on X |
+| Transforms | no negative (mirroring) scales; bones unscaled in the rest pose; bind pose = rest pose | error / error / warning |
+
+### 7.2 Rig, skinning, clips
+- One armature; one root bone named `root` (error otherwise), `body` under it (warning).
+  snake_case names (warning), unique case-insensitively (error), bone count within §1.4
+  (error).
+- ≤ 4 influences per vertex (error above). The engine skins **rigidly**: each vertex follows
+  its dominant joint, so model mechanical parts as separate rigid pieces and hide joints with
+  collars / sleeves (the Gnat's graft collars). Blended vertices are counted in the report.
+- Clip names `idle move fire build death deploy mutate swap_hardpoint` (+ `.<variant>`), in
+  place (`root` never translates), sampled at 30 fps. Loops must be seamless; `fire` ≤ 0.6 s,
+  `idle` 2–6 s, `swap_hardpoint` 5 s (warnings). Scale keys are dropped (warning): scalable
+  bones (`hold_fill`, rings, `cocoon`) are driven by the engine at runtime.
+
+### 7.3 Polygon budgets per LOD
+| Class (`--class`) | LOD0 | LOD1 | LOD2 | LOD3 | Bones | Max texture | Cutoffs (m) |
+|---|---|---|---|---|---|---|---|
+| `swarm` | 700 | 300 | 120 | — | 8 | 512² | 70 / 160 / — |
+| `t1` | 1,500 | 650 | 250 | — | 20 | 512² | 70 / 160 / — |
+| `t2` | 2,800 | 1,200 | 450 | — | 32 | 1024² | 95 / 190 / — |
+| `t3` | 4,500 | 1,900 | 700 | — | 48 | 1024² | 125 / 220 / 275 |
+| `acu` | 8,000 | 3,400 | 1,200 | 500 | 64 | 2048² | 125 / 220 / 275 / — |
+| `experimental` | 25,000 | 10,500 | 3,800 | 1,500 | 96 | 2048² | 165 / 260 / 330 / — |
+| `projectile` | 250 | 80 | — | — | 1 | 512² | 60 / — |
+
+Authored levels above budget warn. Missing levels are **generated** (quadric simplification of
+LOD0 to `min(budget, LOD0 × budget ratio)`): seams, open borders and bone borders stay fixed,
+and the team-mask zone is collapsed last, so army colour survives to the coarsest level. The
+last level is never hidden by distance; from `290 m` the icon fade takes over (§1.1). Keep UV
+seams few on large panels, or the generator stops above budget and says so.
+
+### 7.4 Textures and the team-colour mask
+- PNG sources (KTX2 only uncompressed RGBA8), power-of-two (error), within the class size
+  (warning), `_rme` the size of `_albedo_team` (error).
+- Team mask measured on the **top-projected LOD0 area** (the importer rasterises the top view
+  and samples the mask): 12–45 % allowed, 18–30 % target (warnings). Further warnings: more than
+  10 % of masked texels at mid values (`0.46–0.84`), saturated RGB under panels (keep
+  `#B8B8B8`–`#D4D4D4`), emissive texels carrying team mask (glow stays faction-coloured), glow
+  area above the caps, more than 5 % of the albedo darker than `#282A2E`.
+- Shipped as the engine's FA-compatible pair: `_Albedo.dds` (RGB) + `_SpecTeam.dds` (R metallic,
+  G legacy specular, B emissive, A team mask), mixed in the unit shader as
+  `mix(albedo, army, mask × 0.85)`.
+
+### 7.5 Strategic icons
+- 32×32 RGBA, bottom-right 10×10 count corner empty, light fill (`#E8EEF5`) + dark 2 px contour
+  (`#10141A`) so the army colour tints the fill and the contour stays dark (warnings). Frame by
+  faction and domain, glyph by role, tier pips (§5). `:sel` is derived when not authored; with
+  no icon at all the importer generates a silhouette placeholder and warns.
+
+### 7.6 Silhouette readability at strategic zoom
+1. **Two-angle test, automated:** the import report gives the fill of LOD0's solid silhouette at
+   48×48 from straight above and in the 3/4 gameplay view (30° yaw, 35° pitch); below 10 % it
+   warns (thin, spidery reads vanish at operational zoom). `--previews DIR` writes both images
+   for the playtester's 3-second check. The Gnat's first draft failed at 7 % (3/4) and shipped
+   at 30 % / 12 % after bulking the shell, legs and antenna (§1.2 rule 3).
+2. **Operational band:** `farust asset view PKG ID --telephoto --distance 115` (LOD1) and
+   `--distance 180..230` (LOD2) at default pitch; the role read and the team-colour massing must
+   survive, and the mechanic geometry (§1.4) must still be there.
+3. **Strategic band:** `farust asset view PKG ID --distance 480 --armies '#7AB82E,#E8C000,#1C2E6B,#CC79A7'`
+   (units 40 m apart) shows only icons; each must read in every army colour (default, yellow, navy, Okabe–Ito
+   magenta) and the frame must name the faction.
+4. **Faction colour language:** test with the faction's default army colour (§1.6 table) and
+   with the other factions' defaults side by side; the chassis and glow colours must say the
+   faction even when the army colour is another faction's.

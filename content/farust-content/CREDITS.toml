@@ -1,0 +1,22 @@
+# Per-file attribution of the farust-content package (docs/art/PIPELINE.md §6).
+# `farust asset check` fails when a shipped file is not matched by an [[asset]] paths glob.
+
+[package]
+name = "farust-content"
+licence = "CC-BY-SA-4.0"
+attribution = "farust-content contributors"
+
+[[asset]]
+paths = ["factions/bloom/units/bloom_gnat.bp",
+         "factions/bloom/meshes/bloom_gnat_*.scm",
+         "factions/bloom/anims/bloom_gnat_*.sca",
+         "factions/bloom/textures/bloom_gnat_*.dds",
+         "factions/bloom/icons/bloom_gnat_*.png",
+         "factions/bloom/audio/*/bloom_gnat_*.wav"]
+title = "Gnat (Verdant Bloom T1 scout): mesh, rig, idle/move clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true          # made for farust from ART_STYLE §2.6; not traced or derived from any game's assets
+ai_assisted = true
+notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/bloom/bloom_gnat/author_bloom_gnat.py, a script written by Claude (Anthropic) for farust; no image, model or sound generator and no external asset was used."

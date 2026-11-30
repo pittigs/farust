@@ -3000,7 +3000,7 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
 - Exit: all FA goldens unchanged after the move; a test mod adds a fifth faction made of
   re-skinned FA units purely as data and it plays a full AI-vs-AI skirmish.
 
-### Phase 123 — Original asset pipeline (planned)
+### Phase 123 — Original asset pipeline (done)
 - glTF 2.0 → engine meshes/skeletons/animations, PNG/KTX2 → engine textures with team
   colour masks, LOD generation (Phase 77 chain), sound import; an art style guide
   (silhouette readability at strategic zoom, faction colour language, strategic icons);
@@ -3008,6 +3008,131 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
   CC0), downloaded like a mod.
 - Exit: a sample unit authored in Blender goes through the pipeline and renders with LODs,
   team colour, animation and icon; package verified by hash on install.
+- glTF reader (`src/gltf.rs`, no new crate: the engine's JSON reader + own accessor code):
+  `.gltf` (external `.bin` next to it or base64 `data:` URIs) and `.glb`; every accessor
+  component type incl. normalized integers and byte strides, nodes with TRS or `matrix`,
+  meshes / primitives, skins, LINEAR / STEP / CUBICSPLINE animation samplers. Rejected with a
+  reason: sparse accessors, `extensionsRequired` (Draco etc.), out-of-range accessors / indices,
+  node cycles, non-relative buffer URIs.
+- Importer (`src/asset_import.rs`, `farust asset import SRC.glb|SRC_DIR --package DIR [--id]
+  [--faction] [--class swarm|t1|t2|t3|acu|experimental|projectile] [--name] [--previews DIR]
+  [--dry-run] [--strict]`; `farust content …` is an alias). Output is the engine's own formats,
+  so every existing loader reads it: `meshes/<id>_lod{N}.scm` (MODL v5), `anims/<id>_<clip>.sca`
+  (ANIM v5, 30 fps), `textures/<id>_Albedo.dds` + `_SpecTeam.dds` (+ `_normalsTS.dds`; BGRA8
+  with mips; SpecTeam = metallic / legacy spec `(1 − R)(0.35 + 0.65 G)` / emissive / team
+  mask, i.e. exactly what `pack_albedo_team_mask` and `SpecGlowMap` consume), `icons/<id>_rest
+  .png` + `_sel.png`, `audio/<folder>/<id>_<event>.wav` (48 kHz 16-bit `PcmClip`s) and
+  `units/<id>.bp` (FA blueprint syntax: `Display.Mesh.LODs` with `LODCutoff`, `AnimationIdle` /
+  `AnimationWalk`, `Display.Clips`, `Display.StrategicIcon`, `Audio`, `Import.SourceSha256`).
+  `load_content_unit` reads it back into meshes, a `UnitRig` (idle / move→walk / fire / build /
+  death clips) and packed textures.
+  - Coordinate frame: FA meshes are +Y up, +Z forward, +X = the unit's left (checked on the
+    UEF / Cybran / Aeon ACU bone positions), which is glTF's frame, so nothing is mirrored; 1
+    Blender unit = 1 world unit. glTF inverse bind matrices are stored as-is (same layout as the
+    SCM raw rows); bone rest TRS = `inverse(world(parent joint)) · world(joint)`, so armature
+    object transforms are folded into `root`.
+  - Skinning: the engine skins rigidly (one bone per vertex), so up to 4 influences are
+    accepted and each vertex follows its dominant joint (blended vertices are counted in the
+    report); `JOINTS_1` (> 4 influences) is an error.
+  - Errors with a fix hint: no UVs, no `root` bone or several root bones, bone budget per class
+    (ART_STYLE §1.4) / 255, non-unit bone scale in the rest pose, negative (mirroring) node
+    scale, > 65 535 vertices per level, non-contiguous / > 4 LOD levels, centimetre exports
+    (> 50 units), Z-up exports (stands on Z = 0, centred in Y), unknown clip names (`idle move
+    fire build death deploy mutate swap_hardpoint`, `<clip>.<variant>`), root motion, missing
+    weights, non-triangle primitives. Warnings: origin off the ground / off-centre, size outside
+    the class band, LOD triangle budgets, non-seamless loops, clip lengths (`fire` ≤ 0.6 s,
+    `idle` 2–6 s, `swap_hardpoint` 5 s), ignored scale keys, several materials, UVs outside 0–1,
+    bind ≠ rest pose, missing normals (computed).
+  - LOD generation (`src/mesh_simplify.rs`): quadric error metric half-edge collapse with UV /
+    normal seams, open borders and rigid-bone borders locked, flip and link-condition checks,
+    deterministic tie-breaks; the cost adds `area · |Δuv|²` and collapses that cross the
+    team-mask border (sampled from `<id>_albedo_team` per vertex) run last, so the army-colour
+    zone survives to the coarsest level (found by the exit render: without it LOD2 of the sample
+    lost its frond plates to their rim UVs). Authored `<id>_LOD1..3` are used as given; missing
+    levels are generated to the class budgets with the class's suggested cutoffs (T1 70 / 160 m,
+    last level never hidden: the icon fade takes over).
+  - Textures: PNG (any colour type / depth) and KTX2 (uncompressed R8G8B8(A8) UNORM/SRGB; BCn /
+    Basis rejected with a "commit the PNG" hint). Power-of-two, class size budget, `_rme` same
+    size as `_albedo_team`. Team-mask rules (ART_STYLE §1.3) measured: coverage of the
+    **top-projected** LOD0 area (software raster of the top view, 12–45 % allowed, 18–30 %
+    target), mid-value masks, saturated RGB under the mask, emissive texels carrying the mask,
+    glow area cap, too-dark albedo.
+  - Icons: authored 32×32 `<id>_icon_rest.png` (+ `_sel`) validated (size, clear bottom-right
+    10×10 count corner, light fill + dark contour), or a placeholder generated from the top-down
+    silhouette with tier pips; `:sel` derived when missing.
+  - Silhouette check (ART_STYLE §1.2 two-angle test): LOD0 as solid black on white at 48×48 from
+    the top and in the 3/4 gameplay view; < 10 % fill warns (it flagged the first version of the
+    sample at 7 % in 3/4 — shell, legs and antenna were bulked up to 12 %); `--previews DIR`
+    writes the images.
+  - Sounds: WAV (PCM 8/16/24/32, float 32, extensible) and Ogg Vorbis (`lewton =0.10.2`, pure
+    Rust, the only new dependency) → resampled to 48 kHz; peak, channel and length checks.
+- Content package (`src/content_pack.rs`, `content/farust-content/`, `farust asset pack | check
+  | bundle | install | view`): `package.toml` (`[package]` with uid / version / **licence**
+  limited to `CC0-1.0` or `CC-BY-SA-4.0`; `[files]` = SHA-256 of every shipped file, rewritten
+  by `pack`), `mod_info.lua` (Phase 24/87 identity, must match), `LICENSE-<licence>.txt` (full
+  legal text required), `CREDITS.toml` (PIPELINE §6 fields; every shipped file must match an
+  `[[asset]]` glob; NC/ND or unlisted licences refused; `ai_assisted = true` needs notes), runtime
+  files under `factions/<faction>/…`; `src/` (authoring sources) is never shipped. Bundle =
+  `FARCP1` + manifest + files. Install goes through the Phase 87 index path, generalised as
+  `mod_index::install_index_mod_with_assets` (binary assets + a re-verification callback; the
+  text-only `install_index_mod` is unchanged): bundle SHA-256 vs the expected / index hash, every
+  file vs the manifest, no missing or unlisted files, temp copy re-hashed from disk before it
+  replaces `<mods dir>/<uid>/`, `.farust-index` marker, hand-made folders never replaced. The
+  package has no `units/` folder at its root, so enabling it as a mod changes no FA roster.
+  `.gitattributes` keeps the package's bytes free of EOL conversion (hashes).
+- Sample unit `bloom_gnat` (Verdant Bloom T1 scout, ART_STYLE §2.6): original design (fluted
+  seed shell, seed-glass cockpit blister, two veined frond plates as the team zone inside a
+  verdigris rim, three arched root legs with graft collars, whip antenna with a frond tip).
+  Blender is not installed here, so `src/bloom/bloom_gnat/author_bloom_gnat.py` (stdlib Python)
+  writes what Blender's exporter writes with the PIPELINE §2.5 settings: `.glb` with armature
+  node `bloom_gnat_rig`, 10 bones (`root`, `body`, three 2-bone legs, 2-bone antenna), mesh
+  `bloom_gnat_LOD0` (1 340 triangles), sampled `idle` (3 s breathing loop) and `move` (0.8 s
+  tripod gait) actions, PBR PNGs (256² albedo/team + RME, 64² flat normal), icons from SVG via
+  `rsvg-convert` (Bloom leaf-shield land frame, eye-ring scout glyph, one T1 pip), a synthesised
+  footstep WAV and a selection chirp encoded to Ogg with ffmpeg. Import: LOD1 580 / LOD2 222
+  triangles generated, team colour 22 % of the top view, silhouettes 30 % / 12 %, zero warnings.
+  `CREDITS.toml` marks it original and AI-assisted (script written by Claude).
+- `farust asset view PKG UNIT [--distance --pitch --yaw --anim CLIP --anim-time --armies
+  '#RRGGBB,…' --telephoto --size] --snapshot OUT.png` (`src/asset_view.rs`) renders through the
+  skirmish unit path: `create_mesh_template` per LOD with the packed albedo/team + spec/glow,
+  GPU skinning from the rig palette, a `UnitDrawList` record per army with the Phase 77
+  `LodChain` and the mesh → icon fade, and the authored `:rest` icon in the HUD icon pass tinted
+  with the army colour; GPU only through `gpu_ctx`. `--telephoto` narrows the lens so a unit
+  fills the frame at any distance while LOD selection keeps the real eye distance.
+- Exit met (`asset_view::tests`, snapshots in `target/asset_pipeline/`, all looked at):
+  - `committed_sample_matches_a_fresh_import`: re-importing the committed sources reproduces
+    every committed engine file (byte-identical; SCM/SCA floats within 1e-5 because slerp's
+    transcendental functions may differ by an ulp across platforms), with no warnings, and the
+    committed package passes `asset check`.
+  - `phase123_exit_install_and_render_sample_unit`: the package is bundled, installed with its
+    SHA-256 verified; flipping one bit of the albedo inside the bundle is refused naming
+    `bloom_gnat_Albedo.dds` ("fails hash verification"), the same bundle against the original
+    hash is refused too. From the installed copy: telephoto renders at 40 / 115 / 230 m select
+    LOD0 / LOD1 / LOD2 (asserted through the culler's `CullView::emit`), each differs from the
+    ground-only image and changes where the army colour changes (team zone present on every
+    level); two armies (moss `#7AB82E`-ish and Okabe–Ito `#CC79A7`) each show their own colour
+    (swap test + hue sign); idle vs. two points of the walk cycle differ by > 800 pixels; at
+    480 m both meshes are faded out (no LOD emitted, icon alpha 1) and each unit shows the
+    authored icon tinted in its army colour with its dark contour.
+  - Unit tests: glTF (GLB = JSON parse, error cases), simplifier (closed sphere reaches target
+    without flips and keeps volume, borders / bone borders locked, deterministic), importer
+    (skinned box → SCM/SCA/DDS round trips, rig skinning identity at rest, every validation
+    error, textures / KTX2 / icon / WAV / OGG), package (TOML subset, globs, pack → check →
+    bundle → install, tamper / unlisted / uncredited / licence / hand-made-folder refusals).
+- Leftovers: the skirmish catalogue does not spawn content units yet (Phase 122's faction
+  framework consumes `units/<id>.bp`); engine skinning stays rigid (blended weights are baked to
+  the dominant bone); shipping textures are uncompressed BGRA8 DDS (BC7/BC5 KTX2 encoding is not
+  written; KTX2 input is uncompressed only); normal maps are imported but the unit shader does
+  not sample them yet; `_cutout` second material slots are not supported; scale keys
+  (`hold_fill`, rings) are dropped at import and must be driven by the engine at runtime; the
+  rendezvous mod index stores text-only `FARMD1` bundles, so content bundles install from a file
+  / folder (`--sha256` = the published hash) and publishing them to the index is still to do;
+  Blender itself was not available, so the sample follows the exporter conventions from a
+  script rather than a `.blend`. `asset view` uses the engine's default lighting (no map), where
+  bright army colours read pale on upward faces. The `:sel` icons carry corner ticks in the cell
+  margin; `asset view` packs its icons with a transparent gutter because bilinear sampling at a
+  quad edge picked the neighbouring cell's ticks up as a faint line — the game's tightly packed
+  `StrategicIconAtlas` needs a gutter or half-texel UV inset before content icons join it.
 
 ### Arc X — Three new factions (124–128)
 
