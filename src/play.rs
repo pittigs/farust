@@ -183,12 +183,13 @@ impl UnitMeshCache {
     /// Loads normalized `.scm` meshes (`LOD1`/`LOD0`) and `_Albedo`+`_SpecTeam` textures from
     /// `units.scd` (with `textures.scd` fallback) in parallel, concurrently with [`LivingBattlefield::load`].
     pub fn load(game_dir: Option<&Path>, catalog: &Catalog) -> Self {
-        let entries: Vec<(String, Role, f32)> = catalog
+        // Phase 122: a re-skinned unit loads its source unit's art (`Catalog::art_id`).
+        let entries: Vec<(String, Role, f32, String)> = catalog
             .types
             .iter()
             .map(|(id, utype)| {
                 let target_span = (utype.size[0].max(utype.size[2]) as f32 / SCALE as f32).max(1.6);
-                (id.clone(), utype.role, target_span)
+                (id.clone(), utype.role, target_span, catalog.art_id(id).to_ascii_lowercase())
             })
             .collect();
 
@@ -200,8 +201,7 @@ impl UnitMeshCache {
                 let units_scd = gamedata.join("units.scd");
                 let norm_key = |n: &str| n.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
                 let mut wanted = std::collections::HashSet::with_capacity(entries.len() * 4);
-                for (id, _, _) in &entries {
-                    let l = id.to_ascii_lowercase();
+                for (_, _, _, l) in &entries {
                     for suf in ["_lod0.scm", "_lod1.scm", "_albedo.dds", "_specteam.dds"] {
                         wanted.insert(format!("units/{l}/{l}{suf}"));
                     }
@@ -213,8 +213,7 @@ impl UnitMeshCache {
 
                 let missing_albedo: std::collections::HashSet<String> = entries
                     .iter()
-                    .filter_map(|(id, _, _)| {
-                        let l = id.to_ascii_lowercase();
+                    .filter_map(|(_, _, _, l)| {
                         let p = format!("units/{l}/{l}_albedo.dds");
                         (!files.contains_key(&p)).then_some(p)
                     })
@@ -230,8 +229,7 @@ impl UnitMeshCache {
                 }
 
                 let threads = crate::jobs::default_thread_count();
-                crate::jobs::par_map_ordered(&entries, threads, |_, (id, role, target_span)| {
-                    let l = id.to_ascii_lowercase();
+                crate::jobs::par_map_ordered(&entries, threads, |_, (id, role, target_span, l)| {
                     let mut loaded = None;
                     for suf in ["_lod0.scm", "_lod1.scm"] {
                         if let Some(bytes) = files.get(&format!("units/{l}/{l}{suf}"))
@@ -257,7 +255,7 @@ impl UnitMeshCache {
             } else {
                 entries
                     .iter()
-                    .map(|(id, role, target_span)| (id.clone(), procedural_role_mesh(*role, *target_span)))
+                    .map(|(id, role, target_span, _)| (id.clone(), procedural_role_mesh(*role, *target_span)))
                     .collect()
             };
 

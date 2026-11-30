@@ -477,16 +477,18 @@ fn parse_mechanics(v: &Value) -> Result<Mechanics, String> {
     let kind = |k: &str| -> (String, Option<&Value>) {
         match v.get(k) {
             Some(Value::Str(s)) => (s.to_ascii_lowercase(), None),
-            Some(t @ Value::Table { .. }) => {
-                (t.get_str("Kind").unwrap_or("standard").to_ascii_lowercase(), Some(t))
-            }
+            Some(t @ Value::Table { .. }) => (t.get_str("Kind").unwrap_or("standard").to_ascii_lowercase(), Some(t)),
             _ => ("standard".into(), None),
         }
     };
     let economy = match kind("Economy") {
         (k, _) if k == "standard" => EconomyRule::Standard,
-        (k, Some(t)) if k == "scaled" => EconomyRule::Scaled { mass_pct: pct(t, "MassPct")?, energy_pct: pct(t, "EnergyPct")? },
-        (k, _) => return Err(format!("unknown Economy rule '{k}' (Standard, {{ Kind = 'Scaled', MassPct, EnergyPct }})")),
+        (k, Some(t)) if k == "scaled" => {
+            EconomyRule::Scaled { mass_pct: pct(t, "MassPct")?, energy_pct: pct(t, "EnergyPct")? }
+        }
+        (k, _) => {
+            return Err(format!("unknown Economy rule '{k}' (Standard, {{ Kind = 'Scaled', MassPct, EnergyPct }})"));
+        }
     };
     let construction = match kind("Construction") {
         (k, _) if k == "standard" => ConstructionRule::Standard,
@@ -802,6 +804,49 @@ pub fn cached_lobby_entries() -> Vec<(String, String)> {
     let v = active_lobby_entries();
     *g = Some((Instant::now(), v.clone()));
     v
+}
+
+/// `farust factions [GAME_DIR]`: the faction registry of the enabled mods (`--mod` adds
+/// one), and with game data each faction's catalog roster size and ACU.
+pub fn cmd_factions(args: &[String]) -> Result<(), String> {
+    let mods = crate::mods::active()?;
+    let defs = registry(&mods)?;
+    let game_dir = args
+        .iter()
+        .skip(2)
+        .scan(false, |skip, a| {
+            let out = if *skip || a.starts_with("--") { None } else { Some(a.clone()) };
+            *skip = a.starts_with("--") && a != "--json";
+            Some(out)
+        })
+        .flatten()
+        .next()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::scd::default_game_dir);
+    let catalog = crate::skirmish::Catalog::load_with_mods(&game_dir, &mods).ok();
+    println!("{} factions ({} from mods):", defs.len(), defs.len() - FA_FACTION_COUNT);
+    for d in &defs {
+        let src = match &d.source {
+            FactionSource::BuiltIn => "built-in".to_string(),
+            FactionSource::Mod { name, .. } => format!("mod '{name}'"),
+        };
+        let roster = catalog
+            .as_ref()
+            .map(|c| {
+                format!(" | {} playable units, ACU {}", c.faction_roster(d.wire_id as usize).len(), d.roster.commander)
+            })
+            .unwrap_or_default();
+        println!(
+            "  {:>2} {:<10} {:<18} category {:<10} {src} #{:016x}{}{roster}",
+            d.wire_id,
+            d.key,
+            d.name,
+            d.category,
+            d.content_hash,
+            if d.mechanics.is_standard() { String::new() } else { format!(" | mechanics {:?}", d.mechanics) },
+        );
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

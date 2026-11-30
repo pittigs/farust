@@ -186,7 +186,10 @@ mod tests {
             opening("cybran", false).acu,
             &[LandFactory, Mex, Mex, Pgen, Pgen, Pgen, Mex, Mex, LandFactory, Pgen, AirFactory, Pgen]
         );
-        assert_eq!(opening("aeon", false).acu, &[LandFactory, Mex, Mex, Pgen, Hydro, Pgen, Mex, Mex, LandFactory, Pgen, Pgen]);
+        assert_eq!(
+            opening("aeon", false).acu,
+            &[LandFactory, Mex, Mex, Pgen, Hydro, Pgen, Mex, Mex, LandFactory, Pgen, Pgen]
+        );
         assert_eq!(
             opening("seraphim", false).acu,
             &[LandFactory, Pgen, Mex, Mex, Pgen, Mex, Mex, Pgen, LandFactory, Pgen, Pgen]
