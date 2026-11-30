@@ -951,6 +951,27 @@ impl TurnTransport for MigratingClient {
     }
 }
 
+/// Phase 95: host-migration hello / resume frames (fuzz targets).
+pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
+    use crate::fuzz_net::{Outcome, Target};
+    let h = Hello { army: 2, old_host: 0, next_turn: 77, last: Some(vec![3, 1, 4]) };
+    let seeds = vec![
+        encode_hello(&h),
+        encode_hello(&Hello { last: None, ..h }),
+        encode_resume(&Resume::Go { turn: 9, bundle: None }),
+        encode_resume(&Resume::Go { turn: 10, bundle: Some(vec![1; 300]) }),
+        encode_resume(&Resume::Reject("nope".into())),
+        encode_resume(&Resume::Closed("too late".into())),
+    ];
+    vec![Target::new("net.migrate", seeds, |d| {
+        if d.first() == Some(&MSG_MIGRATE_HELLO) {
+            Outcome::encoded(decode_hello(d), encode_hello)
+        } else {
+            Outcome::encoded(decode_resume(d), encode_resume)
+        }
+    })]
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{

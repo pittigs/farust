@@ -539,7 +539,8 @@ impl SoundBank {
 
         // Read cue names sequentially from `offs[2]` (matches Cue order in XSB).
         let cn_off = offs[2] as usize;
-        let mut cue_names = Vec::with_capacity(num_total);
+        // Phase 95: capacities bounded by what the file can hold (counts are u16 each).
+        let mut cue_names = Vec::with_capacity(num_total.min(cue_name_table_len / 2 + 1));
         if cn_off < bytes.len() && cue_name_table_len > 0 {
             let cn_end = (cn_off + cue_name_table_len).min(bytes.len());
             let mut pos = cn_off;
@@ -553,7 +554,7 @@ impl SoundBank {
             }
         }
 
-        let mut cues = Vec::with_capacity(num_simple + num_complex);
+        let mut cues = Vec::with_capacity((num_simple + num_complex).min(bytes.len() / 5));
         let mut idx = 0usize;
 
         let sc_off = offs[0] as usize;
@@ -2259,6 +2260,86 @@ fn run_audio_worker(mixer: Arc<Mutex<Mixer>>, stop: Arc<AtomicBool>, output_ok: 
     drop(sink);
 }
 
+/// A one-cue SoundBank (tests and the Phase 25/95 parser fuzzer).
+pub(crate) fn synthetic_xsb() -> Vec<u8> {
+    let mut xsb = vec![0u8; 256];
+    xsb[0..4].copy_from_slice(SDBK_MAGIC);
+    xsb[19..21].copy_from_slice(&1u16.to_le_bytes()); // simple cues = 1
+    xsb[25..27].copy_from_slice(&1u16.to_le_bytes()); // total cues = 1
+    xsb[27] = 1; // 1 wavebank
+    let cn = b"Test_Cue\0";
+    xsb[30..32].copy_from_slice(&(cn.len() as u16).to_le_bytes());
+    let sc_off = 138u32;
+    let cn_off = 148u32;
+    let wb_off = 160u32;
+    let snd_off = 224u32;
+    let offs = [sc_off, u32::MAX, cn_off, u32::MAX, u32::MAX, u32::MAX, wb_off, u32::MAX, u32::MAX, snd_off];
+    for (i, v) in offs.iter().enumerate() {
+        xsb[34 + i * 4..38 + i * 4].copy_from_slice(&v.to_le_bytes());
+    }
+    xsb[74..78].copy_from_slice(b"Test");
+    xsb[sc_off as usize + 1..sc_off as usize + 5].copy_from_slice(&snd_off.to_le_bytes());
+    xsb[cn_off as usize..cn_off as usize + cn.len()].copy_from_slice(cn);
+    xsb[wb_off as usize..wb_off as usize + 4].copy_from_slice(b"Test");
+    xsb[snd_off as usize] = 0; // simple
+    xsb[snd_off as usize + 7..snd_off as usize + 9].copy_from_slice(&12u16.to_le_bytes());
+    xsb[snd_off as usize + 9..snd_off as usize + 11].copy_from_slice(&3u16.to_le_bytes());
+    xsb[snd_off as usize + 11] = 0;
+    xsb
+}
+
+/// A one-entry 16-bit PCM WaveBank (tests and the Phase 25/95 parser fuzzer).
+pub(crate) fn synthetic_xwb() -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(WBND_MAGIC);
+    buf.extend_from_slice(&43u32.to_le_bytes());
+    buf.extend_from_slice(&42u32.to_le_bytes());
+    let bank_data_off = 52u32;
+    let bank_data_len = 96u32;
+    let meta_off = bank_data_off + bank_data_len;
+    let meta_len = 24u32;
+    let names_off = meta_off + meta_len;
+    let names_len = 64u32;
+    let wave_off = names_off + names_len;
+    let wave_samples: Vec<i16> = (0..160).map(|i| ((i * 512) % 16000) as i16).collect();
+    let wave_len = (wave_samples.len() * 2) as u32;
+
+    for (o, l) in
+        [(bank_data_off, bank_data_len), (meta_off, meta_len), (0, 0), (names_off, names_len), (wave_off, wave_len)]
+    {
+        buf.extend_from_slice(&o.to_le_bytes());
+        buf.extend_from_slice(&l.to_le_bytes());
+    }
+
+    buf.extend_from_slice(&0u32.to_le_bytes()); // non-compact
+    buf.extend_from_slice(&1u32.to_le_bytes()); // entry_count=1
+    let mut bname = [0u8; 64];
+    bname[..4].copy_from_slice(b"Test");
+    buf.extend_from_slice(&bname);
+    buf.extend_from_slice(&24u32.to_le_bytes()); // meta_size
+    buf.extend_from_slice(&64u32.to_le_bytes()); // name_size
+    buf.extend_from_slice(&4u32.to_le_bytes()); // alignment
+    buf.extend_from_slice(&0u32.to_le_bytes()); // compact_fmt
+    buf.extend_from_slice(&[0u8; 8]);
+
+    // Entry metadata (24B): tag=0, ch=1, sr=32000, ba=2, bps16=1
+    let mini_fmt: u32 = (1 << 2) | (32000 << 5) | (2 << 23) | (1 << 31);
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&mini_fmt.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&wave_len.to_le_bytes());
+    buf.extend_from_slice(&[0u8; 8]);
+
+    let mut ename = [0u8; 64];
+    ename[..5].copy_from_slice(b"boom0");
+    buf.extend_from_slice(&ename);
+
+    for s in wave_samples {
+        buf.extend_from_slice(&s.to_le_bytes());
+    }
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2289,57 +2370,6 @@ mod tests {
         assert!((m.master() - STOCK_MASTER * 0.5).abs() < 1e-6);
     }
 
-    fn build_synthetic_xwb() -> Vec<u8> {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(WBND_MAGIC);
-        buf.extend_from_slice(&43u32.to_le_bytes());
-        buf.extend_from_slice(&42u32.to_le_bytes());
-        let bank_data_off = 52u32;
-        let bank_data_len = 96u32;
-        let meta_off = bank_data_off + bank_data_len;
-        let meta_len = 24u32;
-        let names_off = meta_off + meta_len;
-        let names_len = 64u32;
-        let wave_off = names_off + names_len;
-        let wave_samples: Vec<i16> = (0..160).map(|i| ((i * 512) % 16000) as i16).collect();
-        let wave_len = (wave_samples.len() * 2) as u32;
-
-        for (o, l) in
-            [(bank_data_off, bank_data_len), (meta_off, meta_len), (0, 0), (names_off, names_len), (wave_off, wave_len)]
-        {
-            buf.extend_from_slice(&o.to_le_bytes());
-            buf.extend_from_slice(&l.to_le_bytes());
-        }
-
-        buf.extend_from_slice(&0u32.to_le_bytes()); // non-compact
-        buf.extend_from_slice(&1u32.to_le_bytes()); // entry_count=1
-        let mut bname = [0u8; 64];
-        bname[..4].copy_from_slice(b"Test");
-        buf.extend_from_slice(&bname);
-        buf.extend_from_slice(&24u32.to_le_bytes()); // meta_size
-        buf.extend_from_slice(&64u32.to_le_bytes()); // name_size
-        buf.extend_from_slice(&4u32.to_le_bytes()); // alignment
-        buf.extend_from_slice(&0u32.to_le_bytes()); // compact_fmt
-        buf.extend_from_slice(&[0u8; 8]);
-
-        // Entry metadata (24B): tag=0, ch=1, sr=32000, ba=2, bps16=1
-        let mini_fmt: u32 = (1 << 2) | (32000 << 5) | (2 << 23) | (1 << 31);
-        buf.extend_from_slice(&0u32.to_le_bytes());
-        buf.extend_from_slice(&mini_fmt.to_le_bytes());
-        buf.extend_from_slice(&0u32.to_le_bytes());
-        buf.extend_from_slice(&wave_len.to_le_bytes());
-        buf.extend_from_slice(&[0u8; 8]);
-
-        let mut ename = [0u8; 64];
-        ename[..5].copy_from_slice(b"boom0");
-        buf.extend_from_slice(&ename);
-
-        for s in wave_samples {
-            buf.extend_from_slice(&s.to_le_bytes());
-        }
-        buf
-    }
-
     fn tone(frames: usize, amp: f32) -> PcmClip {
         PcmClip {
             sample_rate: OUTPUT_SAMPLE_RATE,
@@ -2362,7 +2392,7 @@ mod tests {
 
     #[test]
     fn parses_xwb_decodes_pcm_and_emits_wav() {
-        let bytes = build_synthetic_xwb();
+        let bytes = super::synthetic_xwb();
         let wb = WaveBank::parse(bytes.clone()).expect("parse synthetic xwb");
         assert_eq!(wb.name, "Test");
         assert_eq!(wb.entries.len(), 1);
@@ -2421,30 +2451,7 @@ mod tests {
 
     #[test]
     fn parses_xsb_simple_cue() {
-        let mut xsb = vec![0u8; 256];
-        xsb[0..4].copy_from_slice(SDBK_MAGIC);
-        xsb[19..21].copy_from_slice(&1u16.to_le_bytes()); // simple cues = 1
-        xsb[25..27].copy_from_slice(&1u16.to_le_bytes()); // total cues = 1
-        xsb[27] = 1; // 1 wavebank
-        let cn = b"Test_Cue\0";
-        xsb[30..32].copy_from_slice(&(cn.len() as u16).to_le_bytes());
-        let sc_off = 138u32;
-        let cn_off = 148u32;
-        let wb_off = 160u32;
-        let snd_off = 224u32;
-        let offs = [sc_off, u32::MAX, cn_off, u32::MAX, u32::MAX, u32::MAX, wb_off, u32::MAX, u32::MAX, snd_off];
-        for (i, v) in offs.iter().enumerate() {
-            xsb[34 + i * 4..38 + i * 4].copy_from_slice(&v.to_le_bytes());
-        }
-        xsb[74..78].copy_from_slice(b"Test");
-        xsb[sc_off as usize + 1..sc_off as usize + 5].copy_from_slice(&snd_off.to_le_bytes());
-        xsb[cn_off as usize..cn_off as usize + cn.len()].copy_from_slice(cn);
-        xsb[wb_off as usize..wb_off as usize + 4].copy_from_slice(b"Test");
-        xsb[snd_off as usize] = 0; // simple
-        xsb[snd_off as usize + 7..snd_off as usize + 9].copy_from_slice(&12u16.to_le_bytes());
-        xsb[snd_off as usize + 9..snd_off as usize + 11].copy_from_slice(&3u16.to_le_bytes());
-        xsb[snd_off as usize + 11] = 0;
-
+        let xsb = super::synthetic_xsb();
         let sb = SoundBank::parse(&xsb).expect("parse synthetic xsb");
         assert_eq!(sb.name, "Test");
         assert_eq!(sb.cues.len(), 1);
@@ -2678,7 +2685,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&voice_dir).unwrap();
 
-        let xwb = build_synthetic_xwb();
+        let xwb = super::synthetic_xwb();
         std::fs::write(voice_dir.join("Test.xwb"), &xwb).unwrap();
 
         let mut xsb = vec![0u8; 256];

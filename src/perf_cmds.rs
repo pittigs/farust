@@ -853,11 +853,12 @@ pub fn cmd_fuzz_parsers(args: &[String]) -> Result<(), String> {
         seeds.extend(real);
     }
     let t0 = Instant::now();
-    let report = crate::fuzz::run(&seeds, iters, seed, &mut |_, _| None);
+    // Phase 95: the allocation guard is in every build, so the CLI checks allocations too.
+    let report = crate::fuzz::run(&seeds, iters, seed, &mut crate::fuzz::alloc_check);
     print!("{}", crate::fuzz::format_report(&report));
     println!("{} iterations in {:.1} s, panics: {}", iters, t0.elapsed().as_secs_f64(), report.panics());
-    if report.panics() > 0 {
-        return Err(format!("{} parser panics found", report.panics()));
+    if !report.findings.is_empty() {
+        return Err(format!("{} parser findings ({} panics)", report.findings.len(), report.panics()));
     }
     Ok(())
 }

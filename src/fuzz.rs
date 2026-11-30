@@ -20,10 +20,14 @@ pub enum Kind {
     Dds,
     EffectBp,
     Loc,
+    /// Phase 95: XACT audio banks.
+    Xwb,
+    Xsb,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [Kind::Scm, Kind::Sca, Kind::ScMap, Kind::Dds, Kind::EffectBp, Kind::Loc];
+    pub const ALL: [Kind; 8] =
+        [Kind::Scm, Kind::Sca, Kind::ScMap, Kind::Dds, Kind::EffectBp, Kind::Loc, Kind::Xwb, Kind::Xsb];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -33,6 +37,8 @@ impl Kind {
             Kind::Dds => "dds",
             Kind::EffectBp => "effectbp",
             Kind::Loc => "loc",
+            Kind::Xwb => "xwb",
+            Kind::Xsb => "xsb",
         }
     }
 }
@@ -279,6 +285,23 @@ pub fn exercise(kind: Kind, data: &[u8]) -> bool {
             let _ = crate::loc::split_loc_tag(&decoded);
             ok_db || ok_tt
         }
+        Kind::Xwb => match crate::xact::WaveBank::parse(data.to_vec()) {
+            Ok(wb) => {
+                for i in 0..wb.entries.len().min(4) {
+                    let _ = wb.decode(i);
+                    let _ = wb.to_wav_bytes(i);
+                }
+                true
+            }
+            Err(_) => false,
+        },
+        Kind::Xsb => match crate::xact::SoundBank::parse(data) {
+            Ok(sb) => {
+                let _ = sb.cues.len() + sb.wavebank_names.len();
+                true
+            }
+            Err(_) => false,
+        },
     }
 }
 
@@ -311,6 +334,24 @@ pub(crate) fn install_fuzz_panic_hook() {
             LAST_PANIC.with(|p| *p.borrow_mut() = Some(format!("{msg}{loc}")));
         }));
     });
+}
+
+/// Largest legitimate single allocation for an input of `len` bytes: decoded images expand
+/// DXT1 8x (+ RGBA), so allow 64x the input plus a fixed 32 MiB floor.
+pub fn alloc_budget(len: usize) -> usize {
+    (32 << 20) + len.saturating_mul(64)
+}
+
+/// [`run`] check: re-runs the parser with the allocation guard armed and reports a single
+/// allocation above [`alloc_budget`].
+pub fn alloc_check(kind: Kind, data: &[u8]) -> Option<String> {
+    FUZZING.with(|f| f.set(true));
+    alloc_guard::arm();
+    let _ = catch_unwind(AssertUnwindSafe(|| exercise(kind, data)));
+    let peak = alloc_guard::disarm();
+    FUZZING.with(|f| f.set(false));
+    let _ = LAST_PANIC.with(|p| p.borrow_mut().take());
+    (peak > alloc_budget(data.len())).then(|| format!("allocation of {peak} bytes for {}-byte input", data.len()))
 }
 
 /// Runs `iters` mutation iterations over `seeds` (round-robin), starting at `seed`.
@@ -651,6 +692,8 @@ pub fn synthetic_seeds() -> Vec<Seed> {
     for (label, bytes) in synthetic_loc() {
         v.push(Seed { kind: Kind::Loc, label, bytes });
     }
+    v.push(Seed { kind: Kind::Xwb, label: "synthetic.xwb".into(), bytes: crate::xact::synthetic_xwb() });
+    v.push(Seed { kind: Kind::Xsb, label: "synthetic.xsb".into(), bytes: crate::xact::synthetic_xsb() });
     v
 }
 
@@ -727,6 +770,20 @@ pub fn real_seeds(game_dir: &Path, max_per_kind: usize, include_maps: bool) -> V
         }) {
             for (name, bytes) in files.into_iter().take(max_per_kind.max(1)) {
                 out.push(Seed { kind: Kind::EffectBp, label: name, bytes });
+            }
+        }
+    }
+    // Phase 95: the smallest sound banks (the XSBs are a few KB; XWBs reach 250 MB).
+    if let Ok(dir) = std::fs::read_dir(game_dir.join("sounds")) {
+        let mut banks: Vec<(u64, std::path::PathBuf)> = dir
+            .flatten()
+            .filter_map(|e| Some((e.metadata().ok()?.len(), e.path())))
+            .filter(|(len, p)| *len <= 256 * 1024 && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xsb")))
+            .collect();
+        banks.sort();
+        for (_, p) in banks.into_iter().rev().take(max_per_kind) {
+            if let Ok(bytes) = std::fs::read(&p) {
+                out.push(Seed { kind: Kind::Xsb, label: p.display().to_string(), bytes });
             }
         }
     }
@@ -823,12 +880,6 @@ pub(crate) mod alloc_guard {
 mod tests {
     use super::*;
 
-    /// Largest legitimate single allocation for an input of `len` bytes: decoded images expand
-    /// DXT1 8x (+ RGBA), so allow 64x the input plus a fixed 32 MiB floor.
-    fn alloc_budget(len: usize) -> usize {
-        (32 << 20) + len.saturating_mul(64)
-    }
-
     #[test]
     fn panic_hook_records_panics_of_fuzzing_threads_only() {
         install_fuzz_panic_hook();
@@ -863,13 +914,7 @@ mod tests {
         let iters = if have_real { 60_000 } else { 100_000 };
         // Re-run the parser with the allocation guard armed (outside `run`'s own call so the
         // panic counting stays independent of the allocator check).
-        let mut check = |kind: Kind, data: &[u8]| {
-            alloc_guard::arm();
-            let _ = catch_unwind(AssertUnwindSafe(|| exercise(kind, data)));
-            let peak = alloc_guard::disarm();
-            (peak > alloc_budget(data.len()))
-                .then(|| format!("allocation of {peak} bytes for {}-byte input", data.len()))
-        };
+        let mut check = alloc_check;
         let report = run(&seeds, iters, 0x5EED_F00D, &mut check);
         let text = format_report(&report);
         assert!(report.findings.is_empty(), "fuzz findings:\n{text}");

@@ -24,6 +24,8 @@ mod env_vars;
 mod first_run;
 mod flowfield;
 mod fuzz;
+mod fuzz_files;
+mod fuzz_net;
 mod gamepad;
 mod gpu_ctx;
 mod gpu_cull;
@@ -70,11 +72,11 @@ mod settings;
 mod settings_migrate;
 mod sha256;
 mod shadows;
-mod soak;
 mod sim;
 mod sim_profile;
 mod skirmish;
 mod skirmish_ai;
+mod soak;
 mod spatial;
 mod stats;
 mod templates;
@@ -181,6 +183,7 @@ fn print_usage() {
         "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]"
     );
     eprintln!("  farust fuzz-parsers [GAME_DIR] [--iters N] [--seed S] [--no-real]");
+    eprintln!("  farust fuzz-net [--decoder NAME[,NAME..]|all] [--cases N|10M] [--seed S] [--threads T] [--list]");
     eprintln!(
         "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B]"
     );
@@ -464,6 +467,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "latency-probe" => perf_cmds::cmd_latency_probe(args),
         "fuzz-parsers" => perf_cmds::cmd_fuzz_parsers(args),
         "soak" => soak::cmd_soak(args),
+        "fuzz-net" => fuzz_net::cmd_fuzz_net(args),
         "sim-profile" => sim_profile::cmd_sim_profile(args),
         "perf-gate" => sim_profile::cmd_perf_gate(args),
         "desync-bisect" => desync_bisect::cmd_desync_bisect(args),

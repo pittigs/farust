@@ -107,6 +107,9 @@ impl StateDump {
         };
         let mut fields = Vec::new();
         for (i, line) in lines.enumerate() {
+            // Phase 95: carriage returns never end a value (`to_text` writes none; a CRLF
+            // file's last line keeps its '\r' because `lines` only strips "\r\n").
+            let line = line.trim_end_matches('\r');
             if line.is_empty() {
                 continue;
             }

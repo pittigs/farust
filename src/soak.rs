@@ -254,7 +254,10 @@ fn save_roundtrip(catalog: &Catalog, map: &MapContext, replay: &Replay, dir: &Pa
         }
     };
     if !res.verified() {
-        return Err(format!("save loaded at tick {} with hash {:016x}, expected {:016x}", res.tick, res.hash, res.expected_hash));
+        return Err(format!(
+            "save loaded at tick {} with hash {:016x}, expected {:016x}",
+            res.tick, res.hash, res.expected_hash
+        ));
     }
     Ok(())
 }
@@ -286,7 +289,11 @@ fn replay_seeks(catalog: &Catalog, map: &MapContext, replay: &Replay, seed: u64)
         if let Some(cp) = replay.checkpoints.iter().find(|c| c.tick == now)
             && sess.world.state_hash() != cp.hash
         {
-            return Err(format!("seek to tick {now}: hash {:016x}, checkpoint {:016x}", sess.world.state_hash(), cp.hash));
+            return Err(format!(
+                "seek to tick {now}: hash {:016x}, checkpoint {:016x}",
+                sess.world.state_hash(),
+                cp.hash
+            ));
         }
         // Land exactly on a checkpoint now and then (seek targets rarely hit one).
         if let Some(cp) = replay.checkpoints.get((next() as usize) % replay.checkpoints.len().max(1)) {
@@ -373,8 +380,7 @@ fn net_match(catalog: &Catalog, map: &MapContext, seed: u64, ticks: u64, leave_a
                 })
             })
             .collect();
-        let (host_hash, host_tick, rejoins) =
-            host.join().map_err(|_| "host thread panicked".to_string())??;
+        let (host_hash, host_tick, rejoins) = host.join().map_err(|_| "host thread panicked".to_string())??;
         let mut peers = vec![(0, host_hash, host_tick)];
         for c in clients {
             peers.extend(c.join().map_err(|_| "client thread panicked".to_string())??);
@@ -521,8 +527,7 @@ pub fn run_soak(cfg: &SoakConfig) -> Result<SoakReport, String> {
         let tc = Instant::now();
 
         set_phase("ai4v4");
-        let replay =
-            catch_unwind(AssertUnwindSafe(|| ai_match(&catalog, map, seed, cfg.match_ticks, cycle as usize)));
+        let replay = catch_unwind(AssertUnwindSafe(|| ai_match(&catalog, map, seed, cfg.match_ticks, cycle as usize)));
         let replay = match replay {
             Ok(Ok(r)) => {
                 totals.matches += 1;
@@ -591,9 +596,7 @@ pub fn run_soak(cfg: &SoakConfig) -> Result<SoakReport, String> {
 
 fn parse_duration(args: &[String]) -> Result<Duration, String> {
     let num = |flag: &str| -> Result<Option<f64>, String> {
-        crate::flag_str(args, flag)
-            .map(|v| v.parse::<f64>().map_err(|_| format!("invalid {flag} '{v}'")))
-            .transpose()
+        crate::flag_str(args, flag).map(|v| v.parse::<f64>().map_err(|_| format!("invalid {flag} '{v}'"))).transpose()
     };
     let secs = match (num("--hours")?, num("--minutes")?, num("--seconds")?) {
         (Some(h), _, _) => h * 3600.0,
@@ -612,11 +615,8 @@ fn parse_duration(args: &[String]) -> Result<Duration, String> {
 /// [--seed S] [--maps A,B]`.
 pub fn cmd_soak(args: &[String]) -> Result<(), String> {
     let duration = parse_duration(args)?;
-    let game_dir = args
-        .get(2)
-        .filter(|a| !a.starts_with("--"))
-        .map(PathBuf::from)
-        .unwrap_or_else(crate::scd::default_game_dir);
+    let game_dir =
+        args.get(2).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
     let minutes = |flag: &str, default: f64| -> Result<Duration, String> {
         let m = crate::flag_str(args, flag)
             .map(|v| v.parse::<f64>().map_err(|_| format!("invalid {flag} '{v}'")))

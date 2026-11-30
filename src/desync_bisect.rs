@@ -35,7 +35,7 @@ use crate::skirmish::{ArmyId, Command, FieldDiff, Skirmish, StateDump};
 pub const REPLAY_FILE: &str = "commands.farust-replay";
 pub const HASH_TRAIL_FILE: &str = "hashes.txt";
 pub const STATE_FILE: &str = "state.txt";
-const TRAIL_MAGIC: &str = "# farust-hash-trail 1";
+pub(crate) const TRAIL_MAGIC: &str = "# farust-hash-trail 1";
 
 /// `hashes.txt`: magic line, then `tick hash` (hex) per line.
 pub fn trail_to_text<'a>(trail: impl IntoIterator<Item = &'a (u64, u64)>) -> String {

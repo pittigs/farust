@@ -336,15 +336,24 @@ fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String> {
     stream.flush().map_err(|e| format!("net flush: {e}"))
 }
 
-fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+fn read_frame(stream: &mut impl Read) -> Result<Vec<u8>, String> {
     let mut len_buf = [0u8; 4];
     stream.read_exact(&mut len_buf).map_err(|e| format!("net read len: {e}"))?;
     let len = u32::from_le_bytes(len_buf) as usize;
     if len == 0 || len > MAX_FRAME_BYTES {
         return Err(format!("invalid net frame length {len}"));
     }
-    let mut buf = vec![0u8; len];
-    stream.read_exact(&mut buf).map_err(|e| format!("net read payload: {e}"))?;
+    read_payload(stream, len).map_err(|e| format!("net read payload: {e}"))
+}
+
+/// Phase 95: reads exactly `len` bytes, growing the buffer as data arrives (a peer that
+/// announces a large frame and sends nothing costs no up-front allocation).
+pub(crate) fn read_payload(stream: &mut impl Read, len: usize) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::with_capacity(len.min(64 * 1024));
+    stream.take(len as u64).read_to_end(&mut buf)?;
+    if buf.len() != len {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "frame truncated"));
+    }
     Ok(buf)
 }
 
@@ -759,7 +768,7 @@ fn decode_turn(data: &[u8]) -> Result<TurnPacket, String> {
     let turn = read_u64(data, &mut pos)?;
     let hash = read_u64(data, &mut pos)?;
     let n = read_u32(data, &mut pos)? as usize;
-    let mut commands = Vec::with_capacity(n.min(4096));
+    let mut commands = Vec::with_capacity(crate::replay::bounded_capacity(n, data, pos, 5));
     for _ in 0..n {
         commands.push(decode_command(data, &mut pos)?);
     }
@@ -821,7 +830,7 @@ fn decode_turn_bundle(data: &[u8]) -> Result<TurnBundle, String> {
     for _ in 0..nb {
         let army = read_u8(data, &mut pos)?;
         let nc = read_u32(data, &mut pos)? as usize;
-        let mut cmds = Vec::with_capacity(nc.min(4096));
+        let mut cmds = Vec::with_capacity(crate::replay::bounded_capacity(nc, data, pos, 5));
         for _ in 0..nc {
             cmds.push(decode_command(data, &mut pos)?);
         }
@@ -3461,6 +3470,153 @@ pub fn coop_handshake(
         map_hash: 0,
         map_dir: None,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Phase 95: fuzz targets (`farust fuzz-net`)
+// ---------------------------------------------------------------------------
+
+fn fuzz_handshake() -> Handshake {
+    let setups = (0..4)
+        .map(|i| ArmySetup {
+            name: format!("ARMY_{}", i + 1),
+            faction: i % 4,
+            start: (1000 * i as i64, -500),
+            team: (i % 2) as u8,
+        })
+        .collect();
+    Handshake {
+        map_id: "SCMP_001".into(),
+        seed: 4242,
+        setups,
+        player_count: 2,
+        turn_ticks: TURN_TICKS,
+        input_delay: DEFAULT_INPUT_DELAY,
+        tick_limit: 900,
+        assigned_army: 1,
+        observers: 0,
+        join_turn: 0,
+        mods: vec![crate::mods::ModIdentity {
+            name: "Fuzz Mod".into(),
+            uid: "fuzz-uid".into(),
+            version: "1.0.0".into(),
+            hash: 0xfeed,
+        }],
+        mission: None,
+        map_hash: 0x1234,
+        map_dir: None,
+    }
+}
+
+fn fuzz_control(rng: &mut crate::fuzz::Rng) -> NetControl {
+    use crate::fuzz_net::{gen_addr, gen_string, gen_u32, gen_u64};
+    match rng.below(8) {
+        0 => NetControl::Pause(rng.below(2) == 0),
+        1 => NetControl::Speed(gen_u32(rng)),
+        2 => NetControl::Chat { allies: rng.below(2) == 0, text: crate::chat::sanitize(&gen_string(rng)) },
+        3 => NetControl::Dropped(rng.next() as u8),
+        4 => NetControl::DesyncSummary {
+            turn: gen_u64(rng),
+            tick: gen_u64(rng),
+            hash: gen_u64(rng),
+            text: gen_string(rng),
+        },
+        5 => NetControl::InputDelay(rng.next() as u8),
+        6 => NetControl::Rejoined { army: rng.next() as u8, turn: gen_u64(rng) },
+        _ => NetControl::MigrateAddr(gen_addr(rng)),
+    }
+}
+
+fn fuzz_turn(rng: &mut crate::fuzz::Rng) -> TurnPacket {
+    TurnPacket {
+        turn: crate::fuzz_net::gen_u64(rng),
+        hash: rng.next(),
+        commands: (0..rng.below(8)).map(|_| crate::fuzz_net::gen_command(rng)).collect(),
+        controls: (0..rng.below(4)).map(|_| fuzz_control(rng)).collect(),
+    }
+}
+
+fn fuzz_bundle(rng: &mut crate::fuzz::Rng) -> TurnBundle {
+    TurnBundle {
+        turn: crate::fuzz_net::gen_u64(rng),
+        hashes: (0..rng.below(9)).map(|_| (rng.next() as u8, rng.next())).collect(),
+        batches: (0..rng.below(9))
+            .map(|_| (rng.next() as u8, (0..rng.below(5)).map(|_| crate::fuzz_net::gen_command(rng)).collect()))
+            .collect(),
+        controls: (0..rng.below(5)).map(|_| (rng.next() as u8, fuzz_control(rng))).collect(),
+    }
+}
+
+/// Phase 95: lockstep decoders — handshake, turn packets, bundles, mod/map sync, rejoin,
+/// turn history header and the TCP frame reader.
+pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
+    use crate::fuzz_net::{Outcome, Target};
+    let mut rng = crate::fuzz::Rng::new(95);
+    let migrate = migrate::fuzz_targets();
+    let mut hs_coop = fuzz_handshake();
+    hs_coop.mission = Some("mission 'x'".into());
+    hs_coop.mods.clear();
+    let turns: Vec<Vec<u8>> = (0..24).map(|_| encode_turn(&fuzz_turn(&mut rng))).collect();
+    let bundles: Vec<Vec<u8>> =
+        (0..24).map(|_| encode_turn_bundle(&canonicalize_bundle(fuzz_bundle(&mut rng)))).collect();
+    let mut frames = Vec::new();
+    for payload in [&turns[0][..], &bundles[0][..], b"x"] {
+        let mut f = (payload.len() as u32).to_le_bytes().to_vec();
+        f.extend_from_slice(payload);
+        frames.push(f);
+    }
+    let mut history = vec![MSG_HISTORY];
+    history.extend_from_slice(&77u64.to_le_bytes());
+    vec![
+        Target::new("net.handshake", vec![encode_handshake(&fuzz_handshake()), encode_handshake(&hs_coop)], |d| {
+            Outcome::encoded(decode_handshake(d), encode_handshake)
+        }),
+        Target::new("net.turn", turns, |d| Outcome::encoded(decode_turn(d), encode_turn))
+            .with_generator(|rng| encode_turn(&fuzz_turn(rng))),
+        Target::new("net.bundle", bundles, |d| Outcome::encoded(decode_turn_bundle(d), encode_turn_bundle))
+            .with_generator(|rng| encode_turn_bundle(&fuzz_bundle(rng))),
+        Target::new(
+            "net.modsync",
+            vec![
+                encode_mod_sync_req(&[0, 3, 7], true),
+                encode_mod_sync_req(&[], false),
+                encode_mod_chunk(2, 1000, 512, &[7u8; 40]),
+                encode_mod_sync_ack(true, ""),
+                encode_mod_sync_ack(false, "hash mismatch"),
+            ],
+            |d| match d.first() {
+                Some(&MSG_MOD_SYNC_REQ) => {
+                    Outcome::encoded(decode_mod_sync_req(d), |(v, m)| encode_mod_sync_req(v, *m))
+                }
+                Some(&MSG_MOD_CHUNK) => {
+                    Outcome::encoded(decode_mod_chunk(d), |(i, t, o, c)| encode_mod_chunk(*i, *t, *o, c))
+                }
+                _ => Outcome::encoded(decode_mod_sync_ack(d), |r| match r {
+                    Ok(()) => encode_mod_sync_ack(true, ""),
+                    Err(e) => encode_mod_sync_ack(false, e),
+                }),
+            },
+        ),
+        Target::new("net.rejoin", vec![encode_rejoin(3), encode_rejoin(REJOIN_OBSERVER), history], |d| {
+            if d.first() == Some(&MSG_HISTORY) {
+                let mut pos = 0;
+                let r = read_u8(d, &mut pos).and_then(|_| read_u64(d, &mut pos));
+                return Outcome::accepted(r);
+            }
+            Outcome::encoded(decode_rejoin(d), |a| encode_rejoin(*a))
+        }),
+        Target::new("net.frame", frames, |d| {
+            let mut r = d;
+            let mut n = 0;
+            while let Ok(f) = read_frame(&mut r) {
+                n += f.len();
+            }
+            if n > 0 { Outcome::Accepted } else { Outcome::Rejected }
+        }),
+    ]
+    .into_iter()
+    .chain(migrate)
+    .collect()
 }
 
 #[cfg(test)]

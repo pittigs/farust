@@ -3,6 +3,38 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
+/// Phase 95: largest archive entry farust reads into memory (FA's largest is ~18 MB).
+pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Deflate cannot expand more than ~1032:1; more claimed output means a corrupt or hostile
+/// central directory.
+const MAX_DEFLATE_RATIO: u64 = 1100;
+
+/// Phase 95: reads one archive entry OOM-safely. The declared size must be plausible (below
+/// [`MAX_ARCHIVE_ENTRY_BYTES`] and reachable from the compressed size), the buffer grows from
+/// a bounded hint, and the read stops one byte past the declared size, so a lying header can
+/// neither reserve nor inflate more memory than the cap.
+pub fn read_entry_bounded(entry: &mut impl Read, size: u64, compressed: u64, name: &str) -> io::Result<Vec<u8>> {
+    let invalid = |what: String| io::Error::new(io::ErrorKind::InvalidData, format!("archive entry {name}: {what}"));
+    if size > MAX_ARCHIVE_ENTRY_BYTES {
+        return Err(invalid(format!("{size} bytes exceeds the {} MiB limit", MAX_ARCHIVE_ENTRY_BYTES >> 20)));
+    }
+    if size > compressed.saturating_mul(MAX_DEFLATE_RATIO).saturating_add(4096) {
+        return Err(invalid(format!("claims {size} bytes from {compressed} compressed bytes")));
+    }
+    let mut buf = Vec::with_capacity(size.min(64 * 1024 * 1024) as usize);
+    entry.take(size + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 != size {
+        return Err(invalid(format!("holds {} bytes, header says {size}", buf.len())));
+    }
+    Ok(buf)
+}
+
+fn read_zip_entry<R: Read>(entry: &mut zip::read::ZipFile<'_, R>) -> io::Result<Vec<u8>> {
+    let (size, compressed, name) = (entry.size(), entry.compressed_size(), entry.name().to_string());
+    read_entry_bounded(entry, size, compressed, &name)
+}
+
 #[derive(Debug, Clone)]
 pub struct ScdEntry {
     pub name: String,
@@ -46,8 +78,7 @@ pub fn read_scd_matching(scd_path: &Path, filter: impl Fn(&str) -> bool) -> io::
         let mut entry = archive
             .by_name(&name)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {name}: {e}")))?;
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut buf)?;
+        let buf = read_zip_entry(&mut entry)?;
         out.push((name, buf));
     }
     Ok(out)
@@ -60,9 +91,7 @@ pub fn read_scd_file(scd_path: &Path, inner_path: &str) -> io::Result<Vec<u8>> {
     let mut entry = archive.by_name(inner_path).map_err(|_| {
         io::Error::new(io::ErrorKind::NotFound, format!("{inner_path} not found in {}", scd_path.display()))
     })?;
-    let mut buf = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut buf)?;
-    Ok(buf)
+    read_zip_entry(&mut entry)
 }
 
 /// Read an inner file case-insensitively (normalizing `/` and `\`), returning `(actual_name, bytes)`.
@@ -76,8 +105,7 @@ pub fn read_scd_file_ci(scd_path: &Path, inner_path: &str) -> io::Result<(String
         && !entry.is_dir()
     {
         let actual = entry.name().to_string();
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut buf)?;
+        let buf = read_zip_entry(&mut entry)?;
         return Ok((actual, buf));
     }
 
@@ -98,8 +126,7 @@ pub fn read_scd_file_ci(scd_path: &Path, inner_path: &str) -> io::Result<(String
     let mut entry = archive
         .by_name(&actual)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {actual}: {e}")))?;
-    let mut buf = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut buf)?;
+    let buf = read_zip_entry(&mut entry)?;
     Ok((actual, buf))
 }
 

@@ -492,6 +492,25 @@ pub fn download_mod_bundle(rendezvous: &str, sha256: &[u8; 32]) -> Result<Vec<u8
     }
 }
 
+/// Phase 95: one valid message per mod index id (fuzz corpus).
+pub(super) fn fuzz_samples() -> Vec<MdMsg> {
+    let info = "name = 'a mod'\nuid = 'a'\nversion = '1.0.0'\nauthor = 'T'\ndependencies = { 'b ^1' }\n";
+    let bp = "UnitBlueprint { Merge = true }";
+    let m = Mod::from_memory(info, vec![("units/UEL0201/UEL0201_unit.bp".into(), bp.into())], "a");
+    let Ok(bundle) = crate::mods::encode_mod_bundle(&m) else { return Vec::new() };
+    let Ok(mut e) = ModIndexEntry::new(&m, &bundle, "Ash", 77) else { return Vec::new() };
+    e.downloads = 3;
+    vec![
+        MdMsg::Publish { publisher: "Ash".into(), key: 9, bundle: bundle.clone() },
+        MdMsg::Published(e.clone()),
+        MdMsg::Search(ModQuery { text: "tank".into(), sort: ModSort::Downloads, page: 2, per_page: 10 }),
+        MdMsg::Versions { uids: vec!["a".into(), "b".into()] },
+        MdMsg::List(ModPage { total: 7, entries: vec![e.clone(), e] }),
+        MdMsg::Download { sha256: [5; 32] },
+        MdMsg::Data { bundle },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

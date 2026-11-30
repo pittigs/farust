@@ -187,6 +187,13 @@ pub(crate) fn read_str(data: &[u8], pos: &mut usize) -> Result<String, String> {
     Ok(s)
 }
 
+/// Phase 95: capacity for `n` decoded items of at least `min_item_bytes` encoded bytes each:
+/// never more than the rest of `data` can hold, so a corrupt count cannot reserve memory the
+/// input does not back.
+pub(crate) fn bounded_capacity(n: usize, data: &[u8], pos: usize, min_item_bytes: usize) -> usize {
+    n.min(data.len().saturating_sub(pos) / min_item_bytes.max(1))
+}
+
 pub(crate) fn read_u8(data: &[u8], pos: &mut usize) -> Result<u8, String> {
     let b = *data.get(*pos).ok_or_else(|| "unexpected EOF (u8)".to_string())?;
     *pos += 1;
@@ -636,7 +643,7 @@ impl Replay {
         let mission =
             if ver >= REPLAY_VERSION && read_u8(data, &mut pos)? != 0 { Some(read_str(data, &mut pos)?) } else { None };
         let n_cmds = read_u32(data, &mut pos)? as usize;
-        let mut commands = Vec::with_capacity(n_cmds.min(100_000));
+        let mut commands = Vec::with_capacity(bounded_capacity(n_cmds, data, pos, 14));
         for _ in 0..n_cmds {
             let tick = read_u64(data, &mut pos)?;
             let army = read_u8(data, &mut pos)?;
@@ -644,7 +651,7 @@ impl Replay {
             commands.push(ReplayCommand { tick, army, command });
         }
         let n_cps = read_u32(data, &mut pos)? as usize;
-        let mut checkpoints = Vec::with_capacity(n_cps.min(10_000));
+        let mut checkpoints = Vec::with_capacity(bounded_capacity(n_cps, data, pos, 16));
         for _ in 0..n_cps {
             let tick = read_u64(data, &mut pos)?;
             let hash = read_u64(data, &mut pos)?;

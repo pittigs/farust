@@ -314,7 +314,6 @@ pub fn map_files_from_dir(
 /// the archive's size or mtime changed) and returns `(id, dir)` of every folder inside
 /// that holds a `*_scenario.lua`. Entry paths are sanitized (no absolute / `..` paths).
 pub fn extract_map_archive(archive: &Path, cache: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    use std::io::Read;
     let stem = archive
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -347,8 +346,8 @@ pub fn extract_map_archive(archive: &Path, cache: &Path) -> Result<Vec<(String, 
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            let (size, compressed, name) = (entry.size(), entry.compressed_size(), entry.name().to_string());
+            let buf = crate::scd::read_entry_bounded(&mut entry, size, compressed, &name).map_err(|e| e.to_string())?;
             std::fs::write(&target, buf).map_err(|e| e.to_string())?;
         }
         std::fs::write(&stamp_path, &stamp).map_err(|e| e.to_string())?;

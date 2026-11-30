@@ -275,6 +275,50 @@ pub fn query_lobbies(rendezvous: &str, filter: &LobbyFilter, limit: u16) -> Resu
     }
 }
 
+/// Phase 95: one valid message per lobby browser id (fuzz corpus).
+pub(super) fn fuzz_samples() -> Vec<LbMsg> {
+    let listing = |host: &str, map: &str, free: u8, avg: i32, mods: &[&str], pw: bool| LobbyListing {
+        code: String::new(),
+        host_name: host.into(),
+        map_id: map.into(),
+        map_name: format!("{map} Name"),
+        mode: "3v3".into(),
+        players: 6 - free,
+        max_players: 6,
+        free,
+        mods: mods.iter().map(|s| s.to_string()).collect(),
+        has_password: pw,
+        rating_avg: avg,
+        rating_min: avg - 100,
+        rating_max: avg + 100,
+        age_secs: 7,
+    };
+    vec![
+        LbMsg::Publish {
+            code: "ABCD-EFGH".into(),
+            token: 77,
+            listing: listing("Ash", "SCMP_015", 2, 1600, &["M"], true),
+        },
+        LbMsg::Unpublish { code: "ABCD-EFGH".into(), token: 77 },
+        LbMsg::Ok,
+        LbMsg::Query {
+            filter: LobbyFilter {
+                map: "isis".into(),
+                mode: "3v3".into(),
+                min_free: 1,
+                rating_min: Some(1200),
+                rating_max: None,
+                mods: Want::Yes,
+                mod_name: "strik".into(),
+                password: Want::No,
+                host: "a".into(),
+            },
+            limit: 50,
+        },
+        LbMsg::List(vec![listing("A", "M1", 1, 1500, &[], false), listing("B", "M2", 0, -20, &["x", "y"], true)]),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

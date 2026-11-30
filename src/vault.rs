@@ -907,7 +907,7 @@ impl VaultIndex {
             return Err(format!("unsupported vault index version {ver}"));
         }
         let count = read_u32(data, &mut pos)? as usize;
-        let mut entries = Vec::with_capacity(count.min(4096));
+        let mut entries = Vec::with_capacity(crate::replay::bounded_capacity(count, data, pos, 64));
         for _ in 0..count {
             let file_name = read_str(data, &mut pos)?;
             let file_size = read_u64(data, &mut pos)?;
@@ -1274,6 +1274,60 @@ fn try_analyze_replay(
 // ---------------------------------------------------------------------------
 // Tests (game-data-independent)
 // ---------------------------------------------------------------------------
+
+/// Phase 95: a fully populated index (fuzz corpus).
+pub(crate) fn fuzz_sample_index() -> VaultIndex {
+    let entry = VaultEntry {
+        file_name: "match1.farust-replay".into(),
+        file_size: 4096,
+        mtime_secs: 1_760_000_000,
+        mtime_nanos: 123_456,
+        content_hash: 0xdead_beef_cafe_0001,
+        map_id: "SCMP_009".into(),
+        map_name: "Seton's Clutch".into(),
+        date_ymd: "2025-10-09".into(),
+        duration_ticks: 3600,
+        seed: 42,
+        victory: VictoryCondition::Assassination,
+        unit_cap: 500,
+        rules: RULES_VERSION,
+        armies: vec![
+            VaultArmy { name: "Alice".into(), faction: 0, team: 0, start: (40 * SCALE, 40 * SCALE) },
+            VaultArmy { name: "Bob".into(), faction: 2, team: 1, start: (200 * SCALE, 200 * SCALE) },
+        ],
+        winner: Some(VaultWinner::Army { id: 0, name: "Alice".into(), faction: 0, team: 0 }),
+        mods: vec![ModIdentity { uid: "mod-1".into(), name: "BalanceMod".into(), version: "1.2".into(), hash: 99 }],
+        mission_name: Some("Hold the Line".into()),
+        commands: 321,
+        checkpoints: 12,
+        final_hash: 0xfeed_face_0000_0002,
+        bookmarks: vec![
+            Bookmark {
+                tick: 1500,
+                kind: BookmarkKind::Experimental,
+                army: Some(0),
+                pos: (80 * SCALE, 90 * SCALE),
+                label: "Alice built Fatboy".into(),
+            },
+            Bookmark {
+                tick: 3590,
+                kind: BookmarkKind::AcuDeath,
+                army: Some(1),
+                pos: (200 * SCALE, 200 * SCALE),
+                label: "Bob (Cybran) ACU destroyed".into(),
+            },
+        ],
+        sim_indexed: true,
+        thumb_file: Some("thumbs/deadbeefcafe0001.png".into()),
+        share_code: Some("ABCD-2345".into()),
+    };
+    let mut plain = entry.clone();
+    plain.winner = None;
+    plain.mission_name = None;
+    plain.thumb_file = None;
+    plain.bookmarks.clear();
+    VaultIndex { entries: vec![entry, plain] }
+}
 
 #[cfg(test)]
 mod tests {

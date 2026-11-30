@@ -266,7 +266,7 @@ impl SaveGame {
         if n > 100_000 {
             return Err(format!("save lists {n} AI events"));
         }
-        let mut ai_events = Vec::with_capacity(n);
+        let mut ai_events = Vec::with_capacity(crate::replay::bounded_capacity(n, data, pos, 10));
         for _ in 0..n {
             let tick = read_u64(data, &mut pos)?;
             let army = read_u8(data, &mut pos)?;

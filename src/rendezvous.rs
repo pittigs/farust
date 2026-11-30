@@ -377,8 +377,11 @@ fn write_addrs(out: &mut Vec<u8>, addrs: &[SocketAddr]) {
 
 fn read_addrs(data: &[u8], pos: &mut usize) -> Result<Vec<SocketAddr>, String> {
     let n = read_u8(data, pos)? as usize;
-    let mut out = Vec::with_capacity(n.min(16));
-    for _ in 0..n.min(16) {
+    if n > 16 {
+        return Err(format!("address list of {n} entries (max 16)"));
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
         out.push(read_addr(data, pos)?);
     }
     Ok(out)
@@ -677,7 +680,7 @@ enum ReadFrameErr {
 /// of the frame arrived is reported as `TimedOut` (the callers' idle signal — the io error's
 /// `Display` text, e.g. "Resource temporarily unavailable", names no kind), and a frame that
 /// already started is read to its end instead of being torn apart by the timeout.
-fn rv_read_exact(stream: &mut TcpStream, buf: &mut [u8], frame_started: bool, what: &str) -> Result<(), String> {
+fn rv_read_exact(stream: &mut impl Read, buf: &mut [u8], frame_started: bool, what: &str) -> Result<(), String> {
     let mut filled = 0;
     let mut stalled_since: Option<Instant> = None;
     while filled < buf.len() {
@@ -700,7 +703,7 @@ fn rv_read_exact(stream: &mut TcpStream, buf: &mut [u8], frame_started: bool, wh
     Ok(())
 }
 
-fn rv_read_frame_checked(stream: &mut TcpStream) -> Result<Vec<u8>, ReadFrameErr> {
+fn rv_read_frame_checked(stream: &mut impl Read) -> Result<Vec<u8>, ReadFrameErr> {
     let mut len_buf = [0u8; 4];
     rv_read_exact(stream, &mut len_buf, false, "len").map_err(ReadFrameErr::Other)?;
     let len = u32::from_le_bytes(len_buf) as usize;
@@ -710,9 +713,27 @@ fn rv_read_frame_checked(stream: &mut TcpStream) -> Result<Vec<u8>, ReadFrameErr
     if len > MAX_RV_FRAME_BYTES {
         return Err(ReadFrameErr::TooLarge(len));
     }
-    let mut buf = vec![0u8; len];
-    rv_read_exact(stream, &mut buf, true, "payload").map_err(ReadFrameErr::Other)?;
+    // Phase 95: grow the buffer as the payload arrives (an announced size costs nothing
+    // up front: a peer that announces 64 MiB and stalls holds at most one chunk).
+    let mut buf = Vec::with_capacity(len.min(RV_READ_CHUNK));
+    while buf.len() < len {
+        let have = buf.len();
+        let take = (len - have).min(RV_READ_CHUNK);
+        buf.resize(have + take, 0);
+        rv_read_exact(stream, &mut buf[have..], true, "payload").map_err(ReadFrameErr::Other)?;
+    }
     Ok(buf)
+}
+
+const RV_READ_CHUNK: usize = 64 * 1024;
+
+/// Phase 95: the frame reader over any byte source (fuzzing).
+fn rv_read_frame_from(stream: &mut impl Read) -> Result<Vec<u8>, String> {
+    match rv_read_frame_checked(stream) {
+        Ok(f) => Ok(f),
+        Err(ReadFrameErr::TooLarge(n)) => Err(format!("frame size {n} exceeds limit")),
+        Err(ReadFrameErr::Other(e)) => Err(e),
+    }
 }
 
 fn send_msg(stream: &mut TcpStream, m: &RvMsg) -> Result<(), String> {
@@ -2007,6 +2028,98 @@ pub fn download_replay_into_vault(
     fs::write(&tmp, &dl.bytes).map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, &target).map_err(|e| format!("failed to save {}: {e}", target.display()))?;
     Ok((target, dl))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 95: fuzz targets (`farust fuzz-net`)
+// ---------------------------------------------------------------------------
+
+/// One valid message for every rendezvous id (1–59).
+fn fuzz_samples() -> Vec<RvMsg> {
+    let a4: SocketAddr = "10.0.0.2:15000".parse().expect("addr");
+    let a6: SocketAddr = "[2001:db8::7]:4000".parse().expect("addr");
+    let mut v = vec![
+        RvMsg::Register {
+            code: "ABCD-EFGH".into(),
+            token: 7,
+            listen_port: 15001,
+            local_addrs: vec![a4, a6],
+            host_name: "Ash".into(),
+            map_id: "SCMP_001".into(),
+        },
+        RvMsg::Registered { code: "ABCD-EFGH".into(), addrs: vec![a4] },
+        RvMsg::Ping,
+        RvMsg::Pong,
+        RvMsg::Unregister { code: "ABCD-EFGH".into(), token: 7 },
+        RvMsg::Lookup { code: "ABCD-EFGH".into() },
+        RvMsg::Found { code: "ABCD-EFGH".into(), addrs: vec![a6], host_name: "Ash".into(), map_id: "SCMP_009".into() },
+        RvMsg::ClientRelay { code: "ABCD-EFGH".into() },
+        RvMsg::OpenTunnel { tunnel_id: 99, client_addr: a4 },
+        RvMsg::HostTunnel { code: "ABCD-EFGH".into(), token: 7, tunnel_id: 99 },
+        RvMsg::TunnelGo,
+        RvMsg::RelayReady { host_addr: a6 },
+        RvMsg::Error("no such code".into()),
+        RvMsg::RegisterUdp { code: "ABCD-EFGH".into(), token: 7, udp_local_addrs: vec![a4] },
+        RvMsg::UdpRegistered,
+        RvMsg::ClientPunch { code: "ABCD-EFGH".into(), punch_token: 5, client_udp_addrs: vec![a4, a6] },
+        RvMsg::HostPunch { punch_token: 5, client_udp_addrs: vec![a6] },
+        RvMsg::PunchInfo { host_udp_addrs: vec![a4] },
+        RvMsg::ReplayUpload { data: b"FARPL1\0\0replay".to_vec() },
+        RvMsg::ReplayUploaded { code: "RPL-1234".into(), size: 14, content_hash: 0xdead },
+        RvMsg::ReplayDownload { code: "RPL-1234".into() },
+        RvMsg::ReplayData { code: "RPL-1234".into(), data: vec![1, 2, 3] },
+        RvMsg::BcastOpen { delay_ms: 120_000, label: "SCMP_001".into(), handshake: vec![1, 2, 3] },
+        RvMsg::BcastOpened { code: "ABCD-EFGH".into(), delay_ms: 5 },
+        RvMsg::BcastBundle { turn: 77, data: vec![3; 40] },
+        RvMsg::BcastEnd { turns: 900 },
+        RvMsg::BcastWatch { code: "ABCD-EFGH".into() },
+        RvMsg::BcastInfo {
+            code: "ABCD-EFGH".into(),
+            delay_ms: 1,
+            released: 2,
+            uploaded: 3,
+            label: String::new(),
+            handshake: vec![9],
+        },
+    ];
+    v.extend(matchmaking::fuzz_samples().into_iter().map(RvMsg::Mm));
+    v.extend(lobby_list::fuzz_samples().into_iter().map(RvMsg::Lobby));
+    v.extend(mods_index::fuzz_samples().into_iter().map(RvMsg::Mods));
+    v
+}
+
+/// Rendezvous messages of every id, the frame reader, and cached player profiles.
+pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
+    use crate::fuzz_net::{Outcome, Target};
+    let msgs: Vec<Vec<u8>> = fuzz_samples().iter().map(encode_msg).collect();
+    let mut frames = Vec::new();
+    for m in msgs.iter().take(6) {
+        let mut f = (m.len() as u32).to_le_bytes().to_vec();
+        f.extend_from_slice(m);
+        frames.push(f);
+    }
+    let profiles: Vec<Vec<u8>> = matchmaking::fuzz_samples()
+        .into_iter()
+        .filter_map(|m| match m {
+            matchmaking::MmMsg::Profile(p) => Some(profile_to_bytes(&p)),
+            _ => None,
+        })
+        .collect();
+    vec![
+        Target::new("rv.msg", msgs, |d| Outcome::encoded(decode_msg(d), encode_msg)),
+        Target::new("rv.frame", frames, |d| {
+            let mut r = d;
+            let mut n = 0;
+            while let Ok(f) = rv_read_frame_from(&mut r) {
+                n += 1;
+                if decode_msg(&f).is_err() {
+                    break;
+                }
+            }
+            if n > 0 { Outcome::Accepted } else { Outcome::Rejected }
+        }),
+        Target::new("rv.profile", profiles, |d| Outcome::encoded(profile_from_bytes(d), profile_to_bytes)),
+    ]
 }
 
 #[cfg(test)]
