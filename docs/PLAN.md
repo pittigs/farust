@@ -2006,10 +2006,62 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   until the match resolves (report timeout, or 4 h if nobody reports); no menu UI (Phase 84/85),
   no rating decay, no placement or party queue.
 
-### Phase 84 — Profiles & stats (planned)
-- Persistent player profiles (name, rating history, faction stats) on the
-  rendezvous, opt-in, exportable; no personal data beyond the chosen name.
-- Exit: profile page in the menu shows history after 3 ranked games.
+### Phase 84 — Profiles & stats (done)
+- `farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]`
+  (export runs first, so `--export F --opt-out` saves before deleting); `farust queue ...
+  --profile on|off` opts in/out on the queue join. Menu: **PROFILE** entry on the main menu
+  (`farust menu --screen profile`), `src/menu/profile_screen.rs`.
+- Server (`src/rendezvous_profile.rs`, child of the matchmaking module; same port, same
+  ratings dir): new message ids `40..=47` after Phase 83's (`29..=39` unchanged): queue join v2
+  (+ profile choice, only sent when not "keep"), report v2 (+ faction key of every army),
+  profile query / profile, profile set / state, export / export data. A profile exists only
+  after an opt-in authenticated by the Phase 83 per-install key (the name binding; first use
+  binds it like a queue join). From then on every **rated** match appends a history entry per
+  mode (time, match id, rating before/after, W/L/D, team, map, faction, team mates and
+  opponents by name) and bumps per-mode faction stats (games/W/L/D). Void matches and games
+  before the opt-in are not recorded. History keeps the last 1000 entries per mode (stats keep
+  counting). Store `profiles.farust-profiles` (`FARPF1` text), rewritten atomically with the
+  rating store. Factions come from the peers' v2 reports (the host handshake's resolved
+  factions, so `random` is resolved); reports that disagree on the faction list void the match
+  like a hash mismatch; a v1 report falls back to the requested faction (`random`/`factionN`).
+- Privacy: the chosen name is the only identity; no address, key or client data is stored
+  (only Phase 83's key hash binding). Profiles are public only while opted in (anyone may
+  query an opted-in name; others get `no public profile`). Opt-out (key) deletes history and
+  faction stats at once; the ladder rating stays (public Phase 83 data). Export (key only)
+  returns everything stored about the name as JSON (`farust-profile-export-1`: key binding
+  hash, ratings, profile with history/faction stats, and every `matches.log` line naming it);
+  exporting an unregistered name returns an empty export and does not bind it.
+- Menu page: name field + REFRESH (worker thread; never blocks the UI), current ratings for
+  both modes, a step-line rating graph (ladder rating μ − 3σ, dots coloured by result), the
+  history list (newest first: date, W/L/D, map, faction, opponents, rating change), faction
+  stats for the selected mode, footer mode cycler (1v1/2v2), OPT IN / OPT OUT (second click
+  confirms the deletion) and EXPORT (`<data>/matchmaking/profile-export-NAME.json`). Offline it
+  degrades gracefully: the last fetched copy (`<data>/matchmaking/profile-NAME.cache`) with an
+  OFFLINE banner and a RETRY button, or an explanation when there is no cache; a non-ranked
+  name never reaches the network.
+- No lockstep wire change: `PROTOCOL_VERSION` 20, `RULES_VERSION` 14, golden hashes unchanged.
+- Exit met. `three_ranked_games_show_up_on_the_menu_profile_page` (loopback, Phase 83 harness,
+  synthetic world): Ash (opted in on the queue) and Birch play three rated 1v1s over
+  invite-code lockstep; the profile holds exactly three entries matching each verdict (match
+  id, before/after, team, map, opponent, the faction Ash's army played, result), chained
+  ratings, faction stats equal to the per-faction W/L/D of those games, ladder games = 3;
+  Birch has no public profile; the menu page fetches it from the server and lays out three
+  history rows, a four-point graph and the faction rows. `profiles_are_opt_in_key_bound_exportable_and_deleted_on_opt_out`
+  (wrong key refused, pre-opt-in and void games not recorded, faction disagreement voids,
+  export content/auth, unregistered export does not bind, restart persistence, opt-out leaves
+  nothing in the store but keeps the ladder), `profile_store_caps_history_and_roundtrips`,
+  `profile_page_lays_out_history_graph_and_faction_stats` (3 sizes; graph rises on wins, falls
+  on the loss; opt-out needs a confirm), `profile_page_degrades_gracefully_offline`, codec round
+  trips incl. Phase 83 ids unchanged. 514/514 release tests pass.
+- Real binary (local `farust rendezvous --match-ticks 600`, FA data): three `farust queue 1v1
+  --faction random` pairs (Ash with `--profile on`) → SCMP_019 draw / SCMP_007 win / SCMP_023
+  loss; `farust profile Ash` lists 3 games, cybran 2 (0-1-1) / uef 1 (1-0-0), `--export` JSON
+  2.2 KB; `farust profile Birch` → no public profile. `farust menu --screen profile --snapshot`
+  shows the page live and, with the server stopped, the cached copy marked OFFLINE.
+- Leftovers: no full "forget me" (opt-out keeps the ladder rating, key binding and
+  `matches.log` lines; export shows them); profiles are not signed by the server (a cached copy
+  is trusted as-is); no per-map stats or opponent head-to-head; history paging beyond the last
+  1000 entries per mode; menu has no queue button yet (Phase 85).
 
 ### Phase 85 — Lobby II (planned)
 - Map/mod vote, team balance by rating, chat moderation (mute), lobby browser

@@ -402,6 +402,15 @@ impl MenuState {
         match st.screen {
             ScreenId::Briefing => st.navigate(ScreenId::Briefing),
             ScreenId::Campaign => st.navigate(ScreenId::Campaign),
+            ScreenId::Profile => {
+                st.navigate(ScreenId::Profile);
+                // A snapshot has no event loop: wait for the fetch (bounded by its timeouts).
+                let t0 = Instant::now();
+                while st.snapshot_mode && st.profile.busy() && t0.elapsed() < Duration::from_secs(15) {
+                    st.poll_profile();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
             _ => {}
         }
         #[cfg(not(test))]

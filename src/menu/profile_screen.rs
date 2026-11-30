@@ -162,7 +162,11 @@ impl ProfilePage {
                 if let Some((p, _)) = &cached {
                     self.mode = profiles::default_mode(p);
                 }
-                let msg = format!("Rendezvous unreachable: {e}");
+                let msg = match cached {
+                    Some(_) => "Rendezvous unreachable - showing the cached profile".to_string(),
+                    None => "Rendezvous unreachable - no cached profile".to_string(),
+                };
+                eprintln!("profile: {e}");
                 self.view = ProfileView::Offline { err: e, cached };
                 (msg, true, false)
             }
@@ -290,10 +294,11 @@ impl MenuState {
         ]
     }
 
-    /// The OPT button's meaning for the current view.
+    /// The OPT button's meaning for the current view (`Keep` = offline: retry the fetch).
     pub(super) fn profile_opt_choice(&self) -> ProfileChoice {
         match self.profile.view {
             ProfileView::Online(_) => ProfileChoice::OptOut,
+            ProfileView::Offline { .. } => ProfileChoice::Keep,
             _ => ProfileChoice::OptIn,
         }
     }
@@ -314,6 +319,7 @@ impl MenuState {
                     self.profile.confirm_opt_out = true;
                     self.set_status("Click CONFIRM OPT-OUT to delete your rating history on the server", true);
                 }
+                ProfileChoice::Keep => self.profile.start_fetch(&rv),
                 choice => {
                     self.profile.start_set(&rv, choice);
                     self.set_status("Updating profile...", false);
@@ -509,7 +515,8 @@ impl MenuState {
         let opt_label = match self.profile_opt_choice() {
             ProfileChoice::OptOut if page.confirm_opt_out => "CONFIRM OPT-OUT",
             ProfileChoice::OptOut => "OPT OUT",
-            _ => "OPT IN",
+            ProfileChoice::Keep => "RETRY",
+            ProfileChoice::OptIn => "OPT IN",
         };
         let st = hover(c, l.opt);
         c.button(l.opt, opt_label, st);
@@ -730,6 +737,7 @@ mod tests {
         }
         assert!(matches!(st.profile.view, ProfileView::Offline { cached: None, .. }), "{:?}", st.profile.view);
         assert!(st.status_err);
+        assert_eq!(st.profile_opt_choice(), ProfileChoice::Keep, "offline the OPT button retries");
         let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
         st.draw(&mut c);
         assert!(profile_layout(1280.0, 800.0, &st.profile).history_rows.is_empty());
