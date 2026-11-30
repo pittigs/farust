@@ -1216,6 +1216,7 @@ const BUILTIN_US: &[(&str, &str)] = &[
     // Main menu & options
     ("ui.skirmish", "SKIRMISH"),
     ("ui.multiplayer", "MULTIPLAYER"),
+    ("ui.ranked_profile", "PROFILE"),
     ("ui.replays", "REPLAYS"),
     ("ui.mods", "MODS"),
     ("ui.options", "OPTIONS"),
@@ -1353,6 +1354,7 @@ const BUILTIN_DE: &[(&str, &str)] = &[
     // Main menu & options
     ("ui.skirmish", "GEFECHT"),
     ("ui.multiplayer", "MEHRSPIELER"),
+    ("ui.ranked_profile", "PROFIL"),
     ("ui.replays", "WIEDERHOLUNGEN"),
     ("ui.mods", "MODS"),
     ("ui.options", "OPTIONEN"),

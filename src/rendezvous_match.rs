@@ -29,6 +29,15 @@ use crate::rating::{self, Rating, TeamOutcome};
 use std::collections::BTreeMap;
 use std::sync::Condvar;
 
+/// Phase 84 opt-in profiles (child module: same framing, store directory and key binding).
+#[path = "rendezvous_profile.rs"]
+mod profile;
+#[cfg(test)]
+pub(crate) use profile::FactionStat;
+pub use profile::{
+    GameResult, HistoryEntry, Profile, ProfileChoice, ProfileState, profile_from_bytes, profile_to_bytes,
+};
+
 pub(super) const MSG_QUEUE_JOIN: u8 = 29;
 const MSG_QUEUE_STATUS: u8 = 30;
 const MSG_QUEUE_LEAVE: u8 = 31;
@@ -39,7 +48,18 @@ const MSG_MATCH_JOINED: u8 = 35;
 const MSG_MATCH_REPORT: u8 = 36;
 const MSG_MATCH_RESULT: u8 = 37;
 const MSG_RATINGS_QUERY: u8 = 38;
-pub(super) const MSG_RATINGS: u8 = 39;
+const MSG_RATINGS: u8 = 39;
+// Phase 84 (profiles): new ids after the Phase 83 ones; 29..=39 keep their meaning.
+/// `QueueJoin` with a profile choice (only sent when the choice is not `Keep`).
+const MSG_QUEUE_JOIN_V2: u8 = 40;
+/// `Report` with the faction key of every army (army order).
+const MSG_MATCH_REPORT_V2: u8 = 41;
+const MSG_PROFILE_QUERY: u8 = 42;
+const MSG_PROFILE: u8 = 43;
+const MSG_PROFILE_SET: u8 = 44;
+const MSG_PROFILE_STATE: u8 = 45;
+const MSG_PROFILE_EXPORT: u8 = 46;
+pub(super) const MSG_PROFILE_EXPORT_DATA: u8 = 47;
 
 /// Longest player name (ASCII letters, digits, `_`, `-`, `.`).
 pub const MAX_NAME_LEN: usize = 24;
@@ -50,6 +70,8 @@ const RESOLVED_RETENTION: Duration = Duration::from_secs(10 * 60);
 const STORE_FILE: &str = "ratings.farust-ratings";
 const STORE_MAGIC: &str = "FARRT1";
 const LOG_FILE: &str = "matches.log";
+/// Longest faction list a report may carry (one key per army).
+const MAX_REPORT_FACTIONS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum QueueMode {
@@ -206,17 +228,87 @@ pub struct QueueStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum MmMsg {
-    QueueJoin { mode: QueueMode, name: String, key: u64, faction: u8 },
+    QueueJoin {
+        mode: QueueMode,
+        name: String,
+        key: u64,
+        faction: u8,
+        profile: ProfileChoice,
+    },
     QueueStatus(QueueStatus),
     QueueLeave,
     Matched(MatchAssignment),
-    MatchHosted { match_id: u64, ticket: u64, code: String },
-    MatchCode { match_id: u64, code: String },
-    MatchJoined { match_id: u64, ticket: u64, army: u8 },
-    Report { match_id: u64, ticket: u64, report: MatchReport },
+    MatchHosted {
+        match_id: u64,
+        ticket: u64,
+        code: String,
+    },
+    MatchCode {
+        match_id: u64,
+        code: String,
+    },
+    MatchJoined {
+        match_id: u64,
+        ticket: u64,
+        army: u8,
+    },
+    /// `factions`: the faction key of every army (empty = a Phase 83 report).
+    Report {
+        match_id: u64,
+        ticket: u64,
+        report: MatchReport,
+        factions: Vec<String>,
+    },
     Result(MatchResolution),
-    RatingsQuery { mode: Option<QueueMode>, name: String, limit: u16 },
+    RatingsQuery {
+        mode: Option<QueueMode>,
+        name: String,
+        limit: u16,
+    },
     Ratings(Vec<RatingEntry>),
+    /// Phase 84: the public profile of `name` with at most `history` entries per mode.
+    ProfileQuery {
+        name: String,
+        history: u16,
+    },
+    Profile(Profile),
+    /// Phase 84: opt in / out (authenticated by the name's key).
+    ProfileSet {
+        name: String,
+        key: u64,
+        choice: ProfileChoice,
+    },
+    ProfileState(ProfileState),
+    /// Phase 84: everything stored about `name` (authenticated by the name's key).
+    ProfileExport {
+        name: String,
+        key: u64,
+    },
+    ProfileExportData {
+        name: String,
+        json: String,
+    },
+}
+
+fn write_entry(out: &mut Vec<u8>, e: &RatingEntry) {
+    out.push(e.mode.byte());
+    write_str(out, &e.name);
+    write_rating(out, e.rating);
+    for v in [e.games, e.wins, e.losses, e.draws] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn read_entry(data: &[u8], pos: &mut usize) -> Result<RatingEntry, String> {
+    Ok(RatingEntry {
+        mode: QueueMode::from_byte(read_u8(data, pos)?)?,
+        name: read_str(data, pos)?,
+        rating: read_rating(data, pos)?,
+        games: read_u32(data, pos)?,
+        wins: read_u32(data, pos)?,
+        losses: read_u32(data, pos)?,
+        draws: read_u32(data, pos)?,
+    })
 }
 
 fn write_rating(out: &mut Vec<u8>, r: Rating) {
@@ -234,11 +326,15 @@ fn write_count(out: &mut Vec<u8>, n: usize) {
 
 pub(super) fn encode(out: &mut Vec<u8>, m: &MmMsg) {
     match m {
-        MmMsg::QueueJoin { mode, name, key, faction } => {
-            out.extend([MSG_QUEUE_JOIN, mode.byte()]);
+        MmMsg::QueueJoin { mode, name, key, faction, profile } => {
+            let v2 = *profile != ProfileChoice::Keep;
+            out.extend([if v2 { MSG_QUEUE_JOIN_V2 } else { MSG_QUEUE_JOIN }, mode.byte()]);
             write_str(out, name);
             out.extend_from_slice(&key.to_le_bytes());
             out.push(*faction);
+            if v2 {
+                out.push(profile.byte());
+            }
         }
         MmMsg::QueueStatus(s) => {
             out.push(MSG_QUEUE_STATUS);
@@ -279,14 +375,20 @@ pub(super) fn encode(out: &mut Vec<u8>, m: &MmMsg) {
             out.extend_from_slice(&ticket.to_le_bytes());
             out.push(*army);
         }
-        MmMsg::Report { match_id, ticket, report } => {
-            out.push(MSG_MATCH_REPORT);
+        MmMsg::Report { match_id, ticket, report, factions } => {
+            out.push(if factions.is_empty() { MSG_MATCH_REPORT } else { MSG_MATCH_REPORT_V2 });
             for v in [*match_id, *ticket] {
                 out.extend_from_slice(&v.to_le_bytes());
             }
             out.extend([report.army, report.outcome.byte()]);
             out.extend_from_slice(&report.final_tick.to_le_bytes());
             out.extend_from_slice(&report.final_hash.to_le_bytes());
+            if !factions.is_empty() {
+                write_count(out, factions.len());
+                for f in factions.iter().take(255) {
+                    write_str(out, f);
+                }
+            }
         }
         MmMsg::Result(r) => {
             out.push(MSG_MATCH_RESULT);
@@ -310,24 +412,55 @@ pub(super) fn encode(out: &mut Vec<u8>, m: &MmMsg) {
             out.push(MSG_RATINGS);
             write_u16(out, entries.len().min(u16::MAX as usize) as u16);
             for e in entries.iter().take(u16::MAX as usize) {
-                out.push(e.mode.byte());
-                write_str(out, &e.name);
-                write_rating(out, e.rating);
-                for v in [e.games, e.wins, e.losses, e.draws] {
-                    out.extend_from_slice(&v.to_le_bytes());
-                }
+                write_entry(out, e);
             }
+        }
+        MmMsg::ProfileQuery { name, history } => {
+            out.push(MSG_PROFILE_QUERY);
+            write_str(out, name);
+            write_u16(out, *history);
+        }
+        MmMsg::Profile(p) => {
+            out.push(MSG_PROFILE);
+            profile::write_profile(out, p);
+        }
+        MmMsg::ProfileSet { name, key, choice } => {
+            out.push(MSG_PROFILE_SET);
+            write_str(out, name);
+            out.extend_from_slice(&key.to_le_bytes());
+            out.push(choice.byte());
+        }
+        MmMsg::ProfileState(st) => {
+            out.push(MSG_PROFILE_STATE);
+            write_str(out, &st.name);
+            out.push(st.opted_in as u8);
+            out.extend_from_slice(&st.since.to_le_bytes());
+            out.extend_from_slice(&st.deleted.to_le_bytes());
+        }
+        MmMsg::ProfileExport { name, key } => {
+            out.push(MSG_PROFILE_EXPORT);
+            write_str(out, name);
+            out.extend_from_slice(&key.to_le_bytes());
+        }
+        MmMsg::ProfileExportData { name, json } => {
+            out.push(MSG_PROFILE_EXPORT_DATA);
+            write_str(out, name);
+            write_str(out, json);
         }
     }
 }
 
 pub(super) fn decode(id: u8, data: &[u8], pos: &mut usize) -> Result<MmMsg, String> {
     Ok(match id {
-        MSG_QUEUE_JOIN => MmMsg::QueueJoin {
+        MSG_QUEUE_JOIN | MSG_QUEUE_JOIN_V2 => MmMsg::QueueJoin {
             mode: QueueMode::from_byte(read_u8(data, pos)?)?,
             name: read_str(data, pos)?,
             key: read_u64(data, pos)?,
             faction: read_u8(data, pos)?,
+            profile: match id {
+                MSG_QUEUE_JOIN_V2 => ProfileChoice::from_byte(read_u8(data, pos)?)?,
+                _ => ProfileChoice::Keep,
+            },
         },
         MSG_QUEUE_STATUS => MmMsg::QueueStatus(QueueStatus {
             queued: read_u32(data, pos)?,
@@ -367,7 +500,7 @@ pub(super) fn decode(id: u8, data: &[u8], pos: &mut usize) -> Result<MmMsg, Stri
             ticket: read_u64(data, pos)?,
             army: read_u8(data, pos)?,
         },
-        MSG_MATCH_REPORT => MmMsg::Report {
+        MSG_MATCH_REPORT | MSG_MATCH_REPORT_V2 => MmMsg::Report {
             match_id: read_u64(data, pos)?,
             ticket: read_u64(data, pos)?,
             report: MatchReport {
@@ -375,6 +508,13 @@ pub(super) fn decode(id: u8, data: &[u8], pos: &mut usize) -> Result<MmMsg, Stri
                 outcome: MatchOutcome::from_byte(read_u8(data, pos)?),
                 final_tick: read_u64(data, pos)?,
                 final_hash: read_u64(data, pos)?,
+            },
+            factions: match id {
+                MSG_MATCH_REPORT_V2 => {
+                    let n = read_u8(data, pos)? as usize;
+                    (0..n).map(|_| read_str(data, pos)).collect::<Result<_, _>>()?
+                }
+                _ => Vec::new(),
             },
         },
         MSG_MATCH_RESULT => {
@@ -406,18 +546,25 @@ pub(super) fn decode(id: u8, data: &[u8], pos: &mut usize) -> Result<MmMsg, Stri
             let n = read_u16(data, pos)? as usize;
             let mut entries = Vec::with_capacity(n.min(1024));
             for _ in 0..n {
-                entries.push(RatingEntry {
-                    mode: QueueMode::from_byte(read_u8(data, pos)?)?,
-                    name: read_str(data, pos)?,
-                    rating: read_rating(data, pos)?,
-                    games: read_u32(data, pos)?,
-                    wins: read_u32(data, pos)?,
-                    losses: read_u32(data, pos)?,
-                    draws: read_u32(data, pos)?,
-                });
+                entries.push(read_entry(data, pos)?);
             }
             MmMsg::Ratings(entries)
         }
+        MSG_PROFILE_QUERY => MmMsg::ProfileQuery { name: read_str(data, pos)?, history: read_u16(data, pos)? },
+        MSG_PROFILE => MmMsg::Profile(profile::read_profile(data, pos)?),
+        MSG_PROFILE_SET => MmMsg::ProfileSet {
+            name: read_str(data, pos)?,
+            key: read_u64(data, pos)?,
+            choice: ProfileChoice::from_byte(read_u8(data, pos)?)?,
+        },
+        MSG_PROFILE_STATE => MmMsg::ProfileState(ProfileState {
+            name: read_str(data, pos)?,
+            opted_in: read_u8(data, pos)? != 0,
+            since: read_u64(data, pos)?,
+            deleted: read_u32(data, pos)?,
+        }),
+        MSG_PROFILE_EXPORT => MmMsg::ProfileExport { name: read_str(data, pos)?, key: read_u64(data, pos)? },
+        MSG_PROFILE_EXPORT_DATA => MmMsg::ProfileExportData { name: read_str(data, pos)?, json: read_str(data, pos)? },
         other => return Err(format!("unknown matchmaking message {other}")),
     })
 }
@@ -511,6 +658,8 @@ struct RatingStore {
     loaded: bool,
     keys: BTreeMap<String, u64>,
     ratings: BTreeMap<(QueueMode, String), Stored>,
+    /// Phase 84: opted-in profiles (same directory, saved with the ratings).
+    profiles: profile::ProfileStore,
 }
 
 fn key_hash(key: u64) -> u64 {
@@ -519,7 +668,13 @@ fn key_hash(key: u64) -> u64 {
 
 impl RatingStore {
     fn new(dir: PathBuf) -> Self {
-        Self { dir, loaded: false, keys: BTreeMap::new(), ratings: BTreeMap::new() }
+        Self {
+            dir,
+            loaded: false,
+            keys: BTreeMap::new(),
+            ratings: BTreeMap::new(),
+            profiles: profile::ProfileStore::default(),
+        }
     }
 
     fn load(&mut self) -> Result<(), String> {
@@ -569,6 +724,7 @@ impl RatingStore {
                 _ => return Err(bad(line)),
             }
         }
+        self.profiles.load(&self.dir)?;
         self.loaded = true;
         Ok(())
     }
@@ -595,7 +751,8 @@ impl RatingStore {
         let path = self.dir.join(STORE_FILE);
         let tmp = path.with_extension("tmp");
         fs::write(&tmp, out).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("cannot store {}: {e}", path.display()))
+        fs::rename(&tmp, &path).map_err(|e| format!("cannot store {}: {e}", path.display()))?;
+        self.profiles.save(&self.dir)
     }
 
     fn log(&self, line: &str) {
@@ -618,6 +775,59 @@ impl RatingStore {
                 self.save()
             }
         }
+    }
+
+    /// Phase 84: opt in / out after authenticating `key` for `name` (binds it on first use).
+    fn choose_profile(&mut self, name: &str, key: u64, choice: ProfileChoice) -> Result<ProfileState, String> {
+        if !valid_name(name) {
+            return Err(format!("invalid name '{name}' (1-{MAX_NAME_LEN} letters, digits, '_', '-', '.')"));
+        }
+        self.claim(name, key)?;
+        let st = self.profiles.choose(name, choice);
+        if choice != ProfileChoice::Keep {
+            self.save()?;
+            let what = match choice {
+                ProfileChoice::OptOut => format!("opt-out ({} history entries deleted)", st.deleted),
+                _ => "opt-in".into(),
+            };
+            println!("matchmaking: profile {what} for {name}");
+        }
+        Ok(st)
+    }
+
+    /// Phase 84: the public profile of `name` (`None` = not opted in).
+    fn public_profile(&mut self, name: &str, history: usize) -> Result<Option<Profile>, String> {
+        self.load()?;
+        let ratings = self.query(None, name, 1)?;
+        Ok(self.profiles.public(name, ratings, history))
+    }
+
+    /// Phase 84: everything stored about `name` as JSON (`key` must own the name; a name
+    /// nobody registered exports as empty without being bound).
+    fn export(&mut self, name: &str, key: u64) -> Result<String, String> {
+        if !valid_name(name) {
+            return Err(format!("invalid name '{name}'"));
+        }
+        self.load()?;
+        let lower = name.to_ascii_lowercase();
+        let bound = self.keys.get(&lower).copied();
+        if bound.is_some_and(|h| h != key_hash(key)) {
+            return Err(format!("name '{name}' is registered to another player key"));
+        }
+        let ratings = self.query(None, name, 1)?;
+        let log_lines: Vec<String> = fs::read_to_string(self.dir.join(LOG_FILE))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| profile::log_line_names(l, name))
+            .map(str::to_string)
+            .collect();
+        Ok(profile::export_json(&profile::ExportInput {
+            name,
+            key_hash: bound,
+            ratings: &ratings,
+            profile: self.profiles.data(name),
+            log_lines: &log_lines,
+        }))
     }
 
     fn rating(&self, mode: QueueMode, name: &str) -> Rating {
@@ -702,6 +912,8 @@ struct PendingMatch {
     since: Instant,
     first_report: Option<Instant>,
     resolved: Option<(MatchResolution, Instant)>,
+    /// Phase 84: faction key per army from the (agreeing) v2 reports.
+    factions: Option<Vec<String>>,
 }
 
 impl PendingMatch {
@@ -747,6 +959,7 @@ impl Matchmaker {
         name: &str,
         key: u64,
         faction: u8,
+        profile: ProfileChoice,
         tx: mpsc::Sender<RvMsg>,
     ) -> Result<u64, String> {
         if !valid_name(name) {
@@ -767,6 +980,9 @@ impl Matchmaker {
         let rating = {
             let mut store = self.store();
             store.claim(name, key)?;
+            if profile != ProfileChoice::Keep {
+                store.choose_profile(name, key, profile)?;
+            }
             store.rating(mode, name)
         };
         inner.next_conn += 1;
@@ -889,6 +1105,7 @@ impl Matchmaker {
             since: now,
             first_report: None,
             resolved: None,
+            factions: None,
         };
         let public: Vec<MatchSeat> = m
             .seats
@@ -990,6 +1207,43 @@ impl Matchmaker {
                 after: after[i],
             });
         }
+        let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let mut profiled = 0;
+        for (i, s) in m.seats.iter().enumerate() {
+            if !store.profiles.opted_in(&s.name) {
+                continue;
+            }
+            let names = |same: bool| -> Vec<String> {
+                m.seats
+                    .iter()
+                    .filter(|o| o.army != s.army && (o.team == s.team) == same)
+                    .map(|o| o.name.clone())
+                    .collect()
+            };
+            let faction = match m.factions.as_ref().and_then(|f| f.get(s.army as usize)) {
+                Some(f) => f.clone(),
+                None if s.faction == u8::MAX => "random".into(),
+                None => format!("faction{}", s.faction),
+            };
+            let entry = HistoryEntry {
+                mode: m.mode,
+                time,
+                match_id,
+                result: match report.outcome {
+                    MatchOutcome::Draw => GameResult::Draw,
+                    MatchOutcome::Team(t) if t == s.team => GameResult::Win,
+                    MatchOutcome::Team(_) => GameResult::Loss,
+                },
+                before: before[i],
+                after: after[i],
+                team: s.team,
+                map_id: profile::token(&m.map_id),
+                faction: profile::token(&faction),
+                teammates: names(true),
+                opponents: names(false),
+            };
+            profiled += store.profiles.record(&s.name, entry) as usize;
+        }
         if let Err(e) = store.save() {
             eprintln!("matchmaking: {e}");
         }
@@ -1009,7 +1263,7 @@ impl Matchmaker {
         );
         store.log(&line);
         drop(store);
-        println!("matchmaking: {line}");
+        println!("matchmaking: {line} (profiles updated: {profiled})");
         m.resolved =
             Some((MatchResolution { match_id, rated: true, reason: report.outcome.label(), updates }, Instant::now()));
         self.cond.notify_all();
@@ -1091,7 +1345,13 @@ impl Matchmaker {
         }
     }
 
-    fn report(&self, match_id: u64, ticket: u64, report: MatchReport) -> Result<MatchResolution, String> {
+    fn report(
+        &self,
+        match_id: u64,
+        ticket: u64,
+        report: MatchReport,
+        factions: Vec<String>,
+    ) -> Result<MatchResolution, String> {
         let mut inner = self.lock();
         {
             let Some(m) = inner.matches.get_mut(&match_id) else {
@@ -1111,7 +1371,16 @@ impl Matchmaker {
                     self.void(m, match_id, format!("{name} reported army {} instead of {want}", report.army));
                 } else if !matches!(report.outcome, MatchOutcome::Team(0 | 1) | MatchOutcome::Draw) {
                     self.void(m, match_id, format!("{name} reported an invalid outcome"));
+                } else if !factions.is_empty()
+                    && (factions.len() != m.seats.len() || factions.iter().any(|f| f.is_empty() || f.len() > 32))
+                {
+                    self.void(m, match_id, format!("{name} reported an invalid faction list"));
+                } else if !factions.is_empty() && m.factions.as_ref().is_some_and(|f| *f != factions) {
+                    self.void(m, match_id, format!("reports disagree on the factions ({name})"));
                 } else {
+                    if !factions.is_empty() {
+                        m.factions = Some(factions);
+                    }
                     m.seats[k].report = Some(report);
                     m.first_report.get_or_insert_with(Instant::now);
                     let reports: Vec<(String, MatchReport)> =
@@ -1194,9 +1463,10 @@ pub(super) fn serve_queue(
     name: String,
     key: u64,
     faction: u8,
+    profile: ProfileChoice,
 ) {
     let (tx, rx) = mpsc::channel::<RvMsg>();
-    let conn = match mm.enqueue(mode, &name, key, faction, tx) {
+    let conn = match mm.enqueue(mode, &name, key, faction, profile, tx) {
         Ok(c) => c,
         Err(e) => {
             let _ = send_msg(&mut stream, &RvMsg::Error(e));
@@ -1242,8 +1512,15 @@ pub(super) fn serve_queue(
     mm.disconnected(conn);
 }
 
-pub(super) fn serve_report(mut stream: TcpStream, mm: &Matchmaker, match_id: u64, ticket: u64, report: MatchReport) {
-    let reply = match mm.report(match_id, ticket, report) {
+pub(super) fn serve_report(
+    mut stream: TcpStream,
+    mm: &Matchmaker,
+    match_id: u64,
+    ticket: u64,
+    report: MatchReport,
+    factions: Vec<String>,
+) {
+    let reply = match mm.report(match_id, ticket, report, factions) {
         Ok(r) => RvMsg::Mm(MmMsg::Result(r)),
         Err(e) => RvMsg::Error(e),
     };
@@ -1255,6 +1532,32 @@ pub(super) fn serve_ratings(mut stream: TcpStream, mm: &Matchmaker, mode: Option
         Ok(e) => RvMsg::Mm(MmMsg::Ratings(e)),
         Err(e) => RvMsg::Error(e),
     };
+    let _ = send_msg(&mut stream, &reply);
+}
+
+/// Start of the error a profile query gets for a name without a public profile.
+pub const NO_PUBLIC_PROFILE: &str = "no public profile";
+
+/// Phase 84: one-shot profile requests (query / opt in-out / export).
+pub(super) fn serve_profile(mut stream: TcpStream, mm: &Matchmaker, msg: MmMsg) {
+    let mut store = mm.store();
+    let reply = match msg {
+        MmMsg::ProfileQuery { name, history } => match store.public_profile(&name, history.clamp(1, 1000) as usize) {
+            Ok(Some(p)) => RvMsg::Mm(MmMsg::Profile(p)),
+            Ok(None) => RvMsg::Error(format!("{NO_PUBLIC_PROFILE} for '{name}' (the player has not opted in)")),
+            Err(e) => RvMsg::Error(e),
+        },
+        MmMsg::ProfileSet { name, key, choice } => match store.choose_profile(&name, key, choice) {
+            Ok(st) => RvMsg::Mm(MmMsg::ProfileState(st)),
+            Err(e) => RvMsg::Error(e),
+        },
+        MmMsg::ProfileExport { name, key } => match store.export(&name, key) {
+            Ok(json) => RvMsg::Mm(MmMsg::ProfileExportData { name, json }),
+            Err(e) => RvMsg::Error(e),
+        },
+        _ => RvMsg::Error("unexpected profile request".into()),
+    };
+    drop(store);
     let _ = send_msg(&mut stream, &reply);
 }
 
@@ -1294,12 +1597,25 @@ fn wait_for<T>(
 
 impl QueueSession {
     /// Joins the `mode` queue as `name` (`faction` = index, `None` = random).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn join(
         rendezvous_addr: &str,
         mode: QueueMode,
         name: &str,
         key: u64,
         faction: Option<u8>,
+    ) -> Result<(Self, QueueStatus), String> {
+        Self::join_with_profile(rendezvous_addr, mode, name, key, faction, ProfileChoice::Keep)
+    }
+
+    /// [`Self::join`] that also opts the name in to (or out of) a Phase 84 profile.
+    pub fn join_with_profile(
+        rendezvous_addr: &str,
+        mode: QueueMode,
+        name: &str,
+        key: u64,
+        faction: Option<u8>,
+        profile: ProfileChoice,
     ) -> Result<(Self, QueueStatus), String> {
         if !valid_name(name) {
             return Err(format!("invalid name '{name}' (1-{MAX_NAME_LEN} letters, digits, '_', '-', '.')"));
@@ -1308,7 +1624,7 @@ impl QueueSession {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-        let msg = MmMsg::QueueJoin { mode, name: name.to_string(), key, faction: faction.unwrap_or(u8::MAX) };
+        let msg = MmMsg::QueueJoin { mode, name: name.to_string(), key, faction: faction.unwrap_or(u8::MAX), profile };
         send_msg(&mut stream, &RvMsg::Mm(msg))?;
         let st = wait_for(&mut stream, Duration::from_secs(5), "the queue confirmation", |m| match m {
             RvMsg::Mm(MmMsg::QueueStatus(s)) => Ok(Some(s)),
@@ -1361,17 +1677,34 @@ impl QueueSession {
 }
 
 /// Reports this seat's result and waits (up to `timeout`) for the server's verdict.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn report_result(
     rendezvous_addr: &str,
     a: &MatchAssignment,
     report: MatchReport,
     timeout: Duration,
 ) -> Result<MatchResolution, String> {
+    report_result_with_factions(rendezvous_addr, a, report, &[], timeout)
+}
+
+/// [`report_result`] that also carries the faction key of every army (army order) for the
+/// Phase 84 profiles; every reporter must send the same list.
+pub fn report_result_with_factions(
+    rendezvous_addr: &str,
+    a: &MatchAssignment,
+    report: MatchReport,
+    factions: &[String],
+    timeout: Duration,
+) -> Result<MatchResolution, String> {
+    if factions.len() > MAX_REPORT_FACTIONS {
+        return Err(format!("too many factions in the report ({})", factions.len()));
+    }
     let (mut s, _) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
     let _ = s.set_nodelay(true);
     let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
     let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
-    send_msg(&mut s, &RvMsg::Mm(MmMsg::Report { match_id: a.match_id, ticket: a.ticket, report }))?;
+    let factions = factions.to_vec();
+    send_msg(&mut s, &RvMsg::Mm(MmMsg::Report { match_id: a.match_id, ticket: a.ticket, report, factions }))?;
     wait_for(&mut s, timeout, "the match result", |m| match m {
         RvMsg::Mm(MmMsg::Result(r)) => Ok(Some(r)),
         other => Err(format!("unexpected report reply {other:?}")),
@@ -1393,6 +1726,44 @@ pub fn query_ratings(
         RvMsg::Mm(MmMsg::Ratings(e)) => Ok(e),
         RvMsg::Error(e) => Err(e),
         other => Err(format!("unexpected ratings reply {other:?}")),
+    }
+}
+
+fn profile_request(rendezvous_addr: &str, msg: MmMsg) -> Result<MmMsg, String> {
+    let (mut s, _) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+    send_msg(&mut s, &RvMsg::Mm(msg))?;
+    match recv_msg(&mut s)? {
+        RvMsg::Mm(m) => Ok(m),
+        RvMsg::Error(e) => Err(e),
+        other => Err(format!("unexpected profile reply {other:?}")),
+    }
+}
+
+/// Phase 84: the public profile of `name` with at most `history` entries per mode (an
+/// error when the name has not opted in).
+pub fn query_profile(rendezvous_addr: &str, name: &str, history: u16) -> Result<Profile, String> {
+    match profile_request(rendezvous_addr, MmMsg::ProfileQuery { name: name.to_string(), history })? {
+        MmMsg::Profile(p) => Ok(p),
+        other => Err(format!("unexpected profile reply {other:?}")),
+    }
+}
+
+/// Phase 84: opts `name` in to / out of a public profile (`key` must own the name; the
+/// first use binds it, as a queue join does). Opting out deletes the stored history.
+pub fn set_profile(rendezvous_addr: &str, name: &str, key: u64, choice: ProfileChoice) -> Result<ProfileState, String> {
+    match profile_request(rendezvous_addr, MmMsg::ProfileSet { name: name.to_string(), key, choice })? {
+        MmMsg::ProfileState(st) => Ok(st),
+        other => Err(format!("unexpected profile reply {other:?}")),
+    }
+}
+
+/// Phase 84: everything the server stores about `name`, as JSON (`key` must own the name).
+pub fn export_profile(rendezvous_addr: &str, name: &str, key: u64) -> Result<String, String> {
+    match profile_request(rendezvous_addr, MmMsg::ProfileExport { name: name.to_string(), key })? {
+        MmMsg::ProfileExportData { json, .. } => Ok(json),
+        other => Err(format!("unexpected profile reply {other:?}")),
     }
 }
 
@@ -1426,7 +1797,20 @@ mod tests {
     fn matchmaking_messages_roundtrip() {
         let r = Rating { mu: 1_234_567, sigma: 321_000 };
         let seat = MatchSeat { name: "Alice".into(), army: 1, team: 1, faction: 255, rating: r };
-        roundtrip(MmMsg::QueueJoin { mode: QueueMode::TwoVsTwo, name: "Bob_2".into(), key: 77, faction: 3 });
+        roundtrip(MmMsg::QueueJoin {
+            mode: QueueMode::TwoVsTwo,
+            name: "Bob_2".into(),
+            key: 77,
+            faction: 3,
+            profile: ProfileChoice::Keep,
+        });
+        roundtrip(MmMsg::QueueJoin {
+            mode: QueueMode::OneVsOne,
+            name: "Bob_2".into(),
+            key: 77,
+            faction: 255,
+            profile: ProfileChoice::OptIn,
+        });
         roundtrip(MmMsg::QueueStatus(QueueStatus { queued: 3, window: 180, waited_ms: 2500 }));
         roundtrip(MmMsg::QueueLeave);
         roundtrip(MmMsg::Matched(MatchAssignment {
@@ -1443,11 +1827,12 @@ mod tests {
         roundtrip(MmMsg::MatchCode { match_id: 1, code: "ABCD-EFGH".into() });
         roundtrip(MmMsg::MatchJoined { match_id: 1, ticket: 2, army: 3 });
         let report = MatchReport { army: 2, outcome: MatchOutcome::Draw, final_tick: 300, final_hash: 0xdead };
-        roundtrip(MmMsg::Report { match_id: 1, ticket: 2, report });
+        roundtrip(MmMsg::Report { match_id: 1, ticket: 2, report, factions: Vec::new() });
         roundtrip(MmMsg::Report {
             match_id: 1,
             ticket: 2,
             report: MatchReport { outcome: MatchOutcome::Team(1), ..report },
+            factions: vec!["uef".into(), "seraphim".into()],
         });
         roundtrip(MmMsg::Result(MatchResolution {
             match_id: 1,
@@ -1466,6 +1851,55 @@ mod tests {
             losses: 1,
             draws: 0,
         }]));
+        roundtrip(MmMsg::ProfileQuery { name: "Ash".into(), history: 50 });
+        roundtrip(MmMsg::ProfileSet { name: "Ash".into(), key: 5, choice: ProfileChoice::OptOut });
+        roundtrip(MmMsg::ProfileState(ProfileState { name: "Ash".into(), opted_in: true, since: 9, deleted: 2 }));
+        roundtrip(MmMsg::ProfileExport { name: "Ash".into(), key: 5 });
+        roundtrip(MmMsg::ProfileExportData { name: "Ash".into(), json: "{}".into() });
+        roundtrip(MmMsg::Profile(Profile {
+            name: "Ash".into(),
+            since: 3,
+            ratings: vec![RatingEntry {
+                mode: QueueMode::OneVsOne,
+                name: "Ash".into(),
+                rating: r,
+                games: 1,
+                wins: 1,
+                losses: 0,
+                draws: 0,
+            }],
+            factions: vec![FactionStat {
+                mode: QueueMode::OneVsOne,
+                faction: "uef".into(),
+                games: 1,
+                wins: 1,
+                losses: 0,
+                draws: 0,
+            }],
+            history: vec![HistoryEntry {
+                mode: QueueMode::OneVsOne,
+                time: 4,
+                match_id: 5,
+                result: GameResult::Win,
+                before: Rating::default(),
+                after: r,
+                team: 0,
+                map_id: "SCMP_019".into(),
+                faction: "uef".into(),
+                teammates: Vec::new(),
+                opponents: vec!["Ben".into()],
+            }],
+            stored: vec![(QueueMode::OneVsOne, 1)],
+        }));
+        // Phase 83 ids are unchanged: a Keep join / faction-less report still use 29 / 36.
+        let keep = MmMsg::QueueJoin {
+            mode: QueueMode::OneVsOne,
+            name: "A".into(),
+            key: 1,
+            faction: 0,
+            profile: ProfileChoice::Keep,
+        };
+        assert_eq!(encode_msg(&RvMsg::Mm(keep))[2], MSG_QUEUE_JOIN);
         assert!(valid_name("Some-Player.1_x") && !valid_name("") && !valid_name("a b") && !valid_name(&"x".repeat(25)));
     }
 
@@ -1540,6 +1974,149 @@ mod tests {
         assert_eq!(log.matches("status=void").count(), 3, "{log}");
         assert_eq!(log.matches("status=rated").count(), 1, "{log}");
         drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn report_both_factions(
+        rv: &str,
+        seats: &[MatchAssignment; 2],
+        reports: [MatchReport; 2],
+        factions: [&[&str]; 2],
+    ) -> Vec<MatchResolution> {
+        let hs: Vec<_> = seats
+            .iter()
+            .zip(reports)
+            .zip(factions)
+            .map(|((a, r), f)| {
+                let (rv, a) = (rv.to_string(), a.clone());
+                let f: Vec<String> = f.iter().map(|s| s.to_string()).collect();
+                std::thread::spawn(move || {
+                    report_result_with_factions(&rv, &a, r, &f, Duration::from_secs(10)).unwrap()
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    }
+
+    /// Phase 84 privacy rules: profiles only exist after an opt-in with the name's key, only
+    /// rated games are recorded, the export (key only) holds everything stored, opting out
+    /// deletes the history, and both survive a restart.
+    #[test]
+    fn profiles_are_opt_in_key_bound_exportable_and_deleted_on_opt_out() {
+        let (srv, dir) = test_server("profile", |c| c.base_window = 1000);
+        let rv = srv.local_addr().to_string();
+        let rep = |army, hash| MatchReport { army, outcome: MatchOutcome::Team(0), final_tick: 300, final_hash: hash };
+        // setup_1v1 binds Ann to key 1 and Ben to key 2.
+        let m = setup_1v1(&rv, "Ann", "Ben");
+        let res = report_both_factions(&rv, &m, [rep(0, 7), rep(1, 7)], [&["aeon", "uef"], &["aeon", "uef"]]);
+        assert!(res[0].rated);
+        assert!(query_profile(&rv, "Ann", 10).unwrap_err().starts_with(NO_PUBLIC_PROFILE), "no profile before opt-in");
+
+        // Opt-in needs the key the name is bound to.
+        assert!(set_profile(&rv, "Ann", 99, ProfileChoice::OptIn).unwrap_err().contains("another player key"));
+        assert!(set_profile(&rv, "bad name", 1, ProfileChoice::OptIn).is_err());
+        let st = set_profile(&rv, "ann", 1, ProfileChoice::OptIn).unwrap();
+        assert!(st.opted_in && st.since > 0 && st.deleted == 0);
+        let p = query_profile(&rv, "Ann", 10).unwrap();
+        assert!(p.history.is_empty() && p.factions.is_empty(), "games before the opt-in are not recorded");
+        assert_eq!(p.ratings.len(), 1, "the ladder rating is shown");
+
+        // A void match is not recorded; a rated one is (with the reported faction).
+        let m = setup_1v1(&rv, "Ann", "Ben");
+        let res = report_both(&rv, &m, [rep(0, 8), rep(1, 9)]);
+        assert!(!res[0].rated);
+        let m = setup_1v1(&rv, "Ann", "Ben");
+        let ann_army = m.iter().find(|a| a.me().unwrap().name == "Ann").unwrap().army as usize;
+        let res =
+            report_both_factions(&rv, &m, [rep(0, 5), rep(1, 5)], [&["cybran", "seraphim"], &["cybran", "seraphim"]]);
+        assert!(res[0].rated);
+        let p = query_profile(&rv, "Ann", 10).unwrap();
+        assert_eq!(p.history.len(), 1);
+        let h = &p.history[0];
+        assert_eq!(h.faction, ["cybran", "seraphim"][ann_army]);
+        assert_eq!(
+            (h.opponents.clone(), h.result),
+            (vec!["Ben".to_string()], if ann_army == 0 { GameResult::Win } else { GameResult::Loss })
+        );
+        assert_eq!(p.factions.len(), 1);
+        assert_eq!(p.factions[0].games, 1);
+
+        // Peers that disagree on the factions void the match.
+        let m = setup_1v1(&rv, "Ann", "Ben");
+        let res = report_both_factions(&rv, &m, [rep(0, 6), rep(1, 6)], [&["uef", "aeon"], &["aeon", "aeon"]]);
+        assert!(!res[0].rated && res[0].reason.contains("factions"), "{res:?}");
+        assert_eq!(query_profile(&rv, "Ann", 10).unwrap().history.len(), 1);
+
+        // Export: key only; holds the binding, ratings, profile and Ann's log lines.
+        assert!(export_profile(&rv, "Ann", 2).unwrap_err().contains("another player key"));
+        let json = export_profile(&rv, "Ann", 1).unwrap();
+        assert!(json.contains("\"format\": \"farust-profile-export-1\"") && json.contains("\"key_binding\": \""));
+        assert_eq!(json.matches("\"match_id\"").count(), 1, "{json}");
+        assert_eq!(json.matches("status=").count(), 4, "every logged match of Ann: {json}");
+        assert!(json.contains("\"opponents\": [\"Ben\"]") && !json.contains("\"key\": 1"));
+        let nobody = export_profile(&rv, "Nobody", 3).unwrap();
+        assert!(nobody.contains("\"key_binding\": null") && nobody.contains("\"profile\": null"));
+        assert!(set_profile(&rv, "Nobody", 4, ProfileChoice::Keep).is_ok(), "export did not bind the name to key 3");
+
+        // The profile survives a restart; opting out deletes it (the ladder rating stays).
+        drop(srv);
+        let srv = RendezvousServer::bind_with_config(
+            "127.0.0.1:0",
+            ReplayStoreConfig { dir: dir.join("replays"), ..ReplayStoreConfig::default() },
+            MatchmakingConfig { ratings_dir: dir.clone(), ..MatchmakingConfig::default() },
+        )
+        .unwrap();
+        let rv = srv.local_addr().to_string();
+        assert_eq!(query_profile(&rv, "Ann", 10).unwrap(), p);
+        let st = set_profile(&rv, "Ann", 1, ProfileChoice::OptOut).unwrap();
+        assert!(!st.opted_in && st.deleted == 1);
+        assert!(query_profile(&rv, "Ann", 10).unwrap_err().starts_with(NO_PUBLIC_PROFILE));
+        assert_eq!(query_ratings(&rv, None, "Ann", 10).unwrap().len(), 1);
+        let store = fs::read_to_string(dir.join(profile::PROFILE_FILE)).unwrap();
+        assert!(!store.to_ascii_lowercase().contains("ann"), "nothing about Ann left: {store}");
+        assert!(!export_profile(&rv, "Ann", 1).unwrap().contains("\"history\""));
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_store_caps_history_and_roundtrips() {
+        let dir = std::env::temp_dir().join(format!("farust_pf_{}_{}", std::process::id(), generate_token()));
+        let mut store = profile::ProfileStore::default();
+        store.choose("Zed", ProfileChoice::OptIn);
+        let entry = |i: u64, mode| HistoryEntry {
+            mode,
+            time: 1_700_000_000 + i,
+            match_id: i,
+            result: if i.is_multiple_of(2) { GameResult::Win } else { GameResult::Draw },
+            before: Rating::default(),
+            after: Rating { mu: 1_600_000 + i as i64, sigma: 400_000 },
+            team: 1,
+            map_id: profile::token("SCMP 019"),
+            faction: profile::token(""),
+            teammates: vec!["Mate".into()],
+            opponents: vec!["A".into(), "B".into()],
+        };
+        for i in 0..(profile::MAX_HISTORY_PER_MODE as u64 + 5) {
+            store.record("zed", entry(i, QueueMode::TwoVsTwo));
+        }
+        store.record("Zed", entry(9999, QueueMode::OneVsOne));
+        assert!(!store.record("Other", entry(1, QueueMode::OneVsOne)), "not opted in");
+        let p = store.public("ZED", Vec::new(), 3).unwrap();
+        assert_eq!(p.history.len(), 4, "last 3 per mode");
+        assert_eq!(
+            p.stored,
+            vec![(QueueMode::OneVsOne, 1), (QueueMode::TwoVsTwo, profile::MAX_HISTORY_PER_MODE as u32)]
+        );
+        assert_eq!(p.history[0].map_id, "SCMP_019");
+        assert_eq!(p.history[0].faction, "-");
+        let fac = p.factions.iter().find(|f| f.mode == QueueMode::TwoVsTwo).unwrap();
+        assert_eq!(fac.games, profile::MAX_HISTORY_PER_MODE as u32 + 5, "stats keep counting past the history cap");
+        store.save(&dir).unwrap();
+        let mut back = profile::ProfileStore::default();
+        back.load(&dir).unwrap();
+        assert_eq!(back.public("zed", Vec::new(), 2000), store.public("zed", Vec::new(), 2000));
+        assert_eq!(profile_from_bytes(&profile_to_bytes(&p)).unwrap(), p);
         let _ = fs::remove_dir_all(&dir);
     }
 

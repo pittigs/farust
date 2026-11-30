@@ -41,6 +41,7 @@ mod perf_cmds;
 mod platform;
 mod play;
 mod profiler;
+mod profiles;
 mod ranked;
 mod rating;
 mod render_prep;
@@ -177,9 +178,10 @@ fn print_usage() {
         "  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B]"
     );
     eprintln!(
-        "  farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random] [--human-ai DIFF] [--queue-timeout SECS]"
+        "  farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random] [--human-ai DIFF] [--queue-timeout SECS] [--profile on|off]"
     );
     eprintln!("  farust ratings [1v1|2v2] [--name NAME] [--top N] [--rendezvous ADDR]");
+    eprintln!("  farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]");
     eprintln!("  global: +connect_lobby <CODE|ADDR:PORT>           (Steam-compatible lobby auto-join arg)");
     eprintln!();
     eprintln!("env:");
@@ -408,6 +410,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "watch" => cmd_watch(args),
         "queue" => ranked::cmd_queue(args),
         "ratings" => ranked::cmd_ratings(args),
+        "profile" => profiles::cmd_profile(args),
         cmd => Err(format!("unknown command: {cmd}")),
     }
 }

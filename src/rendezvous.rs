@@ -82,12 +82,13 @@ pub use broadcast::{BroadcastFeed, BroadcastUplink, FeedItem};
 /// Phase 83 ranked matchmaking queue and ratings (child module: same framing and messages).
 #[path = "rendezvous_match.rs"]
 mod matchmaking;
-pub use matchmaking::{
-    MatchAssignment, MatchOutcome, MatchReport, MatchmakingConfig, QueueMode, QueueSession, query_ratings,
-    report_result,
-};
 #[cfg(test)]
-pub(crate) use matchmaking::{MatchResolution, RatingEntry, test_server};
+pub(crate) use matchmaking::{FactionStat, MatchResolution, RatingEntry, test_server};
+pub use matchmaking::{
+    GameResult, HistoryEntry, MatchAssignment, MatchOutcome, MatchReport, MatchmakingConfig, NO_PUBLIC_PROFILE,
+    Profile, ProfileChoice, ProfileState, QueueMode, QueueSession, export_profile, profile_from_bytes,
+    profile_to_bytes, query_profile, query_ratings, report_result_with_factions, set_profile, valid_name,
+};
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -293,7 +294,8 @@ enum RvMsg {
         handshake: Vec<u8>,
     },
     /// Phase 83: matchmaking queue, match setup, result reports and rating queries
-    /// (ids `MSG_QUEUE_JOIN..=MSG_RATINGS`, encoded by the child module).
+    /// (ids `MSG_QUEUE_JOIN..=MSG_RATINGS`, encoded by the child module); Phase 84 profiles
+    /// (`..=MSG_PROFILE_EXPORT_DATA`).
     Mm(matchmaking::MmMsg),
 }
 
@@ -624,7 +626,7 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             label: read_str(data, &mut pos)?,
             handshake: read_blob(data, &mut pos, "broadcast handshake")?,
         },
-        id @ matchmaking::MSG_QUEUE_JOIN..=matchmaking::MSG_RATINGS => {
+        id @ matchmaking::MSG_QUEUE_JOIN..=matchmaking::MSG_PROFILE_EXPORT_DATA => {
             RvMsg::Mm(matchmaking::decode(id, data, &mut pos)?)
         }
         other => return Err(format!("unknown rendezvous message {other}")),
@@ -1421,12 +1423,17 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             broadcast::serve_upload(stream, &state.broadcasts, delay_ms, label, handshake);
         }
         RvMsg::BcastWatch { code } => broadcast::serve_watch(stream, &state.broadcasts, &code),
-        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { mode, name, key, faction }) => {
-            matchmaking::serve_queue(stream, &state.matchmaker, mode, name, key, faction);
+        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { mode, name, key, faction, profile }) => {
+            matchmaking::serve_queue(stream, &state.matchmaker, mode, name, key, faction, profile);
         }
-        RvMsg::Mm(matchmaking::MmMsg::Report { match_id, ticket, report }) => {
-            matchmaking::serve_report(stream, &state.matchmaker, match_id, ticket, report);
+        RvMsg::Mm(matchmaking::MmMsg::Report { match_id, ticket, report, factions }) => {
+            matchmaking::serve_report(stream, &state.matchmaker, match_id, ticket, report, factions);
         }
+        RvMsg::Mm(
+            m @ (matchmaking::MmMsg::ProfileQuery { .. }
+            | matchmaking::MmMsg::ProfileSet { .. }
+            | matchmaking::MmMsg::ProfileExport { .. }),
+        ) => matchmaking::serve_profile(stream, &state.matchmaker, m),
         RvMsg::Mm(matchmaking::MmMsg::RatingsQuery { mode, name, limit }) => {
             matchmaking::serve_ratings(stream, &state.matchmaker, mode, &name, limit);
         }
