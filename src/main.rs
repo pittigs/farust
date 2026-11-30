@@ -157,11 +157,12 @@ fn print_usage() {
         "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]"
     );
     eprintln!(
-        "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--out FILE] [--log FILE]"
+        "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]"
     );
     eprintln!(
-        "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..] [--max-ticks N] [--threads K] [--json FILE]"
+        "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..] [--max-ticks N] [--threads K] [--json FILE] [--trace TICKS]"
     );
+    eprintln!("  farust ai-tune water [GAME_DIR] [--maps M1,M2]");
     eprintln!(
         "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
     );

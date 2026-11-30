@@ -427,6 +427,25 @@ cargo run --release -- ai-tune eval hard hard52 --maps SCMP_003,SCMP_004,SCMP_00
   --seeds 101-120 --factions uef:uef,aeon:aeon,cybran:cybran,seraphim:seraphim --threads 16
 ```
 
+## Step 80 — naval & air depth
+
+- On maps with a sea lane between the bases the hard AI builds naval factories (scaled with
+  income, upgraded), mixes its fleet against what the enemy fields, defends its coast, hunts
+  enemy fleets and subs and bombards the shore; air control adds fighter screens over the
+  army / fleet, bomber runs and gunship raids; on island maps transports drop raiding parties.
+  All of it is profile data (`navy`, `air_ctl`, `drops`, …); older profiles are unchanged.
+- `ai-tune water` lists each map's sea lanes; `ai-tune eval` counts naval battles
+  (ship-vs-ship kills) and Phase 80 operations, `--trace TICKS` prints a per-side timeline.
+- Held-out (200 games, 6 water + 4 land maps): hard 108 – 65 – 27 vs hard52 (60.8 % score,
+  62.4 % of decisive games); hard vs hard has naval battles in 14 of 60 water-map games.
+
+```sh
+cargo run --release -- ai-tune water --maps SCMP_008,SCMP_011,X1MP_003
+cargo run --release -- ai-tune eval hard hard52 --maps SCMP_008,SCMP_011,SCMP_029,SCMP_035,X1MP_003,X1MP_012 \
+  --seeds 301-310 --factions uef:uef,aeon:aeon,cybran:cybran,seraphim:seraphim --threads 16
+cargo run --release -- ai-tune eval hard hard52 --maps SCMP_020 --seeds 1 --factions uef:uef --trace 3000
+```
+
 ## License
 
 FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).

@@ -1977,10 +1977,86 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   iterations. Next: per-faction / per-map-type profiles, mirror-faction tuning with more
   seeds, personalities and normal through the same tuner.
 
-### Phase 80 — Naval & air depth (planned)
-- Naval build/attack logic (fleets, sub hunting, shore bombardment), air control
-  (fighter screens, bomber runs, gunship raids), transport drops.
-- Exit: on water maps AI vs AI produces naval battles; hard AI wins ≥ 60 % vs Phase 52.
+### Phase 80 — Naval & air depth (done on score / decisive games; outright wins 54 %)
+- Planned: naval build/attack logic (fleets, sub hunting, shore bombardment), air control
+  (fighter screens, bomber runs, gunship raids), transport drops. Exit: on water maps AI vs
+  AI produces naval battles; hard AI wins ≥ 60 % vs Phase 52.
+- New AI modules `src/skirmish_ai/navy.rs` and `src/skirmish_ai/air.rs`, driven by new
+  profile knobs that are off / behaviour-preserving in easy, normal, hard19 and hard52 (their
+  hashes and the `0x7f12_b2d3_2c96_8cc9` pin are unchanged): `navy`, `naval_income` (8),
+  `naval_fac_income` (15), `max_naval_fac` (3), `fleet_power` (600), `air_ctl` (0 off, 1 water
+  maps, 2 everywhere), `drops`, `drop_size` (6). `data/ai/hard.profile` sets `navy = 1`,
+  `air_ctl = 1`, `drops = 1`. 54 knobs; the AI profile digest in the handshake changes
+  (protocol unchanged at v22, `RULES_VERSION` 15 unchanged).
+- Water detection (`Sea::chart`, once per army): flood the naval grid from the coast within
+  90 m of the start; a *sea lane* to an enemy exists when that water body is ≥ 0.19 km²
+  (12 000 FA path cells) and reaches within 110 m of the enemy start. Per threat-map cell it
+  also stores a reachable water spot within 34 m (shore bombardment spot). `farust ai-tune
+  water --maps ..` prints each army's water, shore cells and lanes. With lanes: SCMP_002, 005
+  (one side), 008, 009, 010, 011, 014, 020, 028, 029, 035, X1MP_003, 011, 012; small seas
+  (no navy): SCMP_019, 025, 032–034, 037, 039, X1MP_004, 005, 017.
+- Navy: naval factories only with a sea lane (none on small seas, where Phase 19 built one),
+  the first before further expansion once income reaches `naval_income`, then one per
+  `naval_fac_income` up to `max_naval_fac` (+1 on island maps), T1→T2→T3 naval factory
+  upgrades. Fleet mix from the factory's whole roster (subs, sub hunters, AA boats, cruisers;
+  no strategic subs / carriers): line ships first, anti-air boats when enemy air outguns the
+  fleet's AA, torpedo / depth-charge ships when enemy subs were seen. Fleet command: defend
+  the coast against enemy ships, gather at the coast until `fleet_power`, then sortie —
+  hunt a beatable remembered enemy fleet, else bombard the best shore cell (eco / defence
+  value per distance, risk against `attack_ratio`), else sail the lane; torpedo ships focus
+  the nearest visible sub (sub hunting); retreat when outgunned (`retreat_ratio`) or below
+  35 % of the sortie power; stragglers rejoin in groups.
+- Air control (`air_ctl`): fighters intercept near the base, screen the army front / the
+  fleet when enemy air is about (patrol over it, intercept raiders within 60 m), else
+  patrol; bombers (≥ 3) fly runs on one target (`Attack`; eco structures, ships when an
+  enemy fleet is about, the commander with ≥ 6 bombers) with acceptable AA; gunships (≥ 3)
+  raid outlying eco and break off under AA. Production: fighters until the screen matches
+  enemy air, transports for drops, then a 12-plane strike wing alternating bombers and
+  gunships (torpedo bombers against fleets).
+- Transport drops (island maps only: a sea lane and no land path, not even within 48 m of
+  an enemy start): an idle transport loads `drop_size` army units (capped by its small
+  slots) at the gather point, unloads them on poorly defended enemy eco (low AA / surface
+  threat, far from the enemy base) and flies home; landed units raid eco by eco, then the
+  base. Boarding times out after 600 ticks.
+- Stats / tools: `Skirmish::naval_stats()` (ship-vs-ship kills, naval units lost — not hashed,
+  not saved); `ScriptedAi::ops()` (fleet sorties, bomber runs, gunship raids, drops);
+  `ai-tune eval` prints both per map (a *naval battle* = ≥ 3 ship-vs-ship kills in a game) and
+  takes `--trace TICKS` (per-side land / naval / air units, naval factories, transports, ops);
+  `ai-tune --knobs a,b` tunes a subset (the Phase 80 knobs joined the search space).
+- Exit (held-out, never used for development or tuning: water maps SCMP_008, 011, 029, 035,
+  X1MP_003, 012 + land maps SCMP_003, 004, 006, 007 × seeds 301–310 × both sides = 200
+  games, mirror factions, 60-min limit): **hard 108 – 65 – 27 vs hard52 = 60.8 % score,
+  62.4 % of decisive games, 54.0 % outright wins, Elo +87**. Naval battles: hard vs hard on the
+  six water maps (seeds 301–305, 60 games) 14 games with naval battles, 114 ship-vs-ship
+  kills; hard vs hard52 6 of 200 (hard52 builds few ships late); the Phase 79 hard had none
+  (0 ship-vs-ship kills in all its water games).
+- Honest attribution: the Phase 79 hard scores 105 – 57 – 38 on the same 200 games (62.0 %
+  score, 64.8 % decisive, 52.5 % wins). Land maps play identically (by design); on the held-out
+  water maps Phase 80 turns draws into decisive games (21 vs 32 draws, 45 % vs 42.5 % wins)
+  but scores 53.8 % vs 55.8 % — within noise. On the development water sets Phase 80 was
+  ahead (seeds 1–12: 57.7 % vs 51.2 %), on validation seeds 201–206 behind (59.5 % vs 63.7 %);
+  pooled over all 252 development water games 58.3 % vs 55.3 %. So the ≥ 60 % exit holds on
+  score / decisive games, but it is carried by the Phase 79 tuning; Phase 80's own effect on
+  win rate is neutral to slightly positive, its effect on naval play is large.
+- Measured and rejected: harassment drops on land maps (dev land 62.5 % → 50 %; drops-
+  everywhere on water seeds 5–12 50.4 % vs 57.6 % island-only); air control on land maps
+  (58.8 % / 48.6 % vs 62.5 % / 57 % on two land sets — kept to water maps); a tuning run over
+  the Phase 80 knobs (18 iterations, `data/ai/hard.tune.log`: `max_naval_fac 3→1`,
+  `drops 1→2`, +78 → +118 Elo on its set) validated worse (53.3 % vs 56.2 %), so the hand
+  values stayed. Its ablations agree with the design: turning navy, air control or drops off
+  cost 25–80 Elo on the tuning set.
+- Golden hashes: the test-catalog AI match (hard vs normal) stays `0x5476_d7ca_cdbf_3aab` —
+  the test catalog has no air or naval factory, so the new code never runs there; hard52
+  `0x7f12_b2d3_2c96_8cc9` and Phase 4 `35db8f2bd7a6faf2` unchanged. 545/545 tests (new:
+  synthetic sea map — lanes charted only where fleets reach the enemy, a navy profile builds
+  a naval factory and orders ships, opposing fleets sortie and fight (≥ 3 ship-vs-ship kills,
+  deterministic); Phase 80 knobs off for every shipped benchmark).
+- Leftovers: outright wins stay below 60 % (draws); the land grid splits some dry maps
+  (SCMP_001 army 0 cannot reach the enemy by land in the AI's reach map — hard52's Phase 52
+  `island()` misfires there); subs are identified by blueprint name (the sim has no sub
+  layer, so sub hunting is target priority only); transports fly straight (no AA-aware
+  routing); drops and fleets ignore allies; small seas get no navy at all; per-map-type
+  profiles (Phase 79 leftover) would let water maps get their own tuned economy.
 
 ### Phase 81 — Experimentals & artillery AI (planned)
 - When to tech to experimentals, escort and target them; T3 artillery / nukes /

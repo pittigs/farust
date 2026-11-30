@@ -62,3 +62,26 @@ iter   7  elo   +50.1 (best   +44.8)  vs hard52 14-7-19 vs hard19 15-8-17  avg 2
 iter   8  elo   +54.9 (best   +50.1)  vs hard52 14-8-18 vs hard19 17-8-15  avg 23213t  [raid_start 2400->1200]  ACCEPT  1419s
 iter   9  elo   +53.4 (best   +54.9)  vs hard52 13-5-22 vs hard19 16-11-13  avg 23137t  [attack_ratio 110->120, tech_push 0->1, fac_t3_income 35->45]  1561s
 iter  10  elo    -inf (best   +54.9)  vs hard52 11-13-16  avg 23507t  [mex_danger 180->270, mex_parallel 1->4, defend_urgent 80->70]  (raced out)  1662s
+# ai-tune --maps SCMP_002,SCMP_009,SCMP_014,SCMP_020,SCMP_028,X1MP_011,SCMP_010,SCMP_001,SCMP_015,SCMP_017 --seeds 1-4 --factions uef:uef,aeon:aeon,cybran:cybran,seraphim:seraphim --pool hard52 --start start.profile --iters 18 --rng 80 --max-ticks 36000 --knobs navy,naval_income,naval_fac_income,max_naval_fac,fleet_power,air_ctl,drops,drop_size
+start  elo   +78.5  vs hard52 44-26-10  avg 20254t
+iter   1  elo  +106.9 (best   +78.5)  vs hard52 47-23-10  avg 20796t  [drops 1->3]  ACCEPT  244s
+iter   2  elo  +104.0 (best  +106.9)  vs hard52 45-22-13  avg 21194t  [air_ctl 1->0]  372s
+iter   3  elo   +82.4 (best  +106.9)  vs hard52 42-24-14  avg 21392t  [navy 1->0, naval_fac_income 15->12, fleet_power 600->200]  504s
+iter   4  elo   +69.2 (best  +106.9)  vs hard52 43-28-9  avg 20599t  [naval_fac_income 15->12, max_naval_fac 3->6, drops 3->0]  634s
+iter   5  elo  +100.9 (best  +106.9)  vs hard52 46-23-11  avg 21009t  [drop_size 6->12]  769s
+iter   6  elo   +82.9 (best  +106.9)  vs hard52 42-24-14  avg 21350t  [fleet_power 600->200, drops 3->0]  941s
+iter   7  elo  +118.4 (best  +106.9)  vs hard52 47-21-12  avg 21062t  [max_naval_fac 3->1, drops 3->2]  ACCEPT  1062s
+iter   8  elo   +55.2 (best  +118.4)  vs hard52 39-27-14  avg 21585t  [navy 1->0, drops 2->0]  1196s
+iter   9  elo   +80.1 (best  +118.4)  vs hard52 42-24-14  avg 21516t  [drop_size 6->2]  1326s
+iter  10  elo   +95.0 (best  +118.4)  vs hard52 43-22-15  avg 22197t  [naval_income 8->10, max_naval_fac 1->4, fleet_power 600->200]  1495s
+iter  11  elo   +82.4 (best  +118.4)  vs hard52 43-25-12  avg 21318t  [fleet_power 600->400]  1630s
+iter  12  elo  +118.4 (best  +118.4)  vs hard52 47-21-12  avg 21039t  [drop_size 6->10]  1772s
+iter  13  elo  +114.8 (best  +118.4)  vs hard52 46-21-13  avg 21292t  [naval_income 8->12]  1915s
+iter  14  elo   +82.6 (best  +118.4)  vs hard52 42-24-14  avg 21101t  [navy 1->0]  2064s
+iter  15  elo   +53.0 (best  +118.4)  vs hard52 39-29-12  avg 20827t  [fleet_power 600->1000, air_ctl 1->0, drops 2->0]  2238s
+iter  16  elo   +85.3 (best  +118.4)  vs hard52 45-26-9  avg 20725t  [drops 2->0]  2378s
+iter  17  elo  +118.4 (best  +118.4)  vs hard52 47-21-12  avg 21062t  [naval_fac_income 15->18]  2512s
+iter  18  elo   +39.7 (best  +118.4)  vs hard52 34-27-19  avg 22473t  [navy 1->0, air_ctl 1->0, drops 2->0]  2678s
+done: 18 iterations, 2 accepted, elo +78.5 -> +118.4 over hard52 in 2678s
+  max_naval_fac: 3 -> 1
+  drops: 1 -> 2
