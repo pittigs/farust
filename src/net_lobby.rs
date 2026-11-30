@@ -2006,6 +2006,14 @@ mod tests {
         st.add_peer(7, "Alice").unwrap();
         st.cycle_kind(2);
         st.set_ready(7, true);
+        // Phase 85 fields.
+        st.mod_pool = vec![sync_mod().identity()];
+        st.password = true;
+        st.set_map_vote(7, "SCMP_009");
+        st.set_mod_votes(7, &[sync_mod().uid.clone(), "unknown".into()]);
+        assert_eq!(st.peer(7).unwrap().mod_votes, vec![sync_mod().uid.clone()]);
+        st.peers[1].rating = Some(-12);
+        st.peers[1].silenced = true;
         let msgs = vec![
             LobbyMsg::Welcome { version: PROTOCOL_VERSION, peer_id: 3, host_name: "Host".into() },
             LobbyMsg::Hello { version: 3, name: "Bob".into(), install: 0xfeed, password: "pw".into() },
@@ -2408,5 +2416,409 @@ mod tests {
                 assert_eq!(w.join().unwrap(), h_host, "relay={force_relay} lockstep hash mismatch");
             }
         }
+    }
+
+    // ---- Phase 85: Lobby II ---------------------------------------------------
+
+    const SYNC_MOD_INFO: &str = "name = 'Lobby Heavy Tank'\nuid = 'lobby-heavy-tank-v1'\nversion = 1\nauthor = 'Test'\ndescription = 'Boosts UEL0201'\n";
+    const SYNC_MOD_BP: &str = "UnitBlueprint { Merge = true, Defense = { MaxHealth = 500 }, Weapon = { { Damage = 85, MaxRadius = 32, RateOfFire = 2.0, MuzzleVelocity = 48, DamageRadius = 2.5 } } }";
+    const BASE_TANK_BP: &str = r#"UnitBlueprint {
+        Description = 'Light Tank',
+        Categories = {'UEF','MOBILE','LAND','TECH1','DIRECTFIRE'},
+        Defense = { MaxHealth = 250 },
+        Economy = { BuildCostMass = 50, BuildCostEnergy = 250, BuildTime = 200 },
+        Intel = { VisionRadius = 20 },
+        Physics = { MaxSpeed = 3.5, MotionType = 'RULEUMT_Land' },
+        Weapon = { { Label = 'Gun', Damage = 15, MaxRadius = 18, RateOfFire = 0.5, MuzzleVelocity = 25 } },
+    }"#;
+
+    fn sync_mod() -> Mod {
+        Mod::from_memory(
+            SYNC_MOD_INFO,
+            vec![("units/UEL0201/UEL0201_unit.bp".into(), SYNC_MOD_BP.into())],
+            "lobby-heavy",
+        )
+    }
+
+    /// The Phase 51 mod-sync test world: UEL0201 from a base blueprint with `mods` applied; army
+    /// 0's tank attacks a unit of the first army on another team.
+    fn modded_world(hs: &Handshake, mods: &[Mod]) -> crate::skirmish::Skirmish {
+        use crate::pathfinding::PathGrid;
+        use crate::sim::SCALE;
+        use crate::skirmish::{Command, Role, Skirmish, UnitType};
+        let mut cat = crate::skirmish::tests::test_catalog();
+        let mut roots = std::collections::BTreeMap::new();
+        roots.insert("UEL0201".to_string(), crate::blueprint::parse_blueprint(BASE_TANK_BP).unwrap());
+        crate::mods::apply(&mut roots, mods).unwrap();
+        cat.types.insert("UEL0201".into(), UnitType::from_blueprint("UEL0201", Role::Mobile, &roots["UEL0201"]));
+        cat.mods = mods.iter().map(Mod::identity).collect();
+        let grid = PathGrid::new(64, 64, 4 * SCALE);
+        let mut w = Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), vec![], &hs.setups, hs.seed).unwrap();
+        let enemy = hs.setups.iter().position(|s| s.team != hs.setups[0].team).unwrap() as ArmyId;
+        let u0 = w.spawn_unit(0, "UEL0201", (100 * SCALE, 100 * SCALE)).unwrap();
+        let u1 = w.spawn_unit(enemy, "RT", (124 * SCALE, 100 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![u0], target: u1, queue: false });
+        w.issue(enemy, Command::Attack { units: vec![u1], target: u0, queue: false });
+        w
+    }
+
+    fn six_starts() -> Vec<(String, (i64, i64))> {
+        use crate::sim::SCALE;
+        let spots = [(45, 45), (205, 205), (205, 45), (45, 205), (125, 30), (125, 220)];
+        spots.iter().enumerate().map(|(i, &(x, y))| (format!("ARMY_{}", i + 1), (x * SCALE, y * SCALE))).collect()
+    }
+
+    fn wait_launch(c: &mut NetLobbyClient) -> (Handshake, LockstepClient) {
+        let t0 = Instant::now();
+        loop {
+            assert!(t0.elapsed() < Duration::from_secs(15), "client never launched");
+            match c.poll() {
+                ClientPoll::Launch(hs, t) => return (hs, *t),
+                ClientPoll::Closed(e) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+
+    /// Phase 85 exit: six players with known ladder ratings meet in a public invite-code lobby
+    /// (found through the lobby browser), vote a map and a mod in, the host balances the teams by
+    /// rating (the optimal split) and starts; the voted mod is synced to every client that lacks
+    /// it, and all six peers play the match on one hash (which the mod changes).
+    #[test]
+    fn six_player_lobby_balanced_by_rating_votes_a_mod_and_plays_synced() {
+        use crate::lobby_ii::{LobbyFilter, balance_two_teams, team_rating_sums};
+        use crate::net::{LockstepCore, run_headless};
+
+        let (rv, dir) = crate::rendezvous::test_server("lobby2", |_| {});
+        let rv_addr = rv.local_addr().to_string();
+        // Known ratings (mu in milli-points): five 2v2 ladder entries, Fir only rated in 1v1.
+        let ratings = [("Ash", 2000), ("Birch", 1100), ("Cedar", 1800), ("Dune", 1200), ("Elm", 1500), ("Fir", 1300)];
+        let mut store = String::from("FARRT1\n");
+        for (n, mu) in ratings {
+            let mode = if n == "Fir" { "1v1" } else { "2v2" };
+            store.push_str(&format!("r {mode} {n} {} 120000 12 6 6 0\n", mu * 1000));
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ratings.farust-ratings"), store).unwrap();
+        let rating = |name: &str| ratings.iter().find(|(n, _)| *n == name).unwrap().1 as i64;
+
+        let mut st = NetLobbyState::new("LOOP", "Loop", 6, 8585, 6, "Ash", 0);
+        st.mods.clear();
+        for (i, slot) in st.slots.iter_mut().enumerate() {
+            slot.faction = if i % 2 == 0 { 0 } else { 2 }; // test catalog: uef + cybran
+        }
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        let code = host.register_invite(&rv_addr, Duration::from_secs(2)).unwrap();
+        host.set_public(true).unwrap();
+        host.set_mod_pool(vec![sync_mod()]);
+        host.fetch_ratings(&rv_addr);
+
+        // Five clients: Birch already has the mod installed, the others must download it.
+        let tmp = std::env::temp_dir().join(format!("farust_lobby2_exit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let names = ["Birch", "Cedar", "Dune", "Elm", "Fir"];
+        let mut clients: Vec<NetLobbyClient> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let opts = ClientOptions {
+                    password: String::new(),
+                    install: 0x5100 + i as u64,
+                    mod_sync: Some(LobbyModSync {
+                        local: if *n == "Birch" { vec![sync_mod()] } else { Vec::new() },
+                        cache_dir: tmp.join(n),
+                        search_mods_dir: false,
+                    }),
+                };
+                NetLobbyClient::connect_code_with(&rv_addr, &code, false, n, opts)
+            })
+            .collect();
+        let mut pumped = |host: &mut NetLobbyHost,
+                          clients: &mut Vec<NetLobbyClient>,
+                          what: &str,
+                          done: &dyn Fn(&NetLobbyHost, &[NetLobbyClient]) -> bool| {
+            let t0 = Instant::now();
+            while !done(host, clients) {
+                assert!(t0.elapsed() < Duration::from_secs(15), "timed out waiting for: {what}");
+                assert!(matches!(host.poll(), HostPoll::Idle | HostPoll::Changed));
+                for c in clients.iter_mut() {
+                    assert!(c.poll().is_live(), "a client left");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let synced = |h: &NetLobbyHost, cs: &[NetLobbyClient]| cs.iter().all(|c| c.state.as_ref() == Some(&h.state));
+        pumped(&mut host, &mut clients, "six seated players with ratings", &|h, cs| {
+            h.state.peers.len() == 6 && h.state.peers.iter().all(|p| p.rating.is_some()) && synced(h, cs)
+        });
+        for p in &host.state.peers {
+            assert_eq!(p.rating, Some(rating(&p.name) as i32), "{} rating from the ladder", p.name);
+        }
+
+        // The lobby browser lists it (filters: map, free slots, rating range, no password).
+        let filter = LobbyFilter {
+            map: "loop".into(),
+            rating_min: Some(1400),
+            rating_max: Some(1600),
+            password: crate::lobby_ii::Want::No,
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let listed = loop {
+            let l = crate::rendezvous::query_lobbies(&rv_addr, &filter, 10).unwrap();
+            if l.first().is_some_and(|l| l.players == 6) {
+                break l[0].clone();
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "lobby never listed: {l:?}");
+            let _ = host.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!((listed.code.as_str(), listed.host_name.as_str(), listed.free), (code.as_str(), "Ash", 0));
+        assert_eq!(listed.rating_avg, (2000 + 1100 + 1800 + 1200 + 1500 + 1300) / 6);
+        assert!(
+            crate::rendezvous::query_lobbies(&rv_addr, &LobbyFilter { min_free: 1, ..Default::default() }, 10)
+                .unwrap()
+                .is_empty(),
+            "a full lobby is filtered out by free slots"
+        );
+
+        // Map vote: 3 vs 3 is a tie the host's vote decides (stays), a fourth vote switches.
+        let resolve = |id: &str| (id == "LOOP2").then(|| ("Loop Two".to_string(), 6));
+        host.vote_map("LOOP");
+        for c in clients.iter_mut() {
+            let me = c.me().unwrap().name.clone();
+            c.vote_map(if ["Birch", "Cedar", "Dune"].contains(&me.as_str()) { "LOOP2" } else { "LOOP" });
+        }
+        pumped(&mut host, &mut clients, "map votes", &|h, cs| {
+            h.state.peers.iter().all(|p| !p.map_vote.is_empty()) && synced(h, cs)
+        });
+        assert_eq!(host.apply_votes(resolve), (None, false), "a tie goes to the host's map, no mod votes yet");
+        assert_eq!(host.state.map_id, "LOOP");
+        // Mod vote: three of six approve (exact half, the host votes no) -> stays off.
+        let uid = sync_mod().uid.clone();
+        for c in clients.iter_mut() {
+            let me = c.me().unwrap().name.clone();
+            if ["Birch", "Cedar", "Dune"].contains(&me.as_str()) {
+                c.vote_mods(std::slice::from_ref(&uid));
+            }
+            if me == "Fir" {
+                c.vote_map("LOOP2");
+            }
+        }
+        pumped(&mut host, &mut clients, "mod votes", &|h, cs| {
+            h.state.mod_vote_tally() == vec![(3, false)] && synced(h, cs)
+        });
+        pumped(&mut host, &mut clients, "Fir's map vote", &|h, cs| {
+            h.state.map_vote_winner() == Some(("LOOP2".into(), 4)) && synced(h, cs)
+        });
+        assert_eq!(host.apply_votes(resolve), (Some("LOOP2".into()), false));
+        assert!(host.state.mods.is_empty(), "half the lobby is not a majority without the host");
+        assert!(host.state.peers.iter().all(|p| p.map_vote.is_empty()), "map votes reset after a switch");
+        // A fourth yes passes it.
+        for c in clients.iter_mut() {
+            if c.me().unwrap().name == "Elm" {
+                c.vote_mods(std::slice::from_ref(&uid));
+            }
+        }
+        pumped(&mut host, &mut clients, "the fourth mod vote", &|h, cs| {
+            h.state.mod_vote_tally() == vec![(4, true)] && synced(h, cs)
+        });
+        assert_eq!(host.apply_votes(resolve), (None, true));
+        assert_eq!(host.state.mods, vec![sync_mod().identity()]);
+        assert_eq!((host.state.map_id.as_str(), host.state.slots.len()), ("LOOP2", 6), "nobody evicted");
+
+        // Balance by rating: the exhaustive optimum (gap 100 for these six), deterministic.
+        let slot_ratings: Vec<i64> = crate::lobby_ii::army_ratings(&host.state).iter().map(|(_, r)| *r).collect();
+        assert_eq!(slot_ratings.len(), 6);
+        let best = balance_two_teams(&slot_ratings).unwrap();
+        let b = host.balance_teams().unwrap();
+        assert_eq!(b, best);
+        assert_eq!(b.gap(), 100);
+        assert_eq!(host.balance_teams().unwrap(), b, "balancing again changes nothing");
+        let sums = team_rating_sums(&host.state);
+        assert_eq!(sums.iter().map(|(_, s, n)| (*s, *n)).collect::<Vec<_>>(), vec![(b.sums[0], 3), (b.sums[1], 3)]);
+        assert_eq!(crate::lobby_ii::mode_label(&host.state), "3v3");
+
+        for c in clients.iter_mut() {
+            c.set_ready(true);
+        }
+        pumped(&mut host, &mut clients, "everyone ready", &|h, cs| h.state.start_check().is_ok() && synced(h, cs));
+        for c in &clients {
+            assert_eq!(team_rating_sums(c.state.as_ref().unwrap()), sums, "every client shows the team ratings");
+        }
+
+        host.begin_start().unwrap();
+        let t0 = Instant::now();
+        let launch = loop {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            match host.poll() {
+                HostPoll::Launch(l) => break l,
+                HostPoll::Failed(e) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        assert_eq!(launch.mods.iter().map(Mod::identity).collect::<Vec<_>>(), vec![sync_mod().identity()]);
+        let host_mods = launch.mods.clone();
+        // Handshakes (with mod sync) are sent per peer, so the clients must read concurrently.
+        let starts = six_starts();
+        let host_t = std::thread::spawn(move || launch.into_transport(&starts).unwrap());
+        let mut peers = Vec::new();
+        for c in clients.iter_mut() {
+            let (hs, t) = wait_launch(c);
+            assert_eq!(c.synced_mods.iter().map(Mod::identity).collect::<Vec<_>>(), vec![sync_mod().identity()]);
+            peers.push((c.me().map(|p| p.name.clone()), hs, t, c.synced_mods.clone()));
+        }
+        let (hs_host, mut t_host) = host_t.join().unwrap();
+        assert_eq!(hs_host.map_id, "LOOP2");
+        assert_eq!(hs_host.player_count, 6);
+        assert_eq!(hs_host.mods, vec![sync_mod().identity()]);
+        // Teams in the handshake follow the balance.
+        let team_sum = |t: u8| -> i64 {
+            hs_host.setups.iter().zip(&slot_ratings).filter(|(s, _)| s.team == t).map(|(_, r)| *r).sum()
+        };
+        assert_eq!((team_sum(0), team_sum(1)), (b.sums[0], b.sums[1]));
+        // Birch had the mod: nothing downloaded; everyone else got it in their cache.
+        for n in names {
+            let cached = std::fs::read_dir(tmp.join(n)).map(|d| d.count()).unwrap_or(0);
+            assert_eq!(cached > 0, n != "Birch", "{n}: mod cache");
+        }
+
+        const TICKS: u64 = 200;
+        let workers: Vec<_> = peers
+            .into_iter()
+            .map(|(_, hs, mut t, mods)| {
+                std::thread::spawn(move || {
+                    let mut w = modded_world(&hs, &mods);
+                    let mut core = LockstepCore::from_handshake(&w, &hs);
+                    run_headless(&mut t, &mut core, &mut w, TICKS).unwrap()
+                })
+            })
+            .collect();
+        let mut w = modded_world(&hs_host, &host_mods);
+        let mut core = LockstepCore::from_handshake(&w, &hs_host);
+        let h = run_headless(&mut t_host, &mut core, &mut w, TICKS).unwrap();
+        for wk in workers {
+            assert_eq!(wk.join().unwrap(), h, "all six peers agree on the final hash");
+        }
+        let mut stock = modded_world(&hs_host, &[]);
+        stock.run(TICKS);
+        assert_ne!(stock.state_hash(), h, "the voted mod changes the match");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn wait_closed(c: &mut NetLobbyClient) -> String {
+        let t0 = Instant::now();
+        loop {
+            assert!(t0.elapsed() < Duration::from_secs(10), "client was never refused");
+            match c.poll() {
+                ClientPoll::Closed(e) => return e,
+                ClientPoll::Launch(..) => panic!("unexpected launch"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+
+    /// Phase 85: kick vs persistent ban (by name and by install id, across a host restart),
+    /// lobby password, host chat moderation (mute + flood guard).
+    #[test]
+    fn bans_persist_passwords_gate_and_host_mutes_chat() {
+        let dir = std::env::temp_dir().join(format!("farust_lobby2_bans_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bans = dir.join("bans.txt");
+        let opts = |install: u64, pw: &str| ClientOptions { password: pw.into(), install, mod_sync: None };
+        let st = NetLobbyState::new("LOOP", "Loop", 4, 1, 4, "Host", 0);
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st.clone()).unwrap();
+        host.set_ban_list(crate::lobby_ii::BanList::load(&bans).unwrap());
+        let addr = host.local_addr.to_string();
+        let mut g = NetLobbyClient::connect_with(&addr, "Griefer", opts(0xbad, ""));
+        let mut n = NetLobbyClient::connect_with(&addr, "Nice", opts(0x900d, ""));
+        pump(&mut host, &mut [&mut g, &mut n], |h, cs| {
+            h.state.peers.len() == 3 && cs.iter().all(|c| c.state.as_ref() == Some(&h.state))
+        });
+        // Kick: gone, but may come back.
+        let gid = g.peer_id.unwrap();
+        host.kick(gid);
+        assert!(wait_closed(&mut g).contains("kicked"));
+        let mut g = NetLobbyClient::connect_with(&addr, "Griefer", opts(0xbad, ""));
+        pump(&mut host, &mut [&mut g, &mut n], |h, _| h.state.peers.len() == 3);
+        let gid = loop {
+            if let Some(id) = g.peer_id {
+                break id;
+            }
+            assert!(g.poll().is_live());
+        };
+
+        // Host moderation: a muted peer's chat reaches nobody; the flood guard drops line 6+.
+        host.silence(gid, true);
+        pump(&mut host, &mut [&mut g, &mut n], |h, cs| cs.iter().all(|c| c.state.as_ref() == Some(&h.state)));
+        assert!(n.state.as_ref().unwrap().peer(gid).unwrap().silenced, "everyone sees the mute");
+        g.send_chat("buy gold");
+        pump(&mut host, &mut [&mut g, &mut n], |_, cs| cs[0].chat.iter().any(|l| l.text.contains("muted by the host")));
+        for i in 0..7 {
+            n.send_chat(&format!("line {i}"));
+        }
+        pump(&mut host, &mut [&mut g, &mut n], |_, cs| cs[1].chat.iter().any(|l| l.text.contains("Slow down")));
+        assert!(!n.chat.iter().any(|l| l.text == "buy gold") && !host.chat.iter().any(|l| l.text == "buy gold"));
+        let delivered = host.chat.iter().filter(|l| l.from == "Nice").count();
+        assert_eq!(delivered, 5, "five lines per five seconds");
+        host.silence(gid, false);
+        g.send_chat("sorry");
+        pump(&mut host, &mut [&mut g, &mut n], |_, cs| cs[1].chat.iter().any(|l| l.text == "sorry"));
+
+        // Ban: persisted with name + install id.
+        host.ban(gid).unwrap();
+        assert!(wait_closed(&mut g).contains("banned"));
+        let saved = crate::lobby_ii::BanList::load(&bans).unwrap();
+        assert_eq!(saved.entries.len(), 1);
+        assert_eq!((saved.entries[0].name.as_str(), saved.entries[0].install), ("Griefer", 0xbad));
+        // Same name, other install -> refused; other name, same install -> refused.
+        for (name, install) in [("Griefer", 1), ("Innocent", 0xbad)] {
+            let mut c = NetLobbyClient::connect_with(&addr, name, opts(install, ""));
+            let t0 = Instant::now();
+            let why = loop {
+                assert!(t0.elapsed() < Duration::from_secs(10));
+                let _ = host.poll();
+                match c.poll() {
+                    ClientPoll::Closed(e) => break e,
+                    ClientPoll::Launch(..) => panic!(),
+                    _ => std::thread::sleep(Duration::from_millis(5)),
+                }
+            };
+            assert!(why.contains("banned"), "{name}: {why}");
+        }
+        drop(n);
+        drop(host);
+
+        // A new host (restart) loads the list; unban lets the name back in. Passwords gate.
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        host.set_ban_list(crate::lobby_ii::BanList::load(&bans).unwrap());
+        host.set_password(Some("hunter2"));
+        assert!(host.state.password && host.listing().has_password);
+        let addr = host.local_addr.to_string();
+        let try_join = |host: &mut NetLobbyHost, name: &str, install: u64, pw: &str| -> Result<(), String> {
+            let mut c = NetLobbyClient::connect_with(&addr, name, opts(install, pw));
+            let t0 = Instant::now();
+            loop {
+                assert!(t0.elapsed() < Duration::from_secs(10));
+                let _ = host.poll();
+                match c.poll() {
+                    ClientPoll::Closed(e) => return Err(e),
+                    ClientPoll::Launch(..) => panic!(),
+                    _ if c.state.as_ref().is_some_and(|s| s.peers.iter().any(|p| p.name == name)) => {
+                        c.leave();
+                        return Ok(());
+                    }
+                    _ => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        };
+        assert!(try_join(&mut host, "Griefer", 0xbad, "hunter2").unwrap_err().contains("banned"));
+        assert!(try_join(&mut host, "Friend", 7, "wrong").unwrap_err().contains("password"));
+        try_join(&mut host, "Friend", 7, "hunter2").unwrap();
+        assert!(host.unban("griefer").unwrap());
+        assert!(crate::lobby_ii::BanList::load(&bans).unwrap().entries.is_empty());
+        try_join(&mut host, "Griefer", 0xbad, "hunter2").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
