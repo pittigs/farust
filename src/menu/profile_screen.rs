@@ -275,8 +275,8 @@ pub(super) fn profile_layout(w: f32, h: f32, page: &ProfilePage) -> ProfileLayou
 
 fn result_color(r: GameResult) -> [f32; 4] {
     match r {
-        GameResult::Win => theme::GOOD,
-        GameResult::Loss => theme::BAD,
+        GameResult::Win => theme::good(),
+        GameResult::Loss => theme::bad(),
         GameResult::Draw => theme::DIM,
     }
 }
@@ -394,7 +394,7 @@ impl MenuState {
             ProfileView::Loading => "Loading...".into(),
             ProfileView::Empty(_) => String::new(),
         };
-        let col = if matches!(page.view, ProfileView::Offline { .. }) { theme::BAD } else { theme::DIM };
+        let col = if matches!(page.view, ProfileView::Offline { .. }) { theme::bad() } else { theme::DIM };
         let state_line = self.fonts.fit(body(13.0), &state_line, inner.w);
         c.text(inner.x, inner.bottom() - 20.0, body(13.0), &state_line, col);
 
@@ -522,7 +522,7 @@ impl MenuState {
         c.button(l.opt, opt_label, st);
         let st = hover(c, l.export);
         c.button(l.export, "EXPORT", st);
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::DIM });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
 }
 

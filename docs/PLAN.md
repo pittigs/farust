@@ -2426,10 +2426,94 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Arc P — Quality & reach (90–91)
 
-### Phase 90 — Accessibility & UI II (planned)
-- UI scale setting, controller/gamepad camera, full key rebinding coverage,
+### Phase 90 — Accessibility & UI II (done)
+- Goal: UI scale setting, controller/gamepad camera, full key rebinding coverage,
   colour-blind HUD audit, all FA languages in `loc` coverage reports.
-- Exit: menu + match usable at 1280×720 to 4K with UI scale; loc coverage ≥ 95 %.
+- UI scale (`src/settings.rs`, `src/ui_kit.rs`, `src/menu.rs`, `src/hud.rs`, `src/play.rs`):
+  `ui_scale=auto|75..200` (Options → UI Scale presets AUTO/75/90/100/110/125/150/175/200,
+  `FARUST_UI_SCALE` override). `auto` = max(window DPI factor, window vs 1920×1080) snapped down
+  to quarter steps, never below 100 %; any scale is capped so the logical canvas stays ≥
+  1280×720 (smaller windows shrink the UI, down to 50 %). Menu, lobbies and snapshots draw a
+  logical canvas (`Canvas::new_scaled`: logical = physical / scale, text snapped to the physical
+  grid, glyph faces picked for `px × scale` from a larger atlas: body to 36 px, bold to 40,
+  title to 72, 2048 px wide). The match HUD, minimap, tooltips, caster panels, timeline and
+  pause/score menus are laid out in logical pixels (`HudLayout::scale`); the public hit tests
+  (`hit_test_*`, `over_hud`, `timeline_hit/_frac`, `MatchMenuLayout::hit`) take physical
+  pixels, world picking stays physical. Winit `ScaleFactorChanged` updates the DPI hint.
+- Gamepad (`src/gamepad.rs`, no new crates): `PadState` (6 axes + buttons) → `PadConfig::frame`
+  → `PadFrame` (pan, zoom, cursor, button edges) is pure and unit-tested; radial deadzone with
+  rescale + squared response. Native backends: Linux evdev (sysfs `BTN_GAMEPAD` capability
+  scan, non-blocking `/dev/input/eventN`, `EVIOCGABS` ranges, hot-plug rescans every 2 s),
+  Windows XInput loaded at runtime (`xinput1_4` / `1_3` / `9_1_0`); macOS and others report
+  backend `none`. In matches: left stick pans, RT/LT zoom, right stick moves the cursor (OS
+  cursor where supported; dispatched as ordinary cursor events, so hover / tooltips /
+  box-select work), A = select (left click), B = command (right click), others run key-map
+  actions (X stop, Y centre, LB/RB orbit held, Start menu, Back score, L3 ACU, R3 army, D-pad
+  idle engineer / factories / groups 1–2). Settings `gamepad`, `pad_deadzone` (0–60 %),
+  `pad_speed` (25–300 %), `pad_invert_y`, `pad.<button>=select|command|<action id>`; Options
+  rows for the first four. `farust gamepad [--seconds N]` prints backend, bindings and live
+  mapped frames. The keyboard action dispatcher became `PlayApp::run_key_action` (shared).
+- Key rebinding: all 100 in-match actions (67 + 10 groups + 8 bookmarks + 15 card slots) were
+  already rebindable, conflict-checked and persisted; Phase 90 adds localized labels
+  (`keymap::localized_label`, `key.<id>` / family templates) and a localized Keys screen. Test
+  `every_action_is_rebindable_persisted_and_labelled_in_every_language` lists every `Action`
+  variant (exhaustive `match`, a new variant fails to compile until listed) and checks: binding
+  entry, default chord, rebinding round-trips through `settings.ini`, conflict detection, label
+  in all 11 languages without placeholders. `keys_screen_lists_every_action_by_scrolling`.
+  Not rebindable by design: text editing inside chat, Esc/Space to skip a cinematic, menu
+  navigation keys, and the dev viewers (`view-unit`, `map-editor`).
+- Colour-blind audit (`src/colorblind.rs`, `farust colorblind-audit [--json]`): Machado et al.
+  2009 protanopia / deuteranopia / tritanopia matrices (severity 1, linear sRGB), CIELAB D65,
+  CIEDE2000 (checked against Sharma et al. reference pairs). Sets: 8 team colours (min ΔE00 10),
+  health high/mid/low, mass vs energy, status good vs bad, radar blip vs every team (min 12).
+  Findings and fixes: Okabe–Ito slot 8 grey vs slot 4 reddish purple was 5.9 under
+  deuteranopia → slot 8 is now a cool near-white (all team pairs ≥ 10.8 under every
+  simulation); colour-blind mode now also swaps health bars to sky blue / yellow /
+  vermillion, mass / energy to sky blue / yellow, status good / bad to sky blue / orange
+  (`theme::good()/bad()`), and lobby slot swatches to the team palette; the red radar blip was
+  2.9 from the red team even with normal vision → dark mauve with a white rim in both modes.
+  The standard palette still fails under CVD (expected: that is what the mode is for) and is
+  reported, not asserted.
+- Loc coverage (`src/loc.rs`, `data/loc/farust/<lang>.lua`, `farust loc-coverage [GAME_DIR]
+  [--json] [--min PCT] [--missing LANG]`): farust's UI strings moved into compiled-in FA-format
+  tables; `us.lua` is the catalogue (224 strings: menu / options / HUD tooltips / order and
+  category help / key-action labels / new Phase 90 rows). A string counts as covered in a
+  language only from that language's own FA table (order titles / help via `tooltips.lua` LOC
+  keys) or its farust table; English fallbacks count as missing. Order tooltips now prefer
+  farust's translation over FA's English fallback when `loc_<LANG>.scd` is absent. Translations
+  for de (93 new keys; the Phase 37 table covers the rest), fr, it, es, ru, pl, cz, cn, tw, kr
+  are machine-translated and marked `-- status: machine-translated` (the report shows the MT
+  count). Glyph atlas gained Latin Extended-A (pl, cz). Options offers the languages whose
+  strings the fonts can draw (us, de, fr, it, es, ru, pl, cz); CJK appears only with an
+  installed FA table. Tests: coverage ≥ 95 % everywhere without FA data, every table key exists
+  in `us.lua` with the same placeholders, every literal `tr("…")` key in `src/` is catalogued.
+- Exit met:
+  - Layout sweeps `menu_layout_fits_every_resolution_and_ui_scale` (14 screens, with an
+    8-player lobby and 20 replays) and `hud_layout_fits_every_resolution_and_ui_scale` (modern +
+    classic, player / enhancement / observer with graphs + PiP, replay timeline, pause + score
+    menus) at 1280×720, 1920×1080, 2560×1440, 3840×2160 × {auto, 75, 100, 125, 150, 200} %:
+    nothing off the logical canvas, no partially overlapping targets or panels, every target
+    ≥ 14 physical px, no menu geometry outside the window. Fixes they forced: category chips
+    18 → 20 px, caster graph tabs 15 → 19 px, Mods screen help lines fitted. Snapshots checked
+    by eye (Options 4K auto = 200 %, Keys 1440p in Polish, skirmish lobby 1080p at 150 %, main
+    menu 720p at 75 %, `play SCMP_001` 4K with card tooltip): the lobby at 720 logical px drew
+    the AI / victory / unit-cap cyclers over the map info lines (also at 100 % on a 1280×720
+    window) → compact one-line map summary below `lobby::INFO_FULL_H`; now asserted.
+  - `farust loc-coverage --min 95` (real FA install, only `loc_US.scd` shipped on Steam):
+    us 224/224 (15 from FA, 209 farust); de, fr, it, es, ru, pl, cz, cn, tw, kr 224/224 =
+    100.0 % each from farust tables (de 93 MT, others 224 MT); glyphs renderable 100 % for the
+    Latin / Cyrillic languages, 0 % for cn / tw / kr. FA game text (unit names etc.) is only
+    available in English on this install.
+  - `cargo test --release` 579/579 (`FA_PATH=/nonexistent`), clippy clean on the host and the
+    Windows / macOS cross targets, no new dependencies; `sim-run --ticks 10000` hash
+    `35db8f2bd7a6faf2`; RULES_VERSION 15, PROTOCOL_VERSION 23 unchanged (no sim / wire change).
+- Leftovers: gamepad not yet verified with a physical pad (no device on the build machine;
+  evdev / XInput decoding is unit-tested) and no macOS backend (IOKit HID); pad buttons are
+  rebindable in `settings.ini` only (no Options UI) and the pad does not drive the menus (Phase
+  111); CJK needs a CJK font before cn / tw / kr can be selected; hundreds of hard-coded menu
+  strings are still outside the catalogue (Phase 115), so the coverage figures are for
+  loc-routed strings; machine translations await native review; the 3×5 HUD glyph font scales by
+  magnification (blocky at 175–200 %), only TrueType text uses the larger faces; profiler / latency overlays stay unscaled (debug).
 
 ### Phase 91 — Desync & perf triage tools (done)
 - Goal: desync bisector that replays two dumps and reports the first divergent tick and the

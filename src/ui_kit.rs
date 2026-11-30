@@ -79,8 +79,6 @@ pub mod theme {
     pub const FAINT: [f32; 4] = [0.36, 0.41, 0.46, 1.0];
     pub const ACCENT: [f32; 4] = [0.47, 0.86, 0.96, 1.0];
     pub const GOLD: [f32; 4] = [0.95, 0.82, 0.48, 1.0];
-    pub const GOOD: [f32; 4] = [0.42, 0.86, 0.42, 1.0];
-    pub const BAD: [f32; 4] = [0.95, 0.38, 0.30, 1.0];
     pub const PANEL: [f32; 4] = [0.035, 0.05, 0.07, 0.90];
     pub const PANEL_HI: [f32; 4] = [0.07, 0.10, 0.13, 0.92];
     pub const BORDER: [f32; 4] = [0.27, 0.34, 0.40, 1.0];
@@ -100,6 +98,24 @@ pub mod theme {
         [0.30, 0.90, 0.92, 1.0],
         [0.90, 0.90, 0.90, 1.0],
     ];
+
+    /// Phase 90: lobby / roster slot colour for the active colour-blind setting.
+    pub fn slot_color(i: usize) -> [f32; 4] {
+        if crate::settings::colorblind() {
+            crate::colorblind::rgba(crate::colorblind::COLORBLIND_TEAMS[i % 8], 1.0)
+        } else {
+            SLOT_COLORS[i % 8]
+        }
+    }
+
+    /// Phase 90: "good" / "bad" status colours (colour-blind mode: sky blue / orange).
+    pub fn good() -> [f32; 4] {
+        crate::colorblind::rgba(crate::colorblind::hud_palette().good, 1.0)
+    }
+
+    pub fn bad() -> [f32; 4] {
+        crate::colorblind::rgba(crate::colorblind::hud_palette().bad, 1.0)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +234,10 @@ pub struct Fonts {
     pub atlas: RgbaImage,
     faces: Vec<(FontKind, AtlasFace)>,
     white_uv: [f32; 2],
+    /// Phase 90: physical pixels per logical UI pixel the text is rasterised for (`f32`
+    /// bits). Faces are picked for `px * raster`, so scaled-up UI text samples a larger
+    /// baked face instead of magnifying a small one; metrics stay in logical pixels.
+    raster: std::sync::atomic::AtomicU32,
 }
 
 impl Fonts {
@@ -227,6 +247,7 @@ impl Fonts {
             atlas: RgbaImage { width: 4, height: 4, pixels: vec![255; 64] },
             faces: Vec::new(),
             white_uv: [0.5, 0.5],
+            raster: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
         }
     }
 
@@ -248,22 +269,38 @@ impl Fonts {
         let bold_ref = bold_f.as_ref().unwrap_or(&body_f);
         let title_ref = title_f.as_ref().unwrap_or(bold_ref);
         let mut specs: Vec<(FontKind, &Font, f32)> = Vec::new();
-        for px in [11.0, 13.0, 15.0, 17.0, 20.0] {
+        // Phase 90: the larger faces serve UI scales up to 200 %.
+        for px in [11.0, 13.0, 15.0, 17.0, 20.0, 24.0, 30.0, 36.0] {
             specs.push((FontKind::Body, &body_f, px));
         }
-        for px in [12.0, 14.0, 16.0, 19.0, 22.0, 26.0] {
+        for px in [12.0, 14.0, 16.0, 19.0, 22.0, 26.0, 32.0, 40.0] {
             specs.push((FontKind::Bold, bold_ref, px));
         }
-        for px in [16.0, 20.0, 26.0, 34.0, 46.0] {
+        for px in [16.0, 20.0, 26.0, 34.0, 46.0, 60.0, 72.0] {
             specs.push((FontKind::Title, title_ref, px));
         }
         let atlas_specs: Vec<(&Font, f32)> = specs.iter().map(|(_, f, px)| (*f, *px)).collect();
-        let (atlas, faces, white_uv) = build_atlas(&atlas_specs, 1024);
-        Self { atlas, faces: specs.iter().map(|(k, _, _)| *k).zip(faces).collect(), white_uv }
+        let (atlas, faces, white_uv) = build_atlas(&atlas_specs, 2048);
+        Self {
+            atlas,
+            faces: specs.iter().map(|(k, _, _)| *k).zip(faces).collect(),
+            white_uv,
+            raster: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+        }
     }
 
     pub fn white_uv(&self) -> [f32; 2] {
         self.white_uv
+    }
+
+    /// Phase 90: sets the UI scale text is rasterised for (see [`Fonts::raster`]).
+    pub fn set_raster_scale(&self, scale: f32) {
+        let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        self.raster.store(s.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn raster_scale(&self) -> f32 {
+        f32::from_bits(self.raster.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Appends TrueType textured quads for `s` at `(x, y)` into raw HUD vertex/index buffers
@@ -315,6 +352,7 @@ impl Fonts {
     }
 
     fn face(&self, kind: FontKind, px: f32) -> Option<&AtlasFace> {
+        let px = px * self.raster_scale();
         let pick = |want: Option<FontKind>| {
             self.faces
                 .iter()
@@ -445,8 +483,11 @@ pub struct WState {
 }
 
 pub struct Canvas<'a> {
+    /// Logical size (physical pixels / [`Canvas::scale`]); every layout works in these units.
     pub w: f32,
     pub h: f32,
+    /// Phase 90 UI scale: physical pixels per logical pixel.
+    pub scale: f32,
     pub fonts: &'a Fonts,
     pub images: &'a ImageStore,
     pub hover: Option<(f32, f32)>,
@@ -461,7 +502,30 @@ impl<'a> Canvas<'a> {
         } else {
             None
         };
-        Self { w, h, fonts, images, hover, classic, batches: Vec::new() }
+        fonts.set_raster_scale(1.0);
+        Self { w, h, scale: 1.0, fonts, images, hover, classic, batches: Vec::new() }
+    }
+
+    /// Phase 90: a canvas for a `phys_w`×`phys_h` target drawn at UI `scale`: the logical
+    /// size is `phys / scale` and `hover` is in logical pixels.
+    pub fn new_scaled(
+        phys_w: f32,
+        phys_h: f32,
+        scale: f32,
+        fonts: &'a Fonts,
+        images: &'a ImageStore,
+        hover: Option<(f32, f32)>,
+    ) -> Self {
+        let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let mut c = Self::new(phys_w / s, phys_h / s, fonts, images, hover);
+        c.scale = s;
+        fonts.set_raster_scale(s);
+        c
+    }
+
+    /// Rounds a logical coordinate to the physical pixel grid.
+    fn snap(&self, v: f32) -> f32 {
+        (v * self.scale).round() / self.scale
     }
 
     pub fn set_classic(&mut self, pal: Option<ClassicPalette>) {
@@ -589,12 +653,12 @@ impl<'a> Canvas<'a> {
         let fonts = self.fonts;
         if let Some(face) = fonts.face(st.font, st.px) {
             let k = st.px / face.px;
-            let base = (y + face.ascent * k).round();
+            let base = self.snap(y + face.ascent * k);
             let mut pen = x;
             for ch in s.chars() {
                 let g = *face.glyph(ch);
                 if g.width > 0.0 {
-                    let r = Rect::new((pen + g.left * k).round(), base + g.top * k, g.width * k, g.height * k);
+                    let r = Rect::new(self.snap(pen + g.left * k), base + g.top * k, g.width * k, g.height * k);
                     self.quad4(Tex::Atlas, r, g.uv, [color; 4]);
                 }
                 pen += g.advance * k;
@@ -1290,7 +1354,9 @@ pub fn render_png(
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     let mut r = UiRenderer::new(&device, &queue, format, fonts);
-    let mut canvas = Canvas::new(width as f32, height as f32, fonts, images, None);
+    // Phase 90: snapshots honour the UI scale like the window does.
+    let scale = crate::settings::ui_scale_for(width, height);
+    let mut canvas = Canvas::new_scaled(width as f32, height as f32, scale, fonts, images, None);
     build(&mut canvas);
     r.draw(&device, &queue, &view, &canvas, CLEAR);
 
@@ -1474,5 +1540,67 @@ mod tests {
                 .all(|b| b.idx.len() % 6 == 0 && b.verts.iter().all(|v| v.pos.iter().all(|p| p.is_finite())))
         );
         assert_eq!(fonts.measure(body(14.0), "ABC"), 3.0 * 4.0 * 2.0);
+    }
+}
+
+/// Phase 90: shared checks for the UI-scale layout sweeps (menu and HUD tests).
+#[cfg(test)]
+pub mod layout_check {
+    use crate::settings::UiScale;
+
+    /// Window sizes every layout is checked at.
+    pub const RESOLUTIONS: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
+    /// UI scale settings checked at every resolution.
+    pub const SCALES: [UiScale; 6] = [
+        UiScale::Auto,
+        UiScale::Percent(75),
+        UiScale::Percent(100),
+        UiScale::Percent(125),
+        UiScale::Percent(150),
+        UiScale::Percent(200),
+    ];
+    /// Smallest side of any clickable target, in physical pixels.
+    pub const MIN_HIT_PX: f32 = 14.0;
+
+    /// `[x, y, w, h]` lies inside a `w`×`h` canvas (half a pixel of slack).
+    pub fn inside(r: [f32; 4], w: f32, h: f32) -> bool {
+        r[0] >= -0.5 && r[1] >= -0.5 && r[0] + r[2] <= w + 0.5 && r[1] + r[3] <= h + 0.5
+    }
+
+    /// Overlap of more than a pixel in both directions.
+    pub fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+        let ix = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+        let iy = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+        ix > 1.0 && iy > 1.0
+    }
+
+    /// Every problem of a list of named rects: off-canvas, too small (`targets` only, at
+    /// `scale`) and pairwise overlaps.
+    pub fn problems(rects: &[(String, [f32; 4])], w: f32, h: f32, scale: f32, targets: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        for (n, r) in rects {
+            if !inside(*r, w, h) {
+                out.push(format!("{n} {r:?} off the {w:.0}x{h:.0} canvas"));
+            }
+            if targets && r[2].min(r[3]) * scale < MIN_HIT_PX {
+                out.push(format!("{n} {r:?} smaller than {MIN_HIT_PX}px at scale {scale}"));
+            }
+        }
+        // A target nested completely inside another (a toggle inside its list row) is a
+        // deliberate priority target, not a collision.
+        let contains = |o: [f32; 4], i: [f32; 4]| {
+            i[0] >= o[0] - 0.5
+                && i[1] >= o[1] - 0.5
+                && i[0] + i[2] <= o[0] + o[2] + 0.5
+                && i[1] + i[3] <= o[1] + o[3] + 0.5
+        };
+        for (i, (na, a)) in rects.iter().enumerate() {
+            for (nb, b) in &rects[i + 1..] {
+                if overlap(*a, *b) && !contains(*a, *b) && !contains(*b, *a) {
+                    out.push(format!("{na} {a:?} overlaps {nb} {b:?}"));
+                }
+            }
+        }
+        out
     }
 }

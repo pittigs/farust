@@ -290,6 +290,12 @@ enum Action {
     SliderGamma(u16),
     CycleUiTheme,
     CycleLanguage,
+    /// Phase 90: UI scale preset, gamepad toggle / deadzone / speed / invert.
+    CycleUiScale,
+    ToggleGamepad,
+    SliderPadDeadzone(u8),
+    SliderPadSpeed(u16),
+    TogglePadInvert,
     SliderMaster(u8),
     SliderMusic(u8),
     SliderSfx(u8),
@@ -1185,9 +1191,9 @@ impl MenuState {
         let info_w = (c.right() - preview_right - 32.0).max(100.0);
         let info_y = c.y + 12.0;
         let seed_y = info_y + size - 34.0;
-        let mut cy = (info_y + 142.0).min(seed_y - 98.0);
+        let mut cy = lobby::info_options_top(info_y, size);
         let cw = (info_w - 110.0).max(90.0);
-        if info_w >= 210.0 && cy + 88.0 <= seed_y {
+        if info_w >= 210.0 && cy + 90.0 <= seed_y - 4.0 {
             for act in [Action::CycleAiDiff, Action::CycleVictory, Action::CycleUnitCap] {
                 out.push((Rect::new(info_x + 106.0, cy, cw, 26.0), act));
                 cy += 30.0;
@@ -1200,7 +1206,13 @@ impl MenuState {
         let Some(ref lob) = self.lobby else {
             let f = Frame::new(c.w, c.h);
             c.chrome(&f, "SKIRMISH", "No maps found");
-            c.text_in(f.content, bold(18.0), "Install Forged Alliance maps or set FA_PATH", theme::BAD, Align::Center);
+            c.text_in(
+                f.content,
+                bold(18.0),
+                "Install Forged Alliance maps or set FA_PATH",
+                theme::bad(),
+                Align::Center,
+            );
             c.button(
                 f.footer_button(0, false, 160.0),
                 "BACK",
@@ -1350,7 +1362,7 @@ impl MenuState {
                 _ => {}
             }
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::DIM });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
 
     // ---- Multiplayer Lobby Room ----------------------------------------------
@@ -1474,7 +1486,7 @@ impl MenuState {
             let mw = left_w - 24.0;
             for (i, slot) in st.slots.iter().enumerate() {
                 let y = cnt.y + 116.0 + i as f32 * 32.0;
-                c.rect(Rect::new(cnt.x + 14.0, y + 4.0, 18.0, 18.0), theme::SLOT_COLORS[i % 8]);
+                c.rect(Rect::new(cnt.x + 14.0, y + 4.0, 18.0, 18.0), theme::slot_color(i));
                 c.text_in(
                     Rect::new(cnt.x + 14.0, y, 18.0, 26.0),
                     bold(12.0),
@@ -1526,7 +1538,7 @@ impl MenuState {
             let mut py = cnt.y + 42.0;
             for p in &st.peers {
                 let tag = if p.ready { "READY" } else { "WAIT" };
-                let col = if p.ready { theme::GOOD } else { theme::GOLD };
+                let col = if p.ready { theme::good() } else { theme::GOLD };
                 let relay_tag = match &self.mp_session {
                     MpSession::Host(h) if p.id != HOST_ID => {
                         if h.peer_is_relayed(p.id) == Some(true) {
@@ -1665,7 +1677,7 @@ impl MenuState {
             },
             _ => self.status.clone(),
         };
-        c.footer_status(&f, &bar_msg, if self.status_err { theme::BAD } else { theme::DIM });
+        c.footer_status(&f, &bar_msg, if self.status_err { theme::bad() } else { theme::DIM });
     }
 
     // ---- Replay Vault Browser (Phase 20 / 47) --------------------------------
@@ -1804,8 +1816,8 @@ impl MenuState {
             c.text(mx, my, bold(16.0), &c.fonts.fit(bold(16.0), &map_line, mw), theme::GOLD);
             my += 23.0;
 
-            let rules_col = if e.needs_older_build() { theme::BAD } else { theme::GOOD };
-            let win_col = if e.winner.is_some() { theme::GOOD } else { theme::DIM };
+            let rules_col = if e.needs_older_build() { theme::bad() } else { theme::good() };
+            let win_col = if e.winner.is_some() { theme::good() } else { theme::DIM };
             let rows: Vec<(&str, String, [f32; 4])> = vec![
                 ("Date", vault::format_utc_datetime(e.mtime_secs), theme::TEXT),
                 ("Duration", format!("{} ({} ticks)", e.duration_mmss(), e.duration_ticks), theme::ACCENT),
@@ -1850,11 +1862,11 @@ impl MenuState {
                 let row = i / cols;
                 let ax = det_in.x + col as f32 * col_w;
                 let ry = ay + row as f32 * 20.0;
-                c.rect(Rect::new(ax, ry + 3.0, 11.0, 11.0), theme::SLOT_COLORS[i % 8]);
+                c.rect(Rect::new(ax, ry + 3.0, 11.0, 11.0), theme::slot_color(i));
                 let tag = if win_id == Some(i as u8) { " [WIN]" } else { "" };
                 let line = format!("{} ({}, T{}){tag}", a.name, vault::sim_faction_label(a.faction), a.team + 1);
                 let fit = c.fonts.fit(body(13.0), &line, col_w - 22.0);
-                c.text(ax + 17.0, ry, body(13.0), &fit, if !tag.is_empty() { theme::GOOD } else { theme::TEXT });
+                c.text(ax + 17.0, ry, body(13.0), &fit, if !tag.is_empty() { theme::good() } else { theme::TEXT });
             }
 
             // Event bookmarks header (rows are painted in the widget pass below).
@@ -1947,7 +1959,7 @@ impl MenuState {
                         meta_parts.push(format!("OLD v{}", e.rules));
                     }
                     let bot = c.fonts.fit(body(11.5), &meta_parts.join(" · "), tw);
-                    let bot_col = if e.needs_older_build() { theme::BAD } else { theme::GOLD };
+                    let bot_col = if e.needs_older_build() { theme::bad() } else { theme::GOLD };
                     c.text(tx, r.y + 39.0, body(11.5), &bot, bot_col);
                 }
                 Action::WatchReplayBookmark(bi) => {
@@ -1983,7 +1995,7 @@ impl MenuState {
                 _ => {}
             }
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::GOOD });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
     }
 
     // ---- Phase 51 Mod Manager ------------------------------------------------
@@ -2088,7 +2100,7 @@ impl MenuState {
                     (
                         "Status",
                         if it.enabled { "Enabled (persisted)".into() } else { "Disabled".into() },
-                        if it.enabled { theme::GOOD } else { theme::DIM },
+                        if it.enabled { theme::good() } else { theme::DIM },
                     ),
                     ("UID", m.uid.clone(), theme::TEXT),
                     ("Author", if m.author.is_empty() { "-".into() } else { m.author.clone() }, theme::TEXT),
@@ -2118,7 +2130,7 @@ impl MenuState {
                 ]
             } else {
                 vec![
-                    ("Status", "Load Error".into(), theme::BAD),
+                    ("Status", "Load Error".into(), theme::bad()),
                     ("Spec", it.spec.clone(), theme::TEXT),
                     (
                         "Path",
@@ -2153,7 +2165,7 @@ impl MenuState {
             {
                 my += 4.0;
                 let err_fit = c.fonts.fit(body(13.0), &format!("Error: {err}"), det_in.w);
-                c.text(det_in.x, my, body(13.0), &err_fit, theme::BAD);
+                c.text(det_in.x, my, body(13.0), &err_fit, theme::bad());
             }
         } else {
             c.text(
@@ -2168,23 +2180,18 @@ impl MenuState {
         // Right panel bottom: Conflicts list
         c.rect(Rect::new(det_in.x, conflict_top - 6.0, det_in.w, 1.0), theme::BORDER);
         let c_hdr = format!("CONFLICTS ({})", self.mods_conflicts.len());
-        let c_col = if self.mods_conflicts.is_empty() { theme::GOOD } else { theme::BAD };
+        let c_col = if self.mods_conflicts.is_empty() { theme::good() } else { theme::bad() };
         c.text(det_in.x, conflict_top + 2.0, bold(13.5), &c_hdr, c_col);
         if self.mods_conflicts.is_empty() {
-            c.text(
-                det_in.x,
-                conflict_top + 26.0,
-                body(13.0),
-                "No blueprint or load conflicts among enabled mods.",
-                theme::GOOD,
-            );
-            c.text(
-                det_in.x,
-                conflict_top + 48.0,
+            // Phase 90: fitted to the panel (overflowed the window at 1280 logical px).
+            let l1 = c.fonts.fit(body(13.0), "No blueprint or load conflicts among enabled mods.", det_in.w);
+            c.text(det_in.x, conflict_top + 26.0, body(13.0), &l1, theme::good());
+            let l2 = c.fonts.fit(
                 body(12.5),
                 "Multiplayer peers missing enabled mods receive them automatically with hash verification.",
-                theme::DIM,
+                det_in.w,
             );
+            c.text(det_in.x, conflict_top + 48.0, body(12.5), &l2, theme::DIM);
         } else {
             let mut cy = conflict_top + 24.0;
             for conflict in &self.mods_conflicts {
@@ -2193,7 +2200,7 @@ impl MenuState {
                 }
                 let line = format!("! {conflict}");
                 let fit = c.fonts.fit(body(12.5), &line, det_in.w);
-                c.text(det_in.x, cy, body(12.5), &fit, theme::BAD);
+                c.text(det_in.x, cy, body(12.5), &fit, theme::bad());
                 cy += 21.0;
             }
         }
@@ -2208,7 +2215,7 @@ impl MenuState {
                     let has_err = self.mod_has_conflict(it);
                     c.list_row(r, sel, st.hover);
                     if has_err {
-                        c.outline(r, 1.5, theme::BAD);
+                        c.outline(r, 1.5, theme::bad());
                     }
                     let tx = r.x + 66.0;
                     let tw = (r.right() - tx - 8.0).max(60.0);
@@ -2246,7 +2253,7 @@ impl MenuState {
                         Rect::new(r.right() - badge_w - 6.0, r.y + 4.0, badge_w, 18.0),
                         bold(11.5),
                         &top_r,
-                        if has_err { theme::BAD } else { theme::ACCENT },
+                        if has_err { theme::bad() } else { theme::ACCENT },
                         Align::Right,
                     );
                     let fit_mid = c.fonts.fit(body(12.0), &mid, tw);
@@ -2255,7 +2262,7 @@ impl MenuState {
                         r.y + 22.0,
                         body(12.0),
                         &fit_mid,
-                        if it.loaded.is_none() { theme::BAD } else { theme::DIM },
+                        if it.loaded.is_none() { theme::bad() } else { theme::DIM },
                     );
                     if !bot.is_empty() {
                         let fit_bot = c.fonts.fit(body(11.5), &bot, tw);
@@ -2281,7 +2288,7 @@ impl MenuState {
                 _ => {}
             }
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::GOOD });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
     }
 
     // ---- Options -------------------------------------------------------------
@@ -2294,9 +2301,9 @@ impl MenuState {
         let rx = c.x + col_w + 24.0;
         let lw = 150.0;
         let ctrl_w = (col_w - lw - 28.0).max(160.0);
-        let mut y = c.y + 52.0;
-        let step = ((c.h - 68.0) / 13.0).clamp(30.0, 42.0);
-        let row_h = (step - 10.0).clamp(24.0, 30.0);
+        let y = c.y + 52.0;
+        let step = Self::options_step(c.h);
+        let row_h = (step - 10.0).clamp(22.0, 30.0);
         let mut out = vec![
             (Rect::new(lx + 14.0 + lw, y, ctrl_w, row_h), Action::CycleResolution),
             (Rect::new(lx + 14.0 + lw, y + step, ctrl_w, row_h), Action::ToggleFullscreen),
@@ -2311,25 +2318,39 @@ impl MenuState {
             (Rect::new(lx + 14.0 + lw, y + step * 10.0, ctrl_w, row_h), Action::SliderSfx(self.draft.sfx_volume)),
             (Rect::new(lx + 14.0 + lw, y + step * 11.0, ctrl_w, row_h), Action::CycleUiTheme),
             (Rect::new(lx + 14.0 + lw, y + step * 12.0, ctrl_w, row_h), Action::CycleLanguage),
+            (Rect::new(lx + 14.0 + lw, y + step * 13.0, ctrl_w, row_h), Action::CycleUiScale),
         ];
-        let _ = &mut y;
-        let rstep = 42.0;
+        let rstep = step;
         let rctrl_w = (col_w - lw - 28.0).max(160.0);
+        let right = [
+            Action::Focus(FocusField::OptPlayerName),
+            Action::CycleDefaultFaction,
+            Action::ToggleEdgeScroll,
+            Action::Focus(FocusField::OptLastHost),
+            Action::ToggleCardHotkeys,
+            Action::Go(ScreenId::Keys),
+            Action::ToggleColorblind,
+            Action::ToggleMouseSwap,
+            Action::ToggleSubtitles,
+            Action::ToggleGamepad,
+            Action::SliderPadDeadzone(self.draft.pad_deadzone),
+            Action::SliderPadSpeed(self.draft.pad_speed),
+            Action::TogglePadInvert,
+        ];
+        for (i, act) in right.into_iter().enumerate() {
+            out.push((Rect::new(rx + 14.0 + lw, y + rstep * i as f32, rctrl_w, row_h), act));
+        }
         out.extend([
-            (Rect::new(rx + 14.0 + lw, y, rctrl_w, 30.0), Action::Focus(FocusField::OptPlayerName)),
-            (Rect::new(rx + 14.0 + lw, y + rstep, rctrl_w, 30.0), Action::CycleDefaultFaction),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 2.0, rctrl_w, 30.0), Action::ToggleEdgeScroll),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 3.0, rctrl_w, 30.0), Action::Focus(FocusField::OptLastHost)),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 4.0, rctrl_w, 30.0), Action::ToggleCardHotkeys),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 5.0, rctrl_w, 30.0), Action::Go(ScreenId::Keys)),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 6.0, rctrl_w, 30.0), Action::ToggleColorblind),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 7.0, rctrl_w, 30.0), Action::ToggleMouseSwap),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 8.0, rctrl_w, 30.0), Action::ToggleSubtitles),
             (f.footer_button(0, false, 160.0), Action::BackToMain),
             (f.footer_button(1, false, 160.0), Action::ResetOptions),
             (f.footer_button(0, true, 220.0), Action::SaveOptions),
         ]);
         out
+    }
+
+    /// Row pitch of the options columns (14 rows must fit the content height).
+    fn options_step(content_h: f32) -> f32 {
+        ((content_h - 68.0) / 14.0).clamp(30.0, 42.0)
     }
 
     fn draw_options(&self, c: &mut Canvas) {
@@ -2446,15 +2467,50 @@ impl MenuState {
                     label(&tr("ui.subtitles", "Subtitles"));
                     c.checkbox(r, self.draft.subtitles, st);
                 }
+                Action::CycleUiScale => {
+                    label(&tr("ui.ui_scale", "UI Scale"));
+                    // The scale `auto` picks for this window (physical size = logical × scale).
+                    let eff = settings::effective_ui_scale(
+                        self.draft.ui_scale,
+                        (c.w * c.scale).round() as u32,
+                        (c.h * c.scale).round() as u32,
+                        settings::ui_dpi(),
+                    );
+                    let txt = match self.draft.ui_scale {
+                        settings::UiScale::Auto => format!("{} ({:.0}%)", tr("ui.auto", "AUTO"), eff * 100.0),
+                        p => p.label(),
+                    };
+                    c.cycler(r, &txt, st);
+                }
+                Action::ToggleGamepad => {
+                    label(&tr("ui.gamepad", "Gamepad"));
+                    c.checkbox(r, self.draft.gamepad, st);
+                }
+                Action::SliderPadDeadzone(_) => {
+                    label(&tr("ui.pad_deadzone", "Stick Deadzone"));
+                    let frac = f32::from(self.draft.pad_deadzone) / f32::from(settings::PAD_DEADZONE_MAX);
+                    c.slider(r, frac.clamp(0.0, 1.0), &format!("{}%", self.draft.pad_deadzone), st);
+                }
+                Action::SliderPadSpeed(_) => {
+                    label(&tr("ui.pad_speed", "Gamepad Speed"));
+                    let span = f32::from(settings::PAD_SPEED_MAX - settings::PAD_SPEED_MIN);
+                    let frac = f32::from(self.draft.pad_speed.saturating_sub(settings::PAD_SPEED_MIN)) / span;
+                    c.slider(r, frac.clamp(0.0, 1.0), &format!("{}%", self.draft.pad_speed), st);
+                }
+                Action::TogglePadInvert => {
+                    label(&tr("ui.pad_invert", "Invert Stick Y"));
+                    c.checkbox(r, self.draft.pad_invert_y, st);
+                }
                 Action::Go(ScreenId::Keys) => {
                     label(&tr("ui.key_bindings", "Key Bindings"));
                     let n = self.draft.keys.conflicts().len();
+                    let edit = tr("ui.edit_keys", "EDIT KEYS");
                     let txt = if n > 0 {
-                        format!("EDIT KEYS ({n} CONFLICTS)")
+                        format!("{edit} ({n} {})", tr("ui.conflicts", "CONFLICTS"))
                     } else if self.draft.keys.is_default() {
-                        "EDIT KEYS (DEFAULT)".to_string()
+                        format!("{edit} ({})", tr("ui.keys_default", "DEFAULT"))
                     } else {
-                        "EDIT KEYS (CUSTOM)".to_string()
+                        format!("{edit} ({})", tr("ui.keys_custom", "CUSTOM"))
                     };
                     c.button(r, &txt, st);
                 }
@@ -2467,8 +2523,8 @@ impl MenuState {
             }
         }
 
-        // Mouse legend in lower half of right panel (keys: see EDIT KEYS)
-        let ky0 = cnt.y + 54.0 + 42.0 * 9.3;
+        // Mouse legend below the right column's rows when there is room (keys: see EDIT KEYS)
+        let ky0 = cnt.y + 52.0 + Self::options_step(cnt.h) * 13.0 + 12.0;
         c.text(rx + 14.0, ky0, bold(14.0), "MOUSE", theme::GOLD);
         let binds = [
             "LMB / Box : Select units   Dbl-click : Select same type",
@@ -2484,7 +2540,7 @@ impl MenuState {
             }
         }
 
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::GOOD });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
     }
 
     // ---- Interaction handling ------------------------------------------------
@@ -2534,6 +2590,18 @@ impl MenuState {
             Action::ToggleColorblind => self.draft.colorblind = !self.draft.colorblind,
             Action::ToggleMouseSwap => self.draft.mouse_swap = !self.draft.mouse_swap,
             Action::ToggleSubtitles => self.draft.subtitles = !self.draft.subtitles,
+            Action::CycleUiScale => {
+                self.draft.ui_scale = self.draft.ui_scale.next_preset();
+                self.set_status(
+                    format!("UI scale: {} (click SAVE & APPLY to keep)", self.draft.ui_scale.label()),
+                    false,
+                );
+            }
+            Action::ToggleGamepad => self.draft.gamepad = !self.draft.gamepad,
+            Action::TogglePadInvert => self.draft.pad_invert_y = !self.draft.pad_invert_y,
+            Action::SliderPadDeadzone(_) | Action::SliderPadSpeed(_) => {
+                self.set_pad_slider(act, rect, px);
+            }
             Action::Quit => return MenuEvent::Quit,
             Action::BackToMain => self.navigate(ScreenId::Main),
             Action::Skirmish(la) => {
@@ -2841,7 +2909,10 @@ impl MenuState {
                     self.keys_capture = Some((info.action, self.shift_held));
                     let how = if self.shift_held { "add an alternative for" } else { "rebind" };
                     self.set_status(
-                        format!("Press a key to {how} '{}' (Esc cancel, Del unbind, Backspace default)", info.label),
+                        format!(
+                            "Press a key to {how} '{}' (Esc cancel, Del unbind, Backspace default)",
+                            crate::keymap::localized_label(info)
+                        ),
                         false,
                     );
                 }
@@ -2869,11 +2940,32 @@ impl MenuState {
         MenuEvent::None
     }
 
+    /// Phase 90 gamepad sliders (deadzone `0..=60` %, speed `25..=300` %).
+    fn set_pad_slider(&mut self, act: Action, r: Rect, px: f32) {
+        let track_w = (r.w - 56.0).max(20.0);
+        let frac = ((px - r.x) / track_w).clamp(0.0, 1.0);
+        match act {
+            Action::SliderPadDeadzone(_) => {
+                self.draft.pad_deadzone = (frac * f32::from(settings::PAD_DEADZONE_MAX)).round() as u8;
+            }
+            Action::SliderPadSpeed(_) => {
+                let span = f32::from(settings::PAD_SPEED_MAX - settings::PAD_SPEED_MIN);
+                let v = settings::PAD_SPEED_MIN + (frac * span).round() as u16;
+                self.draft.pad_speed = (v + 2) / 5 * 5;
+            }
+            _ => {}
+        }
+    }
+
     fn drag_slider(&mut self, w: f32, h: f32, px: f32, py: f32) -> bool {
         if self.screen != ScreenId::Options {
             return false;
         }
         for (r, act) in self.options_widgets(w, h) {
+            if matches!(act, Action::SliderPadDeadzone(_) | Action::SliderPadSpeed(_)) && r.contains(px, py) {
+                self.set_pad_slider(act, r, px);
+                return true;
+            }
             if matches!(
                 act,
                 Action::SliderMaster(_) | Action::SliderMusic(_) | Action::SliderSfx(_) | Action::SliderGamma(_)
@@ -2948,20 +3040,22 @@ impl MenuState {
     }
 
     fn draw_keys(&self, c: &mut Canvas) {
+        let lang = self.preview_lang();
+        let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
         let f = Frame::new(c.w, c.h);
         c.chrome(
             &f,
-            "KEY BINDINGS",
-            "Click a binding, press a key - Shift+click adds - Del unbinds - Backspace default",
+            &tr("ui.keys_title", "KEY BINDINGS"),
+            &tr("ui.keys_hint", "Click a binding, press a key - Shift+click adds - Del unbinds - Backspace default"),
         );
         let cnt = f.content;
         let col_w = ((cnt.w - 24.0) * 0.5).max(300.0);
         let total = crate::keymap::actions().len();
         let conflicts = self.draft.keys.conflicts();
-        c.titled_panel(
-            Rect::new(cnt.x, cnt.y, cnt.w, cnt.h),
-            &format!("{total} ACTIONS - {} CONFLICTS", conflicts.len()),
-        );
+        let summary = tr("ui.keys_summary", "{n} ACTIONS - {c} CONFLICTS")
+            .replace("{n}", &total.to_string())
+            .replace("{c}", &conflicts.len().to_string());
+        c.titled_panel(Rect::new(cnt.x, cnt.y, cnt.w, cnt.h), &summary);
         for (r, act) in self.keys_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
@@ -2971,13 +3065,13 @@ impl MenuState {
                     let clash = self.draft.keys.conflicts_with(info.action);
                     let row = Rect::new(r.x - (col_w - r.w - 12.0) + 2.0, r.y, col_w - 4.0, r.h);
                     c.list_row(row, capturing, st.hover);
-                    let lab_col = if clash.is_empty() { theme::TEXT } else { theme::BAD };
+                    let lab_col = if clash.is_empty() { theme::TEXT } else { theme::bad() };
                     let lab_w = row.w - r.w - 20.0;
-                    let label = c.fonts.fit(body(14.0), &info.label, lab_w);
+                    let label = c.fonts.fit(body(14.0), &crate::keymap::localized_label_lang(info, &lang), lab_w);
                     c.text_in(Rect::new(row.x + 10.0, row.y, lab_w, row.h), body(14.0), &label, lab_col, Align::Left);
                     let chords = self.draft.keys.get(info.action);
                     let txt = if capturing {
-                        "PRESS A KEY...".to_string()
+                        tr("ui.press_key", "PRESS A KEY...")
                     } else if chords.is_empty() {
                         "-".to_string()
                     } else {
@@ -2985,17 +3079,21 @@ impl MenuState {
                     };
                     c.button(r, &txt, WState { active: capturing, ..st });
                     if !clash.is_empty() {
-                        c.outline(r, 2.0, theme::BAD);
+                        c.outline(r, 2.0, theme::bad());
                     }
                 }
-                Action::KeysBack => c.button(r, "BACK", st),
-                Action::KeysReset => c.button(r, "DEFAULTS", st),
-                Action::SaveOptions => c.button(r, "SAVE & APPLY", WState { primary: true, ..st }),
-                Action::KeysScroll(d) => c.button(r, if d < 0 { "UP" } else { "DOWN" }, st),
+                Action::KeysBack => c.button(r, &tr("ui.back", "BACK"), st),
+                Action::KeysReset => c.button(r, &tr("ui.defaults", "DEFAULTS"), st),
+                Action::SaveOptions => {
+                    c.button(r, &tr("ui.save_apply", "SAVE & APPLY"), WState { primary: true, ..st })
+                }
+                Action::KeysScroll(d) => {
+                    c.button(r, &if d < 0 { tr("ui.up", "UP") } else { tr("ui.down", "DOWN") }, st)
+                }
                 _ => {}
             }
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::GOOD });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
     }
 
     /// Key press while capturing on the Keys screen; returns `true` if consumed.
@@ -3003,7 +3101,7 @@ impl MenuState {
         let Some((action, add)) = self.keys_capture else {
             return false;
         };
-        let label = crate::keymap::info(action).map(|i| i.label.clone()).unwrap_or_default();
+        let label = crate::keymap::info(action).map(crate::keymap::localized_label).unwrap_or_default();
         match code {
             KeyCode::ShiftLeft
             | KeyCode::ShiftRight
@@ -3053,7 +3151,7 @@ impl MenuState {
             .keys
             .conflicts_with(action)
             .into_iter()
-            .filter_map(|a| crate::keymap::info(a).map(|i| i.label.clone()))
+            .filter_map(|a| crate::keymap::info(a).map(crate::keymap::localized_label))
             .collect();
         let ks = crate::keymap::chord_to_string(&chord);
         if clash.is_empty() {
@@ -3228,6 +3326,7 @@ impl ShellApp {
 
     fn open_menu_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let gpu = WindowGpu::create(event_loop, "FARust — Forged Alliance", self.size, &self.state.fonts)?;
+        settings::set_ui_dpi(gpu.window.scale_factor());
         gpu.window.request_redraw();
         self.active = ActiveMode::Menu(Some(gpu));
         Ok(())
@@ -3492,7 +3591,10 @@ impl ApplicationHandler for ShellApp {
             return;
         }
 
-        let (w, h) = gpu.size();
+        // Phase 90: every menu layout works in logical pixels (physical / UI scale).
+        let (pw, ph) = gpu.size();
+        let ui_scale = settings::ui_scale_for(pw as u32, ph as u32);
+        let (w, h) = (pw / ui_scale, ph / ui_scale);
         let mut redraw = false;
 
         match event {
@@ -3504,13 +3606,18 @@ impl ApplicationHandler for ShellApp {
             WindowEvent::Resized(s) => {
                 gpu.resize(s.width, s.height);
                 if let Some(ref mut lob) = self.state.lobby {
-                    lob.visible_rows = lobby::visible_rows(lob, s.width as f32, s.height as f32);
+                    let us = settings::ui_scale_for(s.width, s.height);
+                    lob.visible_rows = lobby::visible_rows(lob, s.width as f32 / us, s.height as f32 / us);
                     lob.ensure_visible();
                 }
                 redraw = true;
             }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                settings::set_ui_dpi(scale_factor);
+                redraw = true;
+            }
             WindowEvent::CursorMoved { position, .. } => {
-                let p = (position.x as f32, position.y as f32);
+                let p = (position.x as f32 / ui_scale, position.y as f32 / ui_scale);
                 self.hover = Some(p);
                 if self.lmb_down {
                     self.state.drag_slider(w, h, p.0, p.1);
@@ -3672,7 +3779,8 @@ impl ApplicationHandler for ShellApp {
                 }
             }
             WindowEvent::RedrawRequested => {
-                let mut canvas = Canvas::new(w, h, &self.state.fonts, &self.state.images, self.hover);
+                let mut canvas =
+                    Canvas::new_scaled(pw, ph, ui_scale, &self.state.fonts, &self.state.images, self.hover);
                 self.state.draw(&mut canvas);
                 gpu.render(&canvas);
             }
@@ -4472,5 +4580,110 @@ mod tests {
         st.click(1280.0, 800.0, dx, dy);
         assert!(st.settings.mods.is_empty());
         assert!(st.mods_conflicts.is_empty());
+    }
+
+    /// Phase 90 exit: every menu screen (main, skirmish lobby, multiplayer, MP lobby, replays,
+    /// mods, options, keys, campaign, briefing, debrief, profile, lobby browser, mod browser)
+    /// lays out at 1280×720 … 4K under every UI scale: all widgets on the logical canvas, no
+    /// overlapping widgets, every target at least `MIN_HIT_PX` physical pixels, and drawing
+    /// never puts geometry outside the window.
+    #[test]
+    fn menu_layout_fits_every_resolution_and_ui_scale() {
+        use crate::settings::effective_ui_scale;
+        use crate::ui_kit::layout_check::{RESOLUTIONS, SCALES, problems};
+        let screens = [
+            ScreenId::Main,
+            ScreenId::Skirmish,
+            ScreenId::Multiplayer,
+            ScreenId::MpLobby,
+            ScreenId::Replays,
+            ScreenId::Mods,
+            ScreenId::Options,
+            ScreenId::Keys,
+            ScreenId::Campaign,
+            ScreenId::Briefing,
+            ScreenId::Debrief,
+            ScreenId::Profile,
+            ScreenId::LobbyBrowser,
+            ScreenId::ModBrowser,
+        ];
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        // Dense states: an 8-player skirmish lobby and a replay list with entries.
+        let maps = (0..12)
+            .map(|i| crate::lobby::LobbyMap {
+                id: format!("M{i}"),
+                name: format!("Map {i}"),
+                size: (512, 512),
+                armies: 8,
+            })
+            .collect();
+        let mut lob = LobbyState::with_maps(Path::new("/nonexistent"), maps, "M0", 7, "Tester", 0);
+        lob.select_map(0);
+        st.lobby = Some(lob);
+        st.vault_index.entries =
+            (0..20).map(|i| sample_vault_entry(&format!("r{i}.farust-replay"), "SCMP_001")).collect();
+        st.navigate(ScreenId::Replays);
+        assert_eq!(st.replays.len(), 20);
+        let mut errors = Vec::new();
+        for screen in screens {
+            st.screen = screen;
+            for (w, h) in RESOLUTIONS {
+                for setting in SCALES {
+                    let s = effective_ui_scale(setting, w, h, 1.0);
+                    let (lw, lh) = (w as f32 / s, h as f32 / s);
+                    let ctx = format!("{screen:?} {w}x{h} {} (scale {s})", setting.key());
+                    let rects: Vec<(String, [f32; 4])> =
+                        st.widgets(lw, lh).into_iter().map(|(r, a)| (format!("{a:?}"), [r.x, r.y, r.w, r.h])).collect();
+                    if rects.is_empty() {
+                        errors.push(format!("{ctx}: no widgets"));
+                    }
+                    // The lobby's option cyclers always fit (they used to overlap the map info).
+                    if screen == ScreenId::Skirmish && !rects.iter().any(|(n, _)| n == "CycleUnitCap") {
+                        errors.push(format!("{ctx}: lobby option cyclers dropped"));
+                    }
+                    for p in problems(&rects, lw, lh, s, true) {
+                        errors.push(format!("{ctx}: {p}"));
+                    }
+                    let mut c = Canvas::new_scaled(w as f32, h as f32, s, &st.fonts, &st.images, None);
+                    assert!((c.w - lw).abs() < 0.01 && (c.h - lh).abs() < 0.01);
+                    st.draw(&mut c);
+                    let outside = c
+                        .batches
+                        .iter()
+                        .flat_map(|b| b.verts.iter())
+                        .filter(|v| v.pos.iter().any(|p| !p.is_finite() || p.abs() > 1.001))
+                        .count();
+                    if outside > 0 {
+                        errors.push(format!("{ctx}: {outside} vertices drawn outside the window"));
+                    }
+                }
+            }
+        }
+        errors.dedup();
+        assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(60)].join("\n"));
+    }
+
+    /// Phase 90: the Keys screen reaches every bindable action by scrolling, at 720p and 4K.
+    #[test]
+    fn keys_screen_lists_every_action_by_scrolling() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.screen = ScreenId::Keys;
+        let total = crate::keymap::actions().len();
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+            st.keys_scroll = 0;
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..200 {
+                let ws = st.widgets(w, h);
+                seen.extend(ws.iter().filter_map(|(_, a)| if let Action::KeyRow(i) = a { Some(*i) } else { None }));
+                let Some(down) = ws.iter().find_map(|(_, a)| match a {
+                    Action::KeysScroll(d) if *d > 0 => Some(*d),
+                    _ => None,
+                }) else {
+                    break;
+                };
+                st.scroll_keys(down, h);
+            }
+            assert_eq!(seen.len(), total, "{w}x{h}: rows reachable");
+        }
     }
 }

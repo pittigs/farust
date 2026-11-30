@@ -365,7 +365,7 @@ impl MenuState {
             let state = page.state_of(e);
             let (tag, col) = match &state {
                 LocalState::NotInstalled => (String::new(), theme::DIM),
-                LocalState::Installed => ("INSTALLED".to_string(), theme::GOOD),
+                LocalState::Installed => ("INSTALLED".to_string(), theme::good()),
                 LocalState::Update(v) => (format!("UPDATE {v} -> {}", e.version), theme::GOLD),
                 LocalState::Local(v) => (format!("LOCAL v{v}"), theme::DIM),
             };
@@ -471,7 +471,7 @@ impl MenuState {
                 _ => {}
             }
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::DIM });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
 }
 

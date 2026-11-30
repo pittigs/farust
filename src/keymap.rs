@@ -282,6 +282,44 @@ fn build_table() -> Vec<ActionInfo> {
     out
 }
 
+/// Phase 90: loc key of an action's label (`key.<id>`, or the shared template key of the
+/// numbered families: `key.group`, `key.bookmark_save`, `key.bookmark`, `key.card_slot`).
+pub fn label_key(info: &ActionInfo) -> String {
+    match info.action {
+        Action::Group(_) => "key.group".to_string(),
+        Action::BookmarkSave(_) => "key.bookmark_save".to_string(),
+        Action::BookmarkRecall(_) => "key.bookmark".to_string(),
+        Action::CardSlot(_) => "key.card_slot".to_string(),
+        _ => format!("key.{}", info.id),
+    }
+}
+
+/// Phase 90: the action's label in `lang` (placeholders `{n}`, `{r}`, `{c}` filled in).
+pub fn localized_label_lang(info: &ActionInfo, lang: &str) -> String {
+    let fallback = match info.action {
+        Action::Group(_) => "Control group {n} (Ctrl assign)",
+        Action::BookmarkSave(_) => "Save camera bookmark {n}",
+        Action::BookmarkRecall(_) => "Recall camera bookmark {n}",
+        Action::CardSlot(_) => "Card slot {n} (row {r}, col {c})",
+        _ => info.label.as_str(),
+    };
+    let t = crate::loc::tr_lang(lang, &label_key(info), fallback);
+    match info.action {
+        Action::Group(d) => t.replace("{n}", &d.to_string()),
+        Action::BookmarkSave(i) | Action::BookmarkRecall(i) => t.replace("{n}", &(i + 1).to_string()),
+        Action::CardSlot(i) => t
+            .replace("{n}", &(i + 1).to_string())
+            .replace("{r}", &(i / 5 + 1).to_string())
+            .replace("{c}", &(i % 5 + 1).to_string()),
+        _ => t,
+    }
+}
+
+/// The action's label in the active language.
+pub fn localized_label(info: &ActionInfo) -> String {
+    localized_label_lang(info, &crate::loc::active_language())
+}
+
 pub fn info(action: Action) -> Option<&'static ActionInfo> {
     actions().iter().find(|a| a.action == action)
 }
@@ -736,5 +774,142 @@ mod tests {
         assert!(m.conflicts().is_empty());
         assert_eq!(short_label(&parse_chord("Ctrl+F7").unwrap()), "^F7");
         assert_eq!(short_label(&parse_chord("Digit4").unwrap()), "4");
+    }
+
+    /// Every `Action` value, written out so a new variant fails to compile here until it is
+    /// added (the `match` has no wildcard).
+    fn every_action() -> Vec<Action> {
+        use Action as A;
+        let mut v = vec![
+            A::CancelOrMenu,
+            A::ChatAll,
+            A::ChatAllies,
+            A::ScoreScreen,
+            A::QuickSave,
+            A::QuickLoad,
+            A::SelectAcu,
+            A::SelectFactories,
+            A::SelectArmy,
+            A::IdleEngineer,
+            A::ReplayPerspective,
+            A::ReplayBack,
+            A::ReplayForward,
+            A::ReplayStart,
+            A::CenterSelection,
+            A::ResetCamera,
+            A::PanUp,
+            A::PanDown,
+            A::PanLeft,
+            A::PanRight,
+            A::OrbitLeft,
+            A::OrbitRight,
+            A::AttackMove,
+            A::Stop,
+            A::BuildFactory,
+            A::BuildExtractor,
+            A::BuildGenerator,
+            A::BuildPointDefense,
+            A::BuildRadar,
+            A::ProduceEngineer,
+            A::ProduceTank,
+            A::ProduceBot,
+            A::ProduceArtillery,
+            A::OverchargeNearest,
+            A::UnloadMode,
+            A::Enhance,
+            A::EnhanceCycle,
+            A::ToggleShield,
+            A::ToggleRepeat,
+            A::GiveToAlly,
+            A::Pause,
+            A::SpeedUp,
+            A::SpeedDown,
+            A::ToggleAi,
+            A::ToggleFog,
+            A::ToggleProfiler,
+            A::OrderMove,
+            A::OrderPatrol,
+            A::OrderAssist,
+            A::OrderGuard,
+            A::OrderRepair,
+            A::OrderReclaim,
+            A::OrderLoad,
+            A::OrderOvercharge,
+            A::OrderLaunchMissile,
+            A::CardNextTab,
+            A::HotbuildFactory,
+            A::HotbuildDefense,
+            A::HotbuildEconomy,
+            A::HotbuildIntel,
+            A::TemplateSave,
+            A::TemplateCycle,
+            A::CasterGraphs,
+            A::CasterGraphSeries,
+            A::CasterPip,
+            A::CasterFollow,
+            A::CasterFollowNext,
+        ];
+        v.extend((0..=9).map(A::Group));
+        v.extend((0..BOOKMARKS as u8).map(A::BookmarkSave));
+        v.extend((0..BOOKMARKS as u8).map(A::BookmarkRecall));
+        v.extend((0..CARD_SLOTS as u8).map(A::CardSlot));
+        for a in &v {
+            // Exhaustiveness guard: add new variants to the list above.
+            match a {
+                A::CancelOrMenu | A::ChatAll | A::ChatAllies | A::ScoreScreen | A::QuickSave | A::QuickLoad => {}
+                A::SelectAcu | A::SelectFactories | A::SelectArmy | A::IdleEngineer | A::ReplayPerspective => {}
+                A::ReplayBack | A::ReplayForward | A::ReplayStart | A::CenterSelection | A::ResetCamera => {}
+                A::PanUp | A::PanDown | A::PanLeft | A::PanRight | A::OrbitLeft | A::OrbitRight => {}
+                A::AttackMove | A::Stop | A::BuildFactory | A::BuildExtractor | A::BuildGenerator => {}
+                A::BuildPointDefense | A::BuildRadar | A::ProduceEngineer | A::ProduceTank | A::ProduceBot => {}
+                A::ProduceArtillery | A::OverchargeNearest | A::UnloadMode | A::Enhance | A::EnhanceCycle => {}
+                A::ToggleShield | A::ToggleRepeat | A::GiveToAlly | A::Pause | A::SpeedUp | A::SpeedDown => {}
+                A::ToggleAi | A::ToggleFog | A::ToggleProfiler | A::OrderMove | A::OrderPatrol => {}
+                A::OrderAssist | A::OrderGuard | A::OrderRepair | A::OrderReclaim | A::OrderLoad => {}
+                A::OrderOvercharge | A::OrderLaunchMissile | A::CardNextTab | A::HotbuildFactory => {}
+                A::HotbuildDefense | A::HotbuildEconomy | A::HotbuildIntel | A::TemplateSave => {}
+                A::TemplateCycle | A::CasterGraphs | A::CasterGraphSeries | A::CasterPip | A::CasterFollow => {}
+                A::CasterFollowNext | A::Group(_) | A::BookmarkSave(_) | A::BookmarkRecall(_) | A::CardSlot(_) => {}
+            }
+        }
+        v
+    }
+
+    /// Phase 90: every hotkey action is in the rebinding table with a default binding, a
+    /// settings key that round-trips a rebinding, and a localized label in every FA language.
+    #[test]
+    fn every_action_is_rebindable_persisted_and_labelled_in_every_language() {
+        let all = every_action();
+        let table: Vec<Action> = actions().iter().map(|a| a.action).collect();
+        assert_eq!(all.len(), table.len(), "table vs enum");
+        for a in &all {
+            let info = info(*a).unwrap_or_else(|| panic!("{a:?} has no binding entry"));
+            assert!(!info.defaults.is_empty(), "{a:?} has no default binding");
+            // Rebind to an unusual chord, persist, reload.
+            let mut s = crate::settings::Settings::default();
+            s.set(&format!("key.{}", info.id), "Ctrl+Alt+F12").unwrap();
+            let (back, warnings) = crate::settings::Settings::parse(&s.to_ini());
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(back.keys.get(*a), &[KeyChord { ctrl: true, alt: true, ..KeyChord::plain(KeyCode::F12) }]);
+            // The new chord collides with nothing else; binding it to a second action is reported.
+            if !matches!(a, Action::CardSlot(_)) {
+                assert!(back.keys.conflicts_with(*a).is_empty(), "{a:?}");
+            }
+            let key = label_key(info);
+            for lang in crate::loc::FA_LANGUAGES {
+                let t = crate::loc::tr_lang(lang, &key, "");
+                assert!(!t.is_empty(), "{a:?}: no {lang} label ({key})");
+                let shown = localized_label_lang(info, lang);
+                assert!(!shown.contains('{'), "{a:?} {lang}: unfilled placeholder in '{shown}'");
+            }
+        }
+        // Conflicts are detected: bind Stop to the Pause key.
+        let mut m = KeyMap::default();
+        m.set(Action::Stop, m.get(Action::Pause).to_vec());
+        assert!(m.conflicts_with(Action::Stop).contains(&Action::Pause));
+        // Numbered families get their numbers.
+        let g = info(Action::Group(3)).unwrap();
+        assert_eq!(localized_label_lang(g, "us"), "Control group 3 (Ctrl assign)");
+        assert_eq!(localized_label_lang(info(Action::CardSlot(6)).unwrap(), "de"), "Kartenfeld 7 (Zeile 2, Spalte 2)");
     }
 }

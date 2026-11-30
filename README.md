@@ -263,6 +263,19 @@ FARUST_LANG=de cargo run --release -- menu --screen options --snapshot fa-unpack
 FARUST_LANG=de FARUST_SNAPSHOT_SELECT=acu FARUST_SNAPSHOT_HOVER=card:0 cargo run --release -- play SCMP_001 --snapshot fa-unpack/renders/tooltip_de.png --snapshot-ticks 10
 ```
 
+## Step 90 — done: accessibility & UI II
+
+- **UI scale** (`ui_scale=auto|75..200`, Options → UI Scale, `FARUST_UI_SCALE`): menu, lobbies, HUD, tooltips and minimap from 1280×720 to 4K; `auto` follows window size and DPI.
+- **Gamepad** (`src/gamepad.rs`, Linux evdev / Windows XInput, no extra libraries): left stick pans, triggers zoom, right stick moves the cursor, A selects, B commands, other buttons run key actions (`pad.<button>=…` in `settings.ini`).
+- **Colour-blind audit** and **loc coverage** for every FA language:
+
+```sh
+cargo run --release -- colorblind-audit
+cargo run --release -- loc-coverage --min 95
+cargo run --release -- gamepad --seconds 10
+FARUST_UI_SCALE=150 cargo run --release -- menu --screen skirmish --size 1920x1080 --snapshot fa-unpack/renders/skirmish_150.png
+```
+
 ## Step 43 — done: announcer, map ambience & adaptive music
 
 - **Tactical & Economy Announcer** (`src/xact.rs`, `src/audio_play.rs`): Recursive `sounds/` scan indexes `Voice/US/XGG.xsb` (89 wavebanks, 3,163 cues, plus direct `"Bank#Index"` wave playback). Render-side detection drives a single-voice priority queue with 10–60 s per-event cooldowns for the focus army & shared allied intel (nuke launch/inbound/intercepted, commander under attack, 12 unit-specific experimental callouts, 15 directional/domain/tier base-under-attack callouts, 8 structure-lost callouts, shield down, mass/energy low/empty, unit cap, transport full; SupCom 1 storage-full cues reported `MISSING` on standalone FA).
