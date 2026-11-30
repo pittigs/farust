@@ -330,8 +330,10 @@ pub struct Profile {
     /// factories scale with income (one per `naval_fac_income` mass/s, at most
     /// `max_naval_fac`) and upgrade, fleets mix line ships / anti-air / sub hunters, sortie
     /// once their power reaches `fleet_power`, hunt enemy fleets and subs and bombard the
-    /// shore; no navy without a sea lane. Off: the Phase 19 navy.
+    /// shore; no navy without a sea lane. Off: the Phase 19 navy. `naval_income`: mass/s for
+    /// the first naval factory.
     pub navy: bool,
+    pub naval_income: i64,
     pub naval_fac_income: i64,
     pub max_naval_fac: usize,
     pub fleet_power: i64,
@@ -393,6 +395,7 @@ impl Profile {
             pd_income: 0,
             energy_by_mass: false,
             navy: false,
+            naval_income: 8,
             naval_fac_income: 15,
             max_naval_fac: 3,
             fleet_power: 600,
@@ -613,6 +616,7 @@ profile_knobs!(
     pd_income,
     energy_by_mass,
     navy,
+    naval_income,
     naval_fac_income,
     max_naval_fac,
     fleet_power,
@@ -966,6 +970,27 @@ fn focus_enemy(w: &Skirmish, me: ArmyId) -> Option<(ArmyId, (i64, i64))> {
         }
     }
     best.map(|(_, id, p)| (id, p))
+}
+
+/// Phase 80: unit types factory `fac` can produce — its blueprint roster plus the faction
+/// table `table` (the Phase 19 lists, which also cover catalogs without a roster) —
+/// ordered by `(tier, id)`.
+fn producible<'a>(w: &'a Skirmish, f: &Faction, fac: &Unit, table: &[String]) -> Vec<&'a UnitType> {
+    let cat = w.catalog();
+    let mut out: BTreeMap<(u8, &str), &UnitType> = BTreeMap::new();
+    if let Some(fi) = cat.factions.iter().position(|x| x.key == f.key) {
+        for t in cat.faction_roster(fi) {
+            if cat.builder_can_produce(&fac.type_id, &t.id) {
+                out.insert((t.tier, t.id.as_str()), t);
+            }
+        }
+    }
+    for id in table {
+        if let Some(t) = cat.get(id) {
+            out.insert((t.tier, t.id.as_str()), t);
+        }
+    }
+    out.into_values().collect()
 }
 
 /// Phase 68: the campaign-only AI behaviour (amphibious island armies, skipping cleared or
@@ -3672,7 +3697,7 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 53);
+        assert_eq!(Profile::KNOBS.len(), 54);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 

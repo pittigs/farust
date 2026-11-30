@@ -684,44 +684,6 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     if water {
         // Phase 80: which maps have sea lanes between the starts (navy-worthy water)?
         let l = load(&c)?;
-        if std::env::var("FARUST_TMP_ROSTER").is_ok() {
-            for t in l.catalog.types.values() {
-                if t.domain == crate::flowfield::NavDomain::Naval
-                    || t.ext.transport.is_some()
-                    || t.domain == crate::flowfield::NavDomain::Air
-                {
-                    let ws: Vec<String> = t
-                        .weapons
-                        .iter()
-                        .map(|w| {
-                            format!(
-                                "{}[aa{} s{} r{} d{}]",
-                                w.label,
-                                w.anti_air as u8,
-                                w.anti_surface as u8,
-                                w.range / 1000,
-                                w.damage
-                            )
-                        })
-                        .collect();
-                    println!(
-                        "{} {:?} t{} {:?} {} hp{} m{} bomber{} circ{} spd{} tr{} : {}",
-                        t.id,
-                        t.role,
-                        t.tier,
-                        t.domain,
-                        t.name,
-                        t.max_hp / 1000,
-                        t.cost_mass / 1000,
-                        t.motion.bomber as u8,
-                        t.motion.circling_air as u8,
-                        t.speed_per_tick,
-                        t.ext.transport.is_some() as u8,
-                        ws.join(" ")
-                    );
-                }
-            }
-        }
         for (m, map) in l.maps.iter().enumerate() {
             let w = world_fn(&l, options)(&Game { map: m, seed: 1, factions: (0, 0), left: 0, right: 1 })?;
             println!("{} ({})", map.map_id, map.map_name);

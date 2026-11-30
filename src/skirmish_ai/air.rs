@@ -96,14 +96,9 @@ impl Smart {
     /// drops, then a strike wing of bombers and gunships (torpedo bombers against fleets).
     pub(super) fn air_ctl_choice(&mut self, v: &View, fac: &Unit) -> Option<String> {
         let cat = v.w.catalog();
-        let fi = cat.factions.iter().position(|x| x.key == v.f.key)?;
         let mut by: BTreeMap<u8, Vec<&UnitType>> = BTreeMap::new();
-        for t in cat.faction_roster(fi) {
-            if t.domain == NavDomain::Air
-                && t.role == Role::Mobile
-                && t.tier <= fac.tier.min(3)
-                && cat.builder_can_produce(&fac.type_id, &t.id)
-            {
+        for t in producible(v.w, v.f, fac, &v.f.air_units) {
+            if t.domain == NavDomain::Air && t.role == Role::Mobile && t.tier <= fac.tier.min(3) {
                 let k = match air_class(t) {
                     AirClass::Fighter => 0,
                     AirClass::Bomber => 1,
@@ -137,7 +132,11 @@ impl Smart {
         if self.enemy_air_seen > 0 && my_aa * 3 < self.enemy_air_seen as i64 * 4 {
             return best(0, false).or_else(|| best(2, false));
         }
-        if v.p.drops > 0 && v.tick + 600 >= v.p.raid_start && self.transports(v).len() < v.p.drops {
+        if v.p.drops > 0
+            && v.tick + 600 >= v.p.raid_start
+            && self.land_locked(v)
+            && self.transports(v).len() < v.p.drops
+        {
             let queued = v
                 .factories
                 .iter()
@@ -364,9 +363,9 @@ impl Smart {
         self.push_group(out, ids, goal, mode, tick);
     }
 
-    /// Phase 80 transport drops: an idle transport picks up `drop_size` army units at the
-    /// gather point and drops them on poorly defended enemy eco; landed units raid on their
-    /// own (and, on island maps, carry the fight across the water).
+    /// Phase 80 transport drops (island maps: no enemy base reachable by land): an idle
+    /// transport picks up `drop_size` army units at the gather point and drops them on poorly
+    /// defended enemy eco; landed units raid on their own.
     pub(super) fn plan_drops(&mut self, v: &View, out: &mut Out) {
         let tick = v.tick;
         let p = v.p;
@@ -457,7 +456,9 @@ impl Smart {
     fn start_drop(&mut self, v: &View, out: &mut Out) {
         let tick = v.tick;
         let p = v.p;
-        if tick < p.raid_start || self.phase == Phase::Defend || !out.room() {
+        // Harassment drops on land maps cost more than they raid (measured): drops only carry
+        // the fight across water when the land army cannot reach the enemy.
+        if tick < p.raid_start || self.phase == Phase::Defend || !out.room() || !self.land_locked(v) {
             return;
         }
         let cat = v.w.catalog();

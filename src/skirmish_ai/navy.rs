@@ -7,8 +7,8 @@
 
 use super::*;
 
-/// Water a sea lane must offer (4 m cells) before a navy is worth it: about 0.2 km².
-const SEA_MIN_CELLS: usize = 12_000;
+/// Water (m²) a sea lane must offer before a navy is worth it: 12 000 of FA's 4 m path cells.
+const SEA_MIN_AREA: i64 = 192_000;
 /// The enemy's nearest reachable water must lie within this distance of its start.
 const SHORE_REACH: i64 = 110 * U;
 /// Our own water must lie within this distance of our start (the Phase 19 naval home).
@@ -29,8 +29,9 @@ pub(super) struct Sea {
     pub home: Option<(i64, i64)>,
     /// Per enemy army: nearest water reachable from our coast and its distance to their start.
     pub lanes: Vec<(ArmyId, (i64, i64), i64)>,
-    /// Cells of the connected water body.
+    /// Cells of the connected water body and its area in m².
     pub cells: usize,
+    pub area: i64,
     /// Per threat-map cell: reachable water within [`BOMBARD_REACH`] of its centre (shore
     /// bombardment spot), when the sea is big enough for fleets.
     pub shore: Vec<Option<(i64, i64)>>,
@@ -47,6 +48,8 @@ impl Sea {
         let Some(home) = nearest_open_cell(ng, start, HOME_REACH, None) else { return s };
         let water = Reach::flood(ng, home);
         s.cells = water.count;
+        let cell_m = ng.cell_size_milli / U;
+        s.area = water.count as i64 * cell_m * cell_m;
         s.home = Some(home);
         for a in w.armies() {
             if a.id == me || w.are_allies(me, a.id) {
@@ -56,7 +59,7 @@ impl Sea {
                 s.lanes.push((a.id, p, dist(p, a.start)));
             }
         }
-        if s.cells >= SEA_MIN_CELLS {
+        if s.area >= SEA_MIN_AREA {
             s.shore = (0..tm.len()).map(|i| nearest_open_cell(ng, tm.center(i), BOMBARD_REACH, Some(&water))).collect();
         }
         s
@@ -64,7 +67,7 @@ impl Sea {
 
     /// The sea lane to `enemy`, if the water body is big enough for fleets.
     pub(super) fn lane(&self, enemy: ArmyId) -> Option<(i64, i64)> {
-        if self.cells < SEA_MIN_CELLS {
+        if self.area < SEA_MIN_AREA {
             return None;
         }
         self.lanes.iter().find(|(a, ..)| *a == enemy).map(|l| l.1)
@@ -122,22 +125,11 @@ impl Smart {
         }
         let inc = v.inc_m_s();
         let threatened = self.fleet.enemy.is_some_and(|(.., t)| v.tick < t + 3 * FLEET_MEMORY);
-        let mut n = if inc >= 8 || threatened { 1 + (inc / p.naval_fac_income.max(1)) as u32 } else { 0 };
+        let mut n = if inc >= p.naval_income || threatened { 1 + (inc / p.naval_fac_income.max(1)) as u32 } else { 0 };
         if n > 0 && self.land_locked(v) {
             n += 1;
         }
         want.naval = n.min(p.max_naval_fac as u32);
-        if std::env::var("FARUST_DBG").is_ok() && v.tick % 500 < 10 {
-            eprintln!(
-                "DBGW a{} t{} want {} lane {:?} home {:?} have {}",
-                self.army,
-                v.tick,
-                want.naval,
-                self.sea_lane(v),
-                self.naval_home,
-                v.count(Role::NavalFactory)
-            );
-        }
     }
 
     /// Phase 80 naval production: the factory's whole roster (subs, sub hunters, AA boats),
@@ -147,14 +139,11 @@ impl Smart {
         if navy >= FLEET_CAP {
             return None;
         }
-        let cat = v.w.catalog();
-        let fi = cat.factions.iter().position(|x| x.key == v.f.key)?;
         let subs = self.fleet.subs_seen > 0 && v.tick < self.fleet.subs_seen + 3 * FLEET_MEMORY;
         let air = self.enemy_air_seen > 0;
         let fleet_aa: i64 = self.task_units(v, Task::Naval).iter().map(|u| ai_threat::unit_power(u).aa as i64).sum();
         let aa_short = air && fleet_aa * 2 < self.enemy_air_seen as i64;
-        let items: Vec<(String, u32)> = cat
-            .faction_roster(fi)
+        let items: Vec<(String, u32)> = producible(v.w, v.f, fac, &v.f.naval_units)
             .into_iter()
             .filter(|t| {
                 t.domain == NavDomain::Naval
@@ -163,7 +152,6 @@ impl Smart {
                     && !t.weapons.is_empty()
                     && !t.ext.mobile_factory
                     && t.cost_mass <= 9_500 * U
-                    && cat.builder_can_produce(&fac.type_id, &t.id)
             })
             .map(|t| {
                 let surf = t.weapons.iter().any(|w| w.anti_surface);
@@ -360,4 +348,166 @@ pub fn sea_report(w: &Skirmish) -> Vec<String> {
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pathfinding::PathGrid;
+    use crate::skirmish::ArmySetup;
+    use crate::skirmish::tests::{test_catalog, test_world};
+
+    /// 640 m square, 8 m cells: land west of x = 120 m and east of x = 520 m, open water between
+    /// (no land path between the bases). Each faction gets a naval factory and a frigate.
+    pub(super) fn sea_world(seed: u64) -> Skirmish {
+        let mut cat = test_catalog();
+        for (fi, (nf, ship)) in [("RNF", "RS"), ("BNF", "BS")].into_iter().enumerate() {
+            let fac_id = cat.factions[fi].factory.clone();
+            let tank_id = cat.factions[fi].land_units[0].clone();
+            let mut f = cat.types[&fac_id].clone();
+            f.id = nf.into();
+            f.name = nf.into();
+            f.role = Role::NavalFactory;
+            f.upgrades_to = None;
+            f.ext.water_only = true;
+            let mut s = cat.types[&tank_id].clone();
+            s.id = ship.into();
+            s.name = "Frigate".into();
+            s.domain = NavDomain::Naval;
+            s.max_hp *= 3;
+            s.ext.transport_class = 0;
+            s.motion = crate::skirmish::MotionSpec::default_for(NavDomain::Naval, s.speed_per_tick, false);
+            cat.types.insert(nf.into(), f);
+            cat.types.insert(ship.into(), s);
+            cat.factions[fi].naval_factory = nf.into();
+            // Engineers build the shoreline factory from the beach: the synthetic grid's coarse
+            // 8 m cells stop land units well short of a site in the water.
+            let eng = cat.factions[fi].engineer.clone();
+            cat.types.get_mut(&eng).unwrap().build_range = 60 * U;
+            cat.factions[fi].naval_units = vec![ship.into()];
+        }
+        let n = 80u32;
+        let cell = 8 * U;
+        let (mut land, mut naval) = (PathGrid::new(n, n, cell), PathGrid::new(n, n, cell));
+        for z in 0..n {
+            for x in 0..n {
+                let wx = x as i64 * cell + cell / 2;
+                let water = (120 * U..520 * U).contains(&wx);
+                land.set_blocked(x, z, water);
+                naval.set_blocked(x, z, !water);
+            }
+        }
+        let mass: Vec<(i64, i64)> =
+            [30, 50, 70, 90].iter().flat_map(|&x| [(x * U, 280 * U), ((640 - x) * U, 280 * U)]).collect();
+        let mut w = Skirmish::new(
+            cat,
+            land,
+            (640 * U, 640 * U),
+            mass,
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (60 * U, 320 * U), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (580 * U, 320 * U), team: 1 },
+            ],
+            seed,
+        )
+        .unwrap();
+        w.set_domain_grids(naval, PathGrid::new(n, n, cell), Vec::new());
+        w
+    }
+
+    pub(super) fn navy_profile() -> Profile {
+        Profile {
+            navy: true,
+            air_ctl: true,
+            drops: 1,
+            fleet_power: 1,
+            naval_income: 2,
+            ..Profile::of(Difficulty::Hard)
+        }
+    }
+
+    #[test]
+    fn sea_lanes_are_charted_only_where_fleets_can_reach_the_enemy() {
+        let w = sea_world(1);
+        let tm = ThreatMap::new(w.size());
+        for (me, enemy) in [(0u8, 1u8), (1, 0)] {
+            let s = Sea::chart(&w, me, &tm);
+            assert!(s.area >= SEA_MIN_AREA, "{s:?}");
+            let lane = s.lane(enemy).expect("lane to the enemy coast");
+            let enemy_start = w.army(enemy).unwrap().start;
+            assert!(dist(lane, enemy_start) <= SHORE_REACH);
+            assert!(s.shore.iter().any(Option::is_some), "bombardment spots");
+        }
+        // A land map has no sea; the report says so.
+        let land = test_world(1);
+        assert!(Sea::chart(&land, 0, &ThreatMap::new(land.size())).lane(1).is_none());
+        assert!(sea_report(&land).iter().all(|l| l.contains("(small)")), "{:?}", sea_report(&land));
+        assert!(sea_report(&w).iter().all(|l| l.contains("lanes: army")), "{:?}", sea_report(&w));
+    }
+
+    #[test]
+    fn navy_profiles_build_fleets_that_fight_at_sea() {
+        let run = |fleets: bool| {
+            let mut w = sea_world(7);
+            // Opening fleets so the battle does not wait for the economy.
+            for i in 0..if fleets { 4 } else { 0 } {
+                w.spawn_unit(0, "RS", (200 * U, (290 + 15 * i) * U)).unwrap();
+                w.spawn_unit(1, "BS", (440 * U, (290 + 15 * i) * U)).unwrap();
+            }
+            let mut ais = [ScriptedAi::with_profile(0, navy_profile()), ScriptedAi::with_profile(1, navy_profile())];
+            let mut nfac = [0usize; 2];
+            let mut ships = 0usize;
+            for _ in 0..6_000 {
+                for (a, ai) in ais.iter_mut().enumerate() {
+                    for c in ai.decide(&w) {
+                        if a == 0 && matches!(&c, Command::Produce { unit_type, .. } if unit_type == "RS") {
+                            ships += 1;
+                        }
+                        w.issue(a as u8, c);
+                    }
+                }
+                w.step();
+                for (a, n) in nfac.iter_mut().enumerate() {
+                    let now =
+                        w.units().filter(|u| u.army == a as u8 && u.role == Role::NavalFactory && u.alive).count();
+                    *n = (*n).max(now);
+                }
+                if w.result().is_some() {
+                    break;
+                }
+            }
+            let ops = [ais[0].ops(), ais[1].ops()];
+            (w, ops, (nfac, ships))
+        };
+        // From scratch: a naval factory and ship orders on the sea-lane map (the test
+        // catalog's blue economy stalls on energy, so only red is required to get there).
+        let (_, _, (nfac, ships)) = run(false);
+        assert!(nfac[0] >= 1, "naval factory on a sea-lane map: {nfac:?}");
+        assert!(ships >= 1, "ship production ordered: {ships}");
+        // With fleets at sea they sortie and fight each other.
+        let (w, ops, _) = run(true);
+        let (ship_kills, naval_lost) = w.naval_stats();
+        assert!(ship_kills >= 3, "a naval battle: {ship_kills} ship-vs-ship kills ({naval_lost} lost)");
+        assert!(ops[0][0] >= 1 && ops[1][0] >= 1, "both fleets sortied: {ops:?}");
+        let (w2, ops2, _) = run(true);
+        assert_eq!((w.state_hash(), ops), (w2.state_hash(), ops2), "deterministic");
+    }
+
+    #[test]
+    fn phase80_knobs_are_off_for_every_shipped_benchmark() {
+        for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard19, Difficulty::Hard52] {
+            let p = Profile::of(d);
+            assert!(!p.navy && !p.air_ctl && p.drops == 0, "{d}");
+        }
+        // Without the knobs the AI builds no navy at all on the sea map's start (Phase 19
+        // naval logic needs a 2nd land factory and income first) and charts nothing.
+        let mut w = sea_world(3);
+        let mut ai = ScriptedAi::with_difficulty(0, Difficulty::Hard52);
+        for _ in 0..300 {
+            ai.think(&mut w);
+            w.step();
+        }
+        let Brain::Smart(s) = &ai.brain else { panic!() };
+        assert!(s.sea.is_none());
+    }
 }

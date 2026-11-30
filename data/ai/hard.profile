@@ -5,6 +5,8 @@
 # (--rng 80 --race 3) scored lower on validation (held-out maps, seeds 201-204), so stage 1
 # was kept: vs hard52 27-8-5 (73.8 % score) on that validation set.
 # exp_income 70 / pd_income 10 are what hard52's 0 ("derived") resolves to — same behaviour.
+# Phase 80: naval depth (navy), air control (air_ctl) and island transport drops (drops)
+# switched on; their numeric knobs keep the defaults.
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10
@@ -53,3 +55,11 @@ hurt_pct = 25
 defend_urgent = 80
 pd_income = 10  # hard52 0
 energy_by_mass = 0
+navy = 1  # hard52 0
+naval_income = 8
+naval_fac_income = 15
+max_naval_fac = 3
+fleet_power = 600
+air_ctl = 1  # hard52 0
+drops = 1  # hard52 0
+drop_size = 6
