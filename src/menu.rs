@@ -4088,12 +4088,12 @@ mod tests {
         st.navigate(ScreenId::Options);
         let ws = st.options_widgets(1280.0, 800.0);
         let find = |pred: fn(&Action) -> bool| ws.iter().find(|(_, a)| pred(a)).unwrap().0.center();
-        let (rx, ry) = find(|a| matches!(a, Action::CycleResolution));
+        let (rx, ry) = find(|a| matches!(a, Action::Opt(options_screen::OptRow::Resolution)));
         let before = st.draft.resolution;
         st.click(1280.0, 800.0, rx, ry);
         assert_ne!(st.draft.resolution, before);
 
-        let (vx, vy) = find(|a| matches!(a, Action::ToggleVsync));
+        let (vx, vy) = find(|a| matches!(a, Action::Opt(options_screen::OptRow::Vsync)));
         let bv = st.draft.vsync;
         st.click(1280.0, 800.0, vx, vy);
         assert_ne!(st.draft.vsync, bv);
@@ -4227,8 +4227,10 @@ mod tests {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.navigate(ScreenId::Options);
         assert_eq!(st.draft.language, "us");
+        st.options.tab = options_screen::OptTab::Interface;
         let ws = st.options_widgets(1280.0, 800.0);
-        let (cx, cy) = ws.iter().find(|(_, a)| matches!(a, Action::CycleLanguage)).unwrap().0.center();
+        let (cx, cy) =
+            ws.iter().find(|(_, a)| matches!(a, Action::Opt(options_screen::OptRow::Language))).unwrap().0.center();
         st.click(1280.0, 800.0, cx, cy);
         assert_eq!(st.draft.language, "de");
         let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
@@ -4568,6 +4570,139 @@ mod tests {
         assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(60)].join("\n"));
     }
 
+    /// Phase 93: every Options tab lays out at 1280×720 … 4K under every UI scale (no overlaps,
+    /// big enough targets, nothing drawn off-window, each row's label inside the panel), in
+    /// both themes, with an env override marker and a running benchmark shown.
+    #[test]
+    fn options_tabs_fit_every_resolution_and_ui_scale() {
+        use crate::settings::effective_ui_scale;
+        use crate::ui_kit::layout_check::{RESOLUTIONS, SCALES, problems};
+        use options_screen::OptTab;
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Options);
+        let mut errors = Vec::new();
+        for classic in [false, true] {
+            st.draft.ui_theme = if classic { UiTheme::Classic } else { UiTheme::Modern };
+            for tab in OptTab::ALL {
+                st.options.tab = tab;
+                for (w, h) in RESOLUTIONS {
+                    for setting in SCALES {
+                        let sc = effective_ui_scale(setting, w, h, 1.0);
+                        let (lw, lh) = (w as f32 / sc, h as f32 / sc);
+                        let ctx = format!("{tab:?} classic={classic} {w}x{h} {} (scale {sc})", setting.key());
+                        let ws = st.widgets(lw, lh);
+                        let rows = ws.iter().filter(|(_, a)| MenuState::row_of(*a).is_some()).count();
+                        if rows != tab.rows().len() {
+                            errors.push(format!("{ctx}: {rows} of {} rows laid out", tab.rows().len()));
+                        }
+                        let rects: Vec<(String, [f32; 4])> =
+                            ws.iter().map(|(r, a)| (format!("{a:?}"), [r.x, r.y, r.w, r.h])).collect();
+                        for p in problems(&rects, lw, lh, sc, true) {
+                            errors.push(format!("{ctx}: {p}"));
+                        }
+                        let f = Frame::new(lw, lh);
+                        for (r, a) in &ws {
+                            if MenuState::row_of(*a).is_some()
+                                && (r.x - 200.0 < f.content.x || r.bottom() > f.content.bottom())
+                            {
+                                errors.push(format!("{ctx}: row {a:?} at {r:?} leaves the panel"));
+                            }
+                        }
+                        let mut c = Canvas::new_scaled(w as f32, h as f32, sc, &st.fonts, &st.images, None);
+                        st.draw(&mut c);
+                        let outside = c
+                            .batches
+                            .iter()
+                            .flat_map(|b| b.verts.iter())
+                            .filter(|v| v.pos.iter().any(|p| !p.is_finite() || p.abs() > 1.001))
+                            .count();
+                        if outside > 0 {
+                            errors.push(format!("{ctx}: {outside} vertices drawn outside the window"));
+                        }
+                    }
+                }
+            }
+        }
+        errors.dedup();
+        assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(60)].join("\n"));
+    }
+
+    /// Phase 93: rows edit the draft, tabs switch, sliders drag, DEFAULTS keeps the game folder,
+    /// leaving without saving drops the preview, the preset cycler applies whole presets.
+    #[test]
+    fn options_rows_tabs_and_preview() {
+        use crate::first_run::GraphicsPreset;
+        use options_screen::{OptRow, OptTab};
+        let size = (1280.0, 800.0);
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Options);
+        let at = |st: &MenuState, pred: &dyn Fn(&Action) -> bool| {
+            st.options_widgets(size.0, size.1).into_iter().find(|(_, a)| pred(a)).map(|(r, _)| r).unwrap()
+        };
+        // Tabs.
+        let r = at(&st, &|a| *a == Action::OptTab(OptTab::Audio));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(st.options.tab, OptTab::Audio);
+        // A volume slider: click at the left end = 0 %, drag to the right end = 100 %.
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::Voice));
+        st.click(size.0, size.1, r.x + 1.0, r.center().1);
+        assert_eq!(st.draft.voice_volume, 0);
+        assert!(st.options.previewing, "a change is previewed live");
+        assert!(st.drag_slider(size.0, size.1, r.right() - 1.0, r.center().1));
+        assert_eq!(st.draft.voice_volume, 100);
+        // Camera speed slider snaps to 5 %.
+        st.options.tab = OptTab::Camera;
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::ScrollSpeed));
+        st.click(size.0, size.1, r.x + (r.w - 56.0) * 0.37, r.center().1);
+        assert_eq!(st.draft.scroll_speed % 5, 0);
+        assert_ne!(st.draft.scroll_speed, 100);
+        // Graphics preset cycler: whole presets; a single knob makes it CUSTOM.
+        st.options.tab = OptTab::Graphics;
+        assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::High));
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::Preset));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Ultra));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Low));
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::Bloom));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(GraphicsPreset::matching(&st.draft), None);
+        // The status says when a change applies.
+        assert!(st.status.contains("next match"), "{}", st.status);
+        // Network text rows edit their settings.
+        st.options.tab = OptTab::Network;
+        let r = at(&st, &|a| *a == Action::Focus(FocusField::OptRendezvous));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(st.focus, FocusField::OptRendezvous);
+        *st.active_field_mut().unwrap() = "relay.example.org:15050".into();
+        // DEFAULTS keeps the game folder and the wizard state.
+        st.draft.game_dir = "/games/fa".into();
+        st.draft.first_run_done = true;
+        st.click(size.0, size.1, Frame::new(size.0, size.1).footer_button(1, false, 160.0).center().0, size.1 - 32.0);
+        assert_eq!(st.draft.game_dir, "/games/fa");
+        assert!(st.draft.first_run_done);
+        assert_eq!(st.draft.voice_volume, 100);
+        // SAVE validates and keeps; leaving without saving drops the preview.
+        st.draft.rendezvous_server = "bad address".into();
+        assert!(st.save_options().is_err());
+        st.draft.rendezvous_server = "relay.example.org:15050".into();
+        st.draft.music_volume = 33;
+        st.save_options().unwrap();
+        assert_eq!(st.settings.music_volume, 33);
+        assert!(!st.options.previewing);
+        st.draft.music_volume = 5;
+        st.publish_preview();
+        st.navigate(ScreenId::Main);
+        assert!(!st.options.previewing);
+        st.navigate(ScreenId::Options);
+        assert_eq!(st.draft.music_volume, 33, "the unsaved change is gone");
+        // Key bindings and the mod manager open their screens.
+        st.options.tab = OptTab::Controls;
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::KeyBindings));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(st.screen, ScreenId::Keys);
+    }
+
     fn temp_root(tag: &str) -> crate::map_pack::TempDir {
         let p = std::env::temp_dir().join(format!("farust-menu-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
@@ -4711,6 +4846,7 @@ mod tests {
 
         // Options -> Setup wizard runs the full wizard again; the language page switches it.
         st.navigate(ScreenId::Options);
+        st.options.tab = options_screen::OptTab::Interface;
         click_where(&mut st, size, "RUN SETUP", |a| *a == Action::RunFirstRun).unwrap();
         assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
         assert!(st.first_run.full);

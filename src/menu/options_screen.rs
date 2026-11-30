@@ -416,8 +416,9 @@ impl OptLayout {
         let label_w = (inner_w * 0.34).clamp(180.0, 320.0);
         let ctrl_w = (inner_w * 0.42).clamp(220.0, 460.0);
         let ctrl_x = ix + label_w + 16.0;
-        let top = panel.y + 18.0;
-        let step = ((panel.h - 30.0) / MAX_ROWS as f32).clamp(30.0, 44.0);
+        // Below the panel's 30 px title strip.
+        let top = panel.y + 44.0;
+        let step = ((panel.h - 56.0) / MAX_ROWS as f32).clamp(30.0, 44.0);
         let row_h = (step - 8.0).clamp(22.0, 32.0);
         Self { tabs, panel, label_w, ctrl_x, ctrl_w, tag_x: ctrl_x + ctrl_w + 14.0, top, step, row_h }
     }
@@ -453,7 +454,7 @@ impl MenuState {
     }
 
     /// Row of an Options widget action.
-    fn row_of(act: Action) -> Option<OptRow> {
+    pub(super) fn row_of(act: Action) -> Option<OptRow> {
         match act {
             Action::Opt(r) => Some(r),
             Action::RunFirstRun => Some(OptRow::SetupWizard),
@@ -540,11 +541,8 @@ impl MenuState {
                     if let Some(v) = Self::slider_at(row, rect, px) {
                         self.set_slider_value(row, v);
                     }
-                } else {
-                    match self.option_activate(row) {
-                        Some(ev) => return ev,
-                        None => return MenuEvent::None,
-                    }
+                } else if let Some(ev) = self.option_activate(row) {
+                    return ev;
                 }
                 self.option_changed(row);
             }

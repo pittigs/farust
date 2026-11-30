@@ -863,18 +863,19 @@ impl MenuState {
             }
             let v = p.values();
             let onoff = |b: bool| if b { "on" } else { "off" };
+            // Effects first: they are what tells HIGH and ULTRA apart.
             let summary = format!(
-                "{} {}  |  {} {}  |  {} {}  |  {} {}  |  {} {}%",
+                "{} {}%  |  {} {}  |  {} {}  |  {} {}  |  {} {}",
+                tr("ui.opt.effect_density", "Effect Density"),
+                v.effect_density,
                 tr("ui.shadows", "Shadows"),
                 v.shadows.key(),
                 tr("ui.water", "Water"),
                 v.water.key(),
-                tr("ui.bloom", "Bloom"),
-                onoff(v.bloom),
                 tr("ui.aa", "Anti-Aliasing"),
                 v.aa.label(),
-                tr("ui.opt.effect_density", "Effect Density"),
-                v.effect_density
+                tr("ui.bloom", "Bloom"),
+                onoff(v.bloom)
             );
             let summary = c.fonts.fit(body(13.0), &summary, r.w - 28.0);
             c.text(r.x + 14.0, r.bottom() - 22.0, body(13.0), &summary, theme::DIM);

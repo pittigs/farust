@@ -1,0 +1,126 @@
+# Settings, environment variables and the settings file
+
+Phase 93. Every knob a player needs is on the **Options** screen (tabs: Graphics, Audio,
+Camera, Controls, Network, Accessibility, Interface) and saved in `settings.ini`
+(`$XDG_CONFIG_HOME/farust/settings.ini`, `%APPDATA%\farust\settings.ini`,
+`~/Library/Application Support/farust/settings.ini`).
+
+## Environment variables
+
+`src/env_vars.rs` is the authoritative inventory (`farust env-vars` prints it); a test greps the
+sources and fails on any `FARUST_*` name missing there. **Player** variables have a
+`settings.ini` key and an Options row; the variable still wins over the saved setting (the
+row then shows *SET BY FARUST_…*). Everything else is env-only.
+
+### Player-relevant (Options row + settings key)
+
+| Variable | Settings key | Options row | Example → setting | What |
+|---|---|---|---|---|
+| `FARUST_LANG` | `language` | Interface → Language | `fr` → `fr` | UI language code (us, de, fr, ...) |
+| `FARUST_UI_THEME` | `ui_theme` | Interface → UI Theme | `classic` → `classic` | modern or classic (FA console layout) |
+| `FARUST_UI_SCALE` | `ui_scale` | Accessibility → UI Scale | `150` → `150` | auto or 75..200 percent |
+| `FARUST_SHADOWS` | `shadow_quality` | Graphics → Shadows | `low` → `low` | off, low or high |
+| `FARUST_WATER` | `water_quality` | Graphics → Water | `off` → `off` | off, low or high |
+| `FARUST_BLOOM` | `bloom` | Graphics → Bloom | `0` → `off` | bloom on / off |
+| `FARUST_AA` | `aa` | Graphics → Anti-Aliasing | `fxaa` → `fxaa` | off, fxaa or msaa4 |
+| `FARUST_GAMMA` | `gamma` | Graphics → Gamma | `1.2` → `1.20` | 0.8 .. 1.4 |
+| `FARUST_COLORBLIND` | `colorblind` | Accessibility → Colour-blind Mode | `1` → `true` | colour-blind safe army palette |
+| `FARUST_CARD_HOTKEYS` | `card_hotkeys` | Controls → Card Grid Keys | `1` → `true` | FA grid hotkeys on the command card |
+| `FARUST_RENDEZVOUS` | `rendezvous_server` | Network → Rendezvous Server | `relay.example.org:15050` → `relay.example.org:15050` | rendezvous / relay server HOST:PORT |
+| `FARUST_FORCE_RELAY` | `force_relay` | Network → Always Use Relay | `1` → `true` | always tunnel online games through the relay |
+| `FARUST_MODS` | `mods` | Interface → Mods | `alpha,beta` → `alpha,beta` | enabled mods (comma-separated; empty = none) |
+| `FARUST_MODS_DIR` | `mods_dir` | Interface → Mods Folder | `/srv/mods` → `/srv/mods` | mods folder |
+| `FARUST_MAPS_DIR` | `maps_dir` | Interface → Extra Maps Folder | `/srv/maps` → `/srv/maps` | extra maps folder |
+| `FARUST_FX_DENSITY` | `effect_density` | Graphics → Effect Density | `1.5` → `150` | particle effect density multiplier |
+| `FARUST_LOD_BIAS` | `lod_detail` | Graphics → Detail Distance | `2` → `200` | mesh detail distance multiplier |
+| `FARUST_PROFILE` | `perf_overlay` | Graphics → Performance Overlay | `overlay` → `true` | profiler on (=overlay: F12 overlay shown from the start) |
+| `FARUST_NO_RECORD` | `record_replays` | Interface → Record Replays | `1` → `false` | do not write the automatic match replay |
+| `FARUST_NO_CRASH_REPORT` | `crash_reports` | Interface → Crash Reports | `1` → `false` | do not write crash reports |
+
+### Developer / debugging (env-only)
+
+| Variable | What |
+|---|---|
+| `FARUST_PROFILE_EXIT` | print the profiler span table on exit |
+| `FARUST_PARTICLES` | =cpu forces the CPU particle fallback |
+| `FARUST_CPU_PARTICLES` | slot budget of the CPU particle fallback |
+| `FARUST_CULL` | =cpu forces CPU frustum culling |
+| `FARUST_STRICT_PERF` | enforce the latency-probe frame budget in debug builds |
+| `FARUST_NET_LOG` | log lockstep turn traffic every 100 turns |
+| `FARUST_FORCE_TCP_FALLBACK` | =1 skips UDP hole punching (tests the TCP relay path) |
+| `FARUST_FUZZ_TRACE` | print every fuzz case |
+| `FARUST_MM_KEY` | matchmaking identity key (overrides the generated one) |
+| `FARUST_LOBBY_PASSWORD` | password `farust join` presents (the menu has its own field) |
+| `FARUST_DATA_DIR` | base folder of saves, replays and desync dumps |
+| `FARUST_VAULT_DIR` | replay vault folder |
+| `FARUST_CAMPAIGN_PROGRESS` | campaign progress file |
+| `FARUST_MAPS_CACHE_DIR` | cache of maps downloaded from lobby hosts |
+| `FARUST_MODS_CACHE_DIR` | cache of mods downloaded from lobby hosts |
+
+### Tests and snapshots (env-only)
+
+| Variable | What |
+|---|---|
+| `FARUST_FIXED_TIME` | pin the shader clock (seconds) for byte-comparable snapshots |
+| `FARUST_SNAPSHOT_SELECT` | snapshot hook: preselect units / open card panels |
+| `FARUST_SNAPSHOT_TAB` | snapshot hook: command card tech tab |
+| `FARUST_SNAPSHOT_HOVER` | snapshot hook: hover the first card entry |
+
+### Rendezvous server process (env-only)
+
+| Variable | What |
+|---|---|
+| `FARUST_RENDEZVOUS_MODS_DIR` | server: hosted mod archives |
+| `FARUST_RENDEZVOUS_REPLAY_DIR` | server: shared replay store |
+| `FARUST_RENDEZVOUS_RATINGS_DIR` | server: ladder ratings store |
+
+### Build time
+
+| Variable | What |
+|---|---|
+| `FARUST_BUILD_ID` | compile-time build identity (CI sets the tag / commit) |
+
+## When a change takes effect
+
+Options changes are a live preview: the draft becomes the active settings at once (UI scale,
+theme, language, colour-blind palette, volumes, camera speeds, controls, network); **SAVE &
+APPLY** writes the file, leaving Options without saving restores the saved settings. Rows
+that cannot show their effect in the menu carry a marker: **NEXT MATCH** (shadows, water,
+anti-aliasing, bloom, gamma, effect density, detail distance, performance overlay, replay
+recording — the match renderer is built when a match starts) or **ON SAVE** (resolution,
+fullscreen, VSync, the maps / mods folders, which are rescanned on save). Nothing needs a
+restart.
+
+**Detect best settings** (Graphics tab, and automatically on the first-run hardware page)
+renders a 1,000-unit battle offscreen at your resolution for about 10 seconds (HIGH first,
+then ULTRA or MEDIUM) and picks the highest preset whose 90th-percentile frame time fits:
+ULTRA ≤ 11.1 ms, HIGH ≤ 16.7 ms, MEDIUM ≤ 25 ms, else LOW (`src/graphics_bench.rs`,
+`farust detect-preset` runs it in the terminal).
+
+| Preset | Shadows | Water | Bloom | AA | Effect density | Detail distance |
+|---|---|---|---|---|---|---|
+| LOW | off | low | off | off | 50 % | 75 % |
+| MEDIUM | low | low | on | FXAA | 75 % | 90 % |
+| HIGH | high | high | on | MSAA 4x | 100 % | 100 % |
+| ULTRA | high | high | on | MSAA 4x | 150 % | 150 % |
+
+## Settings file versions
+
+Since Phase 93 the file starts with `schema=N`. Older files carry no version; their format is
+recognised by the keys they hold, migrated on load (the menu rewrites the file and keeps the
+original as `settings.ini.schema<N>.bak`), and keys this version does not know are kept
+verbatim and reported. Fixtures of every earlier format live in `tests/fixtures/settings/`.
+
+| schema | phase | keys added | value changes on upgrade |
+|---|---|---|---|
+| 1 | 20–25 | resolution, fullscreen, vsync, shadow_quality, master/music/sfx_volume, default_faction, player_name, edge_scroll, last_host, card_hotkeys, `key.<action>` | |
+| 2 | 26–27 | ui_theme, rendezvous_server | |
+| 3 | 37 | language | |
+| 4 | 39 | colorblind, mouse_swap, subtitles | |
+| 5 | 42 | bloom, aa, gamma | |
+| 6 | 51–67 | mods | |
+| 7 | 75 | — | `shadow_quality=medium` → `high` |
+| 8 | 76 | water_quality | |
+| 9 | 90 | ui_scale, gamepad, pad_deadzone, pad_speed, pad_invert_y, `pad.<button>` | |
+| 10 | 92 | game_dir, first_run_done | missing `first_run_done` → `true` (profile predates the wizard) |
+| 11 | 93 | schema, voice_volume, ambient_volume, ui_volume, effect_density, lod_detail, perf_overlay, scroll_speed, zoom_speed, force_relay, record_replays, crash_reports, maps_dir, mods_dir | `music_volume=80` (the old default, which never reached the mixer) → `100`; graphics matching the Phase 92 LOW / MEDIUM preset gain that preset's effect density and detail distance |

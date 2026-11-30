@@ -1388,6 +1388,20 @@ mod tests {
             },
             game_dir: "/games/Supreme Commander Forged Alliance".into(),
             first_run_done: true,
+            voice_volume: 55,
+            ambient_volume: 0,
+            ui_volume: 80,
+            effect_density: 150,
+            lod_detail: 75,
+            perf_overlay: true,
+            scroll_speed: 250,
+            zoom_speed: 40,
+            force_relay: true,
+            record_replays: false,
+            crash_reports: false,
+            maps_dir: "/srv/fa maps".into(),
+            mods_dir: "C:\\Games\\farust mods".into(),
+            unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();
         for k in KEYS {
@@ -1398,7 +1412,9 @@ mod tests {
         assert!(text.contains("\nkey.bookmark_save_1=Ctrl+F7\n"), "{text}");
         assert_eq!(s.get("key.build_factory").as_deref(), Some("Ctrl+Shift+K"));
         let (back, warnings) = Settings::parse(&text);
-        assert!(warnings.is_empty(), "{warnings:?}");
+        // The kept unknown key is reported on every load, nothing else.
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("unknown key 'hud_glow' (kept)"), "{warnings:?}");
         assert_eq!(back, s);
         // Defaults round-trip too.
         assert_eq!(Settings::parse(&Settings::default().to_ini()).0, Settings::default());
@@ -1498,6 +1514,59 @@ mod tests {
             assert_eq!(water_quality(), WaterQuality::Off);
         }
         set_active(prev);
+    }
+
+    /// Phase 93: an old file is upgraded in place on load, with a backup of the original.
+    #[test]
+    fn load_upgrading_rewrites_old_files_with_a_backup() {
+        let dir = std::env::temp_dir().join(format!("farust-settings-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        let old = "# FARust settings\nshadow_quality=medium\nmusic_volume=80\nplayer_name=Old\n";
+        std::fs::write(&path, old).unwrap();
+        let s = load_upgrading(&path);
+        assert_eq!((s.shadow_quality, s.music_volume, s.player_name.as_str()), (ShadowQuality::High, 100, "Old"));
+        assert!(s.first_run_done);
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert!(now.contains(&format!("\nschema={}\n", crate::settings_migrate::SCHEMA_VERSION)), "{now}");
+        assert_eq!(std::fs::read_to_string(dir.join("settings.ini.schema1.bak")).unwrap(), old);
+        assert_eq!(Settings::migration_of(&now), (crate::settings_migrate::SCHEMA_VERSION, Vec::new()));
+        // A current file is left alone.
+        let again = load_upgrading(&path);
+        assert_eq!(again, s);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), now);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 93: env overrides map onto settings; the live caches follow `set_active`.
+    #[test]
+    fn env_overrides_and_live_values() {
+        let mut s = Settings::default();
+        let env = |n: &str| match n {
+            "FARUST_SHADOWS" => Some("off".to_string()),
+            "FARUST_FX_DENSITY" => Some("9".to_string()),
+            "FARUST_NO_RECORD" => Some(String::new()),
+            "FARUST_GAMMA" => Some("bogus".to_string()),
+            _ => None,
+        };
+        let applied = apply_env_overrides(&mut s, &env);
+        assert_eq!(applied, vec!["FARUST_SHADOWS", "FARUST_FX_DENSITY", "FARUST_NO_RECORD"]);
+        assert_eq!(s.shadow_quality, ShadowQuality::Off);
+        assert_eq!(s.effect_density, EFFECT_DENSITY_RANGE.1, "clamped to the menu range");
+        assert!(!s.record_replays);
+        assert_eq!(s.gamma_x100, GAMMA_DEFAULT_X100, "invalid values are ignored");
+        // Thread override: only this thread sees it.
+        let fast = Settings { effect_density: 50, aa: AaMode::Off, ..Settings::default() };
+        with_thread_override(fast, || {
+            assert!((effect_density() - 0.5).abs() < 1e-6);
+            assert_eq!(render_post().1, AaMode::Off);
+            std::thread::spawn(|| assert_eq!(effect_density() > 0.5, std::env::var_os("FARUST_FX_DENSITY").is_none()))
+                .join()
+                .unwrap();
+        });
+        let v = Settings { music_volume: 40, ui_volume: 0, ..Settings::default() }.audio_volumes();
+        assert_eq!((v.master, v.music, v.ui), (1.0, 0.4, 0.0));
     }
 
     #[test]

@@ -275,7 +275,7 @@ mod tests {
                     assert!(!s.edge_scroll && s.card_hotkeys);
                     assert_eq!(s.last_host, "10.0.0.2:15000");
                     let ka = crate::keymap::action_by_id("build_factory").unwrap();
-                    assert_eq!(crate::keymap::chords_to_string(s.keys.get(ka)).as_deref(), Some("Ctrl+B"));
+                    assert_eq!(crate::keymap::chords_to_string(s.keys.get(ka)), "Ctrl+B");
                     // Keys introduced later keep their defaults.
                     let d = Settings::default();
                     assert_eq!(s.ui_theme, d.ui_theme);

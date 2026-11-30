@@ -2264,6 +2264,32 @@ fn run_audio_worker(mixer: Arc<Mutex<Mixer>>, stop: Arc<AtomicBool>, output_ok: 
 mod tests {
     use super::*;
 
+    /// Phase 93: player volumes scale the stock mix per bus; 100 % everywhere is the stock mix.
+    #[test]
+    fn user_volumes_scale_the_stock_bus_gains() {
+        let mut m = Mixer::new();
+        let full = crate::settings::Settings::default().audio_volumes();
+        m.set_user_volumes(&full);
+        assert_eq!(m.bus_gains(), STOCK_BUS_GAIN);
+        assert!((m.master() - STOCK_MASTER).abs() < 1e-6);
+        let s = crate::settings::Settings {
+            master_volume: 50,
+            music_volume: 0,
+            voice_volume: 25,
+            ambient_volume: 100,
+            ui_volume: 40,
+            sfx_volume: 80,
+            ..Default::default()
+        };
+        m.set_user_volumes(&s.audio_volumes());
+        let g = m.bus_gains();
+        let want = [STOCK_BUS_GAIN[0] * 0.8, STOCK_BUS_GAIN[1] * 0.4, STOCK_BUS_GAIN[2] * 0.25, 0.0, STOCK_BUS_GAIN[4]];
+        for (a, b) in g.iter().zip(want) {
+            assert!((a - b).abs() < 1e-6, "{g:?} vs {want:?}");
+        }
+        assert!((m.master() - STOCK_MASTER * 0.5).abs() < 1e-6);
+    }
+
     fn build_synthetic_xwb() -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(WBND_MAGIC);

@@ -40,12 +40,12 @@ const fn env(name: &'static str, class: Class, doc: &'static str) -> EnvVar {
 pub const ENV_VARS: &[EnvVar] = &[
     // --- player-relevant: Options rows -------------------------------------------------
     player("FARUST_LANG", "language", ("fr", "fr"), "UI language code (us, de, fr, ...)"),
-    player("FARUST_UI_THEME", "ui_theme", ("classic", "classic"), "modern | classic (FA console layout)"),
-    player("FARUST_UI_SCALE", "ui_scale", ("150", "150"), "auto | 75..200 percent"),
-    player("FARUST_SHADOWS", "shadow_quality", ("low", "low"), "off | low | high"),
-    player("FARUST_WATER", "water_quality", ("off", "off"), "off | low | high"),
+    player("FARUST_UI_THEME", "ui_theme", ("classic", "classic"), "modern or classic (FA console layout)"),
+    player("FARUST_UI_SCALE", "ui_scale", ("150", "150"), "auto or 75..200 percent"),
+    player("FARUST_SHADOWS", "shadow_quality", ("low", "low"), "off, low or high"),
+    player("FARUST_WATER", "water_quality", ("off", "off"), "off, low or high"),
     player("FARUST_BLOOM", "bloom", ("0", "off"), "bloom on / off"),
-    player("FARUST_AA", "aa", ("fxaa", "fxaa"), "off | fxaa | msaa4"),
+    player("FARUST_AA", "aa", ("fxaa", "fxaa"), "off, fxaa or msaa4"),
     player("FARUST_GAMMA", "gamma", ("1.2", "1.20"), "0.8 .. 1.4"),
     player("FARUST_COLORBLIND", "colorblind", ("1", "true"), "colour-blind safe army palette"),
     player("FARUST_CARD_HOTKEYS", "card_hotkeys", ("1", "true"), "FA grid hotkeys on the command card"),
