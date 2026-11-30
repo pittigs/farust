@@ -95,6 +95,13 @@ pub use matchmaking::{
 mod lobby_list;
 pub use lobby_list::{ListingHandle, query_lobbies};
 
+/// Phase 87 mod index (child module: same framing; hash-addressed mod bundles).
+#[path = "rendezvous_mods.rs"]
+mod mods_index;
+#[cfg(test)]
+pub use mods_index::publish_bundle;
+pub use mods_index::{ModStoreConfig, download_mod_bundle, mod_versions, publish_mod, search_mods};
+
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -304,6 +311,8 @@ enum RvMsg {
     Mm(matchmaking::MmMsg),
     /// Phase 85: lobby browser publish / query (ids `48..=52`, encoded by the child module).
     Lobby(lobby_list::LbMsg),
+    /// Phase 87: mod index publish / search / versions / download (ids `53..=59`).
+    Mods(mods_index::MdMsg),
 }
 
 fn write_u16(out: &mut Vec<u8>, v: u16) {
@@ -514,6 +523,7 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
         }
         RvMsg::Mm(m) => matchmaking::encode(&mut out, m),
         RvMsg::Lobby(m) => lobby_list::encode(&mut out, m),
+        RvMsg::Mods(m) => mods_index::encode(&mut out, m),
     }
     out
 }
@@ -639,6 +649,9 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
         }
         id @ lobby_list::MSG_LOBBY_PUBLISH..=lobby_list::MSG_LOBBY_LIST => {
             RvMsg::Lobby(lobby_list::decode(id, data, &mut pos)?)
+        }
+        id @ mods_index::MSG_MOD_PUBLISH..=mods_index::MSG_MOD_DATA => {
+            RvMsg::Mods(mods_index::decode(id, data, &mut pos)?)
         }
         other => return Err(format!("unknown rendezvous message {other}")),
     };
@@ -943,10 +956,12 @@ struct ServerState {
     broadcasts: broadcast::Broadcasts,
     /// Phase 83: ranked queue, pending matches and the rating store.
     matchmaker: matchmaking::Matchmaker,
+    /// Phase 87: the mod index (hash-addressed bundles).
+    mods: Mutex<mods_index::ModStore>,
 }
 
 impl ServerState {
-    fn new(replay_cfg: ReplayStoreConfig, mm_cfg: MatchmakingConfig) -> Self {
+    fn new(replay_cfg: ReplayStoreConfig, mm_cfg: MatchmakingConfig, mod_cfg: ModStoreConfig) -> Self {
         Self {
             rooms: Mutex::new(HashMap::new()),
             tunnels: Mutex::new(HashMap::new()),
@@ -955,6 +970,7 @@ impl ServerState {
             next_tunnel: AtomicU64::new(1),
             broadcasts: broadcast::Broadcasts::default(),
             matchmaker: matchmaking::Matchmaker::new(mm_cfg),
+            mods: Mutex::new(mods_index::ModStore::new(mod_cfg)),
         }
     }
 
@@ -1000,6 +1016,16 @@ impl RendezvousServer {
         replay_cfg: ReplayStoreConfig,
         mm_cfg: MatchmakingConfig,
     ) -> Result<Self, String> {
+        Self::bind_full(addr, replay_cfg, mm_cfg, ModStoreConfig::default())
+    }
+
+    /// Phase 87: [`Self::bind_with_config`] with an explicit mod index configuration.
+    pub fn bind_full(
+        addr: &str,
+        replay_cfg: ReplayStoreConfig,
+        mm_cfg: MatchmakingConfig,
+        mod_cfg: ModStoreConfig,
+    ) -> Result<Self, String> {
         let replay_dir = replay_cfg.dir.clone();
         let mut last_err = String::new();
         let (listener, udp_sock, local_addr) = {
@@ -1028,7 +1054,7 @@ impl RendezvousServer {
         };
         listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking: {e}"))?;
         udp_sock.set_read_timeout(Some(Duration::from_millis(50))).map_err(|e| format!("udp set_read_timeout: {e}"))?;
-        let state = Arc::new(ServerState::new(replay_cfg, mm_cfg));
+        let state = Arc::new(ServerState::new(replay_cfg, mm_cfg, mod_cfg));
         let stop = Arc::new(AtomicBool::new(false));
         let (st, sp) = (state.clone(), stop.clone());
         let accept_thread = std::thread::spawn(move || {
@@ -1452,6 +1478,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             matchmaking::serve_ratings(stream, &state.matchmaker, mode, &name, limit);
         }
         RvMsg::Lobby(m) => lobby_list::serve(stream, &state, m),
+        RvMsg::Mods(m) => mods_index::serve(stream, &state, m),
         _ => {
             let _ = send_msg(&mut stream, &RvMsg::Error("unexpected initial rendezvous message".into()));
         }

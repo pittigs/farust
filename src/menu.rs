@@ -1962,6 +1962,7 @@ impl MenuState {
             crate::mods::ModConflict::BlueprintOverride { mods, .. } => mods.iter().any(|(n, _)| n == &m.name),
             crate::mods::ModConflict::DuplicateUid { uid, .. } => uid.eq_ignore_ascii_case(&m.uid),
             crate::mods::ModConflict::LoadError { spec, .. } => spec == &m.name || spec == &it.spec,
+            crate::mods::ModConflict::Dependency { mod_name, .. } => mod_name == &m.name,
         })
     }
 

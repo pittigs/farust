@@ -33,6 +33,7 @@ mod map_author;
 mod menu;
 mod mesh_lod;
 mod mission;
+mod mod_index;
 mod mods;
 mod net;
 mod net_lobby;
@@ -57,6 +58,7 @@ mod scene;
 mod scm;
 mod scmap;
 mod settings;
+mod sha256;
 mod shadows;
 mod sim;
 mod skirmish;
@@ -176,7 +178,10 @@ fn print_usage() {
         "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--mute] [--size WxH] [--headless-ticks N]"
     );
     eprintln!(
-        "  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B]"
+        "  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N]"
+    );
+    eprintln!(
+        "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]"
     );
     eprintln!(
         "  farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random] [--human-ai DIFF] [--queue-timeout SECS] [--profile on|off]"
@@ -379,6 +384,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "roster" => roster::cmd_roster(args),
         "loc" => loc::cmd_loc(args),
         "mods" => mods::cmd_mods(args),
+        "mod" => mod_index::cmd_mod(args),
         "platform" => platform::cmd_platform(),
         "version" | "--version" | "-V" => {
             println!("{}", crash::version_line());
@@ -2205,13 +2211,23 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     if let Some(m) = flag_str(args, "--maps-2v2") {
         mm.maps_2v2 = pool(m);
     }
+    // Phase 87: mod index (hash-addressed bundles, publisher names bound like ranked names).
+    let mut mods_cfg = rendezvous::ModStoreConfig::default();
+    if let Some(d) = flag_str(args, "--mods-dir") {
+        mods_cfg.dir = PathBuf::from(d);
+    }
+    if let Some(mb) = flag_usize(args, "--max-mods-mb") {
+        mods_cfg.max_total_bytes = (mb.max(1) as u64) * 1024 * 1024;
+    }
     let ratings_dir = mm.ratings_dir.clone();
-    let srv = rendezvous::RendezvousServer::bind_with_config(bind_addr, cfg, mm)?;
+    let mods_dir = mods_cfg.dir.clone();
+    let srv = rendezvous::RendezvousServer::bind_full(bind_addr, cfg, mm, mods_cfg)?;
     println!(
-        "FARust rendezvous (UDP hole-punch + TCP relay + replay sharing + ranked queue) listening on {} (TCP+UDP) | replays={} | ratings={}",
+        "FARust rendezvous (UDP hole-punch + TCP relay + replay sharing + ranked queue + mod index) listening on {} (TCP+UDP) | replays={} | ratings={} | mods={}",
         srv.local_addr(),
         srv.replay_dir().display(),
-        ratings_dir.display()
+        ratings_dir.display(),
+        mods_dir.display()
     );
     srv.run_forever();
     Ok(())
