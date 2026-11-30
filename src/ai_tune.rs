@@ -90,6 +90,132 @@ pub struct Outcome {
     pub naval: (u64, u64),
     /// Phase 80: per side `[fleet sorties, bomber runs, gunship raids, drops]`.
     pub ops: [[u32; 4]; 2],
+    /// Phase 81: per side experimental / strategic-weapon counters.
+    pub strat: [Strat; 2],
+}
+
+/// Phase 81 per-side counters, observed from outside the sim (not hashed, not saved).
+/// "Experimentals" are tier-4 units and structures; nukes are strategic missiles in flight.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Strat {
+    /// Experimentals completed / destroyed, and the tick the first one was fielded (0 = never).
+    pub exp_built: u32,
+    pub exp_lost: u32,
+    pub first_exp: u64,
+    /// Enemy experimentals this side destroyed (= the other side's `exp_lost`).
+    pub exp_killed: u32,
+    /// Strategic launchers, anti-nukes (SMD) and T3+ artillery completed.
+    pub silos: u32,
+    pub smds: u32,
+    pub first_smd: u64,
+    pub arty: u32,
+    /// Nukes launched; of those intercepted / exploding; launched while the defender had a
+    /// loaded SMD; first launch tick.
+    pub nukes: u32,
+    pub intercepted: u32,
+    pub nuke_hits: u32,
+    pub nukes_vs_smd: u32,
+    pub first_nuke: u64,
+}
+
+/// Phase 81: watches one game for [`Strat`] counters.
+#[derive(Debug, Default)]
+struct StratWatch {
+    s: [Strat; 2],
+    /// Alive experimentals and every strategic structure already counted.
+    exps: std::collections::BTreeMap<u32, u8>,
+    seen: BTreeSet<u32>,
+    /// Nukes in flight: id → (side, last pos, target, speed, ticks lived, total ticks).
+    nukes: std::collections::BTreeMap<u32, (u8, (i64, i64), (i64, i64), i64, u32, u32)>,
+}
+
+impl StratWatch {
+    fn observe(&mut self, w: &Skirmish) {
+        use crate::skirmish::Role;
+        let tick = w.tick();
+        let mut live = BTreeSet::new();
+        for p in w.projectiles().filter(|p| p.is_nuke && p.army < 2) {
+            live.insert(p.id);
+            if !self.nukes.contains_key(&p.id) {
+                let side = p.army as usize;
+                let def = 1 - p.army;
+                let s = &mut self.s[side];
+                s.nukes += 1;
+                if s.first_nuke == 0 {
+                    s.first_nuke = tick;
+                }
+                let loaded = w.units().any(|u| {
+                    u.alive
+                        && u.army == def
+                        && u.role == Role::MissileDefense
+                        && u.silo_missiles > 0
+                        && w.catalog().get(&u.type_id).is_some_and(|t| t.ext.intercept_strategic)
+                });
+                if loaded {
+                    s.nukes_vs_smd += 1;
+                }
+            }
+            self.nukes.insert(
+                p.id,
+                (p.army, (p.pos.x, p.pos.y), (p.target.x, p.target.y), p.speed, p.ticks_lived, p.total_ticks),
+            );
+        }
+        let gone: Vec<u32> = self.nukes.keys().copied().filter(|id| !live.contains(id)).collect();
+        for id in gone {
+            let (side, pos, target, speed, lived, total) = self.nukes.remove(&id).unwrap();
+            let (dx, dy) = ((pos.0 - target.0) as i128, (pos.1 - target.1) as i128);
+            let near = dx * dx + dy * dy <= (3 * speed.max(1) as i128).pow(2);
+            if near || lived + 2 >= total {
+                self.s[side as usize].nuke_hits += 1;
+            } else {
+                self.s[side as usize].intercepted += 1;
+            }
+        }
+        if !tick.is_multiple_of(10) {
+            return;
+        }
+        let mut alive_exps = BTreeSet::new();
+        for u in w.units().filter(|u| u.alive && u.army < 2 && u.drone_of.is_none()) {
+            let Some(t) = w.catalog().get(&u.type_id) else { continue };
+            let side = u.army as usize;
+            if t.tier >= 4 {
+                alive_exps.insert(u.id);
+                if self.exps.insert(u.id, u.army).is_none() {
+                    let s = &mut self.s[side];
+                    s.exp_built += 1;
+                    if s.first_exp == 0 {
+                        s.first_exp = tick;
+                    }
+                }
+            }
+            let strat_kind = match u.role {
+                Role::MissileSilo if t.tier >= 3 => 1,
+                Role::MissileDefense if t.ext.intercept_strategic => 2,
+                Role::PointDefense if t.tier >= 3 && t.max_range() >= 300 * crate::sim::SCALE => 3,
+                _ => 0,
+            };
+            if strat_kind > 0 && self.seen.insert(u.id) {
+                let s = &mut self.s[side];
+                match strat_kind {
+                    1 => s.silos += 1,
+                    2 => {
+                        s.smds += 1;
+                        if s.first_smd == 0 {
+                            s.first_smd = tick;
+                        }
+                    }
+                    _ => s.arty += 1,
+                }
+            }
+        }
+        let dead: Vec<(u32, u8)> =
+            self.exps.iter().filter(|(id, _)| !alive_exps.contains(id)).map(|(a, b)| (*a, *b)).collect();
+        for (id, army) in dead {
+            self.exps.remove(&id);
+            self.s[army as usize].exp_lost += 1;
+            self.s[1 - army as usize].exp_killed += 1;
+        }
+    }
 }
 
 /// Phase 80: a game counts as having a naval battle with at least this many ship-vs-ship kills.
@@ -124,12 +250,14 @@ pub fn play_traced(
         let mut a0 = who[g.left].ai(0);
         let mut a1 = who[g.right].ai(1);
         let mut log = String::new();
+        let mut watch = StratWatch::default();
         while w.tick() < max_ticks && w.result().is_none() {
             a0.think(&mut w);
             a1.think(&mut w);
             w.step();
+            watch.observe(&w);
             if trace > 0 && w.tick().is_multiple_of(trace) {
-                log.push_str(&trace_line(&w, [a0.ops(), a1.ops()]));
+                log.push_str(&trace_line(&w, [a0.ops(), a1.ops()], &watch.s));
             }
         }
         let winner = match w.result() {
@@ -142,6 +270,7 @@ pub fn play_traced(
             hash: w.state_hash(),
             naval: w.naval_stats(),
             ops: [a0.ops(), a1.ops()],
+            strat: watch.s,
         };
         Ok((o, log))
     })
@@ -149,7 +278,7 @@ pub fn play_traced(
     .collect()
 }
 
-fn trace_line(w: &Skirmish, ops: [[u32; 4]; 2]) -> String {
+fn trace_line(w: &Skirmish, ops: [[u32; 4]; 2], strat: &[Strat; 2]) -> String {
     use crate::flowfield::NavDomain;
     use crate::skirmish::Role;
     let mut s = format!("    t{:>6}", w.tick());
@@ -170,8 +299,12 @@ fn trace_line(w: &Skirmish, ops: [[u32; 4]; 2]) -> String {
             }
         }
         let inc = w.army(a as u8).map(|x| x.income_mass / 100).unwrap_or(0);
+        let (ei, ecap) = w.army(a as u8).map(|x| (x.income_energy / 100, x.energy_cap / 1000)).unwrap_or((0, 0));
+        let st = &strat[a];
         s.push_str(&format!(
-            " | a{a} inc {inc:>3} land {land:>3} sea {sea:>2} air {air:>2} nfac {nfac} tr {tr} ops {ops:?}"
+            " | a{a} inc {inc:>3} e {ei:>5}/{ecap:>5} land {land:>3} sea {sea:>2} air {air:>2} nfac {nfac} tr {tr} ops {ops:?} \
+             exp {}/{} silo {} smd {} arty {} nukes {}/{}",
+            st.exp_built, st.exp_lost, st.silos, st.smds, st.arty, st.nukes, st.intercepted
         ));
     }
     let (k, l) = w.naval_stats();
@@ -846,6 +979,90 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn strat_json(s: &Strat) -> String {
+    format!(
+        "{{\"exp_built\":{},\"exp_lost\":{},\"first_exp\":{},\"silos\":{},\"smds\":{},\"first_smd\":{},\"arty\":{},\"nukes\":{},\"intercepted\":{},\"nuke_hits\":{},\"nukes_vs_smd\":{},\"first_nuke\":{}}}",
+        s.exp_built,
+        s.exp_lost,
+        s.first_exp,
+        s.silos,
+        s.smds,
+        s.first_smd,
+        s.arty,
+        s.nukes,
+        s.intercepted,
+        s.nuke_hits,
+        s.nukes_vs_smd,
+        s.first_nuke
+    )
+}
+
+/// Phase 81: experimental / nuke / anti-nuke summary of contestant `who` over `games`
+/// (`None` when it never fielded or faced any of them).
+pub fn strat_summary(games: &[Game], out: &[Outcome], who: usize) -> Option<String> {
+    let (mut n, mut with_exp, mut with_smd, mut with_nuke, mut faced_nuke, mut def_smd_in_time) = (0, 0, 0, 0, 0, 0);
+    let mut sum = Strat::default();
+    let mut enemy = Strat::default();
+    let mut first_exp = Vec::new();
+    for (g, o) in games.iter().zip(out) {
+        let side = if g.left == who {
+            0
+        } else if g.right == who {
+            1
+        } else {
+            continue;
+        };
+        n += 1;
+        let (s, e) = (o.strat[side], o.strat[1 - side]);
+        with_exp += u32::from(s.exp_built > 0);
+        with_smd += u32::from(s.smds > 0);
+        with_nuke += u32::from(s.nukes > 0);
+        if e.nukes > 0 {
+            faced_nuke += 1;
+            def_smd_in_time += u32::from(s.first_smd > 0 && s.first_smd <= e.first_nuke);
+        }
+        if s.first_exp > 0 {
+            first_exp.push(s.first_exp);
+        }
+        for (a, b) in [(&mut sum, s), (&mut enemy, e)] {
+            a.exp_built += b.exp_built;
+            a.exp_lost += b.exp_lost;
+            a.exp_killed += b.exp_killed;
+            a.silos += b.silos;
+            a.smds += b.smds;
+            a.arty += b.arty;
+            a.nukes += b.nukes;
+            a.intercepted += b.intercepted;
+            a.nuke_hits += b.nuke_hits;
+            a.nukes_vs_smd += b.nukes_vs_smd;
+        }
+    }
+    if sum == Strat::default() && enemy.nukes == 0 {
+        return None;
+    }
+    first_exp.sort_unstable();
+    let med = first_exp.get(first_exp.len() / 2).map(|t| format!(", median first at {:.1} min", *t as f64 / 600.0));
+    Some(format!(
+        "strategic: experimentals in {with_exp}/{n} games ({} built, {} lost, {} enemy killed{}); \
+         T3+ artillery {}; launchers {} in {with_nuke} games, nukes {} ({} intercepted, {} hit, {} into a loaded SMD); \
+         SMDs {} in {with_smd} games; faced nukes in {faced_nuke} games, SMD up before the first in {def_smd_in_time}, \
+         intercepted {} of {} incoming",
+        sum.exp_built,
+        sum.exp_lost,
+        sum.exp_killed,
+        med.unwrap_or_default(),
+        sum.arty,
+        sum.silos,
+        sum.nukes,
+        sum.intercepted,
+        sum.nuke_hits,
+        sum.nukes_vs_smd,
+        sum.smds,
+        enemy.intercepted,
+        enemy.nukes
+    ))
+}
+
 fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, options: GameOptions) -> Result<(), String> {
     let who = vec![Contestant::parse(a)?, Contestant::parse(b)?];
     let l = load(c)?;
@@ -904,6 +1121,11 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, optio
             );
         }
     }
+    for (k, c) in who.iter().enumerate() {
+        if let Some(line) = strat_summary(&games, &out, k) {
+            println!("  {} {line}", c.name);
+        }
+    }
     let battles = out.iter().filter(|x| x.naval.0 >= NAVAL_BATTLE_KILLS).count();
     if battles > 0 {
         println!(
@@ -928,7 +1150,7 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, optio
             .zip(&out)
             .map(|(g, o)| {
                 format!(
-                    "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{},\"ticks\":{},\"ship_kills\":{},\"naval_lost\":{},\"hash\":\"{:016x}\"}}",
+                    "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{},\"ticks\":{},\"ship_kills\":{},\"naval_lost\":{},\"strat\":[{},{}],\"hash\":\"{:016x}\"}}",
                     l.maps[g.map].map_id,
                     g.seed,
                     who[g.left].name,
@@ -937,6 +1159,8 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, optio
                     o.ticks,
                     o.naval.0,
                     o.naval.1,
+                    strat_json(&o.strat[0]),
+                    strat_json(&o.strat[1]),
                     o.hash
                 )
             })

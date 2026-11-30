@@ -1,0 +1,999 @@
+//! Phase 81: experimentals and strategic weapons — when to tech to an experimental, which one
+//! suits the map, escorting and targeting it; strategic missile launchers (nukes) and their
+//! targets, anti-nukes (SMD) against a seen or likely nuke, heavy artillery.
+//!
+//! Runs only for profiles with `exps`, `nukes`, `smd` or `arty` set, so older profiles (and
+//! their golden hashes) are unchanged. All decisions use the AI's own intel: the threat map
+//! plus a memory of enemy structures and experimentals it has seen.
+
+use super::*;
+use crate::ai_threat::VIS_NONE;
+
+/// Ticks a remembered enemy structure stays a target without being seen again.
+const STRUCT_MEMORY: u64 = 9_000;
+/// Ticks an enemy experimental sighting stays relevant.
+const EXP_MEMORY: u64 = 900;
+/// An experimental waits this long for its escort before it leaves anyway.
+const EXP_GATHER_TICKS: u64 = 600;
+/// Ticks between two experimental target re-evaluations.
+const EXP_RETARGET: u64 = 150;
+/// Most expensive experimental the AI considers (mass, whole units): skips the ~300k
+/// mass superweapons (Scathis, Mavor, Yolona Oss, Paragon) a 60-minute game cannot afford.
+const EXP_MAX_COST: i64 = 60_000;
+/// Heavy artillery the AI considers (mass, whole units).
+const ARTY_MAX_COST: i64 = 120_000;
+/// Smallest remembered value (mass) worth a nuke, and with a full launcher.
+const NUKE_MIN_VALUE: i64 = 6_000;
+const NUKE_FULL_VALUE: i64 = 2_500;
+/// Value assumed at an unscouted enemy start.
+const START_VALUE: i64 = 3_000;
+/// Missiles a launcher stores (the sim stops loading at four).
+const SILO_FULL: u32 = 4;
+/// Planned nuke loading: one missile per this many ticks (energy budget).
+const NUKE_PERIOD: i64 = 4_800;
+/// Planned SMD loading: one interceptor per this many ticks.
+const SMD_PERIOD: i64 = 1_800;
+/// Engineers sent to repair a retreating experimental.
+const EXP_REPAIRERS: usize = 4;
+
+/// A remembered enemy structure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Seen {
+    pub pos: (i64, i64),
+    pub role: Role,
+    pub tier: u8,
+    /// Mass cost (whole units).
+    pub value: i64,
+    pub tick: u64,
+    /// Strategic missile interception radius (anti-nukes), else 0.
+    pub smd_radius: i64,
+    /// Bubble shield radius, else 0.
+    pub shield_radius: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExpMode {
+    Gather,
+    Attack,
+    Retreat,
+}
+
+/// Command state of one own experimental.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ExpOp {
+    pub mode: ExpMode,
+    pub target: Option<(i64, i64)>,
+    pub since: u64,
+    pub picked: u64,
+}
+
+/// Phase 81 state.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct Strategic {
+    pub structs: BTreeMap<UnitId, Seen>,
+    /// Enemy experimentals: id → (position, power, tick seen).
+    pub enemy_exps: BTreeMap<UnitId, ((i64, i64), i64, u64)>,
+    /// Tick an enemy nuke threat was first seen (launcher or missile), 0 = none.
+    pub nuke_seen: u64,
+    /// Tick enemy T3 was first seen, 0 = none.
+    pub t3_seen: u64,
+    pub exps: BTreeMap<UnitId, ExpOp>,
+    /// Escort → the experimental it guards.
+    pub escort: BTreeMap<UnitId, UnitId>,
+    /// Strategic builds issued but not yet visible on the builder: (type, tick).
+    pub pending: Vec<(String, u64)>,
+    /// This think's plan.
+    pub want_exp: Option<String>,
+    pub want_nuke: u32,
+    pub want_smd: u32,
+    pub smd_urgent: bool,
+    pub want_arty: Option<(String, (i64, i64))>,
+    /// Statistics: nukes launched, experimentals fielded.
+    pub nukes_fired: u32,
+    pub exps_fielded: u32,
+}
+
+/// Point-to-segment distance² (`a`–`b` segment).
+fn seg_d2(p: (i64, i64), a: (i64, i64), b: (i64, i64)) -> i128 {
+    let (ax, ay, bx, by, px, py) = (a.0 as i128, a.1 as i128, b.0 as i128, b.1 as i128, p.0 as i128, p.1 as i128);
+    let (dx, dy) = (bx - ax, by - ay);
+    let len2 = dx * dx + dy * dy;
+    if len2 == 0 {
+        return d2(p, a);
+    }
+    let t = ((px - ax) * dx + (py - ay) * dy).clamp(0, len2);
+    let qx = ax + dx * t / len2;
+    let qy = ay + dy * t / len2;
+    (px - qx) * (px - qx) + (py - qy) * (py - qy)
+}
+
+/// Surface power of a unit type at full health (shield counted as health).
+fn type_power(t: &UnitType) -> i64 {
+    let dps: i64 = t.weapons.iter().filter(|w| w.anti_surface).map(|w| ai_threat::weapon_dps(w.damage, w.reset)).sum();
+    ai_threat::power_of(dps, t.max_hp + t.shield_max_hp) as i64
+}
+
+fn is_strat_silo(t: &UnitType) -> bool {
+    t.role == Role::MissileSilo && t.tier >= 3
+}
+
+fn is_arty(t: &UnitType) -> bool {
+    t.role == Role::PointDefense && t.tier >= 3 && t.max_range() >= 300 * U
+}
+
+impl Smart {
+    /// Phase 81: any strategic knob on.
+    pub(super) fn strat_on(p: &Profile) -> bool {
+        p.exps || p.nukes || p.smd || p.arty
+    }
+
+    // ----- intel ----------------------------------------------------------------
+
+    /// Remembers enemy structures, experimentals, launchers and missiles in flight that this
+    /// army can see.
+    pub(super) fn strat_intel(&mut self, v: &View) {
+        let w = v.w;
+        let cat = w.catalog();
+        let tick = v.tick;
+        let mut seen_now: BTreeSet<UnitId> = BTreeSet::new();
+        for c in &v.contacts {
+            let Some(u) = w.unit(c.id) else { continue };
+            let Some(t) = cat.get(&u.type_id) else { continue };
+            if t.tier >= 3 && self.strat.t3_seen == 0 {
+                self.strat.t3_seen = tick;
+            }
+            if c.structure {
+                seen_now.insert(c.id);
+                if is_strat_silo(t) && self.strat.nuke_seen == 0 {
+                    self.strat.nuke_seen = tick;
+                }
+                let smd_radius = if t.ext.intercept_strategic { t.intercept_radius } else { 0 };
+                let shield_radius = if t.role == Role::Shield { t.shield_radius } else { 0 };
+                self.strat.structs.insert(
+                    c.id,
+                    Seen {
+                        pos: c.pos,
+                        role: t.role,
+                        tier: t.tier,
+                        value: (t.cost_mass / SCALE).max(1),
+                        tick,
+                        smd_radius,
+                        shield_radius,
+                    },
+                );
+            } else if u.role == Role::Experimental {
+                self.strat.enemy_exps.insert(c.id, (c.pos, c.power.total() as i64, tick));
+            }
+        }
+        // A remembered structure whose spot is in sight but which is not seen is gone.
+        let tm = self.tm();
+        let gone: Vec<UnitId> = self
+            .strat
+            .structs
+            .iter()
+            .filter(|(id, s)| {
+                tick > s.tick + STRUCT_MEMORY || (!seen_now.contains(id) && tm.visibility(s.pos) == VIS_SIGHT)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            self.strat.structs.remove(&id);
+        }
+        self.strat.enemy_exps.retain(|_, (_, _, t)| tick < *t + EXP_MEMORY);
+        // Enemy strategic missiles in flight that our intel covers.
+        let tm = self.tm();
+        if self.strat.nuke_seen == 0
+            && w.projectiles()
+                .any(|p| p.is_nuke && !w.are_allies(self.army, p.army) && tm.visibility((p.pos.x, p.pos.y)) != VIS_NONE)
+        {
+            self.strat.nuke_seen = tick;
+        }
+        self.strat.pending.retain(|(_, t)| tick <= *t + JOB_GRACE);
+    }
+
+    // ----- planning -------------------------------------------------------------
+
+    /// Own units of type `ty` plus builds of it in progress, queued or just issued.
+    fn type_count(&self, v: &View, ty: &str) -> u32 {
+        let mut n = self.strat.pending.iter().filter(|(t, _)| t == ty).count() as u32;
+        for u in v.w.units() {
+            if u.army != self.army {
+                continue;
+            }
+            if u.type_id == ty {
+                n += 1;
+            }
+            if u.role.is_builder() {
+                if u.build.as_ref().is_some_and(|j| j.unit_type == ty) {
+                    n += 1;
+                }
+                n += u
+                    .orders
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, o)| {
+                        matches!(o, UnitOrder::Build { unit_type, .. } if unit_type == ty)
+                            && !(*k == 0 && u.build.is_some())
+                    })
+                    .count() as u32;
+            }
+        }
+        n
+    }
+
+    /// Own units (and builds) whose type matches `pred`.
+    fn count_where(&self, v: &View, pred: impl Fn(&UnitType) -> bool) -> u32 {
+        let cat = v.w.catalog();
+        let mut n = self.strat.pending.iter().filter(|(t, _)| cat.get(t).is_some_and(&pred)).count() as u32;
+        for u in v.w.units() {
+            if u.army != self.army {
+                continue;
+            }
+            if cat.get(&u.type_id).is_some_and(&pred) {
+                n += 1;
+            }
+            if u.role.is_builder() {
+                if u.build.as_ref().is_some_and(|j| cat.get(&j.unit_type).is_some_and(&pred)) {
+                    n += 1;
+                }
+                n += u
+                    .orders
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, o)| match o {
+                        UnitOrder::Build { unit_type, .. } => {
+                            !(*k == 0 && u.build.is_some()) && cat.get(unit_type).is_some_and(&pred)
+                        }
+                        _ => false,
+                    })
+                    .count() as u32;
+            }
+        }
+        n
+    }
+
+    /// Some own engineer may build `ty`.
+    /// Some own engineer may build `ty`, and we have T3 tech (a T3 factory or engineer) — the
+    /// sim lets any engineer place the faction table's T3 / experimental structures, but FA
+    /// needs T3 tech for them.
+    fn can_build_now(&self, v: &View, ty: &str) -> bool {
+        let t3 = v.factories.iter().any(|f| f.tier >= 3) || v.engineers.iter().any(|e| e.tier >= 3);
+        t3 && has(v.w, ty) && v.engineers.iter().any(|e| builder_may_build(v.w, v.f, e, ty))
+    }
+
+    /// The experimental that suits the map: reachable (land / amphibious path, any air, a sea
+    /// lane for ships), then the most surface power per mass; air experimentals lose a
+    /// quarter against known enemy anti-air.
+    pub(super) fn choose_experimental(&self, v: &View) -> Option<String> {
+        let w = v.w;
+        let cat = w.catalog();
+        let fi = cat.factions.iter().position(|x| x.key == v.f.key)?;
+        let focus = v.focus.map(|f| f.1)?;
+        let tm = self.tm();
+        let enemy_aa = tm.sum(&tm.anti_air, focus, 80 * U);
+        let mut best: Option<(i64, String)> = None;
+        let mut consider = |t: &UnitType| {
+            if t.role != Role::Experimental || t.speed_per_tick <= 0 || t.cost_mass > EXP_MAX_COST * SCALE {
+                return;
+            }
+            if !self.can_build_now(v, &t.id) {
+                return;
+            }
+            let reach = match t.domain {
+                NavDomain::Air => true,
+                NavDomain::Amphibious => self.amph.as_ref().is_some_and(|r| r.near_world(focus, ISLAND_REACH)),
+                NavDomain::Naval => v.p.navy && self.wet(v),
+                _ => self.land.as_ref().is_some_and(|r| r.near_world(focus, ISLAND_REACH)),
+            };
+            if !reach {
+                return;
+            }
+            let mut score = type_power(t) * 1_000 / (t.cost_mass / SCALE + t.build_work / 8).max(1);
+            if t.domain == NavDomain::Air && enemy_aa > 400 {
+                score = score * 3 / 4;
+            }
+            if t.domain == NavDomain::Naval {
+                score /= 2;
+            }
+            if best.as_ref().is_none_or(|(bs, bid)| score > *bs || (score == *bs && t.id < *bid)) {
+                best = Some((score, t.id.clone()));
+            }
+        };
+        for t in cat.faction_roster(fi) {
+            consider(t);
+        }
+        if let Some(t) = cat.get(&v.f.experimental) {
+            consider(t);
+        }
+        best.map(|b| b.1)
+    }
+
+    /// The faction's heavy artillery and a site near our base with the focus enemy's start
+    /// in range.
+    fn arty_site(&self, v: &View) -> Option<(String, (i64, i64))> {
+        let w = v.w;
+        let cat = w.catalog();
+        let fi = cat.factions.iter().position(|x| x.key == v.f.key)?;
+        let (_, focus) = v.focus?;
+        let t = cat
+            .faction_roster(fi)
+            .into_iter()
+            .filter(|t| is_arty(t) && t.cost_mass <= ARTY_MAX_COST * SCALE && self.can_build_now(v, &t.id))
+            .max_by_key(|t| (t.max_range(), std::cmp::Reverse(t.id.clone())))?;
+        let d = dist(v.start, focus);
+        let need = d - (t.max_range() - 30 * U);
+        if need > 40 * U {
+            return None;
+        }
+        let fwd = (need + 10 * U).clamp(0, 40 * U);
+        Some((t.id.clone(), clamp_map(w, toward(v.start, focus, fwd))))
+    }
+
+    /// Extra energy drain (per tick, milli) to plan for loading launchers and anti-nukes.
+    pub(super) fn strat_energy(&self, v: &View) -> i64 {
+        if !(v.p.nukes || v.p.smd) {
+            return 0;
+        }
+        let mut e = 0;
+        for u in v.w.units().filter(|u| u.army == self.army && u.alive) {
+            let Some(t) = v.w.catalog().get(&u.type_id) else { continue };
+            if v.p.nukes && is_strat_silo(t) && u.silo_missiles < SILO_FULL {
+                e += t.missile_cost_energy / NUKE_PERIOD;
+            }
+            if v.p.smd && t.ext.intercept_strategic && t.ext.ammo_cap > u.silo_missiles && self.strat.nuke_seen > 0 {
+                e += crate::skirmish::ANTI_NUKE_COST_ENERGY / SMD_PERIOD;
+            }
+        }
+        e
+    }
+
+    /// This think's experimental / launcher / anti-nuke / artillery wants, plus energy
+    /// storage to hold one loading step of each (the sim loads a missile step only from
+    /// stored energy).
+    pub(super) fn strat_plan(&mut self, v: &mut View, bt: &BaseThreat) {
+        let p = v.p;
+        let inc = v.inc_m_s();
+        let tick = v.tick;
+        let attacked = bt.power > 0 && self.base_hit_peak > 600;
+        self.strat.want_exp = None;
+        self.strat.want_nuke = 0;
+        self.strat.want_smd = 0;
+        self.strat.smd_urgent = false;
+        self.strat.want_arty = None;
+        let cat = v.w.catalog();
+        if p.exps {
+            let threat = self.strat.enemy_exps.values().any(|(_, _, t)| tick < *t + EXP_MEMORY);
+            let bar = if threat { p.exp_income * 2 / 3 } else { p.exp_income };
+            if inc >= bar.max(1) && !attacked {
+                let mobile_exp = |t: &UnitType| t.tier >= 4 && t.speed_per_tick > 0;
+                let alive =
+                    v.w.units().filter(|u| u.army == self.army && cat.get(&u.type_id).is_some_and(mobile_exp)).count();
+                let building = (self.count_where(v, mobile_exp) as usize).saturating_sub(alive);
+                let parallel = 1 + usize::from(inc >= p.exp_income * 3);
+                if std::env::var("FARUST_AI81_DEBUG").is_ok() && tick.is_multiple_of(1500) {
+                    eprintln!(
+                        "dbg a{} exp alive {alive} building {building} choose {:?}",
+                        self.army,
+                        self.choose_experimental(v)
+                    );
+                }
+                if alive + building < p.exp_max && building < parallel {
+                    self.strat.want_exp = self.choose_experimental(v);
+                }
+            }
+        }
+        if p.nukes && has(v.w, &v.f.strat_missile) && inc >= p.nuke_income && !attacked {
+            let n = 1 + u32::from(inc >= p.nuke_income * 2);
+            if self.count_where(v, is_strat_silo) < n && self.can_build_now(v, &v.f.strat_missile) {
+                self.strat.want_nuke = n;
+            }
+        }
+        if p.smd && has(v.w, &v.f.strat_defense) {
+            let silos_seen =
+                self.strat.structs.values().filter(|s| s.role == Role::MissileSilo && s.tier >= 3).count() as u32;
+            let n = if self.strat.nuke_seen > 0 {
+                self.strat.smd_urgent = true;
+                1 + u32::from(silos_seen >= 2 || inc >= p.nuke_income * 2)
+            } else if p.smd_tick > 0 && tick >= p.smd_tick && self.strat.t3_seen > 0 && inc >= p.nuke_income / 2 {
+                1
+            } else {
+                0
+            };
+            if n > 0 && self.can_build_now(v, &v.f.strat_defense) {
+                self.strat.want_smd = n;
+            }
+        }
+        if p.arty && inc >= p.arty_income && !attacked {
+            let have = self.count_where(v, is_arty);
+            let n = 1 + u32::from(inc >= p.arty_income * 2);
+            if have < n {
+                self.strat.want_arty = self.arty_site(v);
+            }
+        }
+        if std::env::var("FARUST_AI81_DEBUG").is_ok() && tick.is_multiple_of(1500) {
+            let t3e = v.engineers.iter().filter(|e| e.tier >= 3).count();
+            eprintln!(
+                "dbg a{} t{tick} inc {inc} t3eng {t3e}/{} attacked {attacked} stall {} exp {:?} nuke {} smd {} arty {:?} mass {} cap {}",
+                self.army,
+                v.engineers.len(),
+                v.mass_stall(),
+                self.strat.want_exp,
+                self.strat.want_nuke,
+                self.strat.want_smd,
+                self.strat.want_arty,
+                v.mass / SCALE,
+                v.mass_cap / SCALE
+            );
+        }
+        // Energy storage for one loading step (nuke 1/150 of the missile, SMD 1/150 of an
+        // interceptor) plus a third.
+        let mut need = 0;
+        if p.nukes && (self.strat.want_nuke > 0 || self.count_where(v, is_strat_silo) > 0) {
+            need = need.max(cat.get(&v.f.strat_missile).map(|t| t.missile_cost_energy / 150).unwrap_or(0));
+        }
+        if p.smd && (self.strat.want_smd > 0 || v.have[Role::MissileDefense.code() as usize] > 0) {
+            need = need.max(crate::skirmish::ANTI_NUKE_COST_ENERGY / 150);
+        }
+        need = need * 4 / 3;
+        if need > v.energy_cap && has(v.w, &v.f.energy_storage) {
+            let per = cat.get(&v.f.energy_storage).map(|t| t.storage_energy).unwrap_or(0).max(SCALE);
+            let more = ((need - v.energy_cap + per - 1) / per) as u32;
+            let have = v.count(Role::EnergyStorage);
+            v.want.estor = v.want.estor.max(have + more.min(4));
+        }
+    }
+
+    /// Anti-nuke against a seen nuke: before expansion (after energy).
+    pub(super) fn strat_urgent_job(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
+        if is_acu || !self.strat.smd_urgent {
+            return None;
+        }
+        self.smd_job(v, b)
+    }
+
+    fn smd_job(&mut self, v: &mut View, b: &Unit) -> Option<Work> {
+        let ty = v.f.strat_defense.clone();
+        if self.strat.want_smd == 0 || !builder_may_build(v.w, v.f, b, &ty) {
+            return None;
+        }
+        if self.type_count(v, &ty) >= self.strat.want_smd {
+            return None;
+        }
+        // Cover the most valuable own structure cluster not yet under an anti-nuke.
+        let cat = v.w.catalog();
+        let r = cat.get(&ty).map(|t| t.intercept_radius).unwrap_or(90 * U).max(30 * U);
+        let smds: Vec<(i64, i64)> =
+            v.w.units()
+                .filter(|u| u.army == self.army && u.type_id == ty)
+                .map(pos)
+                .chain(v.engineers.iter().filter_map(|e| match e.orders.front() {
+                    Some(UnitOrder::Build { unit_type, x, y }) if *unit_type == ty => Some((*x, *y)),
+                    _ => None,
+                }))
+                .collect();
+        let own: Vec<((i64, i64), i64)> =
+            v.w.units()
+                .filter(|u| u.army == self.army && u.role.is_structure())
+                .map(|u| (pos(u), cat.get(&u.type_id).map(|t| t.cost_mass / SCALE).unwrap_or(0)))
+                .collect();
+        let mut best: Option<(i64, (i64, i64))> = None;
+        for &(pt, _) in &own {
+            if smds.iter().any(|s| d2(*s, pt) <= sq(r * 2 / 3)) {
+                continue;
+            }
+            let val: i64 = own.iter().filter(|(q, _)| d2(*q, pt) <= sq(r * 2 / 3)).map(|(_, c)| *c).sum();
+            if best.is_none_or(|(bv, bp)| val > bv || (val == bv && pt < bp)) {
+                best = Some((val, pt));
+            }
+        }
+        let anchor = best.map(|b| b.1).unwrap_or(v.start);
+        let s = self.find_site(v, &ty, anchor, 10)?;
+        self.strat.pending.push((ty.clone(), v.tick));
+        Some(Work::Build(vec![(ty, s)]))
+    }
+
+    /// Experimental, launcher, anti-nuke or artillery (after the base structures).
+    pub(super) fn strat_job(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
+        // T3 engineers start strategic builds when there are any.
+        if is_acu || (b.tier < 3 && v.engineers.iter().any(|e| e.tier >= 3)) {
+            return None;
+        }
+        if let Some(w) = self.smd_job(v, b) {
+            return Some(w);
+        }
+        let ty = v.f.strat_missile.clone();
+        if self.strat.want_nuke > 0
+            && builder_may_build(v.w, v.f, b, &ty)
+            && self.count_where(v, is_strat_silo) < self.strat.want_nuke
+        {
+            let s = self.find_site(v, &ty, v.start, 14)?;
+            self.strat.pending.push((ty.clone(), v.tick));
+            return Some(Work::Build(vec![(ty, s)]));
+        }
+        if let Some(ty) = self.strat.want_exp.clone()
+            && builder_may_build(v.w, v.f, b, &ty)
+        {
+            let s = self.find_site(v, &ty, v.gather, 14)?;
+            self.strat.pending.push((ty.clone(), v.tick));
+            self.strat.want_exp = None;
+            return Some(Work::Build(vec![(ty, s)]));
+        }
+        if let Some((ty, anchor)) = self.strat.want_arty.clone()
+            && builder_may_build(v.w, v.f, b, &ty)
+        {
+            let s = self.find_site(v, &ty, anchor, 10)?;
+            self.strat.pending.push((ty.clone(), v.tick));
+            self.strat.want_arty = None;
+            return Some(Work::Build(vec![(ty, s)]));
+        }
+        None
+    }
+
+    // ----- T3 engineers ----------------------------------------------------------------
+
+    /// T3 engineers still to produce for strategic builds (0 until T3 tech and the income
+    /// for one of them).
+    pub(super) fn t3_engineers_short(&self, v: &View) -> usize {
+        let p = v.p;
+        if !Self::strat_on(&p)
+            || p.strat_eng == 0
+            || !v.factories.iter().any(|f| f.role == Role::Factory && f.tier >= 3)
+        {
+            return 0;
+        }
+        let inc = v.inc_m_s();
+        let mut bar = i64::MAX;
+        if p.exps {
+            bar = bar.min(p.exp_income);
+        }
+        if p.nukes {
+            bar = bar.min(p.nuke_income);
+        }
+        if p.arty {
+            bar = bar.min(p.arty_income);
+        }
+        if p.smd && self.strat.nuke_seen > 0 {
+            bar = 0;
+        }
+        if inc < bar {
+            return 0;
+        }
+        let t3 = &v.f.t3_engineer;
+        let have = v.engineers.iter().filter(|e| e.tier >= 3).count();
+        let queued: usize = v
+            .factories
+            .iter()
+            .map(|f| {
+                f.production.iter().filter(|t| *t == t3).count()
+                    + usize::from(f.build.as_ref().is_some_and(|j| j.unit_type == *t3))
+            })
+            .sum();
+        p.strat_eng.saturating_sub(have + queued)
+    }
+
+    /// An own builder working on a strategic build (experimental, launcher, anti-nuke,
+    /// artillery): the one with the most work left.
+    fn strat_build(&self, v: &View) -> Option<UnitId> {
+        let cat = v.w.catalog();
+        v.engineers
+            .iter()
+            .filter_map(|b| {
+                let j = b.build.as_ref()?;
+                let t = cat.get(&j.unit_type)?;
+                let strat = t.tier >= 4 || is_strat_silo(t) || t.ext.intercept_strategic || is_arty(t);
+                strat.then_some((t.build_work, b.id))
+            })
+            .max_by_key(|(w, id)| (*w, std::cmp::Reverse(*id)))
+            .map(|x| x.1)
+    }
+
+    /// A T3 engineer's strategic work: `Some(true)` ordered (or already on it), `Some(false)`
+    /// out of commands, `None` nothing strategic to do.
+    pub(super) fn strat_engineer(&mut self, v: &mut View, e: &Unit, out: &mut Out) -> Option<bool> {
+        if self.lent.contains_key(&e.id) {
+            return None;
+        }
+        if let Some(b) = self.strat_build(v).filter(|b| *b != e.id) {
+            if matches!(e.orders.front(), Some(UnitOrder::Assist(x)) if *x == b) {
+                return Some(true);
+            }
+            if !out.push(Command::Assist { units: vec![e.id], target: b, queue: false }) {
+                return Some(false);
+            }
+            self.mark(&[e.id], v.tick);
+            return Some(true);
+        }
+        if !is_idle(e) {
+            return None;
+        }
+        match self.strat_job(v, e, false) {
+            Some(Work::Build(items)) => {
+                if !out.room() {
+                    return Some(false);
+                }
+                self.issue_builds(v, e.id, items, out);
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    // ----- experimentals ----------------------------------------------------------
+
+    /// Anti-air units escorting experimentals.
+    pub(super) fn escort_aa(&self, v: &View) -> usize {
+        self.task_units(v, Task::Escort).iter().filter(|u| u.weapons.iter().any(|w| w.anti_air)).count()
+    }
+
+    /// Escorts, targets, retreats and repairs own experimentals.
+    pub(super) fn plan_experimentals(&mut self, v: &View, bt: &BaseThreat, out: &mut Out) {
+        let p = v.p;
+        let tick = v.tick;
+        let exps = self.task_units(v, Task::Exp);
+        let alive: BTreeSet<UnitId> = exps.iter().map(|u| u.id).collect();
+        for e in &exps {
+            if !self.strat.exps.contains_key(&e.id) {
+                self.strat.exps_fielded += 1;
+                self.strat.exps.insert(e.id, ExpOp { mode: ExpMode::Gather, target: None, since: tick, picked: 0 });
+            }
+        }
+        self.strat.exps.retain(|id, _| alive.contains(id));
+        // Escorts of dead experimentals rejoin the army.
+        let orphans: Vec<UnitId> =
+            self.strat.escort.iter().filter(|(_, x)| !alive.contains(x)).map(|(e, _)| *e).collect();
+        for e in orphans {
+            self.strat.escort.remove(&e);
+            self.tasks.remove(&e);
+        }
+        let escorts_alive: BTreeSet<UnitId> = self.task_units(v, Task::Escort).iter().map(|u| u.id).collect();
+        self.strat.escort.retain(|e, _| escorts_alive.contains(e));
+        if exps.is_empty() {
+            return;
+        }
+        // Recruit escorts from the army at home, anti-air first.
+        for e in &exps {
+            if e.domain == NavDomain::Air {
+                continue;
+            }
+            let have = self.strat.escort.values().filter(|x| **x == e.id).count();
+            if have >= p.exp_escort {
+                continue;
+            }
+            let ep = pos(e);
+            let mut cands: Vec<(bool, i128, UnitId)> = self
+                .task_units(v, Task::Army)
+                .iter()
+                .filter(|u| u.domain != NavDomain::Air && d2(pos(u), v.gather) <= sq(60 * U))
+                .map(|u| (!u.weapons.iter().any(|w| w.anti_air), d2(pos(u), ep), u.id))
+                .collect();
+            cands.sort();
+            for (_, _, id) in cands.into_iter().take(p.exp_escort - have) {
+                self.tasks.insert(id, Task::Escort);
+                self.strat.escort.insert(id, e.id);
+            }
+        }
+        // Escorts guard their experimental.
+        let mut guard: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
+        for u in self.task_units(v, Task::Escort) {
+            let Some(&x) = self.strat.escort.get(&u.id) else { continue };
+            let guarding = matches!(u.orders.front(), Some(UnitOrder::Guard(g)) if *g == x);
+            if !guarding && !self.recent(u.id, tick, p.reorder.max(60)) {
+                guard.entry(x).or_default().push(u.id);
+            }
+        }
+        for (x, ids) in guard {
+            if out.push(Command::Guard { units: ids.clone(), target: x, queue: false }) {
+                self.mark(&ids, tick);
+            }
+        }
+        // Each experimental: gather → attack → retreat for repairs.
+        let mut repair: Vec<UnitId> = Vec::new();
+        for e in exps {
+            if !out.room() {
+                break;
+            }
+            let Some(mut op) = self.strat.exps.get(&e.id).copied() else { continue };
+            let ep = pos(e);
+            let air = e.domain == NavDomain::Air;
+            let escorts: Vec<&Unit> = self
+                .task_units(v, Task::Escort)
+                .into_iter()
+                .filter(|u| self.strat.escort.get(&u.id) == Some(&e.id))
+                .collect();
+            let power = ai_threat::unit_power(e).total() as i64
+                + escorts
+                    .iter()
+                    .filter(|u| d2(pos(u), ep) <= sq(40 * U))
+                    .map(|u| ai_threat::unit_power(u).surface as i64)
+                    .sum::<i64>();
+            if op.mode != ExpMode::Retreat && e.hp * 100 < e.max_hp * p.exp_retreat {
+                op = ExpOp { mode: ExpMode::Retreat, target: None, since: tick, picked: tick };
+            }
+            match op.mode {
+                ExpMode::Retreat => {
+                    if e.hp * 100 >= e.max_hp * 90 {
+                        op = ExpOp { mode: ExpMode::Gather, target: None, since: tick, picked: 0 };
+                    } else if d2(ep, v.start) > sq(25 * U) {
+                        if self.needs(e, v.start, 20 * U, tick, p.reorder) {
+                            self.push_group(out, vec![e.id], v.start, 1, tick);
+                        }
+                    } else {
+                        repair.push(e.id);
+                    }
+                }
+                ExpMode::Gather => {
+                    let ready = escorts.len() >= p.exp_escort || air || tick > op.since + EXP_GATHER_TICKS;
+                    if ready {
+                        op = ExpOp { mode: ExpMode::Attack, target: None, since: tick, picked: 0 };
+                    } else if self.needs(e, v.gather, 20 * U, tick, p.reorder) && e.orders.is_empty() {
+                        self.push_group(out, vec![e.id], v.gather, 1, tick);
+                    }
+                }
+                ExpMode::Attack => {}
+            }
+            if op.mode == ExpMode::Attack {
+                // Base defence first: an enemy experimental or a heavy raid at home.
+                let defend = self
+                    .strat
+                    .enemy_exps
+                    .values()
+                    .filter(|(q, _, t)| tick < *t + 100 && d2(*q, v.start) <= sq(DEFEND_RADIUS * 2))
+                    .map(|x| x.0)
+                    .min_by_key(|q| (d2(*q, v.start), *q))
+                    .or(bt.pos.filter(|_| bt.power * 100 > power * 40));
+                let stale = tick >= op.picked + EXP_RETARGET
+                    || op.target.is_none_or(|t| {
+                        d2(ep, t) <= sq(20 * U) && !v.contacts.iter().any(|k| !k.air && d2(k.pos, t) <= sq(30 * U))
+                    });
+                if let Some(d) = defend {
+                    op.target = Some(d);
+                    op.picked = tick;
+                } else if stale {
+                    op.target = self.exp_target(v, ep, power, air);
+                    op.picked = tick;
+                }
+                match op.target {
+                    Some(t) => {
+                        if self.needs(e, t, 25 * U, tick, p.reorder) {
+                            self.push_group(out, vec![e.id], t, 0, tick);
+                        }
+                    }
+                    None => {
+                        op = ExpOp { mode: ExpMode::Gather, target: None, since: tick, picked: tick };
+                    }
+                }
+            }
+            self.strat.exps.insert(e.id, op);
+        }
+        // Engineers repair experimentals back home.
+        for x in repair {
+            let target_ok = |u: &&&Unit| matches!(u.orders.front(), Some(UnitOrder::Repair(r)) if *r == x);
+            let busy = v.engineers.iter().filter(target_ok).count();
+            if busy >= EXP_REPAIRERS {
+                continue;
+            }
+            let mut engs: Vec<&&Unit> = v
+                .engineers
+                .iter()
+                .filter(|e| {
+                    !self.lent.contains_key(&e.id)
+                        && !self.recent(e.id, tick, p.reorder)
+                        && (is_idle(e) || matches!(e.orders.front(), Some(UnitOrder::Assist(_))))
+                })
+                .collect();
+            let xp = v.w.unit(x).map(pos).unwrap_or(v.start);
+            engs.sort_by_key(|e| (d2(pos(e), xp), e.id));
+            let ids: Vec<UnitId> = engs.into_iter().take(EXP_REPAIRERS - busy).map(|e| e.id).collect();
+            if !ids.is_empty() && out.push(Command::Repair { units: ids.clone(), target: x, queue: false }) {
+                self.mark(&ids, tick);
+            }
+        }
+    }
+
+    /// Best target for an experimental group of `power` at `from`: enemy experimentals,
+    /// strategic structures (launchers, anti-nukes, artillery), eco and defence cells, enemy
+    /// starts — value per distance, acceptable risk only; shielded spots lose value.
+    fn exp_target(&self, v: &View, from: (i64, i64), power: i64, air: bool) -> Option<(i64, i64)> {
+        let tm = self.tm();
+        let mut cands: Vec<((i64, i64), i64)> = Vec::new();
+        for &(q, pw, t) in self.strat.enemy_exps.values() {
+            if v.tick < t + 300 && pw * 100 <= power * 120 {
+                cands.push((q, 6_000));
+            }
+        }
+        for s in self.strat.structs.values() {
+            let bonus = match s.role {
+                Role::MissileSilo | Role::MissileDefense if s.tier >= 3 => 4,
+                Role::PointDefense if s.tier >= 3 => 3,
+                Role::Extractor | Role::Generator | Role::Factory | Role::AirFactory | Role::NavalFactory => 2,
+                _ => 1,
+            };
+            cands.push((s.pos, s.value.min(20_000) * bonus / 4 + 100));
+        }
+        for i in 0..tm.len() {
+            let (e, d) = (tm.eco[i] as i64, tm.defense[i] as i64);
+            if e > 0 || d > 0 {
+                cands.push((tm.center(i), e + d / 4 + 50));
+            }
+        }
+        for &(_, s) in &v.enemy_starts {
+            cands.push((s, 400));
+        }
+        let mut best: Option<(i64, (i64, i64))> = None;
+        for (pt, mut val) in cands {
+            let shields = self
+                .strat
+                .structs
+                .values()
+                .filter(|s| s.shield_radius > 0 && d2(s.pos, pt) <= sq(s.shield_radius))
+                .count() as i64;
+            val /= 1 + shields;
+            let risk = if air { tm.sum(&tm.anti_air, pt, 40 * U) } else { tm.surface_threat(pt, 48 * U) };
+            if risk * v.p.attack_ratio > power * 100 {
+                continue;
+            }
+            let score = val * 1_000 / (dist(from, pt) / U + 64);
+            if best.is_none_or(|(bs, bp)| score > bs || (score == bs && pt < bp)) {
+                best = Some((score, pt));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    // ----- nukes & artillery --------------------------------------------------------
+
+    /// Value (mass) a strategic missile landing at `pt` destroys, from remembered structures,
+    /// enemy experimentals and visible units within `splash`.
+    fn nuke_value(&self, v: &View, pt: (i64, i64), splash: i64) -> i64 {
+        let r2 = sq(splash);
+        let mut val: i64 = self.strat.structs.values().filter(|s| d2(s.pos, pt) <= r2).map(|s| s.value).sum();
+        val += self
+            .strat
+            .enemy_exps
+            .iter()
+            .filter(|(_, (q, _, t))| v.tick < *t + 60 && d2(*q, pt) <= r2)
+            .map(|(id, _)| {
+                v.w.unit(*id).and_then(|u| v.w.catalog().get(&u.type_id)).map(|t| t.cost_mass / SCALE).unwrap_or(0)
+            })
+            .sum::<i64>();
+        val
+    }
+
+    /// Best strategic missile target from launcher `from`: most remembered value within the
+    /// blast, not covered by a known anti-nuke (target or flight path), no own losses.
+    fn nuke_target(&self, v: &View, from: (i64, i64), range: i64, splash: i64, full: bool) -> Option<(i64, i64)> {
+        let smds: Vec<((i64, i64), i64)> =
+            self.strat.structs.values().filter(|s| s.smd_radius > 0).map(|s| (s.pos, s.smd_radius + 8 * U)).collect();
+        let mut cands: Vec<(i64, i64)> = self.strat.structs.values().map(|s| s.pos).collect();
+        cands.extend(self.strat.enemy_exps.values().filter(|(_, _, t)| v.tick < *t + 60).map(|x| x.0));
+        let unscouted: Vec<(i64, i64)> = v
+            .enemy_starts
+            .iter()
+            .map(|x| x.1)
+            .filter(|s| !self.strat.structs.values().any(|q| d2(q.pos, *s) <= sq(60 * U)))
+            .collect();
+        cands.extend(unscouted.iter().copied());
+        let own: Vec<((i64, i64), i64)> =
+            v.w.units()
+                .filter(|u| u.army == self.army || v.w.are_allies(self.army, u.army))
+                .map(|u| (pos(u), v.w.catalog().get(&u.type_id).map(|t| t.cost_mass / SCALE).unwrap_or(0)))
+                .collect();
+        let mut best: Option<(i64, (i64, i64))> = None;
+        for pt in cands {
+            if d2(pt, from) > sq(range) {
+                continue;
+            }
+            if smds.iter().any(|(s, r)| seg_d2(*s, from, pt) <= sq(*r)) {
+                continue;
+            }
+            let mut val = self.nuke_value(v, pt, splash);
+            if unscouted.contains(&pt) {
+                val = val.max(START_VALUE);
+            }
+            let own_loss: i64 = own.iter().filter(|(q, _)| d2(*q, pt) <= sq(splash + 10 * U)).map(|(_, c)| *c).sum();
+            if own_loss * 4 > val {
+                continue;
+            }
+            if best.is_none_or(|(bv, bp)| val > bv || (val == bv && pt < bp)) {
+                best = Some((val, pt));
+            }
+        }
+        let bar = if full { NUKE_FULL_VALUE } else { NUKE_MIN_VALUE };
+        best.filter(|(val, _)| *val >= bar).map(|b| b.1)
+    }
+
+    /// Fires loaded strategic launchers.
+    pub(super) fn plan_nukes(&mut self, v: &View, out: &mut Out) {
+        let cat = v.w.catalog();
+        let mut fire: Vec<(UnitId, (i64, i64))> = Vec::new();
+        for s in &v.silos {
+            let Some(t) = cat.get(&s.type_id) else { continue };
+            if !is_strat_silo(t) || s.silo_missiles == 0 || !s.orders.is_empty() || self.recent(s.id, v.tick, 50) {
+                continue;
+            }
+            let range = t.missile_range.max(200 * U);
+            let splash = t.missile_splash.max(10 * U);
+            if let Some(pt) = self.nuke_target(v, pos(s), range, splash, s.silo_missiles >= SILO_FULL) {
+                fire.push((s.id, pt));
+            }
+        }
+        for (id, pt) in fire {
+            if out.push(Command::LaunchMissile { unit: id, x: pt.0, y: pt.1 }) {
+                self.mark(&[id], v.tick);
+                self.strat.nukes_fired += 1;
+            }
+        }
+    }
+
+    /// Heavy artillery: shoot the most valuable visible structure / experimental in range,
+    /// else the most valuable remembered spot; nothing known → back to automatic fire.
+    pub(super) fn plan_arty(&mut self, v: &View, out: &mut Out) {
+        let tick = v.tick;
+        let cat = v.w.catalog();
+        let guns: Vec<&Unit> =
+            v.w.units()
+                .filter(|u| u.army == self.army && u.alive && cat.get(&u.type_id).is_some_and(is_arty))
+                .collect();
+        for g in guns {
+            if !out.room() {
+                break;
+            }
+            if self.recent(g.id, tick, 300) {
+                continue;
+            }
+            let gp = pos(g);
+            let range = g.max_range.max(U);
+            let visible = v
+                .contacts
+                .iter()
+                .filter(|c| (c.structure || c.role == Role::Experimental) && d2(c.pos, gp) <= sq(range))
+                .filter_map(|c| {
+                    let val = v.w.unit(c.id).and_then(|u| cat.get(&u.type_id)).map(|t| t.cost_mass / SCALE)?;
+                    Some((val, c.id))
+                })
+                .max_by_key(|(val, id)| (*val, std::cmp::Reverse(*id)));
+            if let Some((_, id)) = visible {
+                if !matches!(g.orders.front(), Some(UnitOrder::Attack(x)) if *x == id)
+                    && out.push(Command::Attack { units: vec![g.id], target: id, queue: false })
+                {
+                    self.mark(&[g.id], tick);
+                }
+                continue;
+            }
+            let remembered = self
+                .strat
+                .structs
+                .values()
+                .filter(|s| d2(s.pos, gp) <= sq(range))
+                .map(|s| (self.nuke_value(v, s.pos, 12 * U), s.pos))
+                .max_by_key(|(val, q)| (*val, std::cmp::Reverse(*q)));
+            match remembered {
+                Some((_, q)) => {
+                    if !matches!(g.orders.front(), Some(UnitOrder::AttackGround { x, y }) if (*x, *y) == q)
+                        && out.push(Command::AttackGround { units: vec![g.id], x: q.0, y: q.1, queue: false })
+                    {
+                        self.mark(&[g.id], tick);
+                    }
+                }
+                None => {
+                    if !g.orders.is_empty() && out.push(Command::Stop { units: vec![g.id] }) {
+                        self.mark(&[g.id], tick);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_distance() {
+        assert_eq!(seg_d2((5, 5), (0, 0), (10, 0)), 25);
+        assert_eq!(seg_d2((-3, 4), (0, 0), (10, 0)), 25);
+        assert_eq!(seg_d2((13, 4), (0, 0), (10, 0)), 25);
+        assert_eq!(seg_d2((3, 4), (0, 0), (0, 0)), 25);
+    }
+}
