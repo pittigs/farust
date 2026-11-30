@@ -116,8 +116,7 @@ fi
 
 build_head
 echo "== building base $(git rev-parse --short "$base_commit")"
-rm -rf "$work/base-src"
-git worktree prune
+git worktree remove --force "$work/base-src" >/dev/null 2>&1 || rm -rf "$work/base-src"
 git worktree add --detach "$work/base-src" "$base_commit" >/dev/null
 # The base shares the target dir, so dependencies are reused (only the farust crate itself is
 # rebuilt; its artifacts are keyed by source path, so head and base do not evict each other).

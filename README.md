@@ -102,6 +102,16 @@ cargo run --release -- join 127.0.0.1:15000
 cargo run --release -- bench-scale SCMP_001 --units 2048 --ticks 200
 ```
 
+Desync & perf triage (Phase 91; no game data needed for the synthetic scenarios):
+
+```sh
+cargo run --release -- desync-bisect desyncs/<stamp>-army0 desyncs/<stamp>-army1   # first divergent tick + fields
+cargo run --release -- desync-bisect --demo        # two logs differing by one command
+cargo run --release -- sim-profile                 # ticks/s + per-system ms/tick (synthetic battle)
+scripts/perf-gate.sh                               # CI gate: head vs merge-base, fails on > 10 % ticks/s loss
+scripts/perf-gate.sh --self-test                   # proves the gate (injected 25 % slowdown fails)
+```
+
 ## Steps 11–16 — done: animation, combined arms, RTS controls, audio, multiplayer & lobby, scale
 
 Details in [docs/PLAN.md](docs/PLAN.md).

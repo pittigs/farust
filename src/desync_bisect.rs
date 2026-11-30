@@ -206,7 +206,7 @@ fn command_diff(a: &Replay, b: &Replay) -> Option<CommandDiff> {
             (Some(x), Some(y)) if x == y => {}
             (x, y) => {
                 let (tick, army) = match (x, y) {
-                    (Some(x), Some(y)) => ((x.tick, x.army)).min((y.tick, y.army)),
+                    (Some(x), Some(y)) => (x.tick, x.army).min((y.tick, y.army)),
                     (Some(x), None) => (x.tick, x.army),
                     (None, Some(y)) => (y.tick, y.army),
                     (None, None) => unreachable!(),
