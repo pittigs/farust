@@ -405,9 +405,15 @@ pub fn detect_conflicts_for_specs(specs: &[String]) -> (Vec<Mod>, Vec<ModConflic
 
 /// `$FARUST_MODS_DIR`, else `$XDG_DATA_HOME/farust/mods` (`~/.local/share/farust/mods`).
 pub fn mods_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("FARUST_MODS_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(d);
+    // Phase 93: Options -> Interface -> Mods folder (`FARUST_MODS_DIR` overrides it).
+    if let Some(d) = crate::settings::mods_dir() {
+        return d;
     }
+    default_mods_dir()
+}
+
+/// The mods folder without an override: `$XDG_DATA_HOME/farust/mods`.
+pub fn default_mods_dir() -> PathBuf {
     crate::scenario::xdg_data_home().join("farust").join("mods")
 }
 
@@ -423,8 +429,8 @@ pub fn downloaded_mods_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("FARUST_MODS_CACHE_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(d);
     }
-    if let Some(d) = std::env::var_os("FARUST_MODS_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(d).join(".downloaded");
+    if let Some(d) = crate::settings::mods_dir() {
+        return d.join(".downloaded");
     }
     // Phase 56: `$XDG_CACHE_HOME` / `~/.cache` on Linux, `%LOCALAPPDATA%`, `~/Library/Caches`.
     crate::platform::cache_home().join("farust").join("mods")

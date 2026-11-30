@@ -58,10 +58,11 @@ pub fn data_dir(kind: &str) -> PathBuf {
     crate::platform::data_home().join("farust").join(kind)
 }
 
-/// `--no-record` on the command line (or `FARUST_NO_RECORD` in the environment) disables
-/// writing the automatic match replay. Saves still work (they use the in-memory record).
+/// `--no-record` on the command line, `FARUST_NO_RECORD` in the environment or the Phase 93
+/// `record_replays=false` setting disables writing the automatic match replay. Saves still
+/// work (they use the in-memory record).
 pub fn recording_disabled() -> bool {
-    std::env::var_os("FARUST_NO_RECORD").is_some() || std::env::args().any(|a| a == "--no-record")
+    !crate::settings::record_replays()
 }
 
 /// UTC wall-clock stamp `YYYYMMDD-HHMMSS` for file names.

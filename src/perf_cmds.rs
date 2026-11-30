@@ -150,7 +150,7 @@ fn spawn_naval_pass(w: &mut Skirmish, map: &MapContext, n: usize) -> Option<(f32
 }
 
 /// Camera over the centroid of all units at `distance` (mid zoom: real meshes, no icons).
-fn battle_camera(world: &Skirmish, map: &MapContext, distance: f32, aspect: f32) -> OrbitCamera {
+pub(crate) fn battle_camera(world: &Skirmish, map: &MapContext, distance: f32, aspect: f32) -> OrbitCamera {
     let scale = SCALE as f32;
     let (mut sx, mut sz, mut n) = (0.0f64, 0.0f64, 0usize);
     for u in world.units() {

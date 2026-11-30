@@ -18,18 +18,12 @@ pub(crate) const SHADOW_LOD_SCALE: f32 = 2.0;
 /// LOD switch distance multiplier of the water reflection view.
 pub(crate) const REFLECTION_LOD_SCALE: f32 = 1.5;
 
-/// `FARUST_LOD_BIAS=<f>` multiplies every view's LOD switch distance (debugging / tuning:
-/// `0.001` = coarsest levels everywhere, `1000` = LOD0 everywhere; hide distances unchanged).
-/// Returns the matching distance multiplier (`1 / bias`) the views' `lod_scale` is scaled by.
+/// The Phase 93 `lod_detail` setting (or `FARUST_LOD_BIAS=<f>`, which also takes values
+/// outside the menu range: `0.001` = coarsest levels everywhere, `1000` = LOD0 everywhere;
+/// hide distances unchanged) multiplies every view's LOD switch distance. Returns the matching
+/// distance multiplier (`1 / bias`) the views' `lod_scale` is scaled by.
 pub(crate) fn lod_bias() -> f32 {
-    static B: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *B.get_or_init(|| {
-        std::env::var("FARUST_LOD_BIAS")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .map_or(1.0, |v| 1.0 / v)
-    })
+    1.0 / crate::settings::lod_detail().max(1e-6)
 }
 
 /// Camera distance where strategic icons start to fade in and meshes start to dither out.

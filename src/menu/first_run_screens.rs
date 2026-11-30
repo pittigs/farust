@@ -51,6 +51,10 @@ pub(super) struct FirstRunState {
     pub hardware: Option<HardwareInfo>,
     pub recommended: GraphicsPreset,
     pub preset: GraphicsPreset,
+    /// Phase 93: `recommended` comes from the benchmark (else from the GPU type).
+    pub measured: bool,
+    /// The player picked a preset by hand (a finishing benchmark does not override it).
+    pub preset_touched: bool,
     pub language: String,
     pub languages: Vec<(String, String)>,
     /// The folder the menu currently uses works (cached: diagnosing reads archive indexes).
@@ -74,6 +78,8 @@ impl FirstRunState {
             hardware: None,
             recommended: GraphicsPreset::High,
             preset: GraphicsPreset::High,
+            measured: false,
+            preset_touched: false,
             language: "us".to_string(),
             languages: Vec::new(),
         }
@@ -269,6 +275,11 @@ impl MenuState {
                         self.first_run.preset = rec;
                     }
                     self.first_run.hardware = Some(hw);
+                    // Phase 93: measure instead of guessing (about 10 s, on a worker thread);
+                    // the GPU-type guess stands until (and unless) the benchmark finishes.
+                    if self.first_run.hardware.as_ref().is_some_and(|h| h.gpu != crate::first_run::GpuClass::None) {
+                        self.start_bench(super::options_screen::BenchFor::FirstRun);
+                    }
                 }
                 self.set_status(
                     tr("ui.fr.status_preset", "Recommended preset selected - change it or click NEXT"),
@@ -416,6 +427,7 @@ impl MenuState {
             Action::FrPreset(i) => {
                 if let Some(p) = GraphicsPreset::ALL.get(i) {
                     self.first_run.preset = *p;
+                    self.first_run.preset_touched = true;
                 }
             }
             Action::FrLanguage(i) => {
@@ -508,8 +520,9 @@ impl MenuState {
 
     fn fr_preset_rows(right: Rect) -> Vec<Rect> {
         let top = right.y + 44.0;
-        let h = ((right.h - 44.0 - 56.0) / 3.0 - 10.0).clamp(56.0, 74.0);
-        (0..3).map(|i| Rect::new(right.x + 14.0, top + i as f32 * (h + 10.0), right.w - 28.0, h)).collect()
+        let n = GraphicsPreset::ALL.len();
+        let h = ((right.h - 44.0 - 56.0) / n as f32 - 8.0).clamp(50.0, 74.0);
+        (0..n).map(|i| Rect::new(right.x + 14.0, top + i as f32 * (h + 8.0), right.w - 28.0, h)).collect()
     }
 
     fn fr_language_cells(&self, bd: Rect) -> Vec<Rect> {
@@ -806,6 +819,20 @@ impl MenuState {
             }
             if hw.gpu == crate::first_run::GpuClass::None {
                 c.text(inner.x, y + 8.0, bold(15.0), &tr("ui.fr.no_gpu", "No GPU adapter found"), theme::bad());
+            } else {
+                // Phase 93: the performance test behind the recommendation.
+                c.text(inner.x, y + 8.0, bold(14.0), &tr("ui.fr.bench", "PERFORMANCE TEST"), theme::GOLD);
+                let (line, color) = if let Some(p) = self.bench_progress_text(lang) {
+                    (p, theme::TEXT)
+                } else if let (true, Some(rep)) = (fr.measured, self.options.last.as_ref()) {
+                    (tr("ui.fr.bench_result", "Measured: {t}").replace("{t}", &rep.summary(lang)), theme::good())
+                } else if self.options.last_err.is_some() {
+                    (tr("ui.fr.bench_failed", "Test failed - recommendation from the GPU type"), theme::bad())
+                } else {
+                    (tr("ui.fr.bench_guess", "Recommendation from the GPU type"), theme::DIM)
+                };
+                let line = c.fonts.fit(body(14.0), &line, inner.w);
+                c.text(inner.x, y + 32.0, body(14.0), &line, color);
             }
         }
         let inner = c.titled_panel(right, &tr("ui.fr.preset", "GRAPHICS PRESET"));
@@ -825,29 +852,32 @@ impl MenuState {
                 },
             );
             c.outline(*r, 1.0, if sel { theme::ACCENT } else { theme::BORDER });
-            c.text(r.x + 14.0, r.y + 8.0, bold(19.0), &p.label(lang), theme::TEXT);
+            let tpx = (r.h * 0.3).clamp(15.0, 19.0);
+            c.text(r.x + 14.0, r.y + 6.0, bold(tpx), &p.label(lang), theme::TEXT);
             if p == fr.recommended {
                 let tag = tr("ui.fr.recommended", "RECOMMENDED");
                 let tw = c.measure(bold(13.0), &tag) + 16.0;
-                let tr_ = Rect::new(r.right() - tw - 10.0, r.y + 8.0, tw, 22.0);
+                let tr_ = Rect::new(r.right() - tw - 10.0, r.y + 6.0, tw, 22.0);
                 c.rect(tr_, [0.95, 0.82, 0.48, 0.20]);
                 c.text_in(tr_, bold(13.0), &tag, theme::GOLD, Align::Center);
             }
-            let (sh, wa, bloom, aa) = p.values();
+            let v = p.values();
             let onoff = |b: bool| if b { "on" } else { "off" };
             let summary = format!(
-                "{} {}  |  {} {}  |  {} {}  |  {} {}",
+                "{} {}  |  {} {}  |  {} {}  |  {} {}  |  {} {}%",
                 tr("ui.shadows", "Shadows"),
-                sh.key(),
+                v.shadows.key(),
                 tr("ui.water", "Water"),
-                wa.key(),
+                v.water.key(),
                 tr("ui.bloom", "Bloom"),
-                onoff(bloom),
+                onoff(v.bloom),
                 tr("ui.aa", "Anti-Aliasing"),
-                aa.label()
+                v.aa.label(),
+                tr("ui.opt.effect_density", "Effect Density"),
+                v.effect_density
             );
             let summary = c.fonts.fit(body(13.0), &summary, r.w - 28.0);
-            c.text(r.x + 14.0, r.y + r.h - 26.0, body(13.0), &summary, theme::DIM);
+            c.text(r.x + 14.0, r.bottom() - 22.0, body(13.0), &summary, theme::DIM);
         }
         let note = tr("ui.fr.preset_note", "You can change every setting later in Options.");
         let note = c.fonts.fit(body(14.0), &note, inner.w);

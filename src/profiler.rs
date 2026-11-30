@@ -134,6 +134,15 @@ pub fn overlay_visible() -> bool {
     OVERLAY.load(Ordering::Relaxed)
 }
 
+/// Phase 93: shows the overlay (and records) when the `perf_overlay` setting asks for it
+/// (`FARUST_PROFILE=overlay` too); called when a match window opens.
+pub fn apply_settings() {
+    if crate::settings::perf_overlay() && !OVERLAY.load(Ordering::Relaxed) {
+        OVERLAY.store(true, Ordering::Relaxed);
+        set_enabled(true);
+    }
+}
+
 /// Enables recording when `FARUST_PROFILE` is set (and the overlay when it equals `overlay`).
 pub fn init_from_env() {
     if let Some(v) = std::env::var_os("FARUST_PROFILE") {

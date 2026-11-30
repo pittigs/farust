@@ -1225,7 +1225,7 @@ pub const FA_LANGUAGES: [&str; 11] = ["us", "de", "fr", "it", "es", "ru", "pl", 
 /// farust's own UI strings per language, compiled in. `us.lua` is the master catalogue of
 /// every string farust displays through [`tr`]; the others are translations (the `-- status:`
 /// header says whether they are machine-translated).
-const FARUST_TABLE_SRC: [(&str, &str); 11] = [
+const UI_TABLE_SRC: [(&str, &str); 11] = [
     ("us", include_str!("../data/loc/farust/us.lua")),
     ("de", include_str!("../data/loc/farust/de.lua")),
     ("fr", include_str!("../data/loc/farust/fr.lua")),
@@ -1250,7 +1250,7 @@ pub struct FarustTable {
 fn farust_tables() -> &'static HashMap<&'static str, FarustTable> {
     static TABLES: std::sync::OnceLock<HashMap<&'static str, FarustTable>> = std::sync::OnceLock::new();
     TABLES.get_or_init(|| {
-        FARUST_TABLE_SRC
+        UI_TABLE_SRC
             .iter()
             .map(|(lang, src)| {
                 let status = src

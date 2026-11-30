@@ -1155,6 +1155,10 @@ const LIMITER_CEILING: f32 = 0.97;
 /// Per-sample limiter release (~250 ms time constant at 48 kHz).
 const LIMITER_RELEASE: f32 = 8.3e-5;
 
+/// The stock mix: master gain and per-bus gains (`Sfx`, `Ui`, `Voice`, `Music`, `Ambient`).
+pub const STOCK_MASTER: f32 = 0.8;
+pub const STOCK_BUS_GAIN: [f32; 5] = [1.0, 0.8, 1.0, 0.45, 0.35];
+
 /// Voice mixer with buses, cooldowns, voice stealing and a peak limiter.
 pub struct Mixer {
     muted: bool,
@@ -1179,8 +1183,8 @@ impl Mixer {
     pub fn new() -> Self {
         Self {
             muted: false,
-            master: 0.8,
-            bus_gain: [1.0, 0.8, 1.0, 0.45, 0.35],
+            master: STOCK_MASTER,
+            bus_gain: STOCK_BUS_GAIN,
             listener: None,
             cues: Vec::new(),
             voices: Vec::with_capacity(MAX_VOICES + MAX_STREAM_VOICES),
@@ -1225,6 +1229,20 @@ impl Mixer {
 
     pub fn set_master(&mut self, v: f32) {
         self.master = v.clamp(0.0, 1.5);
+    }
+
+    /// Phase 93: player volumes (`0..=1` each, 1 = the stock mix) for master and the buses.
+    pub fn set_user_volumes(&mut self, v: &crate::settings::AudioVolumes) {
+        self.master = (STOCK_MASTER * v.master).clamp(0.0, 1.5);
+        let user = [v.sfx, v.ui, v.voice, v.music, v.ambient];
+        for (i, g) in self.bus_gain.iter_mut().enumerate() {
+            *g = STOCK_BUS_GAIN[i] * user[i].clamp(0.0, 1.0);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn bus_gains(&self) -> [f32; 5] {
+        self.bus_gain
     }
 
     pub fn stats(&self) -> MixStats {
@@ -1708,6 +1726,14 @@ impl AudioEngine {
     pub fn stats(&self) -> MixStats {
         self.mixer().map(|m| m.stats()).unwrap_or_default()
     }
+
+    /// Phase 93: applies the player's master / bus volumes (Options -> Audio).
+    pub fn set_user_volumes(&self, v: &crate::settings::AudioVolumes) {
+        if let Some(mut m) = self.mixer() {
+            m.set_user_volumes(v);
+        }
+    }
+
 
     /// Offline pull: mixes `frames` interleaved stereo frames.
     pub fn render(&self, frames: usize) -> Vec<f32> {
