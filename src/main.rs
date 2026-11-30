@@ -142,8 +142,12 @@ fn print_usage() {
     eprintln!("  farust map <NAME> [GAME_DIR] [--preview-png OUT.png]");
     eprintln!("  farust map-roundtrip [--all | <MAP>] [GAME_DIR]   (.scmap v2.60 byte-exact round-trip check)");
     eprintln!("  farust map-lint <MAP_DIR | MAP_ID> [GAME_DIR]     (Phase 88: map pack validation)");
-    eprintln!("  farust mapgen --seed S --size 5|10|20 --players 2-8 [--style land|lakes|islands|mountains] [--water 0-3] [--resources 0-2] [--teams 0|2] [--out DIR] | --id RMG1_..  (Phase 102)");
-    eprintln!("  farust mapgen-check [GAME_DIR] [--seeds 1-100] [--sizes 5,10,20] [--threads N] [--max-ticks T] [--out DIR] [--no-ai] [--no-desync-check] [--tolerance PCT] [--json FILE]  (Phase 102 exit harness)");
+    eprintln!(
+        "  farust mapgen --seed S --size 5|10|20 --players 2-8 [--style land|lakes|islands|mountains] [--water 0-3] [--resources 0-2] [--teams 0|2] [--out DIR] | --id RMG1_..  (Phase 102)"
+    );
+    eprintln!(
+        "  farust mapgen-check [GAME_DIR] [--seeds 1-100] [--sizes 5,10,20] [--threads N] [--max-ticks T] [--out DIR] [--no-ai] [--no-desync-check] [--tolerance PCT] [--json FILE]  (Phase 102 exit harness)"
+    );
     eprintln!(
         "  farust mission-lint <FILE> [GAME_DIR] [--map DIR|ID] [--run TICKS] [--human-ai D] [--trace MIN]   (Phase 88: mission validation, unreachable objectives)"
     );

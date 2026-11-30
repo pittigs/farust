@@ -295,7 +295,13 @@ pub fn cmd_mapgen_check(args: &[String]) -> Result<(), String> {
         seeds.len(),
         sizes.len(),
         threads,
-        if no_ai { "off" } else if desync_check { "hard vs hard + desync re-run" } else { "hard vs hard" },
+        if no_ai {
+            "off"
+        } else if desync_check {
+            "hard vs hard + desync re-run"
+        } else {
+            "hard vs hard"
+        },
         out_dir.display()
     );
     let t0 = std::time::Instant::now();
@@ -403,12 +409,16 @@ pub fn cmd_mapgen_check(args: &[String]) -> Result<(), String> {
                     None => "null".into(),
                 };
                 format!(
-                    "{{\"seed\":{},\"id\":\"{}\",\"hash\":\"{:016x}\",\"lint_errors\":{},\"lint_warnings\":{},\"fair\":[{:.4},{:.4},{:.4}],\"mass\":{},\"hydro\":{},\"props\":{},\"gen_ms\":{:.1},\"ai\":{ai}}}",
+                    "{{\"seed\":{},\"id\":\"{}\",\"hash\":\"{:016x}\",\"lint_errors\":{},\"lint_warnings\":{},\"reach\":{:.1},\"spawn0\":[{},{},{:.0}],\"fair\":[{:.4},{:.4},{:.4}],\"mass\":{},\"hydro\":{},\"props\":{},\"gen_ms\":{:.1},\"ai\":{ai}}}",
                     r.seed,
                     r.id,
                     r.hash,
                     r.lint_errors,
                     r.lint_warnings,
+                    r.fair.reach,
+                    r.fair.per_spawn.first().map_or(0, |s| s.0),
+                    r.fair.per_spawn.first().map_or(0, |s| s.1),
+                    r.fair.per_spawn.first().map_or(0.0, |s| s.2),
                     r.fair.delta[0],
                     r.fair.delta[1],
                     r.fair.delta[2],
@@ -419,8 +429,7 @@ pub fn cmd_mapgen_check(args: &[String]) -> Result<(), String> {
                 )
             })
             .collect();
-        std::fs::write(path, format!("[{}]\n", rows.join(",\n")))
-            .map_err(|e| format!("cannot write {path}: {e}"))?;
+        std::fs::write(path, format!("[{}]\n", rows.join(",\n"))).map_err(|e| format!("cannot write {path}: {e}"))?;
         println!("  json:        {path}");
     }
     let pass = errors == 0

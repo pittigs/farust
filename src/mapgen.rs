@@ -108,7 +108,7 @@ impl Spec {
             style: Style::Land,
             water: 2,
             resources: 1,
-            teams: if players >= 4 && players % 2 == 0 { 2 } else { 0 },
+            teams: if players >= 4 && players.is_multiple_of(2) { 2 } else { 0 },
         };
         s.validate()?;
         Ok(s)
@@ -124,7 +124,7 @@ impl Spec {
         if self.water > 3 || self.resources > 2 {
             return Err("water must be 0..=3 and resources 0..=2".into());
         }
-        if self.teams != 0 && (self.teams != 2 || self.players % 2 != 0) {
+        if self.teams != 0 && (self.teams != 2 || !self.players.is_multiple_of(2)) {
             return Err("teams must be 0 (FFA) or 2 (even player counts)".into());
         }
         Ok(())
@@ -314,9 +314,8 @@ fn mulr(a: i64, m: i64) -> i64 {
 }
 
 fn lattice(ix: i64, iz: i64, seed: u64) -> i64 {
-    let h = mix64(
-        (ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (iz as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ seed,
-    );
+    let h =
+        mix64((ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (iz as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ seed);
     (h >> 48) as i64
 }
 
@@ -346,7 +345,7 @@ fn noise(x: i64, z: i64, wl: i64, seed: u64) -> i64 {
 /// Integer smoothstep: 0 at `t <= 0`, 65536 at `t >= 65536`.
 fn smooth(t: i64) -> i64 {
     let t = t.clamp(0, FX);
-    (t * t >> 16) * (3 * FX - 2 * t) >> 16
+    (((t * t) >> 16) * (3 * FX - 2 * t)) >> 16
 }
 
 fn d2(a: (i64, i64), b: (i64, i64)) -> i64 {
@@ -426,7 +425,7 @@ impl Sym {
         let mut out: Vec<(usize, (i64, i64))> = Vec::with_capacity(self.n());
         for g in 0..self.n() {
             let p = self.apply(g, q);
-            if out.iter().all(|(_, o)| d2(*o, p) > (FX / 4) * (FX / 4) >> 8) {
+            if out.iter().all(|(_, o)| d2(*o, p) > ((FX / 4) * (FX / 4)) >> 8) {
                 out.push((g, p));
             }
         }
@@ -454,12 +453,34 @@ impl Sym {
 enum Kind {
     /// Plateau: flat top (absolute height), cliff edge except a ramp sector that blends into
     /// the surrounding terrain over `ramp` (fx).
-    Mesa { r: i64, top: i64, ramp_dir: u32, ramp_half: u32, ramp: i64 },
+    Mesa {
+        r: i64,
+        top: i64,
+        ramp_dir: u32,
+        ramp_half: u32,
+        ramp: i64,
+    },
     /// Impassable rocky ridge: ellipse with half-length `r` along `dir`, half-width `r·aspect`.
-    Mountain { r: i64, base: i64, peak: i64, dir: u32, aspect: i64 },
-    Lake { r: i64, bottom: i64 },
-    Island { r: i64, top: i64 },
-    Flatten { r_full: i64, r_out: i64, target: i64 },
+    Mountain {
+        r: i64,
+        base: i64,
+        peak: i64,
+        dir: u32,
+        aspect: i64,
+    },
+    Lake {
+        r: i64,
+        bottom: i64,
+    },
+    Island {
+        r: i64,
+        top: i64,
+    },
+    Flatten {
+        r_full: i64,
+        r_out: i64,
+        target: i64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -573,7 +594,7 @@ impl Feature {
                     return h;
                 }
                 let w = if d <= r_full { FX } else { smooth((r_out - d) * FX / (r_out - r_full).max(1)) };
-                h + ((target - h) * w >> 16)
+                h + (((target - h) * w) >> 16)
             }
         }
     }
@@ -724,12 +745,12 @@ impl<'a> Gen<'a> {
         let n1 = noise(q.0, q.1, self.l1, self.seed(1));
         let n2 = noise(q.0, q.1, 24, self.seed(2));
         let n3 = noise(q.0, q.1, 8, self.seed(3));
-        self.base_hu + (self.a1 * n1 >> 15) + ((16 * HU / 10) * n2 >> 15) + ((4 * HU / 10) * n3 >> 15)
+        self.base_hu + ((self.a1 * n1) >> 15) + (((16 * HU / 10) * n2) >> 15) + (((4 * HU / 10) * n3) >> 15)
     }
 
     fn sea_field(&self, q: (i64, i64)) -> i64 {
         let n2 = noise(q.0, q.1, 32, self.seed(4));
-        self.water - 10 * HU + ((2 * HU) * n2 >> 15)
+        self.water - 10 * HU + (((2 * HU) * n2) >> 15)
     }
 
     fn islands(&self) -> bool {
@@ -856,9 +877,9 @@ impl<'a> Gen<'a> {
                 let ok = orbit.iter().all(|(_, img)| {
                     self.in_map(*img, core / 3)
                         && self.spawns.iter().all(|sp| dist(*sp, *img) >= self.rb + self.hydro_out + core + slack)
-                        && out.iter().all(|o| {
-                            self.sym.orbit(o.c).iter().all(|(_, oi)| dist(*oi, *img) >= o.core() + core + gap)
-                        })
+                        && out
+                            .iter()
+                            .all(|o| self.sym.orbit(o.c).iter().all(|(_, oi)| dist(*oi, *img) >= o.core() + core + gap))
                         && (kind != 1 || dist(*img, self.sym.c) >= core + 20 * FX)
                 });
                 if ok {
@@ -1092,7 +1113,11 @@ impl<'a> Gen<'a> {
             if d2(cq, r.pos) > FX * FX / 64 {
                 continue;
             }
-            out.push(Feature { c: cq, kind: Kind::Flatten { r_full: rf, r_out: ro, target: self.h_at(hm, cq) }, seed: 0 });
+            out.push(Feature {
+                c: cq,
+                kind: Kind::Flatten { r_full: rf, r_out: ro, target: self.h_at(hm, cq) },
+                seed: 0,
+            });
         }
         out
     }
@@ -1669,8 +1694,29 @@ fn build_scmap(g: &Gen<'_>, hm: &[u16], props: &[Prop]) -> Vec<u8> {
     f32s(
         &mut o,
         &[
-            1.4, 0.4639037, 0.7071068, 0.5336602, 0.02, 0.02, 0.0, 1.58, 1.58, 1.58, 0.44, 0.44, 0.58, 0.0, 0.0, 0.0,
-            0.0, 0.08, 0.58, 0.75, 0.83, 0.0, 1000.0,
+            1.4,
+            0.4639037,
+            f32::from_bits(0x3F35_04F4), // 0.7071068 (stock value; one ulp above 1/√2)
+            0.5336602,
+            0.02,
+            0.02,
+            0.0,
+            1.58,
+            1.58,
+            1.58,
+            0.44,
+            0.44,
+            0.58,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.08,
+            0.58,
+            0.75,
+            0.83,
+            0.0,
+            1000.0,
         ],
     );
     o.push(u8::from(g.has_water));
@@ -1745,28 +1791,13 @@ fn build_scmap(g: &Gen<'_>, hm: &[u16], props: &[Prop]) -> Vec<u8> {
     u32s(&mut o, &[props.len() as u32]);
     for p in props {
         cstr(&mut o, p.bp);
-        let y = hm[(((p.pos.1 + FX / 2) >> 16).clamp(0, g.w) * (g.w + 1) + ((p.pos.0 + FX / 2) >> 16).clamp(0, g.w))
-            as usize] as f64
+        let y = hm
+            [(((p.pos.1 + FX / 2) >> 16).clamp(0, g.w) * (g.w + 1) + ((p.pos.0 + FX / 2) >> 16).clamp(0, g.w)) as usize]
+            as f64
             / HU as f64;
         let (c, s) = cos_sin(p.yaw);
         let (c, s) = (c as f64 / ONE30 as f64, s as f64 / ONE30 as f64);
-        let vals = [
-            to_f(p.pos.0),
-            y,
-            to_f(p.pos.1),
-            c,
-            0.0,
-            s,
-            0.0,
-            1.0,
-            0.0,
-            -s,
-            0.0,
-            c,
-            1.0,
-            1.0,
-            1.0,
-        ];
+        let vals = [to_f(p.pos.0), y, to_f(p.pos.1), c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c, 1.0, 1.0, 1.0];
         for v in vals {
             o.extend_from_slice(&(v as f32).to_le_bytes());
         }
@@ -1964,7 +1995,9 @@ fn save_lua(g: &Gen<'_>, hm: &[u16], res: &[Res], centres: &[(i64, i64)], naval:
         );
     }
     s.push_str("            },\n        },\n    },\n    Chains = {\n    },\n");
-    s.push_str("    next_queue_id = '1',\n    Orders = {\n    },\n    next_platoon_id = '1',\n    Platoons = {\n    },\n");
+    s.push_str(
+        "    next_queue_id = '1',\n    Orders = {\n    },\n    next_platoon_id = '1',\n    Platoons = {\n    },\n",
+    );
     s.push_str(&format!("    next_army_id = '{}',\n    next_group_id = '1',\n    next_unit_id = '1',\n", p + 1));
     s.push_str("    Armies = {\n");
     for k in 1..=p {
@@ -2069,7 +2102,10 @@ pub fn cmd_mapgen(args: &[String]) -> Result<(), String> {
         Spec::from_map_id(id).ok_or_else(|| format!("'{id}' is not a generated map id of mapgen v{GEN_VERSION}"))?
     } else {
         let num = |k: &str, d: u64| -> Result<u64, String> {
-            flag(args, k).map(|v| v.parse().map_err(|_| format!("invalid {k} '{v}'"))).transpose().map(|o| o.unwrap_or(d))
+            flag(args, k)
+                .map(|v| v.parse().map_err(|_| format!("invalid {k} '{v}'")))
+                .transpose()
+                .map(|o| o.unwrap_or(d))
         };
         spec_from_args(args, num("--seed", 1)?, num("--size", 10)? as u32, num("--players", 2)? as u8)?
     };
@@ -2080,7 +2116,7 @@ pub fn cmd_mapgen(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
     let dir = g.write_to(&out)?;
     let bytes: usize = g.files.iter().map(|(_, d)| d.len()).sum();
-    println!("mapgen v{GEN_VERSION}: {} ({})", g.id, spec.display_name());
+    println!("mapgen v{GEN_VERSION}: {} ({})", g.id, g.spec.display_name());
     println!("  folder:  {}", dir.display());
     println!("  hash:    #{:016x} ({} files, {:.1} MiB, {ms:.0} ms)", g.hash, g.files.len(), bytes as f64 / 1048576.0);
     println!(
@@ -2154,7 +2190,10 @@ mod tests {
         // Cross-platform determinism: these hashes must never change for GEN_VERSION 1.
         let a = sample(1, 5, 2, Style::Land);
         let b = sample(5, 5, 3, Style::Islands);
-        assert_eq!((format!("{:016x}", a.hash), format!("{:016x}", b.hash)), (String::new(), String::new()));
+        assert_eq!(
+            (format!("{:016x}", a.hash), format!("{:016x}", b.hash)),
+            ("fe3d5f34fe29153d".to_string(), "43babc1ecb8ddcc1".to_string())
+        );
     }
 
     fn rot_index(size: usize, x: usize, z: usize, quarter: bool) -> (usize, usize) {
@@ -2245,9 +2284,14 @@ mod tests {
             let dir = g.write_to(&root.0).unwrap();
             let rep = crate::pack_lint::lint_map(&dir, Path::new("/nonexistent"));
             assert_eq!(rep.errors(), 0, "{:?}", rep.issues);
-            let files = crate::scenario::map_files_from_dir(&g.id, &dir, Path::new("/nonexistent"), crate::scenario::MapSource::Farust)
-                .unwrap()
-                .unwrap();
+            let files = crate::scenario::map_files_from_dir(
+                &g.id,
+                &dir,
+                Path::new("/nonexistent"),
+                crate::scenario::MapSource::Farust,
+            )
+            .unwrap()
+            .unwrap();
             let ctx = crate::skirmish::MapContext::load_files(Path::new("/nonexistent"), &files).unwrap();
             assert_eq!(ctx.starts.len(), players as usize);
             assert_eq!(ctx.mass_points.len(), g.info.mass.len());

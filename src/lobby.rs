@@ -109,10 +109,8 @@ impl RandomMapCfg {
 }
 
 fn time_seed() -> u64 {
-    let t = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(1);
+    let t =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
     (t ^ (t >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 1_000_000
 }
 
@@ -287,8 +285,7 @@ impl LobbyState {
             }
             LobbyAction::GenCyclePlayers => {
                 let p = self.random.players + 1;
-                self.random.players =
-                    if p > crate::mapgen::MAX_PLAYERS { crate::mapgen::MIN_PLAYERS } else { p };
+                self.random.players = if p > crate::mapgen::MAX_PLAYERS { crate::mapgen::MIN_PLAYERS } else { p };
             }
             LobbyAction::GenCycleStyle => {
                 let all = crate::mapgen::Style::ALL;
@@ -475,9 +472,9 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
     widgets.push((Rect::new(gx + gw * 0.53, ry, gw * 0.12, 28.0), LobbyAction::GenSeedUp));
     widgets.push((Rect::new(gx + gw * 0.66, ry, gw * 0.34, 28.0), LobbyAction::GenSeedRandom));
     let ry2 = ry + 34.0;
-    widgets.push((Rect::new(gx, ry2, gw * 0.20, 28.0), LobbyAction::GenCycleSize));
-    widgets.push((Rect::new(gx + gw * 0.21, ry2, gw * 0.15, 28.0), LobbyAction::GenCyclePlayers));
-    widgets.push((Rect::new(gx + gw * 0.37, ry2, gw * 0.28, 28.0), LobbyAction::GenCycleStyle));
+    widgets.push((Rect::new(gx, ry2, gw * 0.22, 28.0), LobbyAction::GenCycleSize));
+    widgets.push((Rect::new(gx + gw * 0.23, ry2, gw * 0.15, 28.0), LobbyAction::GenCyclePlayers));
+    widgets.push((Rect::new(gx + gw * 0.39, ry2, gw * 0.26, 28.0), LobbyAction::GenCycleStyle));
     widgets.push((Rect::new(gx + gw * 0.66, ry2, gw * 0.34, 28.0), LobbyAction::GenerateMap));
     let rx = list.right() + 20.0;
     let rw = c.right() - rx;
@@ -692,7 +689,7 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             LobbyAction::GenSeedDown => c.button(*r, "-", st),
             LobbyAction::GenSeedUp => c.button(*r, "+", st),
             LobbyAction::GenSeedRandom => c.button(*r, "RANDOM", st),
-            LobbyAction::GenCycleSize => c.cycler(*r, &format!("{} KM", state.random.size * 5 / 256), st),
+            LobbyAction::GenCycleSize => c.cycler(*r, &format!("{}KM", state.random.size * 5 / 256), st),
             LobbyAction::GenCyclePlayers => c.cycler(*r, &format!("{}P", state.random.players), st),
             LobbyAction::GenCycleStyle => c.cycler(*r, state.random.style.code(), st),
             LobbyAction::GenerateMap => c.button(*r, "GENERATE", WState { primary: true, ..st }),

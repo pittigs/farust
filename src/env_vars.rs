@@ -89,6 +89,7 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_VAULT_DIR", Class::Dev, "replay vault folder"),
     env("FARUST_CAMPAIGN_PROGRESS", Class::Dev, "campaign progress file"),
     env("FARUST_MAPS_CACHE_DIR", Class::Dev, "cache of maps downloaded from lobby hosts"),
+    env("FARUST_MAPGEN_DEBUG", Class::Dev, "print random map generator layout attempts (Phase 102)"),
     env("FARUST_MODS_CACHE_DIR", Class::Dev, "cache of mods downloaded from lobby hosts"),
     // --- tests / snapshots -------------------------------------------------------------
     env("FARUST_FIXED_TIME", Class::Test, "pin the shader clock (seconds) for byte-comparable snapshots"),
