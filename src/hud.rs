@@ -146,6 +146,9 @@ pub struct MatchMenuButton {
 
 #[derive(Debug, Clone)]
 pub struct MatchMenuLayout {
+    /// Phase 90 UI scale; every rect is in logical pixels, [`MatchMenuLayout::hit`] takes
+    /// physical ones.
+    pub scale: f32,
     pub panel: [f32; 4],
     pub buttons: Vec<MatchMenuButton>,
     pub load_rows: Vec<([f32; 4], usize)>,
@@ -157,8 +160,15 @@ impl MatchMenuLayout {
         if !session.menu.is_open() {
             return None;
         }
-        let w = width.max(480) as f32;
-        let h = height.max(360) as f32;
+        let scale = crate::settings::ui_scale_for(width, height);
+        let w = (width as f32 / scale).max(480.0);
+        let h = (height as f32 / scale).max(360.0);
+        let mut out = Self::compute_logical(session, w, h)?;
+        out.scale = scale;
+        Some(out)
+    }
+
+    fn compute_logical(session: &PlaySession, w: f32, h: f32) -> Option<Self> {
         match &session.menu {
             MatchMenu::None => None,
             MatchMenu::Pause => {
@@ -192,7 +202,7 @@ impl MatchMenuLayout {
                     });
                     by += bh + gap;
                 }
-                Some(Self { panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph: None })
+                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph: None })
             }
             MatchMenu::LoadList { entries, selected } => {
                 let pw = (w - 80.0).min(600.0);
@@ -231,7 +241,7 @@ impl MatchMenuLayout {
                         disabled: true,
                     });
                 }
-                Some(Self { panel: [px, py, pw, ph], buttons, load_rows, graph: None })
+                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows, graph: None })
             }
             MatchMenu::Score { series } => {
                 let pw = (w - 60.0).min(860.0);
@@ -292,12 +302,14 @@ impl MatchMenuLayout {
                     active: false,
                     disabled: false,
                 });
-                Some(Self { panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph })
+                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph })
             }
         }
     }
 
+    /// Hit test at physical window pixels.
     pub fn hit(&self, px: f32, py: f32) -> Option<MatchMenuAction> {
+        let (px, py) = (px / self.scale, py / self.scale);
         for &(r, idx) in &self.load_rows {
             if rect_hit(r, px, py) {
                 return Some(MatchMenuAction::SelectLoad(idx));
@@ -594,8 +606,12 @@ impl EnhLayout {
 
 #[derive(Debug, Clone)]
 pub struct HudLayout {
+    /// Logical size (physical / [`HudLayout::scale`]); every rect below is in logical pixels.
+    /// The public `hit_test_*` / `over_hud` / `timeline_*` methods take physical window pixels.
     pub width: f32,
     pub height: f32,
+    /// Phase 90 UI scale.
+    pub scale: f32,
     pub classic: bool,
     /// Additional chrome panels (used in `UiTheme::Classic` top-left econ & top-right clock pods).
     pub top_panels: Vec<[f32; 4]>,
@@ -625,8 +641,9 @@ impl HudLayout {
     }
 
     pub fn compute_with_theme(session: &PlaySession, width: u32, height: u32, theme: crate::settings::UiTheme) -> Self {
-        let w = width.max(480) as f32;
-        let h = height.max(360) as f32;
+        let scale = crate::settings::ui_scale_for(width, height);
+        let w = (width as f32 / scale).max(480.0);
+        let h = (height as f32 / scale).max(360.0);
         let classic = theme == crate::settings::UiTheme::Classic;
 
         let (minimap, dock_x, orders_x, card_x, top_panels) = if classic {
@@ -702,6 +719,7 @@ impl HudLayout {
         Self {
             width: w,
             height: h,
+            scale,
             classic,
             top_panels,
             buttons,
@@ -725,22 +743,50 @@ impl HudLayout {
             .chain(self.top_panels.iter().copied())
     }
 
-    /// True if `(px, py)` is over any HUD element that should swallow world hover/picks.
+    /// Physical window pixels → logical HUD pixels.
+    pub fn to_logical(&self, px: f32, py: f32) -> (f32, f32) {
+        (px / self.scale, py / self.scale)
+    }
+
+    /// True if physical `(px, py)` is over any HUD element that should swallow world hover/picks.
     pub fn over_hud(&self, px: f32, py: f32) -> bool {
+        let (x, y) = self.to_logical(px, py);
+        self.over_hud_l(x, y)
+    }
+
+    fn over_hud_l(&self, px: f32, py: f32) -> bool {
         self.menu_open
             || self.panels().any(|r| rect_hit(r, px, py))
-            || self.hit_test_button(px, py).is_some()
-            || self.hit_test_minimap(px, py).is_some()
+            || self.hit_test_button_l(px, py).is_some()
+            || self.hit_test_minimap_l(px, py).is_some()
             || self.timeline.as_ref().is_some_and(|t| t.contains(px, py))
             || self.caster.as_ref().is_some_and(|c| c.contains(px, py))
     }
 
-    /// Phase 72: graph series tab under the cursor.
+    /// Phase 72: graph series tab under the (physical) cursor.
     pub fn hit_test_caster_tab(&self, px: f32, py: f32) -> Option<Series> {
-        self.caster.as_ref().and_then(|c| c.hit_tab(px, py))
+        let (x, y) = self.to_logical(px, py);
+        self.caster.as_ref().and_then(|c| c.hit_tab(x, y))
     }
 
+    /// Replay timeline control under the (physical) cursor.
+    pub fn timeline_hit(&self, px: f32, py: f32) -> Option<TimelineHit> {
+        let (x, y) = self.to_logical(px, py);
+        self.timeline.as_ref().and_then(|t| t.hit(x, y))
+    }
+
+    /// Seek-bar fraction at physical x.
+    pub fn timeline_frac(&self, px: f32) -> Option<f32> {
+        self.timeline.as_ref().map(|t| t.frac_at(px / self.scale))
+    }
+
+    /// HUD button under the physical cursor.
     pub fn hit_test_button(&self, px: f32, py: f32) -> Option<HudAction> {
+        let (x, y) = self.to_logical(px, py);
+        self.hit_test_button_l(x, y)
+    }
+
+    pub(crate) fn hit_test_button_l(&self, px: f32, py: f32) -> Option<HudAction> {
         if let Some(b) = self.buttons.iter().find(|b| px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
             return Some(b.action);
         }
@@ -781,6 +827,11 @@ impl HudLayout {
     /// If `(px, py)` lies inside the minimap, returns normalized map `[u, v]` in `[0, 1]^2`.
     /// Also covers the Phase 72 PiP minimap.
     pub fn hit_test_minimap(&self, px: f32, py: f32) -> Option<(f32, f32)> {
+        let (x, y) = self.to_logical(px, py);
+        self.hit_test_minimap_l(x, y)
+    }
+
+    fn hit_test_minimap_l(&self, px: f32, py: f32) -> Option<(f32, f32)> {
         let [mx, my, mw, mh] = self.minimap;
         if px >= mx && px <= mx + mw && py >= my && py <= my + mh {
             Some(((px - mx) / mw, (py - my) / mh))
@@ -853,6 +904,8 @@ fn build_hud_geometry_impl(
     let layout = HudLayout::compute_with_theme(session, width, height, theme);
     let w = layout.width;
     let h = layout.height;
+    // Phase 90: everything below is drawn in logical pixels; the cursor follows suit.
+    let cursor_l = session.ui.cursor_px.map(|(x, y)| layout.to_logical(x, y));
 
     let mut mm_v = Vec::new();
     let mut mm_i = Vec::new();
@@ -865,6 +918,9 @@ fn build_hud_geometry_impl(
     let mut ttf_v: Vec<HudVertex> = Vec::with_capacity(1024);
     let mut ttf_i: Vec<u32> = Vec::with_capacity(1536);
     let ttf_fonts = active_fonts();
+    if let Some(f) = &ttf_fonts {
+        f.set_raster_scale(layout.scale);
+    }
 
     let pal = layout.classic.then(|| faction_palette(session));
     let (brd_default, hdr_bg_default, title_gold, panel_bg_default) = match pal {
@@ -1325,7 +1381,7 @@ fn build_hud_geometry_impl(
             push_rect(&mut fg_v, &mut fg_i, mx - 3.5, by - 6.0, 7.0, 4.0, col, w, h);
         }
         // Hover tooltip for bookmark pins.
-        if let Some((cx, cy)) = session.ui.cursor_px
+        if let Some((cx, cy)) = cursor_l
             && let Some(&(_, idx)) = tl.bookmark_pins.iter().rev().find(|(r, _)| rect_hit(*r, cx, cy))
             && let Some(bm) = bms.get(idx)
         {
@@ -1567,7 +1623,7 @@ fn build_hud_geometry_impl(
 
     // 6b. Phase 23/37 tooltip and targeting-mode label at the cursor
     if !session.menu.is_open()
-        && let Some(cur) = session.ui.cursor_px
+        && let Some(cur) = cursor_l
     {
         let mut hb = HudBufs {
             v: &mut v,
@@ -1580,7 +1636,7 @@ fn build_hud_geometry_impl(
             h,
             pal,
         };
-        if let Some(hit) = layout.hit_test_button(cur.0, cur.1) {
+        if let Some(hit) = layout.hit_test_button_l(cur.0, cur.1) {
             let lines = hud_tooltip(session, &layout, hit);
             // Cluster elements show their tooltip above the whole cluster.
             let anchor = if rect_hit(layout.cluster, cur.0, cur.1) { (cur.0, layout.cluster[1]) } else { cur };
@@ -1589,7 +1645,7 @@ fn build_hud_geometry_impl(
             } else {
                 draw_tooltip(&mut hb, anchor, &lines);
             }
-        } else if !layout.over_hud(cur.0, cur.1) {
+        } else if !layout.over_hud_l(cur.0, cur.1) {
             let label = match (session.current_order_mode(), session.build_mode.as_deref()) {
                 (Some(k), _) => Some((k.tooltip().0.to_uppercase(), k.rgb())),
                 (None, Some(t)) => {

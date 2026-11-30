@@ -2558,8 +2558,10 @@ pub fn render_skirmish_snapshot(
                 _ => None,
             };
             if let Some(r) = target_rect {
-                s.ui.cursor_px = Some((r[0] + r[2] * 0.5, r[1] + r[3] * 0.5));
-                s.ui.hud_hover = layout.hit_test_button(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+                // Layout rects are logical; the cursor is in physical pixels.
+                let (cx, cy) = ((r[0] + r[2] * 0.5) * layout.scale, (r[1] + r[3] * 0.5) * layout.scale);
+                s.ui.cursor_px = Some((cx, cy));
+                s.ui.hud_hover = layout.hit_test_button(cx, cy);
             }
         }
         let scale = SCALE as f32;
@@ -2798,6 +2800,9 @@ pub(crate) struct PlayApp {
     /// True when hosted inside another app (menu/lobby) on the same event loop: a
     /// `PlayExit::ToMenu` request must then NOT call `event_loop.exit()`.
     pub(crate) embedded: bool,
+    /// Phase 90: gamepad camera / cursor and its settings (re-read every 2 s).
+    pads: crate::gamepad::Gamepads,
+    pad_cfg: Option<(Instant, crate::gamepad::PadConfig)>,
 }
 
 impl PlayApp {
@@ -2822,6 +2827,112 @@ impl PlayApp {
             init_err: None,
             exit: None,
             embedded: false,
+            pads: crate::gamepad::Gamepads::new(),
+            pad_cfg: None,
+        }
+    }
+
+    /// Phase 90: polls the gamepad and applies it: left stick pans, triggers zoom, the right
+    /// stick moves the cursor (dispatched as ordinary cursor events, so hover, tooltips and
+    /// box-select work unchanged), `select` / `command` buttons act as left / right clicks
+    /// and every other binding runs its key-map action (held for pan / orbit actions).
+    fn pump_gamepad(&mut self, event_loop: &ActiveEventLoop) {
+        use crate::gamepad::PadBinding;
+        let now = Instant::now();
+        if self.pad_cfg.as_ref().is_none_or(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
+            let cfg = crate::gamepad::PadConfig::from_settings(&crate::settings::input_settings());
+            self.pad_cfg = Some((now, cfg));
+        }
+        let Some((_, cfg)) = self.pad_cfg.as_ref() else {
+            return;
+        };
+        let Some(frame) = self.pads.poll(cfg) else {
+            return;
+        };
+        if frame.is_idle() || self.session.chat.is_typing() || self.session.nis_letterbox() {
+            return;
+        }
+        let Some(st) = self.state.as_mut() else {
+            return;
+        };
+        if !st.focused {
+            return;
+        }
+        let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+        let window_id = st.window.id();
+        if !self.session.menu.is_open() {
+            if frame.pan != (0.0, 0.0) {
+                self.session.caster.follow = None;
+                st.smooth_cam.pan_smooth(&st.camera, frame.pan.0, frame.pan.1, bounds);
+            }
+            if (frame.zoom - 1.0).abs() > 1e-6 {
+                st.smooth_cam.add_zoom(&mut st.camera, frame.zoom.ln() / 0.85f32.ln());
+                st.resources.update_camera(&st.queue, &st.camera);
+            }
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
+        if frame.cursor != (0.0, 0.0) {
+            let (w, h) = (st.config.width, st.config.height);
+            let s = f64::from(crate::settings::ui_scale_for(w, h));
+            let cur = st.cursor_px.unwrap_or((f64::from(w) * 0.5, f64::from(h) * 0.5));
+            let nx = (cur.0 + f64::from(frame.cursor.0) * s).clamp(0.0, f64::from(w.max(1) - 1));
+            let ny = (cur.1 + f64::from(frame.cursor.1) * s).clamp(0.0, f64::from(h.max(1) - 1));
+            let pos = winit::dpi::PhysicalPosition::new(nx, ny);
+            // Moves the OS cursor where supported (X11, Windows, macOS); Wayland keeps the
+            // virtual cursor only.
+            let _ = st.window.set_cursor_position(pos);
+            self.window_event(
+                event_loop,
+                window_id,
+                WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position: pos },
+            );
+        }
+        let swap = crate::settings::mouse_swap();
+        for (bind, pressed) in
+            frame.pressed.iter().map(|b| (*b, true)).chain(frame.released.iter().map(|b| (*b, false)))
+        {
+            use crate::camera::CameraKey as CK;
+            use crate::keymap::Action as KA;
+            let click = |left: bool| {
+                // The mouse handler applies `mouse_swap`; pre-swap so select stays select.
+                if left != swap { MouseButton::Left } else { MouseButton::Right }
+            };
+            match bind {
+                PadBinding::Select | PadBinding::Command => {
+                    let state = if pressed { ElementState::Pressed } else { ElementState::Released };
+                    let button = click(bind == PadBinding::Select);
+                    self.window_event(
+                        event_loop,
+                        window_id,
+                        WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state, button },
+                    );
+                }
+                PadBinding::Key(action) => {
+                    let ck = match action {
+                        KA::PanUp => Some(CK::PanUp),
+                        KA::PanDown => Some(CK::PanDown),
+                        KA::PanLeft => Some(CK::PanLeft),
+                        KA::PanRight => Some(CK::PanRight),
+                        KA::OrbitLeft => Some(CK::OrbitLeft),
+                        KA::OrbitRight => Some(CK::OrbitRight),
+                        _ => None,
+                    };
+                    match (ck, pressed) {
+                        (Some(k), _) => {
+                            if let Some(st) = self.state.as_mut() {
+                                st.smooth_cam.set_key(k, pressed, &mut st.camera, bounds);
+                                st.window.request_redraw();
+                            }
+                        }
+                        (None, true) => self.run_key_action(action, false),
+                        (None, false) => {}
+                    }
+                }
+            }
+            if self.exit.is_some() {
+                return;
+            }
         }
     }
 
@@ -2847,6 +2958,7 @@ impl PlayApp {
             .with_inner_size(PhysicalSize::new(self.init_size.0, self.init_size.1));
         let attrs = crate::settings::apply_window_attrs(attrs);
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
+        crate::settings::set_ui_dpi(window.scale_factor());
 
         let instance = crate::gpu_ctx::instance();
         let surface =
@@ -3100,6 +3212,379 @@ impl PlayApp {
             hud::MatchMenuAction::QuitGame => self.leave_match(event_loop, PlayExit::Quit),
         }
     }
+    /// Phase 90: runs one key-map action (keyboard press or a gamepad button bound to it).
+    fn run_key_action(&mut self, action: crate::keymap::Action, shift: bool) {
+        let Some(st) = self.state.as_mut() else {
+            return;
+        };
+        let mut cam_changed = false;
+        let mut ui_changed = false;
+        use crate::command_card::OrderKind as OK;
+        use crate::keymap::Action as KA;
+        match action {
+            KA::CancelOrMenu => {
+                if self.session.build_mode.is_some()
+                    || self.session.current_order_mode().is_some()
+                    || self.session.ui.template_mode.is_some()
+                {
+                    self.session.build_mode = None;
+                    self.session.clear_order_mode();
+                    self.session.ui.build_drag = None;
+                    self.session.status_banner = "Cancelled active mode".to_string();
+                    ui_changed = true;
+                } else if self.session.ui.formation_drag.is_some() || self.session.ui.area_drag.is_some() {
+                    self.session.ui.formation_drag = None;
+                    self.session.ui.formation_preview.clear();
+                    self.session.ui.area_drag = None;
+                    self.session.ui.rmb_drag = Some(crate::controls::RmbDrag::Pan);
+                    ui_changed = true;
+                } else {
+                    self.session.menu = match &self.session.menu {
+                        hud::MatchMenu::None => hud::MatchMenu::Pause,
+                        hud::MatchMenu::LoadList { .. } => hud::MatchMenu::Pause,
+                        hud::MatchMenu::Score { .. } => {
+                            self.session.end_shown = true;
+                            hud::MatchMenu::None
+                        }
+                        hud::MatchMenu::Pause => hud::MatchMenu::None,
+                    };
+                    ui_changed = true;
+                }
+            }
+            KA::ChatAll | KA::ChatAllies if !self.session.menu.is_open() => {
+                st.smooth_cam.clear_keys();
+                self.session.chat.open(action == KA::ChatAllies);
+                ui_changed = true;
+            }
+            KA::ChatAll | KA::ChatAllies => {}
+            KA::ScoreScreen => {
+                self.session.menu = if matches!(self.session.menu, hud::MatchMenu::Score { .. }) {
+                    hud::MatchMenu::None
+                } else {
+                    hud::MatchMenu::Score { series: crate::stats::Series::MassIncome }
+                };
+                ui_changed = true;
+            }
+            KA::QuickSave => {
+                self.quick_save();
+                if let Some(st) = self.state.as_mut() {
+                    st.dirty_dynamic = true;
+                    st.window.set_title(&self.session.window_title(&self.map.map_name));
+                    st.window.request_redraw();
+                }
+                return;
+            }
+            KA::QuickLoad => {
+                let path = crate::savegame::data_dir("saves").join(crate::savegame::QUICKSAVE_FILE);
+                if path.is_file() {
+                    self.load_save_file(&path);
+                } else {
+                    let entries = crate::savegame::list_saves(Some(&self.map.map_id), 24);
+                    self.session.menu = hud::MatchMenu::LoadList { entries, selected: 0 };
+                }
+                if let Some(st) = self.state.as_mut() {
+                    st.dirty_dynamic = true;
+                    st.window.set_title(&self.session.window_title(&self.map.map_name));
+                    st.window.request_redraw();
+                }
+                return;
+            }
+            KA::Group(digit) => {
+                let slot = crate::controls::digit_slot(digit);
+                if st.modifiers.control_key() {
+                    self.session.assign_control_group(slot, shift);
+                } else {
+                    let now = self.session.ui.now_secs();
+                    if self.session.recall_control_group(slot, shift, now) {
+                        self.center_on_selection_or_commander();
+                    }
+                }
+                let Some(st) = self.state.as_mut() else {
+                    return;
+                };
+                st.dirty_dynamic = true;
+                st.window.set_title(&self.session.window_title(&self.map.map_name));
+                st.window.request_redraw();
+                return;
+            }
+            KA::SelectAcu => {
+                self.session.select_commander();
+                ui_changed = true;
+            }
+            KA::SelectFactories => {
+                self.session.select_factories();
+                ui_changed = true;
+            }
+            KA::SelectArmy => {
+                self.session.select_army();
+                ui_changed = true;
+            }
+            KA::IdleEngineer => {
+                if self.session.cycle_idle_engineer().is_some() {
+                    self.center_on_selection_or_commander();
+                }
+                let Some(st) = self.state.as_mut() else {
+                    return;
+                };
+                st.dirty_dynamic = true;
+                st.window.request_redraw();
+                return;
+            }
+            KA::ReplayPerspective => {
+                self.session.cycle_perspective();
+                ui_changed = true;
+            }
+            KA::CasterGraphs => {
+                self.session.toggle_caster_graphs();
+                ui_changed = true;
+            }
+            KA::CasterGraphSeries => {
+                self.session.caster.graphs = true;
+                self.session.caster.series = crate::caster::next_series(self.session.caster.series);
+                ui_changed = true;
+            }
+            KA::CasterPip => {
+                self.session.toggle_caster_pip();
+                ui_changed = true;
+            }
+            KA::CasterFollow => {
+                self.session.toggle_follow();
+                ui_changed = true;
+            }
+            KA::CasterFollowNext => {
+                self.session.follow_next_commander();
+                ui_changed = true;
+            }
+            KA::ReplayBack | KA::ReplayForward | KA::ReplayStart if self.session.is_replay() => {
+                let cur = self.session.world.tick();
+                let jump = 30 * TICK_HZ;
+                let target = match action {
+                    KA::ReplayBack => cur.saturating_sub(jump),
+                    KA::ReplayForward => cur + jump,
+                    _ => 0,
+                };
+                self.session.request_seek_tick(target);
+                ui_changed = true;
+            }
+            KA::ReplayBack | KA::ReplayForward | KA::ReplayStart => {}
+            KA::CenterSelection => {
+                self.center_on_selection_or_commander();
+                return;
+            }
+            KA::ToggleRepeat => {
+                self.session.trigger_hud_action(HudAction::ToggleRepeat, shift);
+                ui_changed = true;
+            }
+            KA::ResetCamera => {
+                let aspect = st.camera.aspect;
+                let (_, _, avg_h) = self.map.scmap.height_stats();
+                let fy = if self.map.scmap.water.has_water { self.map.scmap.water.elevation } else { avg_h };
+                st.camera =
+                    OrbitCamera::for_map(self.map.scmap.map_width, self.map.scmap.map_height, fy, aspect);
+                st.smooth_cam.sync_from(&st.camera);
+                cam_changed = true;
+            }
+            KA::PanUp | KA::PanDown | KA::PanLeft | KA::PanRight | KA::OrbitLeft | KA::OrbitRight => {
+                use crate::camera::CameraKey as CK;
+                // Phase 72: panning by hand ends the follow camera (orbiting keeps it).
+                if !matches!(action, KA::OrbitLeft | KA::OrbitRight) {
+                    self.session.caster.follow = None;
+                }
+                let ck = match action {
+                    KA::PanUp => CK::PanUp,
+                    KA::PanDown => CK::PanDown,
+                    KA::PanLeft => CK::PanLeft,
+                    KA::PanRight => CK::PanRight,
+                    KA::OrbitLeft => CK::OrbitLeft,
+                    _ => CK::OrbitRight,
+                };
+                let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                self.session
+                    .latency_probe
+                    .begin_input(crate::pending_orders::ProbeKind::CameraPan, st.frame_index);
+                let moved = st.smooth_cam.set_key(ck, true, &mut st.camera, bounds);
+                self.session.latency_probe.end_input(self.session.selected.len());
+                if moved {
+                    cam_changed = true;
+                }
+            }
+            KA::AttackMove => {
+                self.session.trigger_hud_action(HudAction::AttackMove, shift);
+                ui_changed = true;
+            }
+            KA::Stop => {
+                self.session.trigger_hud_action(HudAction::Stop, shift);
+                ui_changed = true;
+            }
+            KA::BuildFactory => {
+                self.session.trigger_hud_action(HudAction::BuildFactory, shift);
+                ui_changed = true;
+            }
+            KA::BuildExtractor => {
+                self.session.trigger_hud_action(HudAction::BuildExtractor, shift);
+                ui_changed = true;
+            }
+            KA::BuildGenerator => {
+                self.session.trigger_hud_action(HudAction::BuildGenerator, shift);
+                ui_changed = true;
+            }
+            KA::BuildPointDefense => {
+                self.session.trigger_hud_action(HudAction::BuildPointDefense, shift);
+                ui_changed = true;
+            }
+            KA::BuildRadar => {
+                self.session.trigger_hud_action(HudAction::BuildRadar, shift);
+                ui_changed = true;
+            }
+            KA::ProduceEngineer => {
+                self.session.trigger_hud_action(HudAction::ProduceEngineer, shift);
+                ui_changed = true;
+            }
+            KA::ProduceTank => {
+                self.session.trigger_hud_action(HudAction::ProduceTank, shift);
+                ui_changed = true;
+            }
+            KA::ProduceBot => {
+                self.session.trigger_hud_action(HudAction::ProduceBot, shift);
+                ui_changed = true;
+            }
+            KA::ProduceArtillery => {
+                self.session.trigger_hud_action(HudAction::ProduceArtillery, shift);
+                ui_changed = true;
+            }
+            KA::OverchargeNearest => {
+                self.session.trigger_overcharge_nearest();
+                ui_changed = true;
+            }
+            KA::UnloadMode => {
+                self.session.trigger_hud_action(HudAction::UnloadTransport, shift);
+                ui_changed = true;
+            }
+            KA::Enhance | KA::EnhanceCycle => {
+                self.session.trigger_hud_action(HudAction::EnhanceNext, action == KA::EnhanceCycle);
+                ui_changed = true;
+            }
+            KA::ToggleShield => {
+                self.session.trigger_hud_action(HudAction::ToggleShield, shift);
+                ui_changed = true;
+            }
+            KA::GiveToAlly => {
+                self.session.trigger_give_to_ally();
+                ui_changed = true;
+            }
+            KA::Pause => {
+                self.session.trigger_hud_action(HudAction::TogglePause, shift);
+                ui_changed = true;
+            }
+            KA::SpeedUp | KA::SpeedDown => {
+                self.session.change_speed(action == KA::SpeedUp);
+                ui_changed = true;
+            }
+            KA::ToggleAi => {
+                self.session.trigger_hud_action(HudAction::ToggleAi, false);
+                ui_changed = true;
+            }
+            KA::ToggleFog => {
+                self.session.trigger_hud_action(HudAction::ToggleFog, false);
+                ui_changed = true;
+            }
+            KA::ToggleProfiler => {
+                crate::profiler::toggle_overlay();
+                ui_changed = true;
+            }
+            KA::OrderMove
+            | KA::OrderPatrol
+            | KA::OrderAssist
+            | KA::OrderGuard
+            | KA::OrderRepair
+            | KA::OrderReclaim
+            | KA::OrderLoad
+            | KA::OrderOvercharge
+            | KA::OrderLaunchMissile => {
+                let kind = match action {
+                    KA::OrderMove => OK::Move,
+                    KA::OrderPatrol => OK::Patrol,
+                    KA::OrderAssist => OK::Assist,
+                    KA::OrderGuard => OK::Guard,
+                    KA::OrderRepair => OK::Repair,
+                    KA::OrderReclaim => OK::Reclaim,
+                    KA::OrderLoad => OK::Load,
+                    KA::OrderOvercharge => OK::Overcharge,
+                    _ => OK::LaunchMissile,
+                };
+                if !self.session.is_replay() {
+                    self.session.trigger_order(kind);
+                }
+                ui_changed = true;
+            }
+            KA::CardNextTab => {
+                self.session.cycle_card_tab();
+                ui_changed = true;
+            }
+            KA::HotbuildFactory | KA::HotbuildDefense | KA::HotbuildEconomy | KA::HotbuildIntel => {
+                use crate::roster::BuildGroup as G;
+                let g = match action {
+                    KA::HotbuildFactory => G::Factory,
+                    KA::HotbuildDefense => G::Defense,
+                    KA::HotbuildEconomy => G::Economy,
+                    _ => G::Intel,
+                };
+                if !self.session.is_replay() {
+                    self.session.hotbuild(g);
+                }
+                ui_changed = true;
+            }
+            KA::TemplateSave => {
+                self.session.save_template_from_selection();
+                ui_changed = true;
+            }
+            KA::TemplateCycle => {
+                if !self.session.is_replay() {
+                    self.session.cycle_template();
+                }
+                ui_changed = true;
+            }
+            KA::CardSlot(i) => {
+                self.session.trigger_card_item(i as usize, shift, false);
+                ui_changed = true;
+            }
+            KA::BookmarkSave(i) | KA::BookmarkRecall(i) => {
+                let save = matches!(action, KA::BookmarkSave(_));
+                let mut target_cam = st.camera.clone();
+                if self.session.apply_bookmark(i as usize, save, &mut target_cam) {
+                    let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                    st.smooth_cam.glide_to(
+                        &st.camera,
+                        target_cam.target,
+                        Some(target_cam.distance),
+                        Some((target_cam.yaw, target_cam.pitch)),
+                        bounds,
+                    );
+                    st.smooth_cam.step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| {
+                        sample_terrain_y(&self.map.scmap, x, z)
+                    });
+                    cam_changed = true;
+                }
+                ui_changed = true;
+            }
+        }
+        if cam_changed {
+            st.resources.update_camera(&st.queue, &st.camera);
+            sync_hover_world(&mut self.session, st, &self.map.scmap);
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
+        if ui_changed {
+            crate::audio_play::pump_immediate_acks(&mut self.session);
+            if self.session.build_mode.is_some() {
+                sync_hover_world(&mut self.session, st, &self.map.scmap);
+            }
+            st.dirty_dynamic = true;
+            st.window.set_title(&self.session.window_title(&self.map.map_name));
+            st.window.request_redraw();
+        }
+    }
+
 }
 
 impl ApplicationHandler for PlayApp {
@@ -3230,6 +3715,11 @@ impl ApplicationHandler for PlayApp {
             st.dirty_dynamic = true;
             st.window.request_redraw();
         }
+        // Phase 90: gamepad camera / cursor / buttons.
+        self.pump_gamepad(event_loop);
+        let Some(st) = self.state.as_mut() else {
+            return;
+        };
         // Phase 23/62: smooth edge scrolling (Options -> Edge Scroll).
         let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
         if st.focused
@@ -3342,6 +3832,13 @@ impl ApplicationHandler for PlayApp {
                     st.window.request_redraw();
                 }
             }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                // Phase 90: `ui_scale=auto` follows the display's DPI factor.
+                crate::settings::set_ui_dpi(scale_factor);
+                st.cached_hud = None;
+                st.dirty_dynamic = true;
+                st.window.request_redraw();
+            }
             WindowEvent::Resized(new_size) => {
                 if new_size.width > 0 && new_size.height > 0 {
                     st.config.width = new_size.width;
@@ -3383,11 +3880,11 @@ impl ApplicationHandler for PlayApp {
                 };
                 if let Some(ref mut rui) = self.session.ui.replay
                     && rui.dragging
-                    && let Some(ref tl) = hud_layout.timeline
+                    && let Some(frac) = hud_layout.timeline_frac(cur.0 as f32)
                 {
                     let fin = self.session.replay_progress().map(|p| p.1).unwrap_or(0);
                     if let Some(ref mut rui) = self.session.ui.replay {
-                        rui.drag_tick = Some(crate::controls::seek_target_tick(tl.frac_at(cur.0 as f32), fin));
+                        rui.drag_tick = Some(crate::controls::seek_target_tick(frac, fin));
                     }
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
@@ -3596,10 +4093,7 @@ impl ApplicationHandler for PlayApp {
                             st.window.request_redraw();
                             return;
                         }
-                        if pressed
-                            && let Some(ref tl) = hud_layout.timeline
-                            && let Some(th) = tl.hit(cur.0 as f32, cur.1 as f32)
-                        {
+                        if pressed && let Some(th) = hud_layout.timeline_hit(cur.0 as f32, cur.1 as f32) {
                             let max_speed = self.session.max_speed();
                             match th {
                                 hud::TimelineHit::Seek(frac) => {
@@ -3961,8 +4455,6 @@ impl ApplicationHandler for PlayApp {
                     st.window.request_redraw();
                     return;
                 }
-                let mut cam_changed = false;
-                let mut ui_changed = false;
                 // Phase 23: every binding goes through the (remappable) key map.
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
@@ -3972,370 +4464,7 @@ impl ApplicationHandler for PlayApp {
                 let Some(action) = keymap.lookup(code, ctrl, shift, st.modifiers.alt_key(), card_active) else {
                     return;
                 };
-                use crate::command_card::OrderKind as OK;
-                use crate::keymap::Action as KA;
-                match action {
-                    KA::CancelOrMenu => {
-                        if self.session.build_mode.is_some()
-                            || self.session.current_order_mode().is_some()
-                            || self.session.ui.template_mode.is_some()
-                        {
-                            self.session.build_mode = None;
-                            self.session.clear_order_mode();
-                            self.session.ui.build_drag = None;
-                            self.session.status_banner = "Cancelled active mode".to_string();
-                            ui_changed = true;
-                        } else if self.session.ui.formation_drag.is_some() || self.session.ui.area_drag.is_some() {
-                            self.session.ui.formation_drag = None;
-                            self.session.ui.formation_preview.clear();
-                            self.session.ui.area_drag = None;
-                            self.session.ui.rmb_drag = Some(crate::controls::RmbDrag::Pan);
-                            ui_changed = true;
-                        } else {
-                            self.session.menu = match &self.session.menu {
-                                hud::MatchMenu::None => hud::MatchMenu::Pause,
-                                hud::MatchMenu::LoadList { .. } => hud::MatchMenu::Pause,
-                                hud::MatchMenu::Score { .. } => {
-                                    self.session.end_shown = true;
-                                    hud::MatchMenu::None
-                                }
-                                hud::MatchMenu::Pause => hud::MatchMenu::None,
-                            };
-                            ui_changed = true;
-                        }
-                    }
-                    KA::ChatAll | KA::ChatAllies if !self.session.menu.is_open() => {
-                        st.smooth_cam.clear_keys();
-                        self.session.chat.open(action == KA::ChatAllies);
-                        ui_changed = true;
-                    }
-                    KA::ChatAll | KA::ChatAllies => {}
-                    KA::ScoreScreen => {
-                        self.session.menu = if matches!(self.session.menu, hud::MatchMenu::Score { .. }) {
-                            hud::MatchMenu::None
-                        } else {
-                            hud::MatchMenu::Score { series: crate::stats::Series::MassIncome }
-                        };
-                        ui_changed = true;
-                    }
-                    KA::QuickSave => {
-                        self.quick_save();
-                        if let Some(st) = self.state.as_mut() {
-                            st.dirty_dynamic = true;
-                            st.window.set_title(&self.session.window_title(&self.map.map_name));
-                            st.window.request_redraw();
-                        }
-                        return;
-                    }
-                    KA::QuickLoad => {
-                        let path = crate::savegame::data_dir("saves").join(crate::savegame::QUICKSAVE_FILE);
-                        if path.is_file() {
-                            self.load_save_file(&path);
-                        } else {
-                            let entries = crate::savegame::list_saves(Some(&self.map.map_id), 24);
-                            self.session.menu = hud::MatchMenu::LoadList { entries, selected: 0 };
-                        }
-                        if let Some(st) = self.state.as_mut() {
-                            st.dirty_dynamic = true;
-                            st.window.set_title(&self.session.window_title(&self.map.map_name));
-                            st.window.request_redraw();
-                        }
-                        return;
-                    }
-                    KA::Group(digit) => {
-                        let slot = crate::controls::digit_slot(digit);
-                        if st.modifiers.control_key() {
-                            self.session.assign_control_group(slot, shift);
-                        } else {
-                            let now = self.session.ui.now_secs();
-                            if self.session.recall_control_group(slot, shift, now) {
-                                self.center_on_selection_or_commander();
-                            }
-                        }
-                        let Some(st) = self.state.as_mut() else {
-                            return;
-                        };
-                        st.dirty_dynamic = true;
-                        st.window.set_title(&self.session.window_title(&self.map.map_name));
-                        st.window.request_redraw();
-                        return;
-                    }
-                    KA::SelectAcu => {
-                        self.session.select_commander();
-                        ui_changed = true;
-                    }
-                    KA::SelectFactories => {
-                        self.session.select_factories();
-                        ui_changed = true;
-                    }
-                    KA::SelectArmy => {
-                        self.session.select_army();
-                        ui_changed = true;
-                    }
-                    KA::IdleEngineer => {
-                        if self.session.cycle_idle_engineer().is_some() {
-                            self.center_on_selection_or_commander();
-                        }
-                        let Some(st) = self.state.as_mut() else {
-                            return;
-                        };
-                        st.dirty_dynamic = true;
-                        st.window.request_redraw();
-                        return;
-                    }
-                    KA::ReplayPerspective => {
-                        self.session.cycle_perspective();
-                        ui_changed = true;
-                    }
-                    KA::CasterGraphs => {
-                        self.session.toggle_caster_graphs();
-                        ui_changed = true;
-                    }
-                    KA::CasterGraphSeries => {
-                        self.session.caster.graphs = true;
-                        self.session.caster.series = crate::caster::next_series(self.session.caster.series);
-                        ui_changed = true;
-                    }
-                    KA::CasterPip => {
-                        self.session.toggle_caster_pip();
-                        ui_changed = true;
-                    }
-                    KA::CasterFollow => {
-                        self.session.toggle_follow();
-                        ui_changed = true;
-                    }
-                    KA::CasterFollowNext => {
-                        self.session.follow_next_commander();
-                        ui_changed = true;
-                    }
-                    KA::ReplayBack | KA::ReplayForward | KA::ReplayStart if self.session.is_replay() => {
-                        let cur = self.session.world.tick();
-                        let jump = 30 * TICK_HZ;
-                        let target = match action {
-                            KA::ReplayBack => cur.saturating_sub(jump),
-                            KA::ReplayForward => cur + jump,
-                            _ => 0,
-                        };
-                        self.session.request_seek_tick(target);
-                        ui_changed = true;
-                    }
-                    KA::ReplayBack | KA::ReplayForward | KA::ReplayStart => {}
-                    KA::CenterSelection => {
-                        self.center_on_selection_or_commander();
-                        return;
-                    }
-                    KA::ToggleRepeat => {
-                        self.session.trigger_hud_action(HudAction::ToggleRepeat, shift);
-                        ui_changed = true;
-                    }
-                    KA::ResetCamera => {
-                        let aspect = st.camera.aspect;
-                        let (_, _, avg_h) = self.map.scmap.height_stats();
-                        let fy = if self.map.scmap.water.has_water { self.map.scmap.water.elevation } else { avg_h };
-                        st.camera =
-                            OrbitCamera::for_map(self.map.scmap.map_width, self.map.scmap.map_height, fy, aspect);
-                        st.smooth_cam.sync_from(&st.camera);
-                        cam_changed = true;
-                    }
-                    KA::PanUp | KA::PanDown | KA::PanLeft | KA::PanRight | KA::OrbitLeft | KA::OrbitRight => {
-                        use crate::camera::CameraKey as CK;
-                        // Phase 72: panning by hand ends the follow camera (orbiting keeps it).
-                        if !matches!(action, KA::OrbitLeft | KA::OrbitRight) {
-                            self.session.caster.follow = None;
-                        }
-                        let ck = match action {
-                            KA::PanUp => CK::PanUp,
-                            KA::PanDown => CK::PanDown,
-                            KA::PanLeft => CK::PanLeft,
-                            KA::PanRight => CK::PanRight,
-                            KA::OrbitLeft => CK::OrbitLeft,
-                            _ => CK::OrbitRight,
-                        };
-                        let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
-                        self.session
-                            .latency_probe
-                            .begin_input(crate::pending_orders::ProbeKind::CameraPan, st.frame_index);
-                        let moved = st.smooth_cam.set_key(ck, true, &mut st.camera, bounds);
-                        self.session.latency_probe.end_input(self.session.selected.len());
-                        if moved {
-                            cam_changed = true;
-                        }
-                    }
-                    KA::AttackMove => {
-                        self.session.trigger_hud_action(HudAction::AttackMove, shift);
-                        ui_changed = true;
-                    }
-                    KA::Stop => {
-                        self.session.trigger_hud_action(HudAction::Stop, shift);
-                        ui_changed = true;
-                    }
-                    KA::BuildFactory => {
-                        self.session.trigger_hud_action(HudAction::BuildFactory, shift);
-                        ui_changed = true;
-                    }
-                    KA::BuildExtractor => {
-                        self.session.trigger_hud_action(HudAction::BuildExtractor, shift);
-                        ui_changed = true;
-                    }
-                    KA::BuildGenerator => {
-                        self.session.trigger_hud_action(HudAction::BuildGenerator, shift);
-                        ui_changed = true;
-                    }
-                    KA::BuildPointDefense => {
-                        self.session.trigger_hud_action(HudAction::BuildPointDefense, shift);
-                        ui_changed = true;
-                    }
-                    KA::BuildRadar => {
-                        self.session.trigger_hud_action(HudAction::BuildRadar, shift);
-                        ui_changed = true;
-                    }
-                    KA::ProduceEngineer => {
-                        self.session.trigger_hud_action(HudAction::ProduceEngineer, shift);
-                        ui_changed = true;
-                    }
-                    KA::ProduceTank => {
-                        self.session.trigger_hud_action(HudAction::ProduceTank, shift);
-                        ui_changed = true;
-                    }
-                    KA::ProduceBot => {
-                        self.session.trigger_hud_action(HudAction::ProduceBot, shift);
-                        ui_changed = true;
-                    }
-                    KA::ProduceArtillery => {
-                        self.session.trigger_hud_action(HudAction::ProduceArtillery, shift);
-                        ui_changed = true;
-                    }
-                    KA::OverchargeNearest => {
-                        self.session.trigger_overcharge_nearest();
-                        ui_changed = true;
-                    }
-                    KA::UnloadMode => {
-                        self.session.trigger_hud_action(HudAction::UnloadTransport, shift);
-                        ui_changed = true;
-                    }
-                    KA::Enhance | KA::EnhanceCycle => {
-                        self.session.trigger_hud_action(HudAction::EnhanceNext, action == KA::EnhanceCycle);
-                        ui_changed = true;
-                    }
-                    KA::ToggleShield => {
-                        self.session.trigger_hud_action(HudAction::ToggleShield, shift);
-                        ui_changed = true;
-                    }
-                    KA::GiveToAlly => {
-                        self.session.trigger_give_to_ally();
-                        ui_changed = true;
-                    }
-                    KA::Pause => {
-                        self.session.trigger_hud_action(HudAction::TogglePause, shift);
-                        ui_changed = true;
-                    }
-                    KA::SpeedUp | KA::SpeedDown => {
-                        self.session.change_speed(action == KA::SpeedUp);
-                        ui_changed = true;
-                    }
-                    KA::ToggleAi => {
-                        self.session.trigger_hud_action(HudAction::ToggleAi, false);
-                        ui_changed = true;
-                    }
-                    KA::ToggleFog => {
-                        self.session.trigger_hud_action(HudAction::ToggleFog, false);
-                        ui_changed = true;
-                    }
-                    KA::ToggleProfiler => {
-                        crate::profiler::toggle_overlay();
-                        ui_changed = true;
-                    }
-                    KA::OrderMove
-                    | KA::OrderPatrol
-                    | KA::OrderAssist
-                    | KA::OrderGuard
-                    | KA::OrderRepair
-                    | KA::OrderReclaim
-                    | KA::OrderLoad
-                    | KA::OrderOvercharge
-                    | KA::OrderLaunchMissile => {
-                        let kind = match action {
-                            KA::OrderMove => OK::Move,
-                            KA::OrderPatrol => OK::Patrol,
-                            KA::OrderAssist => OK::Assist,
-                            KA::OrderGuard => OK::Guard,
-                            KA::OrderRepair => OK::Repair,
-                            KA::OrderReclaim => OK::Reclaim,
-                            KA::OrderLoad => OK::Load,
-                            KA::OrderOvercharge => OK::Overcharge,
-                            _ => OK::LaunchMissile,
-                        };
-                        if !self.session.is_replay() {
-                            self.session.trigger_order(kind);
-                        }
-                        ui_changed = true;
-                    }
-                    KA::CardNextTab => {
-                        self.session.cycle_card_tab();
-                        ui_changed = true;
-                    }
-                    KA::HotbuildFactory | KA::HotbuildDefense | KA::HotbuildEconomy | KA::HotbuildIntel => {
-                        use crate::roster::BuildGroup as G;
-                        let g = match action {
-                            KA::HotbuildFactory => G::Factory,
-                            KA::HotbuildDefense => G::Defense,
-                            KA::HotbuildEconomy => G::Economy,
-                            _ => G::Intel,
-                        };
-                        if !self.session.is_replay() {
-                            self.session.hotbuild(g);
-                        }
-                        ui_changed = true;
-                    }
-                    KA::TemplateSave => {
-                        self.session.save_template_from_selection();
-                        ui_changed = true;
-                    }
-                    KA::TemplateCycle => {
-                        if !self.session.is_replay() {
-                            self.session.cycle_template();
-                        }
-                        ui_changed = true;
-                    }
-                    KA::CardSlot(i) => {
-                        self.session.trigger_card_item(i as usize, shift, false);
-                        ui_changed = true;
-                    }
-                    KA::BookmarkSave(i) | KA::BookmarkRecall(i) => {
-                        let save = matches!(action, KA::BookmarkSave(_));
-                        let mut target_cam = st.camera.clone();
-                        if self.session.apply_bookmark(i as usize, save, &mut target_cam) {
-                            let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
-                            st.smooth_cam.glide_to(
-                                &st.camera,
-                                target_cam.target,
-                                Some(target_cam.distance),
-                                Some((target_cam.yaw, target_cam.pitch)),
-                                bounds,
-                            );
-                            st.smooth_cam.step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| {
-                                sample_terrain_y(&self.map.scmap, x, z)
-                            });
-                            cam_changed = true;
-                        }
-                        ui_changed = true;
-                    }
-                }
-                if cam_changed {
-                    st.resources.update_camera(&st.queue, &st.camera);
-                    sync_hover_world(&mut self.session, st, &self.map.scmap);
-                    st.dirty_dynamic = true;
-                    st.window.request_redraw();
-                }
-                if ui_changed {
-                    crate::audio_play::pump_immediate_acks(&mut self.session);
-                    if self.session.build_mode.is_some() {
-                        sync_hover_world(&mut self.session, st, &self.map.scmap);
-                    }
-                    st.dirty_dynamic = true;
-                    st.window.set_title(&self.session.window_title(&self.map.map_name));
-                    st.window.request_redraw();
-                }
+                self.run_key_action(action, shift);
             }
             WindowEvent::RedrawRequested => {
                 // Phase 23: OS cursor follows the targeting mode.
