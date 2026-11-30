@@ -1,0 +1,68 @@
+-- Built-in faction definition (Phase 122). The four FA factions are data like any mod
+-- faction; blueprint ids, roles and order here reproduce the pre-Phase-122 tables exactly
+-- (wire id 0 is the replay / handshake faction index and never changes).
+FactionBlueprint {
+    Key = 'uef',
+    Name = 'UEF',
+    Category = 'UEF',
+    WireId = 0,
+    LobbyOrder = 0,
+    -- Roster slots: the units the AI, lobby and scripted openings refer to. Build trees per
+    -- factory / engineer tier are derived from the blueprints' BuildableCategory (Phase 24)
+    -- restricted to this faction's Category.
+    Roster = {
+        Commander = 'UEL0001',
+        Factory = 'UEB0101',
+        Extractor = 'UEB1103',
+        Generator = 'UEB1101',
+        PointDefense = 'UEB2101',
+        Radar = 'UEB3101',
+        Engineer = 'UEL0105',
+        LandUnits = { 'UEL0201', 'UEL0106', 'UEL0103' },
+        AirFactory = 'UEB0102',
+        NavalFactory = 'UEB0103',
+        Hydro = 'UEB1102',
+        MassStorage = 'UEB1106',
+        EnergyStorage = 'UEB1105',
+        Shield = 'UEB4202',
+        AntiAir = 'UEB2104',
+        TacticalMissile = 'UEB2108',
+        StrategicMissile = 'UEB2305',
+        TacticalDefense = 'UEB4201',
+        StrategicDefense = 'UEB4302',
+        Experimental = 'UEL0401',
+        T2LandFactory = 'UEB0201',
+        T3LandFactory = 'UEB0301',
+        T2AirFactory = 'UEB0202',
+        T3AirFactory = 'UEB0302',
+        T2NavalFactory = 'UEB0203',
+        T3NavalFactory = 'UEB0303',
+        T2Extractor = 'UEB1202',
+        T3Extractor = 'UEB1302',
+        T2Generator = 'UEB1201',
+        T3Generator = 'UEB1301',
+        T3Shield = 'UEB4301',
+        T2AntiAir = 'UEB2204',
+        T2Engineer = 'UEL0208',
+        T3Engineer = 'UEL0309',
+        T2LandUnits = { 'UEL0202' },
+        T3LandUnits = { 'UEL0303' },
+        AirUnits = { 'UEA0102', 'UEA0103', 'UEA0203', 'UEA0304' },
+        NavalUnits = { 'UES0103', 'UES0201', 'UES0302' },
+        -- Phase 18 extras: transports (+ Cybran mobile stealth) and stealth field generators.
+        ExtraProducible = { 'UEA0107', 'UEA0104' },
+        ExtraBuildable = { 'UEB4203' },
+    },
+    -- Faction mechanic hooks; 'Standard' is the FA behaviour.
+    Mechanics = { Economy = 'Standard', Construction = 'Standard', Movement = 'Standard' },
+    -- HUD / menu theme (RGBA).
+    Theme = { Primary = { 0.18, 0.52, 0.94, 1.00 }, Border = { 0.34, 0.66, 0.98, 0.95 }, Accent = { 0.52, 0.88, 1.00, 1.00 }, PanelBg = { 0.05, 0.08, 0.14, 0.86 } },
+    -- Announcer / unit voice set and weapon-effect style (FA banks by faction).
+    Voice = 'uef',
+    Effects = 'uef',
+    -- AI build-order tables (Phase 19 opening: classic land opener, double factory before the first air).
+    Ai = {
+        OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen', 'Pgen' },
+        OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
+    },
+}

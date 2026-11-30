@@ -1496,7 +1496,7 @@ impl GameAudio {
     }
 
     fn faction(world: &Skirmish, army: ArmyId) -> Fac {
-        world.faction(army).map(|f| Fac::from_key(&f.key)).unwrap_or(Fac::Uef)
+        world.faction(army).map(|f| Fac::from_key(f.voice_key())).unwrap_or(Fac::Uef)
     }
 
     /// Adopts the current world state without playing anything (headless fast-forward / seek).

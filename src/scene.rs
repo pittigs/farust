@@ -240,46 +240,41 @@ pub struct FactionTheme {
     pub panel_bg: [f32; 4],
 }
 
-/// Returns the HUD color theme for `"uef"`, `"cybran"`, `"aeon"`, `"seraphim"`,
-/// falling back to a neutral steel theme for unrecognized faction keys.
+/// Returns the HUD color theme for `"uef"`, `"cybran"`, `"aeon"`, `"seraphim"` (Phase 122:
+/// the `Theme` of the built-in faction data), falling back to a neutral steel theme for
+/// unrecognized faction keys.
 #[allow(dead_code)]
 pub fn faction_theme(faction_key: &str) -> FactionTheme {
-    match faction_key.trim().to_ascii_lowercase().as_str() {
-        "uef" => FactionTheme {
-            name: "UEF",
-            primary: [0.18, 0.52, 0.94, 1.0],
-            border: [0.34, 0.66, 0.98, 0.95],
-            accent: [0.52, 0.88, 1.00, 1.0],
-            panel_bg: [0.05, 0.08, 0.14, 0.86],
+    match crate::faction::builtin_def(faction_key) {
+        Some(d) => faction_theme_of(d),
+        None => neutral_theme(),
+    }
+}
+
+/// Phase 122: the HUD theme of a faction definition (its base FA faction's theme, or the
+/// neutral one, when it declares none).
+#[allow(dead_code)]
+pub fn faction_theme_of(def: &'static crate::faction::FactionDef) -> FactionTheme {
+    match def.theme {
+        Some(t) => FactionTheme {
+            name: &def.name,
+            primary: t.primary,
+            border: t.border,
+            accent: t.accent,
+            panel_bg: t.panel_bg,
         },
-        "cybran" => FactionTheme {
-            name: "Cybran",
-            primary: [0.88, 0.20, 0.18, 1.0],
-            border: [0.95, 0.36, 0.28, 0.95],
-            accent: [1.00, 0.56, 0.24, 1.0],
-            panel_bg: [0.12, 0.05, 0.06, 0.86],
-        },
-        "aeon" => FactionTheme {
-            name: "Aeon",
-            primary: [0.18, 0.78, 0.44, 1.0],
-            border: [0.32, 0.90, 0.58, 0.95],
-            accent: [0.90, 0.86, 0.38, 1.0],
-            panel_bg: [0.05, 0.11, 0.08, 0.86],
-        },
-        "seraphim" => FactionTheme {
-            name: "Seraphim",
-            primary: [0.92, 0.74, 0.20, 1.0],
-            border: [0.98, 0.84, 0.36, 0.95],
-            accent: [0.45, 0.88, 0.96, 1.0],
-            panel_bg: [0.12, 0.09, 0.04, 0.86],
-        },
-        _ => FactionTheme {
-            name: "Neutral",
-            primary: [0.45, 0.56, 0.70, 1.0],
-            border: [0.58, 0.68, 0.82, 0.95],
-            accent: [0.82, 0.88, 0.96, 1.0],
-            panel_bg: [0.07, 0.09, 0.12, 0.86],
-        },
+        None if !def.base.is_empty() => FactionTheme { name: &def.name, ..faction_theme(&def.base) },
+        None => FactionTheme { name: &def.name, ..neutral_theme() },
+    }
+}
+
+fn neutral_theme() -> FactionTheme {
+    FactionTheme {
+        name: "Neutral",
+        primary: [0.45, 0.56, 0.70, 1.0],
+        border: [0.58, 0.68, 0.82, 0.95],
+        accent: [0.82, 0.88, 0.96, 1.0],
+        panel_bg: [0.07, 0.09, 0.12, 0.86],
     }
 }
 

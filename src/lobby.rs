@@ -16,6 +16,7 @@ use crate::scmap::ScMap;
 use crate::skirmish::{ArmyId, ArmySetup, Catalog, MapContext, Skirmish};
 use crate::ui_kit::{Align, Canvas, Frame, Rect, WState, body, bold, theme, title};
 
+/// The FA factions in lobby order (the persisted default-faction setting indexes these).
 pub const FACTIONS: [&str; 4] = crate::settings::FACTION_KEYS;
 const MAX_SLOTS: usize = 8;
 pub const ROW_H: f32 = 24.0;
@@ -73,7 +74,7 @@ pub struct LobbyLaunch {
     pub map_id: String,
     pub seed: u64,
     /// `(start spot, faction key, team)` per active slot, in army order.
-    pub armies: Vec<(usize, &'static str, u8)>,
+    pub armies: Vec<(usize, String, u8)>,
     /// Army index controlled by the local human (`None` = spectate all-AI).
     pub human: Option<ArmyId>,
 }
@@ -122,6 +123,9 @@ pub struct LobbyState {
     pub player_name: String,
     /// Faction given to the human slot when slots are created.
     pub default_faction: usize,
+    /// Phase 122: selectable `(key, name)` factions — the FA four in [`FACTIONS`] order, then
+    /// the enabled mods' factions. Slot faction indices point here.
+    pub factions: Vec<(String, String)>,
     /// Map list rows visible at the last layout (scroll clamping).
     pub visible_rows: usize,
     previews: HashMap<String, MapPreview>,
@@ -152,6 +156,7 @@ impl LobbyState {
             status: "Click slot fields to cycle - Enter starts - Esc goes back".into(),
             player_name: player_name.to_string(),
             default_faction: default_faction % FACTIONS.len(),
+            factions: crate::faction::active_lobby_entries(),
             visible_rows: 20,
             previews: HashMap::new(),
             game_dir: game_dir.to_path_buf(),
@@ -217,7 +222,7 @@ impl LobbyState {
                 self.slots[i].kind = next;
             }
             LobbyAction::CycleFaction(i) => {
-                self.slots[i].faction = (self.slots[i].faction + 1) % FACTIONS.len();
+                self.slots[i].faction = (self.slots[i].faction + 1) % self.factions.len().max(1);
             }
             LobbyAction::CycleTeam(i) => {
                 let n = self.slots.len() as u8;
@@ -251,7 +256,8 @@ impl LobbyState {
             if s.kind == SlotKind::Human {
                 human = Some(armies.len() as ArmyId);
             }
-            armies.push((spot, FACTIONS[s.faction], s.team));
+            let key = self.factions.get(s.faction).map(|(k, _)| k.clone()).unwrap_or_else(|| FACTIONS[0].into());
+            armies.push((spot, key, s.team));
         }
         if armies.len() < 2 {
             return Err("need at least 2 armies (human or AI)".into());
@@ -572,13 +578,11 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     c.footer_status(&f, &state.status, if err { theme::bad() } else { theme::DIM });
 }
 
+/// Display name of lobby faction index `i` (the FA four in [`FACTIONS`] order, then the
+/// enabled mods' factions; wraps).
 pub fn faction_label(i: usize) -> String {
-    match FACTIONS[i % FACTIONS.len()] {
-        "uef" => "UEF".into(),
-        "aeon" => "Aeon".into(),
-        "cybran" => "Cybran".into(),
-        _ => "Seraphim".into(),
-    }
+    let e = crate::faction::cached_lobby_entries();
+    e.get(i % e.len().max(1)).map(|(_, n)| n.clone()).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -593,7 +597,8 @@ pub fn build_match(game_dir: &Path, launch: &LobbyLaunch) -> Result<(PlaySession
     let setups = launch
         .armies
         .iter()
-        .map(|&(spot, key, team)| {
+        .map(|(spot, key, team)| {
+            let (spot, team) = (*spot, *team);
             let (name, start) =
                 map.starts.get(spot).cloned().ok_or_else(|| format!("start spot {} out of range", spot + 1))?;
             let faction = catalog.faction_index(key).ok_or_else(|| format!("unknown faction '{key}'"))?;
@@ -660,7 +665,7 @@ mod tests {
         s.apply(LobbyAction::CycleFaction(2));
         let l = s.apply(LobbyAction::Start).expect("launch");
         assert_eq!(l.map_id, "B");
-        assert_eq!(l.armies, vec![(0, "uef", 0), (1, "aeon", 1), (2, "seraphim", 2)]);
+        assert_eq!(l.armies, vec![(0, "uef".into(), 0), (1, "aeon".into(), 1), (2, "seraphim".into(), 2)]);
         assert_eq!(l.human, Some(2));
         // All on one team is rejected.
         s.apply(LobbyAction::CycleTeam(0));

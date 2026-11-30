@@ -1,0 +1,68 @@
+-- Built-in faction definition (Phase 122). The four FA factions are data like any mod
+-- faction; blueprint ids, roles and order here reproduce the pre-Phase-122 tables exactly
+-- (wire id 1 is the replay / handshake faction index and never changes).
+FactionBlueprint {
+    Key = 'cybran',
+    Name = 'Cybran',
+    Category = 'CYBRAN',
+    WireId = 1,
+    LobbyOrder = 2,
+    -- Roster slots: the units the AI, lobby and scripted openings refer to. Build trees per
+    -- factory / engineer tier are derived from the blueprints' BuildableCategory (Phase 24)
+    -- restricted to this faction's Category.
+    Roster = {
+        Commander = 'URL0001',
+        Factory = 'URB0101',
+        Extractor = 'URB1103',
+        Generator = 'URB1101',
+        PointDefense = 'URB2101',
+        Radar = 'URB3101',
+        Engineer = 'URL0105',
+        LandUnits = { 'URL0107', 'URL0106', 'URL0103' },
+        AirFactory = 'URB0102',
+        NavalFactory = 'URB0103',
+        Hydro = 'URB1102',
+        MassStorage = 'URB1106',
+        EnergyStorage = 'URB1105',
+        Shield = 'URB4202',
+        AntiAir = 'URB2104',
+        TacticalMissile = 'URB2108',
+        StrategicMissile = 'URB2305',
+        TacticalDefense = 'URB4201',
+        StrategicDefense = 'URB4302',
+        Experimental = 'URL0402',
+        T2LandFactory = 'URB0201',
+        T3LandFactory = 'URB0301',
+        T2AirFactory = 'URB0202',
+        T3AirFactory = 'URB0302',
+        T2NavalFactory = 'URB0203',
+        T3NavalFactory = 'URB0303',
+        T2Extractor = 'URB1202',
+        T3Extractor = 'URB1302',
+        T2Generator = 'URB1201',
+        T3Generator = 'URB1301',
+        T3Shield = 'URB4204',
+        T2AntiAir = 'URB2204',
+        T2Engineer = 'URL0208',
+        T3Engineer = 'URL0309',
+        T2LandUnits = { 'URL0202' },
+        T3LandUnits = { 'URL0303' },
+        AirUnits = { 'URA0102', 'URA0103', 'URA0203', 'URA0304' },
+        NavalUnits = { 'URS0103', 'URS0201', 'URS0302' },
+        -- Phase 18 extras: transports (+ Cybran mobile stealth) and stealth field generators.
+        ExtraProducible = { 'URA0107', 'URA0104', 'URL0306' },
+        ExtraBuildable = { 'URB4203' },
+    },
+    -- Faction mechanic hooks; 'Standard' is the FA behaviour.
+    Mechanics = { Economy = 'Standard', Construction = 'Standard', Movement = 'Standard' },
+    -- HUD / menu theme (RGBA).
+    Theme = { Primary = { 0.88, 0.20, 0.18, 1.00 }, Border = { 0.95, 0.36, 0.28, 0.95 }, Accent = { 1.00, 0.56, 0.24, 1.00 }, PanelBg = { 0.12, 0.05, 0.06, 0.86 } },
+    -- Announcer / unit voice set and weapon-effect style (FA banks by faction).
+    Voice = 'cybran',
+    Effects = 'cybran',
+    -- AI build-order tables (Phase 19 opening: extra early power for an air factory after the second land factory).
+    Ai = {
+        OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Pgen', 'Mex', 'Mex', 'LandFactory', 'Pgen', 'AirFactory', 'Pgen' },
+        OpeningFactory = { 'Engineer', 'Scout', 'Engineer', 'Engineer', 'Line', 'Line', 'Engineer' },
+    },
+}

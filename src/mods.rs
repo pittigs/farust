@@ -7,6 +7,8 @@
 //!   assignments are read (FA syntax, e.g. `name = "Heavy Tanks"`); no Lua runs;
 //! * `units/**/*.bp` — `UnitBlueprint { ... }` files. The blueprint id is the `BlueprintId`
 //!   field if present, otherwise the file name without `.bp` / `_unit.bp` (case-insensitive).
+//! * `factions/**/*.bp` — Phase 122 `FactionBlueprint { ... }` faction definitions
+//!   ([`crate::faction`]; other files there are ignored).
 //!
 //! Merge semantics, applied mod by mod in the order they are enabled and file by file in
 //! sorted path order:
@@ -243,6 +245,14 @@ impl Mod {
         if let Some(units) = units {
             collect_bp(&units, "units", &mut files)?;
         }
+        // Phase 122: faction definitions (`FactionBlueprint { .. }`). Only those: content
+        // packages keep their runtime unit files under `factions/<faction>/units/`, which are
+        // not mod blueprints.
+        if let Some(factions) = find_ci(dir, "factions") {
+            let mut found = Vec::new();
+            collect_bp(&factions, "factions", &mut found)?;
+            files.extend(found.into_iter().filter(|(_, t)| crate::faction::is_faction_file(t)));
+        }
         let fallback = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "mod".into());
         let mut m = Self::from_memory(&info, files, &fallback);
         m.dir = Some(dir.to_path_buf());
@@ -258,7 +268,7 @@ impl Mod {
     pub fn blueprints(&self) -> Result<Vec<(String, Value)>, String> {
         let mut out = Vec::new();
         for (path, text) in &self.files {
-            if is_buff_file(text) {
+            if is_buff_file(text) || crate::faction::is_faction_file(text) {
                 continue;
             }
             let root = blueprint::parse_blueprint(text).map_err(|e| format!("mod '{}': {path}: {e}", self.name))?;

@@ -36,16 +36,13 @@ const KILL_BURST_MIN_KILLS: u32 = 8;
 const KILL_BURST_COOLDOWN_TICKS: u64 = 30 * TICK_HZ;
 const MAX_KILL_BURST_BOOKMARKS: usize = 6;
 
-/// Human-readable faction label for a sim [`crate::skirmish::FACTION_TABLE`] index
-/// (`0=UEF`, `1=Cybran`, `2=Aeon`, `3=Seraphim`).
-pub fn sim_faction_label(faction: usize) -> &'static str {
-    match crate::skirmish::FACTION_TABLE.get(faction).map(|(k, _)| *k) {
-        Some("uef") => "UEF",
-        Some("cybran") => "Cybran",
-        Some("aeon") => "Aeon",
-        Some("seraphim") => "Seraphim",
-        _ => "Unknown",
+/// Human-readable faction label for a sim faction index (wire id: `0=UEF`, `1=Cybran`,
+/// `2=Aeon`, `3=Seraphim`, then the enabled mods' factions, Phase 122).
+pub fn sim_faction_label(faction: usize) -> String {
+    if let Some(d) = crate::faction::builtin().get(faction) {
+        return d.name.clone();
     }
+    crate::faction::active_registry().get(faction).map(|d| d.name.clone()).unwrap_or_else(|| "Unknown".into())
 }
 
 // ---------------------------------------------------------------------------

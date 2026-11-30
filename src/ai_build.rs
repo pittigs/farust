@@ -51,41 +51,39 @@ impl StepCounts {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Opening {
-    pub acu: &'static [Step],
-    pub factory: &'static [FactoryStep],
+pub struct Opening<'a> {
+    pub acu: &'a [Step],
+    pub factory: &'a [FactoryStep],
 }
 
-use FactoryStep::{Engineer, Line, Scout};
-use Step::{AirFactory, Hydro, LandFactory, Mex, Pgen};
+use FactoryStep::{Engineer, Line};
+use Step::{LandFactory, Mex, Pgen};
 
-/// UEF: classic land opener, double factory before the first air.
-const UEF_ACU: &[Step] = &[LandFactory, Mex, Mex, Pgen, Pgen, Mex, Mex, Pgen, LandFactory, Pgen, Pgen];
-/// Cybran: extra early power for an air factory after the second land factory.
-const CYBRAN_ACU: &[Step] = &[LandFactory, Mex, Mex, Pgen, Pgen, Pgen, Mex, Mex, LandFactory, Pgen, AirFactory, Pgen];
-/// Aeon: grabs a hydrocarbon early (cheap, large energy) when one is near.
-const AEON_ACU: &[Step] = &[LandFactory, Mex, Mex, Pgen, Hydro, Pgen, Mex, Mex, LandFactory, Pgen, Pgen];
-/// Seraphim: power first to keep the energy-hungry roster flowing.
-const SERAPHIM_ACU: &[Step] = &[LandFactory, Pgen, Mex, Mex, Pgen, Mex, Mex, Pgen, LandFactory, Pgen, Pgen];
 /// Easy: short, loose opener (under-builds power, no second factory).
 const EASY_ACU: &[Step] = &[LandFactory, Mex, Pgen, Mex, Pgen];
-
-const UEF_FAC: &[FactoryStep] = &[Engineer, Engineer, Scout, Engineer, Line, Engineer, Line];
-const CYBRAN_FAC: &[FactoryStep] = &[Engineer, Scout, Engineer, Engineer, Line, Line, Engineer];
-const AEON_FAC: &[FactoryStep] = &[Engineer, Engineer, Engineer, Scout, Line, Engineer];
-const SERAPHIM_FAC: &[FactoryStep] = &[Engineer, Engineer, Scout, Engineer, Engineer, Line];
 const EASY_FAC: &[FactoryStep] = &[Engineer, Line, Line, Engineer];
 
-/// Opening for a faction key (`uef`, `cybran`, `aeon`, `seraphim`; unknown keys get UEF's).
-pub fn opening(faction_key: &str, sloppy: bool) -> Opening {
+/// Opening for an FA faction key (`uef`, `cybran`, `aeon`, `seraphim`; unknown keys get
+/// UEF's). Phase 122: the faction tables are data (`Ai.OpeningAcu` / `Ai.OpeningFactory` in
+/// `data/factions/*.bp`).
+pub fn opening(faction_key: &str, sloppy: bool) -> Opening<'static> {
     if sloppy {
         return Opening { acu: EASY_ACU, factory: EASY_FAC };
     }
-    match faction_key.to_ascii_lowercase().as_str() {
-        "cybran" => Opening { acu: CYBRAN_ACU, factory: CYBRAN_FAC },
-        "aeon" => Opening { acu: AEON_ACU, factory: AEON_FAC },
-        "seraphim" => Opening { acu: SERAPHIM_ACU, factory: SERAPHIM_FAC },
-        _ => Opening { acu: UEF_ACU, factory: UEF_FAC },
+    let d = crate::faction::builtin_def(faction_key)
+        .or_else(|| crate::faction::builtin_def("uef"))
+        .expect("built-in UEF faction");
+    Opening { acu: &d.opening_acu, factory: &d.opening_factory }
+}
+
+/// Phase 122: opening of catalog faction `f` — its definition's AI tables, else (hand-made
+/// test factions, or a definition without tables) the FA opening of its key.
+pub fn opening_for(f: &crate::skirmish::Faction, sloppy: bool) -> Opening<'_> {
+    match f.def.as_deref() {
+        Some(d) if !sloppy && !d.opening_acu.is_empty() && !d.opening_factory.is_empty() => {
+            Opening { acu: &d.opening_acu, factory: &d.opening_factory }
+        }
+        _ => opening(&f.key, sloppy),
     }
 }
 
@@ -118,6 +116,8 @@ pub fn plan_steps(order: &[Step], have: &StepCounts, available: impl Fn(Step) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use FactoryStep::Scout;
+    use Step::{AirFactory, Hydro};
 
     fn counts(pairs: &[(Step, u32)]) -> StepCounts {
         let mut c = StepCounts::default();
@@ -173,5 +173,27 @@ mod tests {
             assert!(opening(a, true).acu.len() < opening(a, false).acu.len());
         }
         assert_eq!(opening("UEF", false), opening("nomads", false));
+    }
+
+    /// Phase 122: the openings moved into `data/factions/*.bp` unchanged.
+    #[test]
+    fn data_openings_match_the_phase19_tables() {
+        assert_eq!(
+            opening("uef", false).acu,
+            &[LandFactory, Mex, Mex, Pgen, Pgen, Mex, Mex, Pgen, LandFactory, Pgen, Pgen]
+        );
+        assert_eq!(
+            opening("cybran", false).acu,
+            &[LandFactory, Mex, Mex, Pgen, Pgen, Pgen, Mex, Mex, LandFactory, Pgen, AirFactory, Pgen]
+        );
+        assert_eq!(opening("aeon", false).acu, &[LandFactory, Mex, Mex, Pgen, Hydro, Pgen, Mex, Mex, LandFactory, Pgen, Pgen]);
+        assert_eq!(
+            opening("seraphim", false).acu,
+            &[LandFactory, Pgen, Mex, Mex, Pgen, Mex, Mex, Pgen, LandFactory, Pgen, Pgen]
+        );
+        assert_eq!(opening("uef", false).factory, &[Engineer, Engineer, Scout, Engineer, Line, Engineer, Line]);
+        assert_eq!(opening("cybran", false).factory, &[Engineer, Scout, Engineer, Engineer, Line, Line, Engineer]);
+        assert_eq!(opening("aeon", false).factory, &[Engineer, Engineer, Engineer, Scout, Line, Engineer]);
+        assert_eq!(opening("seraphim", false).factory, &[Engineer, Engineer, Scout, Engineer, Engineer, Line]);
     }
 }

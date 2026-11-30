@@ -23,6 +23,7 @@ mod decals;
 mod desync_bisect;
 mod economy;
 mod effects;
+mod faction;
 mod env_vars;
 mod first_run;
 mod flowfield;
@@ -2441,9 +2442,11 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         join_turn: 0,
         mods: catalog.mods.clone(),
         mission: None,
+        factions: Vec::new(),
         map_hash: 0,
         map_dir: None,
     }
+    .with_factions(&catalog)
     // Phase 88: clients without this exact map receive it during the handshake.
     .with_map_files(&scenario::find_map(&game_dir, map_name)?)?;
     let opts = HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai };

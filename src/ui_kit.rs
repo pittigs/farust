@@ -139,6 +139,29 @@ pub struct ClassicPalette {
 }
 
 impl ClassicPalette {
+    /// Phase 122: palette of a catalog faction — its FA base palette, recoloured with the
+    /// definition's `Theme` for mod factions (FA factions keep their hand-tuned palettes).
+    pub fn for_faction(f: &crate::skirmish::Faction) -> Self {
+        let mut p = Self::for_faction_key(f.theme_key());
+        if let Some(d) = f.def.as_deref()
+            && !d.is_builtin()
+            && let Some(t) = d.theme
+        {
+            let shade = |c: [f32; 4], k: f32, a: f32| [c[0] * k, c[1] * k, c[2] * k, a];
+            p.border_outer = t.border;
+            p.border_inner = shade(t.border, 0.55, 0.85);
+            p.bracket = t.primary;
+            p.accent = t.accent;
+            p.panel_top = [t.panel_bg[0] * 1.4, t.panel_bg[1] * 1.4, t.panel_bg[2] * 1.4, 0.94];
+            p.panel_bot = [t.panel_bg[0] * 0.6, t.panel_bg[1] * 0.6, t.panel_bg[2] * 0.6, 0.95];
+            p.header_bg = shade(t.primary, 0.3, 0.96);
+            p.btn = shade(t.primary, 0.2, 0.96);
+            p.btn_hover = shade(t.primary, 0.32, 0.98);
+            p.btn_active = shade(t.primary, 0.5, 0.98);
+        }
+        p
+    }
+
     pub fn for_faction_key(key: &str) -> Self {
         match key.trim().to_ascii_lowercase().as_str() {
             "aeon" => Self {
