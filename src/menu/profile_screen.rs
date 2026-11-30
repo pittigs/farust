@@ -21,7 +21,10 @@ pub(super) enum ProfileView {
     /// The rendezvous answered: this name has no public profile.
     NotPublic(String),
     /// The rendezvous is unreachable; the last fetched copy and its age in seconds, if any.
-    Offline { err: String, cached: Option<(Profile, u64)> },
+    Offline {
+        err: String,
+        cached: Option<(Profile, u64)>,
+    },
 }
 
 enum Reply {
@@ -166,11 +169,9 @@ impl ProfilePage {
             Reply::Set(Ok(st)) if st.opted_in => {
                 (format!("{}: public profile on - rated matches are recorded from now on", st.name), false, true)
             }
-            Reply::Set(Ok(st)) => (
-                format!("{}: opted out - {} history entries deleted on the server", st.name, st.deleted),
-                false,
-                true,
-            ),
+            Reply::Set(Ok(st)) => {
+                (format!("{}: opted out - {} history entries deleted on the server", st.name, st.deleted), false, true)
+            }
             Reply::Set(Err(e)) => (e, true, false),
             Reply::Exported(Ok(path)) => (format!("Exported to {}", path.display()), false, false),
             Reply::Exported(Err(e)) => (e, true, false),
@@ -240,8 +241,9 @@ pub(super) fn profile_layout(w: f32, h: f32, page: &ProfilePage) -> ProfileLayou
     let rows_top = history.y + 46.0 + ROW_H;
     let max_rows = ((history.bottom() - 12.0 - rows_top) / ROW_H).floor().max(0.0) as usize;
     let n_hist = shown.map_or(0, |p| p.history_of(page.mode).count()).min(max_rows);
-    let history_rows =
-        (0..n_hist).map(|i| Rect::new(history.x + 10.0, rows_top + i as f32 * ROW_H, history.w - 20.0, ROW_H)).collect();
+    let history_rows = (0..n_hist)
+        .map(|i| Rect::new(history.x + 10.0, rows_top + i as f32 * ROW_H, history.w - 20.0, ROW_H))
+        .collect();
     let frows_top = factions.y + 46.0 + ROW_H;
     let max_frows = ((factions.bottom() - 12.0 - frows_top) / ROW_H).floor().max(0.0) as usize;
     let n_fac = shown.map_or(0, |p| p.factions.iter().filter(|s| s.mode == page.mode).count()).min(max_frows);
@@ -399,7 +401,13 @@ impl MenuState {
             let stats = p.factions.iter().filter(|s| s.mode == page.mode);
             for (r, s) in l.faction_rows.iter().zip(stats) {
                 c.text_in(*r, body(15.0), &s.faction, theme::TEXT, Align::Left);
-                c.text_in(Rect::new(r.x + 110.0, r.y, 60.0, r.h), body(15.0), &s.games.to_string(), theme::TEXT, Align::Left);
+                c.text_in(
+                    Rect::new(r.x + 110.0, r.y, 60.0, r.h),
+                    body(15.0),
+                    &s.games.to_string(),
+                    theme::TEXT,
+                    Align::Left,
+                );
                 let wl = format!("{}-{}-{}  {}%", s.wins, s.losses, s.draws, profiles::win_pct(s.wins, s.games));
                 c.text_in(Rect::new(r.x + 180.0, r.y, r.w - 180.0, r.h), body(15.0), &wl, theme::TEXT, Align::Left);
             }
@@ -422,8 +430,20 @@ impl MenuState {
         } else {
             let (x0, x1) = (l.points[0].0, l.points[l.points.len() - 1].0);
             let (ylo, yhi) = (l.graph.y + 50.0, l.graph.bottom() - 22.0);
-            c.text_in(Rect::new(inner.x, ylo - 9.0, 48.0, 18.0), body(12.0), &l.range.1.to_string(), theme::DIM, Align::Right);
-            c.text_in(Rect::new(inner.x, yhi - 9.0, 48.0, 18.0), body(12.0), &l.range.0.to_string(), theme::DIM, Align::Right);
+            c.text_in(
+                Rect::new(inner.x, ylo - 9.0, 48.0, 18.0),
+                body(12.0),
+                &l.range.1.to_string(),
+                theme::DIM,
+                Align::Right,
+            );
+            c.text_in(
+                Rect::new(inner.x, yhi - 9.0, 48.0, 18.0),
+                body(12.0),
+                &l.range.0.to_string(),
+                theme::DIM,
+                Align::Right,
+            );
             c.rect(Rect::new(x0.min(x1) - 4.0, yhi, (x1 - x0).abs() + 8.0, 1.0), theme::BORDER);
             let series = p.map(|p| profiles::rating_series(p, page.mode)).unwrap_or_default();
             // Step line: horizontal to the next game, then vertical to its new rating.
@@ -440,9 +460,8 @@ impl MenuState {
 
         // History list (newest first).
         let hist: Vec<_> = p.map(|p| p.history_of(page.mode).collect()).unwrap_or_default();
-        let stored = p
-            .and_then(|p| p.stored.iter().find(|(m, _)| *m == page.mode).map(|s| s.1))
-            .unwrap_or(hist.len() as u32);
+        let stored =
+            p.and_then(|p| p.stored.iter().find(|(m, _)| *m == page.mode).map(|s| s.1)).unwrap_or(hist.len() as u32);
         let inner = c.titled_panel(l.history, &format!("HISTORY ({}, {} stored)", page.mode.label(), stored));
         let cols = [("DATE (UTC)", 0.0), ("RES", 150.0), ("MAP", 196.0), ("FACTION", 300.0), ("OPPONENTS", 390.0)];
         for (t, x) in cols {
@@ -452,9 +471,27 @@ impl MenuState {
         for (i, (r, h)) in l.history_rows.iter().zip(hist.iter().rev()).enumerate() {
             c.list_row(*r, false, c.is_hover(*r) || i == 0);
             let cell = |x: f32, w: f32| Rect::new(r.x + x, r.y, w, r.h);
-            c.text_in(cell(0.0, 145.0), body(14.0), &crate::vault::format_utc_datetime(h.time), theme::TEXT, Align::Left);
-            c.text_in(cell(150.0, 40.0), bold(14.0), &h.result.letter().to_string(), result_color(h.result), Align::Left);
-            c.text_in(cell(196.0, 100.0), body(14.0), &self.fonts.fit(body(14.0), &h.map_id, 98.0), theme::TEXT, Align::Left);
+            c.text_in(
+                cell(0.0, 145.0),
+                body(14.0),
+                &crate::vault::format_utc_datetime(h.time),
+                theme::TEXT,
+                Align::Left,
+            );
+            c.text_in(
+                cell(150.0, 40.0),
+                bold(14.0),
+                &h.result.letter().to_string(),
+                result_color(h.result),
+                Align::Left,
+            );
+            c.text_in(
+                cell(196.0, 100.0),
+                body(14.0),
+                &self.fonts.fit(body(14.0), &h.map_id, 98.0),
+                theme::TEXT,
+                Align::Left,
+            );
             c.text_in(cell(300.0, 86.0), body(14.0), &h.faction, theme::TEXT, Align::Left);
             let (b, a) = (h.before.display(), h.after.display());
             let delta = format!("{b} -> {a} ({:+})", a - b);
@@ -487,6 +524,7 @@ mod tests {
     use super::*;
     use crate::rating::Rating;
     use crate::rendezvous::{FactionStat, HistoryEntry, RatingEntry};
+    use std::collections::BTreeMap;
 
     pub(crate) fn sample_profile(games: usize) -> Profile {
         let mut r = Rating::default();
@@ -522,8 +560,22 @@ mod tests {
                 draws: 0,
             }],
             factions: vec![
-                FactionStat { mode: QueueMode::OneVsOne, faction: "cybran".into(), games: 1, wins: 0, losses: 1, draws: 0 },
-                FactionStat { mode: QueueMode::OneVsOne, faction: "uef".into(), games: 2, wins: 2, losses: 0, draws: 0 },
+                FactionStat {
+                    mode: QueueMode::OneVsOne,
+                    faction: "cybran".into(),
+                    games: 1,
+                    wins: 0,
+                    losses: 1,
+                    draws: 0,
+                },
+                FactionStat {
+                    mode: QueueMode::OneVsOne,
+                    faction: "uef".into(),
+                    games: 2,
+                    wins: 2,
+                    losses: 0,
+                    draws: 0,
+                },
             ],
             history,
             stored: vec![(QueueMode::OneVsOne, games as u32)],
@@ -569,6 +621,94 @@ mod tests {
         let (ox, oy) = l.opt.center();
         st.click(1280.0, 800.0, ox, oy);
         assert!(st.profile.confirm_opt_out && !st.profile.busy());
+    }
+
+    /// Phase 84 exit: two players play three ranked 1v1s over loopback lockstep (Phase 83
+    /// harness); Ash opted in on the queue, Birch did not. The menu's profile page then
+    /// fetches Ash's profile from the rendezvous and lays out three history rows, a
+    /// four-point rating graph and the faction stats of exactly those games.
+    #[test]
+    fn three_ranked_games_show_up_on_the_menu_profile_page() {
+        use crate::ranked::tests::round_with;
+        let (srv, dir) = crate::rendezvous::test_server("profile_exit", |c| {
+            c.match_ticks = 120;
+            c.base_window = 1000;
+        });
+        let rv = srv.local_addr().to_string();
+        let mut played = Vec::new();
+        for _ in 0..3 {
+            let runs = round_with(
+                &rv,
+                QueueMode::OneVsOne,
+                &["Ash", "Birch"],
+                |_| {},
+                |n| match n {
+                    "Ash" => ProfileChoice::OptIn,
+                    _ => ProfileChoice::Keep,
+                },
+            );
+            assert_eq!(runs[0].a.match_id, runs[1].a.match_id);
+            assert!(runs[0].res.rated && runs[0].res == runs[1].res, "{:?}", runs[0].res);
+            assert_eq!(runs[0].factions, runs[1].factions, "both peers report the same factions");
+            played.push(runs.into_iter().find(|r| r.name == "Ash").unwrap());
+        }
+
+        // Server side: three entries, oldest first, exactly the rated updates.
+        let p = crate::rendezvous::query_profile(&rv, "ash", 50).unwrap();
+        assert_eq!(p.name, "Ash");
+        let hist: Vec<_> = p.history_of(QueueMode::OneVsOne).collect();
+        assert_eq!(hist.len(), 3);
+        assert_eq!(p.stored, vec![(QueueMode::OneVsOne, 3)]);
+        let mut expect: BTreeMap<String, [u32; 4]> = BTreeMap::new();
+        for (h, run) in hist.iter().zip(&played) {
+            let u = run.res.updates.iter().find(|u| u.name == "Ash").unwrap();
+            assert_eq!((h.match_id, h.before, h.after, h.team), (run.a.match_id, u.before, u.after, u.team));
+            assert_eq!(h.map_id, run.a.map_id);
+            assert_eq!(h.opponents, vec!["Birch".to_string()]);
+            assert!(h.teammates.is_empty());
+            assert_eq!(h.faction, run.factions[run.a.army as usize], "the faction Ash's army played");
+            let want = match run.report.outcome {
+                crate::rendezvous::MatchOutcome::Draw => GameResult::Draw,
+                crate::rendezvous::MatchOutcome::Team(t) if t == u.team => GameResult::Win,
+                _ => GameResult::Loss,
+            };
+            assert_eq!(h.result, want);
+            let e = expect.entry(h.faction.clone()).or_default();
+            e[0] += 1;
+            e[1 + want as usize] += 1;
+        }
+        assert!(hist.windows(2).all(|w| w[1].before == w[0].after), "each game starts from the last rating");
+        let got: BTreeMap<String, [u32; 4]> =
+            p.factions.iter().map(|f| (f.faction.clone(), [f.games, f.wins, f.losses, f.draws])).collect();
+        assert_eq!(got, expect, "faction stats count exactly the three games");
+        let r = p.rating_of(QueueMode::OneVsOne).unwrap();
+        assert_eq!((r.games, r.rating), (3, hist[2].after));
+        // Birch never opted in: no public profile, nothing recorded.
+        let err = crate::rendezvous::query_profile(&rv, "Birch", 50).unwrap_err();
+        assert!(err.starts_with(crate::rendezvous::NO_PUBLIC_PROFILE), "{err}");
+
+        // Menu: the PROFILE page fetches it from the configured rendezvous and shows it.
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Profile);
+        st.profile.name = "Ash".into();
+        st.profile.start_fetch(&rv);
+        let t0 = std::time::Instant::now();
+        while st.profile.busy() && t0.elapsed() < Duration::from_secs(10) {
+            st.poll_profile();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(st.profile.view, ProfileView::Online(p.clone()));
+        assert!(!st.status_err, "{}", st.status);
+        let l = profile_layout(1280.0, 800.0, &st.profile);
+        assert_eq!(l.history_rows.len(), 3, "three history rows on the page");
+        assert_eq!(l.points.len(), 4, "rating graph: start + three games");
+        assert_eq!(l.faction_rows.len(), expect.len());
+        let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        let ws = st.widgets(1280.0, 800.0);
+        assert!(ws.iter().any(|(_, a)| *a == Action::ProfileRefresh));
+        drop(srv);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Offline: the cached copy is shown with an OFFLINE banner; with no cache the page

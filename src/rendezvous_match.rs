@@ -228,27 +228,66 @@ pub struct QueueStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum MmMsg {
-    QueueJoin { mode: QueueMode, name: String, key: u64, faction: u8, profile: ProfileChoice },
+    QueueJoin {
+        mode: QueueMode,
+        name: String,
+        key: u64,
+        faction: u8,
+        profile: ProfileChoice,
+    },
     QueueStatus(QueueStatus),
     QueueLeave,
     Matched(MatchAssignment),
-    MatchHosted { match_id: u64, ticket: u64, code: String },
-    MatchCode { match_id: u64, code: String },
-    MatchJoined { match_id: u64, ticket: u64, army: u8 },
+    MatchHosted {
+        match_id: u64,
+        ticket: u64,
+        code: String,
+    },
+    MatchCode {
+        match_id: u64,
+        code: String,
+    },
+    MatchJoined {
+        match_id: u64,
+        ticket: u64,
+        army: u8,
+    },
     /// `factions`: the faction key of every army (empty = a Phase 83 report).
-    Report { match_id: u64, ticket: u64, report: MatchReport, factions: Vec<String> },
+    Report {
+        match_id: u64,
+        ticket: u64,
+        report: MatchReport,
+        factions: Vec<String>,
+    },
     Result(MatchResolution),
-    RatingsQuery { mode: Option<QueueMode>, name: String, limit: u16 },
+    RatingsQuery {
+        mode: Option<QueueMode>,
+        name: String,
+        limit: u16,
+    },
     Ratings(Vec<RatingEntry>),
     /// Phase 84: the public profile of `name` with at most `history` entries per mode.
-    ProfileQuery { name: String, history: u16 },
+    ProfileQuery {
+        name: String,
+        history: u16,
+    },
     Profile(Profile),
     /// Phase 84: opt in / out (authenticated by the name's key).
-    ProfileSet { name: String, key: u64, choice: ProfileChoice },
+    ProfileSet {
+        name: String,
+        key: u64,
+        choice: ProfileChoice,
+    },
     ProfileState(ProfileState),
     /// Phase 84: everything stored about `name` (authenticated by the name's key).
-    ProfileExport { name: String, key: u64 },
-    ProfileExportData { name: String, json: String },
+    ProfileExport {
+        name: String,
+        key: u64,
+    },
+    ProfileExportData {
+        name: String,
+        json: String,
+    },
 }
 
 fn write_entry(out: &mut Vec<u8>, e: &RatingEntry) {
@@ -1175,7 +1214,11 @@ impl Matchmaker {
                 continue;
             }
             let names = |same: bool| -> Vec<String> {
-                m.seats.iter().filter(|o| o.army != s.army && (o.team == s.team) == same).map(|o| o.name.clone()).collect()
+                m.seats
+                    .iter()
+                    .filter(|o| o.army != s.army && (o.team == s.team) == same)
+                    .map(|o| o.name.clone())
+                    .collect()
             };
             let faction = match m.factions.as_ref().and_then(|f| f.get(s.army as usize)) {
                 Some(f) => f.clone(),
@@ -1808,6 +1851,55 @@ mod tests {
             losses: 1,
             draws: 0,
         }]));
+        roundtrip(MmMsg::ProfileQuery { name: "Ash".into(), history: 50 });
+        roundtrip(MmMsg::ProfileSet { name: "Ash".into(), key: 5, choice: ProfileChoice::OptOut });
+        roundtrip(MmMsg::ProfileState(ProfileState { name: "Ash".into(), opted_in: true, since: 9, deleted: 2 }));
+        roundtrip(MmMsg::ProfileExport { name: "Ash".into(), key: 5 });
+        roundtrip(MmMsg::ProfileExportData { name: "Ash".into(), json: "{}".into() });
+        roundtrip(MmMsg::Profile(Profile {
+            name: "Ash".into(),
+            since: 3,
+            ratings: vec![RatingEntry {
+                mode: QueueMode::OneVsOne,
+                name: "Ash".into(),
+                rating: r,
+                games: 1,
+                wins: 1,
+                losses: 0,
+                draws: 0,
+            }],
+            factions: vec![FactionStat {
+                mode: QueueMode::OneVsOne,
+                faction: "uef".into(),
+                games: 1,
+                wins: 1,
+                losses: 0,
+                draws: 0,
+            }],
+            history: vec![HistoryEntry {
+                mode: QueueMode::OneVsOne,
+                time: 4,
+                match_id: 5,
+                result: GameResult::Win,
+                before: Rating::default(),
+                after: r,
+                team: 0,
+                map_id: "SCMP_019".into(),
+                faction: "uef".into(),
+                teammates: Vec::new(),
+                opponents: vec!["Ben".into()],
+            }],
+            stored: vec![(QueueMode::OneVsOne, 1)],
+        }));
+        // Phase 83 ids are unchanged: a Keep join / faction-less report still use 29 / 36.
+        let keep = MmMsg::QueueJoin {
+            mode: QueueMode::OneVsOne,
+            name: "A".into(),
+            key: 1,
+            faction: 0,
+            profile: ProfileChoice::Keep,
+        };
+        assert_eq!(encode_msg(&RvMsg::Mm(keep))[2], MSG_QUEUE_JOIN);
         assert!(valid_name("Some-Player.1_x") && !valid_name("") && !valid_name("a b") && !valid_name(&"x".repeat(25)));
     }
 
@@ -1882,6 +1974,149 @@ mod tests {
         assert_eq!(log.matches("status=void").count(), 3, "{log}");
         assert_eq!(log.matches("status=rated").count(), 1, "{log}");
         drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn report_both_factions(
+        rv: &str,
+        seats: &[MatchAssignment; 2],
+        reports: [MatchReport; 2],
+        factions: [&[&str]; 2],
+    ) -> Vec<MatchResolution> {
+        let hs: Vec<_> = seats
+            .iter()
+            .zip(reports)
+            .zip(factions)
+            .map(|((a, r), f)| {
+                let (rv, a) = (rv.to_string(), a.clone());
+                let f: Vec<String> = f.iter().map(|s| s.to_string()).collect();
+                std::thread::spawn(move || {
+                    report_result_with_factions(&rv, &a, r, &f, Duration::from_secs(10)).unwrap()
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    }
+
+    /// Phase 84 privacy rules: profiles only exist after an opt-in with the name's key, only
+    /// rated games are recorded, the export (key only) holds everything stored, opting out
+    /// deletes the history, and both survive a restart.
+    #[test]
+    fn profiles_are_opt_in_key_bound_exportable_and_deleted_on_opt_out() {
+        let (srv, dir) = test_server("profile", |c| c.base_window = 1000);
+        let rv = srv.local_addr().to_string();
+        let rep = |army, hash| MatchReport { army, outcome: MatchOutcome::Team(0), final_tick: 300, final_hash: hash };
+        // setup_1v1 binds Ann to key 1 and Ben to key 2.
+        let m = setup_1v1(&rv, "Ann", "Ben");
+        let res = report_both_factions(&rv, &m, [rep(0, 7), rep(1, 7)], [&["aeon", "uef"], &["aeon", "uef"]]);
+        assert!(res[0].rated);
+        assert!(query_profile(&rv, "Ann", 10).unwrap_err().starts_with(NO_PUBLIC_PROFILE), "no profile before opt-in");
+
+        // Opt-in needs the key the name is bound to.
+        assert!(set_profile(&rv, "Ann", 99, ProfileChoice::OptIn).unwrap_err().contains("another player key"));
+        assert!(set_profile(&rv, "bad name", 1, ProfileChoice::OptIn).is_err());
+        let st = set_profile(&rv, "ann", 1, ProfileChoice::OptIn).unwrap();
+        assert!(st.opted_in && st.since > 0 && st.deleted == 0);
+        let p = query_profile(&rv, "Ann", 10).unwrap();
+        assert!(p.history.is_empty() && p.factions.is_empty(), "games before the opt-in are not recorded");
+        assert_eq!(p.ratings.len(), 1, "the ladder rating is shown");
+
+        // A void match is not recorded; a rated one is (with the reported faction).
+        let m = setup_1v1(&rv, "Ann", "Ben");
+        let res = report_both(&rv, &m, [rep(0, 8), rep(1, 9)]);
+        assert!(!res[0].rated);
+        let m = setup_1v1(&rv, "Ann", "Ben");
+        let ann_army = m.iter().find(|a| a.me().unwrap().name == "Ann").unwrap().army as usize;
+        let res =
+            report_both_factions(&rv, &m, [rep(0, 5), rep(1, 5)], [&["cybran", "seraphim"], &["cybran", "seraphim"]]);
+        assert!(res[0].rated);
+        let p = query_profile(&rv, "Ann", 10).unwrap();
+        assert_eq!(p.history.len(), 1);
+        let h = &p.history[0];
+        assert_eq!(h.faction, ["cybran", "seraphim"][ann_army]);
+        assert_eq!(
+            (h.opponents.clone(), h.result),
+            (vec!["Ben".to_string()], if ann_army == 0 { GameResult::Win } else { GameResult::Loss })
+        );
+        assert_eq!(p.factions.len(), 1);
+        assert_eq!(p.factions[0].games, 1);
+
+        // Peers that disagree on the factions void the match.
+        let m = setup_1v1(&rv, "Ann", "Ben");
+        let res = report_both_factions(&rv, &m, [rep(0, 6), rep(1, 6)], [&["uef", "aeon"], &["aeon", "aeon"]]);
+        assert!(!res[0].rated && res[0].reason.contains("factions"), "{res:?}");
+        assert_eq!(query_profile(&rv, "Ann", 10).unwrap().history.len(), 1);
+
+        // Export: key only; holds the binding, ratings, profile and Ann's log lines.
+        assert!(export_profile(&rv, "Ann", 2).unwrap_err().contains("another player key"));
+        let json = export_profile(&rv, "Ann", 1).unwrap();
+        assert!(json.contains("\"format\": \"farust-profile-export-1\"") && json.contains("\"key_binding\": \""));
+        assert_eq!(json.matches("\"match_id\"").count(), 1, "{json}");
+        assert_eq!(json.matches("status=").count(), 4, "every logged match of Ann: {json}");
+        assert!(json.contains("\"opponents\": [\"Ben\"]") && !json.contains("\"key\": 1"));
+        let nobody = export_profile(&rv, "Nobody", 3).unwrap();
+        assert!(nobody.contains("\"key_binding\": null") && nobody.contains("\"profile\": null"));
+        assert!(set_profile(&rv, "Nobody", 4, ProfileChoice::Keep).is_ok(), "export did not bind the name to key 3");
+
+        // The profile survives a restart; opting out deletes it (the ladder rating stays).
+        drop(srv);
+        let srv = RendezvousServer::bind_with_config(
+            "127.0.0.1:0",
+            ReplayStoreConfig { dir: dir.join("replays"), ..ReplayStoreConfig::default() },
+            MatchmakingConfig { ratings_dir: dir.clone(), ..MatchmakingConfig::default() },
+        )
+        .unwrap();
+        let rv = srv.local_addr().to_string();
+        assert_eq!(query_profile(&rv, "Ann", 10).unwrap(), p);
+        let st = set_profile(&rv, "Ann", 1, ProfileChoice::OptOut).unwrap();
+        assert!(!st.opted_in && st.deleted == 1);
+        assert!(query_profile(&rv, "Ann", 10).unwrap_err().starts_with(NO_PUBLIC_PROFILE));
+        assert_eq!(query_ratings(&rv, None, "Ann", 10).unwrap().len(), 1);
+        let store = fs::read_to_string(dir.join(profile::PROFILE_FILE)).unwrap();
+        assert!(!store.to_ascii_lowercase().contains("ann"), "nothing about Ann left: {store}");
+        assert!(!export_profile(&rv, "Ann", 1).unwrap().contains("\"history\""));
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_store_caps_history_and_roundtrips() {
+        let dir = std::env::temp_dir().join(format!("farust_pf_{}_{}", std::process::id(), generate_token()));
+        let mut store = profile::ProfileStore::default();
+        store.choose("Zed", ProfileChoice::OptIn);
+        let entry = |i: u64, mode| HistoryEntry {
+            mode,
+            time: 1_700_000_000 + i,
+            match_id: i,
+            result: if i.is_multiple_of(2) { GameResult::Win } else { GameResult::Draw },
+            before: Rating::default(),
+            after: Rating { mu: 1_600_000 + i as i64, sigma: 400_000 },
+            team: 1,
+            map_id: profile::token("SCMP 019"),
+            faction: profile::token(""),
+            teammates: vec!["Mate".into()],
+            opponents: vec!["A".into(), "B".into()],
+        };
+        for i in 0..(profile::MAX_HISTORY_PER_MODE as u64 + 5) {
+            store.record("zed", entry(i, QueueMode::TwoVsTwo));
+        }
+        store.record("Zed", entry(9999, QueueMode::OneVsOne));
+        assert!(!store.record("Other", entry(1, QueueMode::OneVsOne)), "not opted in");
+        let p = store.public("ZED", Vec::new(), 3).unwrap();
+        assert_eq!(p.history.len(), 4, "last 3 per mode");
+        assert_eq!(
+            p.stored,
+            vec![(QueueMode::OneVsOne, 1), (QueueMode::TwoVsTwo, profile::MAX_HISTORY_PER_MODE as u32)]
+        );
+        assert_eq!(p.history[0].map_id, "SCMP_019");
+        assert_eq!(p.history[0].faction, "-");
+        let fac = p.factions.iter().find(|f| f.mode == QueueMode::TwoVsTwo).unwrap();
+        assert_eq!(fac.games, profile::MAX_HISTORY_PER_MODE as u32 + 5, "stats keep counting past the history cap");
+        store.save(&dir).unwrap();
+        let mut back = profile::ProfileStore::default();
+        back.load(&dir).unwrap();
+        assert_eq!(back.public("zed", Vec::new(), 2000), store.public("zed", Vec::new(), 2000));
+        assert_eq!(profile_from_bytes(&profile_to_bytes(&p)).unwrap(), p);
         let _ = fs::remove_dir_all(&dir);
     }
 

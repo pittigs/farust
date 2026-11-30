@@ -174,9 +174,7 @@ fn print_usage() {
         "  farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random] [--human-ai DIFF] [--queue-timeout SECS] [--profile on|off]"
     );
     eprintln!("  farust ratings [1v1|2v2] [--name NAME] [--top N] [--rendezvous ADDR]");
-    eprintln!(
-        "  farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]"
-    );
+    eprintln!("  farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]");
     eprintln!("  global: +connect_lobby <CODE|ADDR:PORT>           (Steam-compatible lobby auto-join arg)");
     eprintln!();
     eprintln!("env:");

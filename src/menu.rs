@@ -3773,6 +3773,7 @@ mod tests {
         assert_eq!(ScreenId::from_str("mods").unwrap(), ScreenId::Mods);
         assert_eq!(ScreenId::from_str("options").unwrap(), ScreenId::Options);
         assert_eq!(ScreenId::from_str("keys").unwrap(), ScreenId::Keys);
+        assert_eq!(ScreenId::from_str("profile").unwrap(), ScreenId::Profile);
         assert!(ScreenId::from_str("bogus").is_err());
     }
 
@@ -3819,6 +3820,7 @@ mod tests {
             ScreenId::Mods,
             ScreenId::Options,
             ScreenId::Keys,
+            ScreenId::Profile,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -3955,6 +3957,7 @@ mod tests {
                 ScreenId::Mods,
                 ScreenId::Options,
                 ScreenId::Keys,
+                ScreenId::Profile,
             ] {
                 st.screen = screen;
                 let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));

@@ -16,10 +16,10 @@
 
 use super::*;
 
-const PROFILE_FILE: &str = "profiles.farust-profiles";
+pub(super) const PROFILE_FILE: &str = "profiles.farust-profiles";
 const PROFILE_MAGIC: &str = "FARPF1";
 /// Oldest history entries are dropped beyond this many per player and mode.
-pub const MAX_HISTORY_PER_MODE: usize = 1000;
+pub(super) const MAX_HISTORY_PER_MODE: usize = 1000;
 /// Longest faction / map token stored in a profile.
 const MAX_TOKEN_LEN: usize = 32;
 
@@ -455,12 +455,7 @@ impl ProfileStore {
             }
         }
         let p = self.profiles.get(&lower);
-        ProfileState {
-            name: name.to_string(),
-            opted_in: p.is_some(),
-            since: p.map_or(0, |p| p.since),
-            deleted,
-        }
+        ProfileState { name: name.to_string(), opted_in: p.is_some(), since: p.map_or(0, |p| p.since), deleted }
     }
 
     /// Records one rated match for `name` if it opted in.
@@ -513,11 +508,7 @@ impl ProfileStore {
                 })
                 .collect(),
             history: p.history.iter().zip(&keep).filter(|(_, k)| **k).map(|(h, _)| h.clone()).collect(),
-            stored: modes
-                .into_iter()
-                .map(|m| (m, p.history_len(m) as u32))
-                .filter(|&(_, n)| n > 0)
-                .collect(),
+            stored: modes.into_iter().map(|m| (m, p.history_len(m) as u32)).filter(|&(_, n)| n > 0).collect(),
         })
     }
 }

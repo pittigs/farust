@@ -105,7 +105,10 @@ pub fn verify_handshake(a: &MatchAssignment, hs: &Handshake) -> Result<(), Strin
 
 /// Faction key of every army of a match (army order), as the Phase 84 report carries it.
 pub fn match_factions(hs: &Handshake, factions: &[crate::skirmish::Faction]) -> Vec<String> {
-    hs.setups.iter().map(|s| factions.get(s.faction).map_or_else(|| format!("faction{}", s.faction), |f| f.key.clone())).collect()
+    hs.setups
+        .iter()
+        .map(|s| factions.get(s.faction).map_or_else(|| format!("faction{}", s.faction), |f| f.key.clone()))
+        .collect()
 }
 
 /// `--profile on|off` (opt in / out of the Phase 84 profile; absent = unchanged).
@@ -402,11 +405,11 @@ pub fn cmd_ratings(args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::pathfinding::PathGrid;
     use crate::rating::Rating;
-    use crate::rendezvous::{MatchResolution, RatingEntry, query_ratings, report_result, test_server};
+    use crate::rendezvous::{MatchResolution, RatingEntry, query_ratings, test_server};
     use crate::sim::SCALE;
     use crate::skirmish::tests::test_catalog;
     use std::collections::BTreeMap;
@@ -423,34 +426,62 @@ mod tests {
         Skirmish::new(test_catalog(), grid, (256 * SCALE, 256 * SCALE), mass, &hs.setups, hs.seed)
     }
 
-    struct SeatRun {
-        name: String,
-        a: MatchAssignment,
-        report: MatchReport,
-        res: MatchResolution,
+    pub(crate) struct SeatRun {
+        pub(crate) name: String,
+        pub(crate) a: MatchAssignment,
+        pub(crate) report: MatchReport,
+        pub(crate) res: MatchResolution,
+        /// Faction key of every army, as reported (Phase 84).
+        pub(crate) factions: Vec<String>,
+    }
+
+    /// The test key of a player name (stable per name).
+    pub(crate) fn test_key(name: &str) -> u64 {
+        name.bytes().map(u64::from).sum::<u64>()
     }
 
     /// One headless client: queue, play the assigned match, report (with `tamper` applied).
-    fn client(rv: String, mode: QueueMode, name: String, key: u64, tamper: fn(&mut MatchReport)) -> SeatRun {
-        let (mut q, _) = QueueSession::join(&rv, mode, &name, key, Some((key % 2) as u8)).unwrap();
+    fn client(
+        rv: String,
+        mode: QueueMode,
+        name: String,
+        key: u64,
+        tamper: fn(&mut MatchReport),
+        profile: ProfileChoice,
+    ) -> SeatRun {
+        let (mut q, _) =
+            QueueSession::join_with_profile(&rv, mode, &name, key, Some((key % 2) as u8), profile).unwrap();
         let a = q.wait_matched(Duration::from_secs(20), &mut |_| {}).unwrap();
         let host_hs = a.is_host().then(|| match_handshake(&a, &starts(), 2, Vec::new()).unwrap());
         let o =
             PlayOptions { rendezvous: &rv, bind_addr: "127.0.0.1:0", setup_timeout: Duration::from_secs(20), ai: None };
-        let (mut report, _) = play_match(q, &a, host_hs, &world, &o).unwrap();
+        let (mut report, hs) = play_match(q, &a, host_hs, &world, &o).unwrap();
         tamper(&mut report);
-        let res = report_result(&rv, &a, report, Duration::from_secs(30)).unwrap();
-        SeatRun { name, a, report, res }
+        let factions = match_factions(&hs, &test_catalog().factions);
+        let res = crate::rendezvous::report_result_with_factions(&rv, &a, report, &factions, Duration::from_secs(30))
+            .unwrap();
+        SeatRun { name, a, report, res, factions }
     }
 
     /// Queues `names` in order (a short stagger keeps the queue order) and plays every match.
     fn round(rv: &str, mode: QueueMode, names: &[&str], tamper: fn(&mut MatchReport)) -> Vec<SeatRun> {
+        round_with(rv, mode, names, tamper, |_| ProfileChoice::Keep)
+    }
+
+    /// [`round`] where `profile(name)` is each queue join's Phase 84 profile choice.
+    pub(crate) fn round_with(
+        rv: &str,
+        mode: QueueMode,
+        names: &[&str],
+        tamper: fn(&mut MatchReport),
+        profile: fn(&str) -> ProfileChoice,
+    ) -> Vec<SeatRun> {
         let hs: Vec<_> = names
             .iter()
             .map(|&n| {
                 let (rv, name) = (rv.to_string(), n.to_string());
-                let key = n.bytes().map(u64::from).sum::<u64>();
-                let h = std::thread::spawn(move || client(rv, mode, name, key, tamper));
+                let (key, choice) = (test_key(n), profile(n));
+                let h = std::thread::spawn(move || client(rv, mode, name, key, tamper, choice));
                 std::thread::sleep(Duration::from_millis(30));
                 h
             })

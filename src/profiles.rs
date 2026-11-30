@@ -46,7 +46,7 @@ pub fn history_line(h: &HistoryEntry) -> String {
 
 /// Win share in percent (0 without games).
 pub fn win_pct(wins: u32, games: u32) -> u32 {
-    if games == 0 { 0 } else { (wins * 100 + games / 2) / games }
+    (wins * 100 + games / 2).checked_div(games).unwrap_or(0)
 }
 
 /// The whole profile as text (`farust profile NAME`).
