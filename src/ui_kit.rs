@@ -930,6 +930,193 @@ impl<'a> Canvas<'a> {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 92: built-in directory browser (folder picker without a native dialog)
+// ---------------------------------------------------------------------------
+
+/// Clicks on a [`DirBrowser`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirBrowserAction {
+    /// Open the `i`-th listed sub-folder.
+    Open(usize),
+    /// Go to the parent folder.
+    Up,
+    /// Jump to the `i`-th quick place.
+    Place(usize),
+    /// Scroll the folder list by rows.
+    Scroll(i32),
+}
+
+/// Texts the browser draws (passed in so callers localize them).
+pub struct DirBrowserLabels<'a> {
+    pub up: &'a str,
+    pub places: &'a str,
+    pub empty: &'a str,
+    pub prev: &'a str,
+    pub more: &'a str,
+}
+
+/// A folder picker: the current folder's sub-folders (hidden ones skipped, case-insensitive
+/// order), a parent button, quick places (home, Steam libraries, drives) and scrolling.
+/// Listing never panics; unreadable folders show their error instead of entries.
+#[derive(Debug, Clone)]
+pub struct DirBrowser {
+    pub cwd: std::path::PathBuf,
+    pub entries: Vec<String>,
+    pub scroll: usize,
+    pub error: Option<String>,
+    pub places: Vec<(String, std::path::PathBuf)>,
+    /// List rows visible at the last layout (scroll clamping).
+    pub visible_rows: std::cell::Cell<usize>,
+}
+
+pub const DIR_ROW_H: f32 = 28.0;
+const DIR_PLACES_W: f32 = 250.0;
+
+impl DirBrowser {
+    /// Opens at `start`, or its nearest existing ancestor (or the first place).
+    pub fn new(start: &Path, places: Vec<(String, std::path::PathBuf)>) -> Self {
+        let mut b = Self {
+            cwd: std::path::PathBuf::new(),
+            entries: Vec::new(),
+            scroll: 0,
+            error: None,
+            places,
+            visible_rows: std::cell::Cell::new(12),
+        };
+        let dir = start
+            .ancestors()
+            .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+            .map(Path::to_path_buf)
+            .or_else(|| b.places.first().map(|(_, p)| p.clone()))
+            .unwrap_or_else(|| std::path::PathBuf::from("/"));
+        b.open(&dir);
+        b
+    }
+
+    pub fn open(&mut self, dir: &Path) {
+        self.cwd = dir.to_path_buf();
+        self.scroll = 0;
+        self.entries.clear();
+        self.error = None;
+        match std::fs::read_dir(dir) {
+            Ok(rd) => {
+                let mut v: Vec<String> = rd
+                    .flatten()
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| !n.starts_with('.') && !n.starts_with('$'))
+                    .collect();
+                v.sort_by_key(|n| n.to_lowercase());
+                self.entries = v;
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    pub fn apply(&mut self, a: DirBrowserAction) {
+        match a {
+            DirBrowserAction::Open(i) => {
+                if let Some(name) = self.entries.get(i).cloned() {
+                    let p = self.cwd.join(name);
+                    self.open(&p);
+                }
+            }
+            DirBrowserAction::Up => {
+                if let Some(p) = self.cwd.parent().map(Path::to_path_buf) {
+                    self.open(&p);
+                }
+            }
+            DirBrowserAction::Place(i) => {
+                if let Some((_, p)) = self.places.get(i).cloned() {
+                    self.open(&p);
+                }
+            }
+            DirBrowserAction::Scroll(d) => self.scroll_by(d),
+        }
+    }
+
+    pub fn scroll_by(&mut self, d: i32) {
+        let max = self.entries.len().saturating_sub(self.visible_rows.get().max(1));
+        self.scroll = (self.scroll as i64 + d as i64).clamp(0, max as i64) as usize;
+    }
+
+    /// (list panel, places panel) inside `r`.
+    fn panels(r: Rect) -> (Rect, Rect) {
+        let pw = DIR_PLACES_W.min(r.w * 0.35);
+        (Rect::new(r.x, r.y, r.w - pw - 16.0, r.h), Rect::new(r.right() - pw, r.y, pw, r.h))
+    }
+
+    /// Clickable areas inside `r` (the whole browser region).
+    pub fn widgets(&self, r: Rect) -> Vec<(Rect, DirBrowserAction)> {
+        let (list, places) = Self::panels(r);
+        let mut out = Vec::new();
+        let top = list.y + 40.0;
+        out.push((Rect::new(list.x + 10.0, list.y + 6.0, 90.0, 28.0), DirBrowserAction::Up));
+        let rows = (((list.bottom() - 40.0) - top) / DIR_ROW_H).floor().max(1.0) as usize;
+        self.visible_rows.set(rows);
+        for (k, i) in (self.scroll..self.entries.len()).take(rows).enumerate() {
+            out.push((
+                Rect::new(list.x + 8.0, top + k as f32 * DIR_ROW_H, list.w - 16.0, DIR_ROW_H - 2.0),
+                DirBrowserAction::Open(i),
+            ));
+        }
+        let by = list.bottom() - 36.0;
+        if self.scroll > 0 {
+            out.push((Rect::new(list.x + 8.0, by, 110.0, 28.0), DirBrowserAction::Scroll(-(rows as i32))));
+        }
+        if self.scroll + rows < self.entries.len() {
+            out.push((Rect::new(list.right() - 118.0, by, 110.0, 28.0), DirBrowserAction::Scroll(rows as i32)));
+        }
+        let mut y = places.y + 40.0;
+        for i in 0..self.places.len() {
+            if y + DIR_ROW_H > places.bottom() - 6.0 {
+                break;
+            }
+            out.push((Rect::new(places.x + 8.0, y, places.w - 16.0, DIR_ROW_H - 2.0), DirBrowserAction::Place(i)));
+            y += DIR_ROW_H;
+        }
+        out
+    }
+
+    pub fn draw(&self, c: &mut Canvas, r: Rect, labels: &DirBrowserLabels) {
+        let (list, places) = Self::panels(r);
+        c.panel(list);
+        c.panel(places);
+        let path = self.cwd.display().to_string();
+        let path_r = Rect::new(list.x + 110.0, list.y + 6.0, list.w - 120.0, 28.0);
+        let shown = c.fonts.fit(bold(14.0), &path, path_r.w);
+        c.text_in(path_r, bold(14.0), &shown, theme::ACCENT, Align::Left);
+        c.text_in(Rect::new(places.x + 12.0, places.y + 6.0, places.w - 24.0, 28.0), bold(14.0), labels.places, theme::DIM, Align::Left);
+        for (wr, a) in self.widgets(r) {
+            let hover = c.is_hover(wr);
+            match a {
+                DirBrowserAction::Up => c.button(wr, labels.up, WState { hover, ..Default::default() }),
+                DirBrowserAction::Scroll(d) => {
+                    c.button(wr, if d < 0 { labels.prev } else { labels.more }, WState { hover, ..Default::default() })
+                }
+                DirBrowserAction::Open(i) => {
+                    c.list_row(wr, false, hover);
+                    let name = c.fonts.fit(body(15.0), &format!("{}{}", self.entries[i], std::path::MAIN_SEPARATOR), wr.w - 16.0);
+                    c.text_in(Rect::new(wr.x + 8.0, wr.y, wr.w - 16.0, wr.h), body(15.0), &name, theme::TEXT, Align::Left);
+                }
+                DirBrowserAction::Place(i) => {
+                    let (name, p) = &self.places[i];
+                    c.list_row(wr, *p == self.cwd, hover);
+                    let t = c.fonts.fit(body(14.0), name, wr.w - 16.0);
+                    c.text_in(Rect::new(wr.x + 8.0, wr.y, wr.w - 16.0, wr.h), body(14.0), &t, theme::TEXT, Align::Left);
+                }
+            }
+        }
+        if let Some(ref e) = self.error {
+            let t = c.fonts.fit(body(15.0), e, list.w - 24.0);
+            c.text_in(Rect::new(list.x + 12.0, list.y + 44.0, list.w - 24.0, 26.0), body(15.0), &t, theme::bad(), Align::Left);
+        } else if self.entries.is_empty() {
+            c.text_in(Rect::new(list.x + 12.0, list.y + 44.0, list.w - 24.0, 26.0), body(15.0), labels.empty, theme::DIM, Align::Left);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Screen frame (header / content / footer) shared by every sub-screen
 // ---------------------------------------------------------------------------
 
@@ -1483,6 +1670,12 @@ impl WindowGpu {
             self.config.height = h;
             self.surface.configure(&self.device, &self.config);
         }
+    }
+
+    /// Phase 92: re-uploads the glyph atlas (fonts of a newly picked game folder) and drops
+    /// cached image textures.
+    pub fn reload_fonts(&mut self, fonts: &Fonts) {
+        self.renderer = UiRenderer::new(&self.device, &self.queue, self.config.format, fonts);
     }
 
     /// Applies vsync changes from the active settings.
