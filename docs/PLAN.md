@@ -2058,10 +2058,105 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   routing); drops and fleets ignore allies; small seas get no navy at all; per-map-type
   profiles (Phase 79 leftover) would let water maps get their own tuned economy.
 
-### Phase 81 — Experimentals & artillery AI (planned)
-- When to tech to experimentals, escort and target them; T3 artillery / nukes /
-  anti-nuke decisions.
-- Exit: in 60-minute games the AI fields experimentals and defends against nukes.
+### Phase 81 — Experimentals & artillery AI (done; nukes are rarely intercepted)
+- Planned: when to tech to experimentals, escort and target them; T3 artillery / nukes /
+  anti-nuke decisions. Exit: in 60-minute games the AI fields experimentals and defends
+  against nukes.
+- New AI module `src/skirmish_ai/strategic.rs`, driven by new profile knobs that are off in easy,
+  normal, hard19 and hard52 (their behaviour and hashes are unchanged): `exps`, `exp_max` (3),
+  `exp_escort` (8), `exp_retreat` (35 %), `strat_eng` (10), `nukes`, `nuke_income` (120),
+  `smd`, `smd_tick` (21 000), `arty`, `arty_income` (250); `exp_income` is reused as the
+  experimental income bar. 65 knobs, all in the `ai-tune` search space. `data/ai/hard.profile`
+  sets `exps = 1`, `exp_income = 100`, `nukes = 1`, `nuke_income = 200`, `smd = 1` (`arty` off).
+  `RULES_VERSION` 16 and protocol v24 unchanged; the profile digest in the handshake changes.
+- Intel: a memory of seen enemy structures (position, role, tier, mass value, anti-nuke and
+  shield radius; dropped when their spot is in sight and they are gone, or after 15 min) and
+  enemy experimentals; a nuke threat once an enemy strategic launcher or a missile in flight
+  is seen; enemy T3 seen.
+- Tech decision: T3 tech (a T3 factory or engineer) and mass income ≥ `exp_income` (half of it
+  near the unit cap, with floating mass or after an enemy experimental was seen), not while the
+  base is under a heavy attack; one at a time (two from 3× the bar), at most `exp_max` alive.
+  `strat_eng` extra T3 engineers are produced by T3 factories once one strategic build is in
+  reach; T3 engineers start strategic builds and assist the one with the most work left (an
+  experimental is ~150–210k build work: the 14 mostly-T1 hard engineers alone needed ~50 min).
+  Strategic profiles also build T3 power generators with T3 builders.
+- Which experimental: every roster experimental an own engineer may build (≤ 60k mass; the
+  ~300k superweapons are skipped), reachable from our start (land / amphibious path to the
+  focus enemy, any air unit, ships only with a sea lane), scored by surface power
+  (√(dps × (hp + shield))) per (mass + work / 8); air loses a quarter against known enemy
+  anti-air, ships half. In practice the faction's land experimental (all four are amphibious);
+  air experimentals need T3 engineers' roster rights.
+- Escort and command: each experimental (`Task::Exp`) recruits `exp_escort` army units from home,
+  anti-air first (land factories add anti-air weight while escorts lack it), which `Guard` it.
+  Gather until the escort is there (≤ 60 s), then attack: base defence against an enemy
+  experimental or a heavy raid first, else the best target by value per distance — enemy
+  experimentals it can beat, launchers / anti-nukes / artillery (×4 / ×3), eco and factories,
+  threat-map eco and defence cells, enemy starts — with acceptable risk (surface or anti-air
+  threat vs group power × `attack_ratio`); spots under known shields lose value per shield.
+  Below `exp_retreat` % health it walks home and up to four engineers repair it; back to the
+  fight at 90 %. Escorts of a dead experimental rejoin the army.
+- Strategic missiles: one launcher from `nuke_income` (a second at 3×), energy planned for
+  loading one missile per 5 min and energy storage for one loading step (the sim loads only from
+  stored energy). Target: the most remembered value (mass) within the blast — structures,
+  enemy experimentals, an unscouted enemy start counts 3 000 — not covered by a known anti-nuke
+  (target or flight path within its radius), no own losses above a quarter of the value;
+  ≥ 6 000 mass (≥ 2 500 with a full launcher). Tactical launchers keep the Phase 19 targeting.
+- Anti-nukes: urgent (before expansion) once a nuke threat is seen — one, up to three as income
+  allows (or two against two launchers) — else one speculative from `smd_tick` (35 min) once
+  enemy T3 was seen and income is half the nuke bar. Each covers the most valuable own structure
+  cluster not yet covered; energy storage and planned energy keep it loaded (the sim loads
+  interceptors from stored energy automatically).
+- Heavy artillery (`arty`, off in hard): the faction's longest-range T3 artillery (≤ 120k mass)
+  when the focus enemy's start is in range of a site within 40 m of ours; `Attack` on the most
+  valuable visible structure / experimental in range, else `AttackGround` on the most valuable
+  remembered spot, else back to automatic fire.
+- Counters: `ai-tune eval` observes every game from outside the sim (not hashed): experimentals
+  (tier-4 units) built / lost / killed and first-field tick, launchers, SMDs (first tick), T3+
+  artillery, nukes launched / intercepted / hit / launched while the defender had a loaded SMD;
+  printed per contestant (`strategic:` line), in `--trace` lines and in `--json`.
+- Exit (FA maps, 60-min limit, mirror factions unless noted):
+  - **No regression**: new hard vs the Phase 80 hard (`data/ai/hard.profile` before this phase;
+    plays bit-identically on the new binary) on 100 held-out games (SCMP_004, 006, 008, 010,
+    011, 014, 016, 020, 029, X1MP_003 × seeds 401–405 × both sides): **52 – 36 – 12, 58.0 %
+    score, 59.1 % of decisive, Elo +54**. Development set (SCMP_001/002/003/007/009/015 × seeds
+    1–4): 57.3 %.
+  - hard vs hard52 (SCMP_004/006/010/016/020 × seeds 401–404 × 2): 27 – 12 – 1, 68.8 % score.
+  - **Experimentals**: hard vs hard (52 unique games: the run above plus SCMP_001/003/015 with
+    mixed faction pairs) — in games that last ≥ 35 min, 81–89 % of sides field at least one
+    (both sides in 12 of 14 such games of the second run), median first at ~36 min; most
+    shorter games end before T3 income allows one, so over all games 22–40 % of sides do.
+    vs hard52 62 % of sides in games ≥ 35 min (hard52: 2 of 40 games); vs Phase 80 hard
+    experimentals appear in 33 of 100 games (37 % of sides in games ≥ 35 min, 50 % ≥ 50 min).
+  - **Nukes / anti-nukes**: launchers come up at ~35–45 min; loading is energy bound, so first
+    nukes fly at 40–58 min and only in long games: hard vs hard 3 of 52 games, 10 nukes; vs
+    hard52 2 of 40 games (10 nukes, all hit — no SMD); vs Phase 80 hard 10 of 100 games
+    (19 nukes, none intercepted — it builds no SMD). When hard was nuked by hard, the
+    defender had an SMD up (loaded) before the first nuke on 3 of 4 attacking sides
+    (40.9–44.4 min vs first nukes at 50–55 min; the fourth lost at 51 min); **0 of 10 nukes were
+    intercepted** — the attacker had scouted the anti-nuke and aimed at the most valuable
+    uncovered cluster, which is the intended targeting but leaves the defence partial. hard
+    builds an SMD in 28 of 100 games vs Phase 80 hard (speculative, 35 min).
+  - Synthetic tests (test catalog + a launcher, anti-nuke, valuable structure, experimental):
+    the launcher fires at the open cluster and never into the known anti-nuke's cover, the open
+    cluster dies and the covered one stands; the sim intercepts a missile aimed into the cover;
+    the enemy AI answers the seen launcher (urgent SMD); an experimental recruits its escort,
+    which guards it, then attacks; all deterministic. 640/640 tests.
+- Golden hashes: the test-catalog AI match (hard vs normal) stays `0x5476_d7ca_cdbf_3aab` (the
+  test catalog has no T3 factory, launcher or experimental, so the new code never acts there),
+  hard52 `0x7f12_b2d3_2c96_8cc9` unchanged.
+- Measured and rejected: experimentals / launchers from 120 mass/s (lost 0–2 on a probe), and
+  from 150 / 200 with a launcher at 2× (50.0 % vs Phase 80 on the dev set); experimentals
+  without nukes (55.2 %, within noise of the kept 57.3 %); heavy artillery at 300 mass/s
+  (built in 1 of 48 games, no score change — 90k mass is rarely affordable in 60 min).
+- Leftovers: nukes are almost never intercepted between AIs (more SMDs cost more than they
+  save at these game lengths; an attacker does not saturate or snipe anti-nukes either); naval
+  experimentals are scored but never win against the amphibious land ones; air experimentals
+  only with T3 engineers' roster rights (the faction table's land experimental can be placed by
+  any engineer in the sim — the AI still waits for T3 tech); no experimental-vs-experimental
+  micro beyond targeting; T2 artillery and TML targeting are the Phase 19 ones (no TMD
+  avoidance); the sim loads launchers / SMDs whenever stored energy allows (no pause), so a
+  silo can starve energy-hungry builds; the speculative SMD is a fixed 35-min timer; tuning the
+  new knobs with `ai-tune --knobs` (they are in the search space) was not run.
 
 ### Phase 82 — Adaptive difficulty (planned)
 - AI that tracks the player's performance in a match and adjusts aggression/eco.

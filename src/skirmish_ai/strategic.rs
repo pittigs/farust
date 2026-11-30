@@ -390,7 +390,8 @@ impl Smart {
                 self.strat.structs.values().filter(|s| s.role == Role::MissileSilo && s.tier >= 3).count() as u32;
             let n = if self.strat.nuke_seen > 0 {
                 self.strat.smd_urgent = true;
-                1 + u32::from(silos_seen >= 2 || inc >= p.nuke_income * 2)
+                // Cover more clusters as income allows (an attacker aims around known cover).
+                (1 + (inc / p.nuke_income.max(1)) as u32).clamp(1, 3).max(1 + u32::from(silos_seen >= 2))
             } else if p.smd_tick > 0 && tick >= p.smd_tick && self.strat.t3_seen > 0 && inc >= p.nuke_income / 2 {
                 1
             } else {
