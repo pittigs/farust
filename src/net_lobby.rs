@@ -2569,7 +2569,9 @@ mod tests {
         let t0 = Instant::now();
         let listed = loop {
             let l = crate::rendezvous::query_lobbies(&rv_addr, &filter, 10).unwrap();
-            if l.first().is_some_and(|l| l.players == 6) {
+            // Ratings arrive asynchronously; wait until the listing carries all six of them.
+            let want_avg = (2000 + 1100 + 1800 + 1200 + 1500 + 1300) / 6;
+            if l.first().is_some_and(|l| l.players == 6 && l.rating_avg == want_avg) {
                 break l[0].clone();
             }
             assert!(t0.elapsed() < Duration::from_secs(10), "lobby never listed: {l:?}");
