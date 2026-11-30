@@ -1,0 +1,887 @@
+//! Phase 79: offline self-play tuner for the skirmish AI profiles.
+//!
+//! `farust ai-tune` hill-climbs the integer knobs of a [`Profile`] with a seeded (1+1)
+//! evolution strategy: every iteration mutates one to three knobs of the incumbent, plays
+//! the candidate against a fixed ladder pool (default `hard52,hard19`) on the tuning
+//! maps × seeds × both sides (parallel over `--threads`), rates everyone with the batch
+//! Elo ladder ([`elo_ratings`]) and keeps the candidate when its rating over the first
+//! pool member beats the incumbent's. Matches are deterministic, so a run is reproducible
+//! from its flags. The result is data (`data/ai/hard.profile`), not code.
+//!
+//! `farust ai-tune eval A B` plays a held-out head-to-head (maps / seeds not used while
+//! tuning) between two difficulties or profile files.
+
+use std::collections::BTreeSet;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use crate::jobs;
+use crate::skirmish::{Catalog, GameOptions, GameResult, MapContext, Skirmish};
+use crate::skirmish_ai::{Difficulty, Profile, ScriptedAi, elo_ratings};
+
+/// A player in a tuning or evaluation match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contestant {
+    pub name: String,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    Level(Difficulty),
+    Custom(Box<Profile>),
+}
+
+impl Contestant {
+    pub fn level(d: Difficulty) -> Self {
+        Self { name: d.name().to_string(), kind: Kind::Level(d) }
+    }
+
+    pub fn custom(name: &str, p: Profile) -> Self {
+        Self { name: name.to_string(), kind: Kind::Custom(Box::new(p)) }
+    }
+
+    /// A difficulty name (`hard`, `hard52`, …) or the path of a profile file.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        if let Ok(d) = spec.parse::<Difficulty>() {
+            return Ok(Self::level(d));
+        }
+        let src =
+            std::fs::read_to_string(spec).map_err(|e| format!("'{spec}' is no difficulty or profile file: {e}"))?;
+        let p = Profile::parse_text(&src).map_err(|e| format!("{spec}: {e}"))?;
+        let name = Path::new(spec).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or(spec.into());
+        Ok(Self::custom(&name, p))
+    }
+
+    /// The profile this contestant plays.
+    pub fn profile(&self) -> Profile {
+        match &self.kind {
+            Kind::Level(d) => Profile::of(*d),
+            Kind::Custom(p) => **p,
+        }
+    }
+
+    fn ai(&self, army: u8) -> ScriptedAi {
+        match &self.kind {
+            Kind::Level(d) => ScriptedAi::with_difficulty(army, *d),
+            Kind::Custom(p) => ScriptedAi::with_profile(army, **p),
+        }
+    }
+}
+
+/// One match: contestant `left` plays army 0, `right` army 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Game {
+    pub map: usize,
+    pub seed: u64,
+    pub factions: (usize, usize),
+    pub left: usize,
+    pub right: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outcome {
+    /// Winning side (0 = left, 1 = right); `None` for a draw or the tick limit.
+    pub winner: Option<u8>,
+    pub ticks: u64,
+    pub hash: u64,
+}
+
+/// Builds the world of a game (real maps in the CLI, the test catalog in tests).
+pub type WorldFn<'a> = dyn Fn(&Game) -> Result<Skirmish, String> + Sync + 'a;
+
+/// Plays `games` across `threads` workers; results in game order.
+pub fn play_games(
+    games: &[Game],
+    who: &[Contestant],
+    threads: usize,
+    max_ticks: u64,
+    make: &WorldFn<'_>,
+) -> Result<Vec<Outcome>, String> {
+    jobs::par_map_ordered(games, threads, |_, g| {
+        let mut w = make(g)?;
+        let mut a0 = who[g.left].ai(0);
+        let mut a1 = who[g.right].ai(1);
+        while w.tick() < max_ticks && w.result().is_none() {
+            a0.think(&mut w);
+            a1.think(&mut w);
+            w.step();
+        }
+        let winner = match w.result() {
+            Some(GameResult::Victory(a)) => Some(a),
+            _ => None,
+        };
+        Ok(Outcome { winner, ticks: w.tick(), hash: w.state_hash() })
+    })
+    .into_iter()
+    .collect()
+}
+
+/// Every (map, seed, factions) slot played from both sides between `a` and `b`.
+pub fn mirrored(slots: &[(usize, u64, (usize, usize))], a: usize, b: usize) -> Vec<Game> {
+    let mut out = Vec::with_capacity(slots.len() * 2);
+    for &(map, seed, factions) in slots {
+        out.push(Game { map, seed, factions, left: a, right: b });
+        out.push(Game { map, seed, factions, left: b, right: a });
+    }
+    out
+}
+
+/// Head-to-head tally from `who`'s point of view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub wins: u32,
+    pub losses: u32,
+    pub draws: u32,
+}
+
+impl Tally {
+    pub fn of(games: &[Game], out: &[Outcome], who: usize) -> Self {
+        let mut t = Tally::default();
+        for (g, o) in games.iter().zip(out) {
+            let side = if g.left == who {
+                0
+            } else if g.right == who {
+                1
+            } else {
+                continue;
+            };
+            match o.winner {
+                Some(s) if s == side => t.wins += 1,
+                Some(_) => t.losses += 1,
+                None => t.draws += 1,
+            }
+        }
+        t
+    }
+
+    pub fn games(&self) -> u32 {
+        self.wins + self.losses + self.draws
+    }
+
+    /// Wins as a percentage of all games.
+    pub fn win_pct(&self) -> f64 {
+        100.0 * self.wins as f64 / self.games().max(1) as f64
+    }
+
+    /// Score (wins + ½ draws) as a percentage.
+    pub fn score_pct(&self) -> f64 {
+        100.0 * (self.wins as f64 + 0.5 * self.draws as f64) / self.games().max(1) as f64
+    }
+}
+
+impl std::fmt::Display for Tally {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}-{}-{}", self.wins, self.losses, self.draws)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Search space & mutation
+// ---------------------------------------------------------------------------
+
+/// A tunable knob: integer range and mutation step (booleans are `0..=1`, step 1).
+#[derive(Debug, Clone, Copy)]
+pub struct Range {
+    pub name: &'static str,
+    pub lo: i64,
+    pub hi: i64,
+    pub step: i64,
+}
+
+const fn r(name: &'static str, lo: i64, hi: i64, step: i64) -> Range {
+    Range { name, lo, hi, step }
+}
+
+/// The knobs the tuner searches. Cadence / APM (`think`, `max_cmds`, `reorder`) stay
+/// fixed: they are a difficulty's fairness budget, not strategy.
+pub const SEARCH: &[Range] = &[
+    r("eng_base", 2, 8, 1),
+    r("eng_max", 6, 24, 2),
+    r("eng_parallel", 1, 5, 1),
+    r("max_land_fac", 3, 14, 1),
+    r("fac_per_income", 2, 9, 1),
+    r("queue_opening", 1, 5, 1),
+    r("energy_margin", 70, 160, 10),
+    r("energy_ratio", 3, 10, 1),
+    r("max_pgen_batch", 1, 6, 1),
+    r("attack_ratio", 60, 220, 10),
+    r("retreat_ratio", 0, 320, 20),
+    r("min_attack_power", 300, 3000, 150),
+    r("raids", 0, 6, 1),
+    r("guards", 0, 8, 1),
+    r("mex_danger", 0, 600, 30),
+    r("mex_upgrade_income", 6, 40, 2),
+    r("mex_parallel", 1, 5, 1),
+    r("exp_income", 30, 160, 10),
+    r("fac_t2_income", 6, 40, 3),
+    r("fac_t3_income", 20, 80, 5),
+    r("air_income", 6, 60, 4),
+    r("mex_t3_income", 20, 80, 5),
+    r("raid_start", 600, 6000, 600),
+    r("hurt_pct", 0, 60, 5),
+    r("defend_urgent", 30, 200, 10),
+    r("pd_income", 3, 30, 2),
+    r("tech_push", 0, 1, 1),
+    r("scouting", 0, 1, 1),
+    r("fac_upgrade", 0, 1, 1),
+    r("air", 0, 1, 1),
+    r("naval", 0, 1, 1),
+    r("energy_by_mass", 0, 1, 1),
+];
+
+fn splitmix(x: &mut u64) -> u64 {
+    *x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn below(rng: &mut u64, n: u64) -> u64 {
+    splitmix(rng) % n.max(1)
+}
+
+/// Replaces "derived" zero values by what they derive to, so the search starts from the
+/// profile's actual behaviour (`exp_income` / `pd_income` 0 = difficulty default).
+pub fn explicit(mut p: Profile) -> Profile {
+    if p.exp_income == 0 {
+        p.exp_income = if p.micro { 70 } else { 90 };
+    }
+    if p.pd_income == 0 {
+        p.pd_income = if p.micro {
+            10
+        } else if p.tech {
+            8
+        } else {
+            5
+        };
+    }
+    p
+}
+
+/// Keeps related knobs consistent after a mutation.
+fn repair(p: &mut Profile) {
+    p.eng_max = p.eng_max.max(p.eng_base);
+    p.fac_t3_income = p.fac_t3_income.max(p.fac_t2_income);
+}
+
+/// One to three knobs of `p` moved by 1..=`scale` steps (booleans flipped). Returns the
+/// candidate and a description such as `attack_ratio 110->130`.
+pub fn mutate(p: &Profile, rng: &mut u64, scale: i64) -> (Profile, String) {
+    loop {
+        let (q, desc) = mutate_once(p, rng, scale);
+        if q != *p {
+            return (q, desc);
+        }
+    }
+}
+
+fn mutate_once(p: &Profile, rng: &mut u64, scale: i64) -> (Profile, String) {
+    let n = 1 + below(rng, 3) as usize;
+    let mut q = *p;
+    let mut picked: Vec<usize> = Vec::new();
+    while picked.len() < n {
+        let k = below(rng, SEARCH.len() as u64) as usize;
+        if !picked.contains(&k) {
+            picked.push(k);
+        }
+    }
+    for &k in &picked {
+        let r = SEARCH[k];
+        let cur = q.knob(r.name).unwrap_or(r.lo);
+        let mag = r.step * (1 + below(rng, scale.max(1) as u64) as i64);
+        let up = below(rng, 2) == 0;
+        let mut v = if up { cur + mag } else { cur - mag };
+        if v > r.hi || v < r.lo {
+            v = if up { cur - mag } else { cur + mag };
+        }
+        let mut v = v.clamp(r.lo, r.hi);
+        if v == cur {
+            v = if cur + r.step <= r.hi { cur + r.step } else { cur - r.step };
+        }
+        q.set_knob(r.name, v).expect("search knob exists");
+    }
+    repair(&mut q);
+    let desc: Vec<String> = Profile::KNOBS
+        .iter()
+        .filter_map(|k| {
+            let (a, b) = (p.knob(k)?, q.knob(k)?);
+            (a != b).then(|| format!("{k} {a}->{b}"))
+        })
+        .collect();
+    (q, desc.join(", "))
+}
+
+// ---------------------------------------------------------------------------
+// Tuner
+// ---------------------------------------------------------------------------
+
+/// Tuning set-up shared by every iteration.
+pub struct TuneSetup<'a> {
+    /// `(map, seed, factions)` slots; each is played from both sides against every pool member.
+    pub slots: Vec<(usize, u64, (usize, usize))>,
+    /// Fixed ladder opponents; the first is the anchor fitness is measured over.
+    pub pool: Vec<Contestant>,
+    pub threads: usize,
+    pub max_ticks: u64,
+    pub make: &'a WorldFn<'a>,
+    /// Racing: a candidate whose score against the anchor trails the incumbent's by more
+    /// than this many points (wins + ½ draws) is rejected without its other pool games.
+    pub race: Option<f64>,
+}
+
+/// Fitness of one profile against the pool.
+#[derive(Debug, Clone)]
+pub struct Rating {
+    /// Ladder Elo of the profile minus the anchor's.
+    pub elo: f64,
+    pub vs: Vec<Tally>,
+    /// Mean game length in ticks.
+    pub ticks: u64,
+    /// Rejected early by racing (only `vs[0]` was played; `elo` is −∞).
+    pub raced: bool,
+}
+
+fn points(t: &Tally) -> f64 {
+    t.wins as f64 + 0.5 * t.draws as f64
+}
+
+/// Pool-internal games, played once so the ladder has fixed anchors.
+pub struct Ladder {
+    games: Vec<Game>,
+    outcomes: Vec<Outcome>,
+}
+
+impl TuneSetup<'_> {
+    pub fn ladder(&self) -> Result<Ladder, String> {
+        let mut games = Vec::new();
+        for i in 0..self.pool.len() {
+            for j in i + 1..self.pool.len() {
+                games.extend(mirrored(&self.slots, i, j));
+            }
+        }
+        let outcomes = play_games(&games, &self.pool, self.threads, self.max_ticks, self.make)?;
+        Ok(Ladder { games, outcomes })
+    }
+
+    /// Rates `p` (contestant index `pool.len()`) against the pool.
+    /// With `bar`, the anchor games are played first and the candidate is dropped when its
+    /// points against the anchor fall below `bar`.
+    pub fn rate(&self, p: &Profile, ladder: &Ladder, bar: Option<f64>) -> Result<Rating, String> {
+        let me = self.pool.len();
+        let mut who = self.pool.clone();
+        who.push(Contestant::custom("candidate", *p));
+        let mut games = mirrored(&self.slots, me, 0);
+        let mut outcomes = play_games(&games, &who, self.threads, self.max_ticks, self.make)?;
+        if let Some(bar) = bar {
+            let t = Tally::of(&games, &outcomes, me);
+            if points(&t) < bar {
+                let ticks = outcomes.iter().map(|o| o.ticks).sum::<u64>() / outcomes.len().max(1) as u64;
+                return Ok(Rating { elo: f64::NEG_INFINITY, vs: vec![t], ticks, raced: true });
+            }
+        }
+        let mut rest = Vec::new();
+        for i in 1..self.pool.len() {
+            rest.extend(mirrored(&self.slots, me, i));
+        }
+        outcomes.extend(play_games(&rest, &who, self.threads, self.max_ticks, self.make)?);
+        games.extend(rest);
+        let vs: Vec<Tally> = (0..self.pool.len())
+            .map(|i| {
+                let idx: Vec<usize> = (0..games.len()).filter(|&k| games[k].left == i || games[k].right == i).collect();
+                let g: Vec<Game> = idx.iter().map(|&k| games[k]).collect();
+                let o: Vec<Outcome> = idx.iter().map(|&k| outcomes[k]).collect();
+                Tally::of(&g, &o, me)
+            })
+            .collect();
+        let mut rows: Vec<(usize, usize, Option<u8>)> = Vec::new();
+        for (g, o) in ladder.games.iter().zip(&ladder.outcomes).chain(games.iter().zip(&outcomes)) {
+            rows.push((g.left, g.right, o.winner));
+        }
+        let elo = elo_ratings(&rows);
+        let ticks = outcomes.iter().map(|o| o.ticks).sum::<u64>() / outcomes.len().max(1) as u64;
+        Ok(Rating { elo: elo[&me] - elo[&0], vs, ticks, raced: false })
+    }
+}
+
+/// Result of [`tune`].
+pub struct Tuned {
+    pub best: Profile,
+    pub rating: Rating,
+    pub start_rating: Rating,
+    pub accepted: Vec<(usize, String, f64)>,
+    pub iterations: usize,
+}
+
+/// Per-iteration callback of [`tune`]: `(iteration, candidate, its rating, mutation,
+/// accepted, incumbent rating before this iteration)`.
+pub type OnIter<'a> = dyn FnMut(usize, &Profile, &Rating, &str, bool, &Rating) + 'a;
+
+/// Seeded (1+1)-ES: `iters` mutations of `start`, kept when the ladder rating improves.
+/// `on_iter` sees every iteration (for logging / checkpointing the incumbent).
+pub fn tune(
+    setup: &TuneSetup<'_>,
+    start: Profile,
+    iters: usize,
+    rng_seed: u64,
+    deadline: Option<Instant>,
+    on_iter: &mut OnIter<'_>,
+) -> Result<Tuned, String> {
+    let ladder = setup.ladder()?;
+    let mut best = explicit(start);
+    let mut best_r = setup.rate(&best, &ladder, None)?;
+    let start_rating = best_r.clone();
+    let mut rng = rng_seed ^ 0x7E57_AB1E_0000_0079;
+    let mut scale = 2i64;
+    let mut fails = 0;
+    let mut tried: BTreeSet<u64> = BTreeSet::new();
+    tried.insert(best.digest());
+    let mut accepted = Vec::new();
+    let mut done = 0;
+    for it in 1..=iters {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            break;
+        }
+        let (mut cand, mut desc) = mutate(&best, &mut rng, scale);
+        for _ in 0..32 {
+            if !tried.contains(&cand.digest()) {
+                break;
+            }
+            (cand, desc) = mutate(&best, &mut rng, scale);
+        }
+        tried.insert(cand.digest());
+        let bar = setup.race.map(|m| points(&best_r.vs[0]) - m);
+        let r = setup.rate(&cand, &ladder, bar)?;
+        let keep = r.elo > best_r.elo;
+        on_iter(it, &cand, &r, &desc, keep, &best_r);
+        if keep {
+            best = cand;
+            best_r = r;
+            accepted.push((it, desc, best_r.elo));
+            scale = (scale + 1).min(3);
+            fails = 0;
+        } else {
+            fails += 1;
+            if fails >= 6 {
+                scale = (scale - 1).max(1);
+                fails = 0;
+            }
+        }
+        done = it;
+    }
+    Ok(Tuned { best, rating: best_r, start_rating, accepted, iterations: done })
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+struct Common {
+    game_dir: Option<PathBuf>,
+    maps: String,
+    seeds: String,
+    factions: String,
+    max_ticks: u64,
+    threads: usize,
+}
+
+fn parse_seeds(s: &str) -> Result<Vec<u64>, String> {
+    let mut out = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+        if let Some((a, b)) = part.split_once('-') {
+            let a: u64 = a.trim().parse().map_err(|_| format!("invalid seed range '{part}'"))?;
+            let b: u64 = b.trim().parse().map_err(|_| format!("invalid seed range '{part}'"))?;
+            out.extend(a..=b);
+        } else {
+            out.push(part.parse().map_err(|_| format!("invalid seed '{part}'"))?);
+        }
+    }
+    if out.is_empty() {
+        return Err("--seeds lists no seeds".into());
+    }
+    Ok(out)
+}
+
+/// `uef:cybran,aeon:seraphim` (or the arena's `uef,cybran`), cycled over the seeds.
+fn parse_factions(cat: &Catalog, s: &str) -> Result<Vec<(usize, usize)>, String> {
+    let idx = |k: &str| cat.faction_index(k.trim()).ok_or_else(|| format!("unknown faction '{}'", k.trim()));
+    if !s.contains(':') {
+        let parts: Vec<&str> = s.split(',').collect();
+        if parts.len() != 2 {
+            return Err(format!("--factions expects A:B pairs or A,B (got '{s}')"));
+        }
+        return Ok(vec![(idx(parts[0])?, idx(parts[1])?)]);
+    }
+    s.split(',')
+        .filter(|x| !x.trim().is_empty())
+        .map(|pair| {
+            let (a, b) = pair.split_once(':').ok_or_else(|| format!("faction pair '{pair}' must be A:B"))?;
+            Ok((idx(a)?, idx(b)?))
+        })
+        .collect()
+}
+
+fn value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
+    *i += 1;
+    args.get(*i).map(String::as_str).ok_or_else(|| format!("{flag} needs a value"))
+}
+
+struct Loaded {
+    catalog: Catalog,
+    maps: Vec<MapContext>,
+    slots: Vec<(usize, u64, (usize, usize))>,
+}
+
+fn load(c: &Common) -> Result<Loaded, String> {
+    let game_dir = c.game_dir.clone().unwrap_or_else(crate::scd::default_game_dir);
+    let catalog = Catalog::load(&game_dir)?;
+    let pairs = parse_factions(&catalog, &c.factions)?;
+    let seeds = parse_seeds(&c.seeds)?;
+    let mut maps = Vec::new();
+    for id in c.maps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        maps.push(MapContext::load(&game_dir, id)?);
+    }
+    if maps.is_empty() {
+        return Err("--maps lists no maps".into());
+    }
+    let mut slots = Vec::new();
+    for m in 0..maps.len() {
+        for (k, &s) in seeds.iter().enumerate() {
+            slots.push((m, s, pairs[k % pairs.len()]));
+        }
+    }
+    Ok(Loaded { catalog, maps, slots })
+}
+
+fn world_fn<'a>(l: &'a Loaded, options: GameOptions) -> impl Fn(&Game) -> Result<Skirmish, String> + Sync + 'a {
+    move |g: &Game| {
+        Ok(Skirmish::on_map(l.catalog.clone(), &l.maps[g.map], &[(0, g.factions.0), (1, g.factions.1)], g.seed)?
+            .with_options(options))
+    }
+}
+
+/// `farust ai-tune ...` / `farust ai-tune eval A B ...`.
+pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
+    let eval = args.get(2).is_some_and(|a| a == "eval");
+    let mut c = Common {
+        game_dir: None,
+        maps: "SCMP_001,SCMP_002,SCMP_005,SCMP_009,SCMP_014".into(),
+        seeds: "1-4".into(),
+        factions: "uef:cybran,aeon:seraphim,cybran:aeon,seraphim:uef".into(),
+        max_ticks: 36_000,
+        threads: jobs::default_thread_count(),
+    };
+    let mut iters = 60usize;
+    let mut pool = "hard52,hard19".to_string();
+    let mut start = "hard52".to_string();
+    let mut out: Option<PathBuf> = None;
+    let mut log: Option<PathBuf> = None;
+    let mut rng = 79u64;
+    let mut minutes: Option<f64> = None;
+    let mut json: Option<PathBuf> = None;
+    let mut race: Option<f64> = None;
+    let mut names: Vec<String> = Vec::new();
+    let mut i = if eval { 3 } else { 2 };
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--maps" => c.maps = value(args, &mut i, a)?.into(),
+            "--seeds" => c.seeds = value(args, &mut i, a)?.into(),
+            "--factions" => c.factions = value(args, &mut i, a)?.into(),
+            "--max-ticks" => c.max_ticks = value(args, &mut i, a)?.parse().map_err(|_| "invalid --max-ticks")?,
+            "--threads" => {
+                c.threads = value(args, &mut i, a)?.parse::<usize>().map_err(|_| "invalid --threads")?.max(1)
+            }
+            "--iters" => iters = value(args, &mut i, a)?.parse().map_err(|_| "invalid --iters")?,
+            "--pool" => pool = value(args, &mut i, a)?.into(),
+            "--start" => start = value(args, &mut i, a)?.into(),
+            "--out" => out = Some(value(args, &mut i, a)?.into()),
+            "--log" => log = Some(value(args, &mut i, a)?.into()),
+            "--rng" => rng = value(args, &mut i, a)?.parse().map_err(|_| "invalid --rng")?,
+            "--minutes" => minutes = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --minutes")?),
+            "--json" => json = Some(value(args, &mut i, a)?.into()),
+            "--race" => race = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --race")?),
+            "--victory" | "--unit-cap" => i += 1,
+            f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for ai-tune")),
+            p => {
+                if eval && names.len() < 2 {
+                    names.push(p.to_string());
+                } else if c.game_dir.is_none() {
+                    c.game_dir = Some(PathBuf::from(p));
+                } else {
+                    return Err(format!("unexpected argument '{p}'"));
+                }
+            }
+        }
+        i += 1;
+    }
+    if eval {
+        if names.len() != 2 {
+            return Err(
+                "usage: farust ai-tune eval A B [--maps ..] [--seeds ..] (A/B: difficulty or profile file)".into()
+            );
+        }
+        return cmd_eval(&c, &names[0], &names[1], json.as_deref(), options);
+    }
+    let pool: Vec<Contestant> =
+        pool.split(',').map(str::trim).filter(|s| !s.is_empty()).map(Contestant::parse).collect::<Result<_, _>>()?;
+    if pool.is_empty() {
+        return Err("--pool lists no opponents".into());
+    }
+    let start = Contestant::parse(&start)?;
+    let l = load(&c)?;
+    let make = world_fn(&l, options);
+    let setup =
+        TuneSetup { slots: l.slots.clone(), pool, threads: c.threads, max_ticks: c.max_ticks, make: &make, race };
+    let per_iter = setup.slots.len() * 2 * setup.pool.len();
+    let flags = format!(
+        "--maps {} --seeds {} --factions {} --pool {} --start {} --iters {iters} --rng {rng} --max-ticks {}{}",
+        c.maps,
+        c.seeds,
+        c.factions,
+        setup.pool.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(","),
+        start.name,
+        c.max_ticks,
+        race.map(|m| format!(" --race {m}")).unwrap_or_default()
+    );
+    println!("ai-tune: {per_iter} games per candidate, {} threads; {flags}", c.threads);
+    let mut log_file = match &log {
+        Some(p) => Some(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .map_err(|e| format!("open {}: {e}", p.display()))?,
+        ),
+        None => None,
+    };
+    let mut emit = |line: &str| {
+        println!("{line}");
+        if let Some(f) = log_file.as_mut() {
+            let _ = writeln!(f, "{line}");
+        }
+    };
+    emit(&format!("# ai-tune {flags}"));
+    let t0 = Instant::now();
+    let deadline = minutes.map(|m| t0 + std::time::Duration::from_secs_f64(m * 60.0));
+    let pool_names: Vec<String> = setup.pool.iter().map(|p| p.name.clone()).collect();
+    let fmt_vs =
+        |r: &Rating| r.vs.iter().zip(&pool_names).map(|(t, n)| format!("vs {n} {t}")).collect::<Vec<_>>().join(" ");
+    let out_path = out.clone();
+    let write_profile = |p: &Profile, r: &Rating, it: usize| -> Result<(), String> {
+        let Some(path) = &out_path else { return Ok(()) };
+        let header = format!(
+            "farust AI profile — Phase 79 self-play tuned `hard` (checked-in data, not code).\n\
+             Generated by `farust ai-tune {flags}` (iteration {it}).\n\
+             Tuning ladder: Elo {:+.1} over {}; {}.\n\
+             Keys marked with a trailing comment differ from the base profile.",
+            r.elo,
+            pool_names[0],
+            fmt_vs(r)
+        );
+        std::fs::write(path, p.to_text(Difficulty::Hard52, &header))
+            .map_err(|e| format!("write {}: {e}", path.display()))
+    };
+    let mut ckpt_err: Option<String> = None;
+    let res = tune(&setup, start.profile(), iters, rng, deadline, &mut |it, cand, r, desc, keep, best_r| {
+        if it == 1 {
+            emit(&format!("start  elo {:+7.1}  {}  avg {}t", best_r.elo, fmt_vs(best_r), best_r.ticks));
+        }
+        emit(&format!(
+            "iter {it:>3}  elo {:+7.1} (best {:+7.1})  {}  avg {}t  [{desc}]{}  {:.0}s",
+            r.elo,
+            best_r.elo,
+            fmt_vs(r),
+            r.ticks,
+            if keep {
+                "  ACCEPT"
+            } else if r.raced {
+                "  (raced out)"
+            } else {
+                ""
+            },
+            t0.elapsed().as_secs_f64()
+        ));
+        if keep && let Err(e) = write_profile(cand, r, it) {
+            ckpt_err = Some(e);
+        }
+    })?;
+    if let Some(e) = ckpt_err {
+        return Err(e);
+    }
+    write_profile(&res.best, &res.rating, res.iterations)?;
+    emit(&format!(
+        "done: {} iterations, {} accepted, elo {:+.1} -> {:+.1} over {} in {:.0}s",
+        res.iterations,
+        res.accepted.len(),
+        res.start_rating.elo,
+        res.rating.elo,
+        pool_names[0],
+        t0.elapsed().as_secs_f64()
+    ));
+    for k in Profile::KNOBS {
+        let (a, b) = (explicit(start.profile()).knob(k), res.best.knob(k));
+        if a != b {
+            emit(&format!("  {k}: {} -> {}", a.unwrap_or(0), b.unwrap_or(0)));
+        }
+    }
+    if let Some(p) = &out {
+        println!("profile: {}", p.display());
+    }
+    Ok(())
+}
+
+fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, options: GameOptions) -> Result<(), String> {
+    let who = vec![Contestant::parse(a)?, Contestant::parse(b)?];
+    let l = load(c)?;
+    let make = world_fn(&l, options);
+    let games = mirrored(&l.slots, 0, 1);
+    let t0 = Instant::now();
+    let out = play_games(&games, &who, c.threads, c.max_ticks, &make)?;
+    let secs = t0.elapsed().as_secs_f64();
+    let t = Tally::of(&games, &out, 0);
+    println!(
+        "ai-tune eval: {} vs {} — {} games ({} map(s) x seeds {} x 2 sides, max {} ticks, {} threads, {secs:.0}s)",
+        who[0].name,
+        who[1].name,
+        games.len(),
+        l.maps.len(),
+        c.seeds,
+        c.max_ticks,
+        c.threads
+    );
+    for (m, map) in l.maps.iter().enumerate() {
+        let idx: Vec<usize> = (0..games.len()).filter(|&k| games[k].map == m).collect();
+        let g: Vec<Game> = idx.iter().map(|&k| games[k]).collect();
+        let o: Vec<Outcome> = idx.iter().map(|&k| out[k]).collect();
+        let t = Tally::of(&g, &o, 0);
+        println!("  {:<9} {} {t}  ({:.0} % wins)", map.map_id, who[0].name, t.win_pct());
+    }
+    let elo = elo_ratings(&games.iter().zip(&out).map(|(g, o)| (g.left, g.right, o.winner)).collect::<Vec<_>>());
+    println!(
+        "result: {} {t} vs {} — {:.1} % wins, {:.1} % score, {:.1} % of decisive; elo {:+.0}",
+        who[0].name,
+        who[1].name,
+        t.win_pct(),
+        t.score_pct(),
+        100.0 * t.wins as f64 / (t.wins + t.losses).max(1) as f64,
+        elo[&0] - elo[&1]
+    );
+    if let Some(path) = json {
+        let rows: Vec<String> = games
+            .iter()
+            .zip(&out)
+            .map(|(g, o)| {
+                format!(
+                    "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{},\"ticks\":{},\"hash\":\"{:016x}\"}}",
+                    l.maps[g.map].map_id,
+                    g.seed,
+                    who[g.left].name,
+                    who[g.right].name,
+                    o.winner.map(|w| w.to_string()).unwrap_or("null".into()),
+                    o.ticks,
+                    o.hash
+                )
+            })
+            .collect();
+        let body = format!(
+            "{{\"a\":\"{}\",\"b\":\"{}\",\"wins\":{},\"losses\":{},\"draws\":{},\"results\":[{}]}}\n",
+            who[0].name,
+            who[1].name,
+            t.wins,
+            t.losses,
+            t.draws,
+            rows.join(",")
+        );
+        std::fs::write(path, body).map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skirmish::tests::test_world;
+
+    fn test_make(g: &Game) -> Result<Skirmish, String> {
+        Ok(test_world(g.seed))
+    }
+
+    #[test]
+    fn mutations_are_seeded_bounded_and_change_the_profile() {
+        let base = explicit(Profile::of(Difficulty::Hard52));
+        let (mut r1, mut r2) = (7u64, 7u64);
+        for _ in 0..200 {
+            let (a, da) = mutate(&base, &mut r1, 3);
+            let (b, db) = mutate(&base, &mut r2, 3);
+            assert_eq!((a, &da), (b, &db), "same rng, same mutation");
+            assert_ne!(a, base, "{da}");
+            assert!(!da.is_empty());
+            for r in SEARCH {
+                let v = a.knob(r.name).unwrap();
+                assert!(v >= r.lo && v <= r.hi, "{} = {v}", r.name);
+            }
+            assert!(a.eng_max >= a.eng_base && a.fac_t3_income >= a.fac_t2_income);
+        }
+        for r in SEARCH {
+            assert!(base.knob(r.name).is_some(), "{} is a profile key", r.name);
+        }
+    }
+
+    #[test]
+    fn explicit_defaults_play_identically() {
+        // exp_income / pd_income 0 derive to what `explicit` writes, so the tuner's start
+        // point plays exactly like the profile it came from.
+        let who =
+            [Contestant::level(Difficulty::Hard52), Contestant::custom("x", explicit(Profile::of(Difficulty::Hard52)))];
+        let games = [
+            Game { map: 0, seed: 5, factions: (0, 0), left: 0, right: 0 },
+            Game { map: 0, seed: 5, factions: (0, 0), left: 1, right: 1 },
+        ];
+        let out = play_games(&games, &who, 2, 1_500, &test_make).unwrap();
+        assert_eq!(out[0], out[1]);
+    }
+
+    #[test]
+    fn games_are_deterministic_across_thread_counts() {
+        let who = [Contestant::level(Difficulty::Hard), Contestant::level(Difficulty::Normal)];
+        let games = mirrored(&[(0, 3, (0, 0)), (0, 4, (0, 0))], 0, 1);
+        let a = play_games(&games, &who, 1, 1_200, &test_make).unwrap();
+        let b = play_games(&games, &who, 4, 1_200, &test_make).unwrap();
+        assert_eq!(a, b);
+        let t = Tally::of(&games, &a, 0);
+        assert_eq!(t.games(), 4);
+    }
+
+    #[test]
+    fn tuner_runs_and_only_accepts_improvements() {
+        let setup = TuneSetup {
+            slots: vec![(0, 1, (0, 0))],
+            pool: vec![Contestant::level(Difficulty::Hard52), Contestant::level(Difficulty::Easy)],
+            threads: 4,
+            max_ticks: 600,
+            make: &test_make,
+            race: Some(0.5),
+        };
+        let mut seen = Vec::new();
+        let res = tune(&setup, Profile::of(Difficulty::Hard52), 3, 1, None, &mut |it, _, r, _, keep, best| {
+            seen.push((it, r.elo, keep, best.elo));
+        })
+        .unwrap();
+        assert_eq!(res.iterations, 3);
+        assert_eq!(seen.len(), 3);
+        for (_, elo, keep, best) in &seen {
+            assert_eq!(*keep, elo > best);
+        }
+        assert!(res.rating.elo >= res.start_rating.elo);
+        assert_eq!(res.rating.vs.len(), 2);
+    }
+
+    #[test]
+    fn seeds_and_factions_parse() {
+        assert_eq!(parse_seeds("1-3,7").unwrap(), vec![1, 2, 3, 7]);
+        assert!(parse_seeds("x").is_err());
+    }
+}

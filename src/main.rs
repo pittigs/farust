@@ -1,6 +1,7 @@
 mod ai_build;
 mod ai_legacy;
 mod ai_threat;
+mod ai_tune;
 mod audio_play;
 mod base_manager;
 mod blueprint;
@@ -147,6 +148,12 @@ fn print_usage() {
         "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]"
     );
     eprintln!(
+        "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--out FILE] [--log FILE]"
+    );
+    eprintln!(
+        "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..] [--max-ticks N] [--threads K] [--json FILE]"
+    );
+    eprintln!(
         "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
     );
     eprintln!(
@@ -245,6 +252,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "menu" => cmd_menu(args, connect_lobby),
         "rendezvous" => cmd_rendezvous(args),
         "ai-arena" => cmd_ai_arena(args),
+        "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
         "inventory" => {
             let game_dir = positional_after(args, 2).unwrap_or_else(scd::default_game_dir);
             let gamedata = scd::gamedata_dir(&game_dir);

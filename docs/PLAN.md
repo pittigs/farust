@@ -1915,10 +1915,67 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Arc M — AI IV (79–82)
 
-### Phase 79 — Self-play tuner (planned)
-- Offline tuner that runs arena matches (`--threads`) and hill-climbs AI profile
-  parameters against the Elo ladder; results checked in as data, not code.
-- Exit: tuned "hard" beats the current hard ≥ 60 % over 200 held-out games.
+### Phase 79 — Self-play tuner (done)
+- AI profiles are data: every `Profile` field is an integer knob with a `key = value` file
+  format (`base = <difficulty>` + overrides, `#` comments; `Profile::parse_text` /
+  `to_text`). Former constants became knobs with unchanged defaults (`fac_t2_income`,
+  `fac_t3_income`, `air_income`, `mex_t3_income`, `raid_start`, `hurt_pct`,
+  `defend_urgent`, `pd_income`, plus a new `energy_by_mass` switch, off). `hard` is
+  `data/ai/hard.profile`, embedded with `include_str!` so every peer of a build plays the
+  same AI; the hand-written Phase 52 hard is frozen as `hard52` (benchmark only, not in
+  the menu, like `hard19`). The net handshake carries `skirmish_ai::profiles_digest()`
+  (protocol v21) and refuses peers whose AI profiles differ. Sim rules unchanged
+  (`RULES_VERSION` 14).
+- `farust ai-tune` (`src/ai_tune.rs`): seeded (1+1)-ES over 31 knobs (`ai_tune::SEARCH`:
+  economy, factories, energy, engagement ratios, raids / guards, expansion risk, tech
+  thresholds, a few on/off switches; cadence / APM — `think`, `max_cmds`, `reorder` —
+  stay fixed). Each iteration mutates 1–3 knobs of the incumbent (1–3 steps, step scale
+  adapts: up on success, down after 6 failures), plays the candidate against a ladder
+  pool (default `hard52,hard19`) on maps × seeds × both sides in parallel (`--threads`,
+  `jobs::par_map_ordered`), rates everyone with the batch Elo ladder
+  (`elo_ratings`, now generic over the player key) including the pool's own games, and
+  keeps the candidate when its Elo over `hard52` beats the incumbent's. `--race N` drops a
+  candidate whose anchor score trails the incumbent by more than N points before its other
+  pool games. Deterministic and reproducible from the flags; accepted profiles are
+  checkpointed to `--out`, every iteration is logged (`--log`; this run: `data/ai/hard.tune.log`),
+  `--minutes` caps the run.
+  `farust ai-tune eval A B` plays a mirrored head-to-head between difficulties or profile
+  files (per-map tallies, win / score / decisive %, Elo, `--json`).
+- Run: stage 1 `--maps SCMP_001,002,005,009,014 --seeds 1-4` (factions cycled
+  uef:cybran, aeon:seraphim, cybran:aeon, seraphim:uef), 80 games per candidate, 30k-tick
+  limit, ~2 min per iteration on 16 threads: 50 iterations, 9 accepted, tuning Elo
+  +0.2 → +77.1 over hard52. Stage 2 (mirror factions, `--race 3`, from stage 1) reached
+  +54.9 on its own set but validated worse, so stage 1 was kept. Selection between the
+  two used a separate validation set (held-out maps, seeds 201–204): stage 1 27-8-5
+  (73.8 % score), stage 2 22-10-8 (65 %).
+- Tuned `hard` vs `hard52`: fac_per_income 4→3, queue_opening 3→1, energy_margin
+  100→110, max_pgen_batch 2→4, guards 3→5, mex_danger 150→180, mex_parallel 2→1,
+  tech_push off, air_income 18→14, mex_t3_income 40→35 (exp_income 70 / pd_income 10 are
+  hard52's derived defaults written out). Leaner opening queue, more factories per
+  income, bigger power batches, more home guards, a little more expansion risk.
+- Exit (held-out: `SCMP_003/004/006/007/010` × seeds 101–120 × both sides = 200 games,
+  60-min limit, none used while tuning or validating): mirror factions (uef / aeon /
+  cybran / seraphim cycled) tuned hard 113 – 55 – 32 vs hard52 = 64.5 % score, 67.3 % of
+  decisive games, Elo +88 (56.5 % outright wins); mixed factions 111 – 72 – 17 = 59.8 %
+  score, 60.7 % of decisive, Elo +56. Ladder context (80 held-out mirror games each):
+  vs hard19 62.5 % score, vs normal 80.6 %. Done on score / decisive games; outright wins
+  alone stay below 60 % because of the 16 % draws.
+- Golden hashes: the test-catalog AI match (hard vs normal, seed 4242) re-baselined
+  deliberately to `0x5476_d7ca_cdbf_3aab`; hard52 vs normal keeps the old
+  `0x7f12_b2d3_2c96_8cc9` pin (frozen benchmark unchanged). Phase 4 `35db8f2bd7a6faf2`
+  unchanged; normal / easy / adaptive / hard19 behaviour unchanged. Mission `ai hard` slots
+  now play the tuned profile. 497/497 tests.
+- Lessons / leftovers: mixed-faction pairs are dominated by faction strength (mirrored
+  games mostly split 1-1 whatever the AI does), so the stage-1 gain looked like noise on
+  mixed validation (52 %) but is clear with mirror factions — tune and evaluate with
+  mirror factions next time. The tuning-set Elo overstates the gain (deterministic seeds
+  are overfit); always validate on held-out seeds. `energy_by_mass` (energy planned for
+  the mass-throttled drain) lost 33.8 % vs hard52 and stays off, although one aeon side
+  still overbuilds generators while mass-starved in long games. Seraphim vs seraphim on
+  `SCMP_013` (Winter Duel) ends in a draw at tick 131 with both commanders dead (sim
+  issue, excluded from evaluation). Stage 2 was cut short by a machine restart after 10
+  iterations. Next: per-faction / per-map-type profiles, mirror-faction tuning with more
+  seeds, personalities and normal through the same tuner.
 
 ### Phase 80 — Naval & air depth (planned)
 - Naval build/attack logic (fleets, sub hunting, shore bombardment), air control
