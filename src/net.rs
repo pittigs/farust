@@ -4706,4 +4706,93 @@ pub(crate) mod tests {
         assert!(!cache_dir.exists() || std::fs::read_dir(&cache_dir).unwrap().count() == 0);
         let _ = std::fs::remove_dir_all(&cache_dir);
     }
+
+    /// Phase 88: the CLI host path streams the map to a client without it; a host that sends a
+    /// tampered map (byte flipped / forged content) or an oversize one is refused, nothing is
+    /// cached and the host gets the rejection.
+    #[test]
+    fn map_sync_over_the_handshake_and_tamper_or_oversize_refusal() {
+        use crate::map_pack::{MapSyncCfg, TempDir, encode_map_bundle, hash_map_dir, write_test_map};
+        let host_game = TempDir::new("wire_host");
+        let host_dir = write_test_map(&host_game.0.join("maps"), "PACK_W", 3);
+        let want = hash_map_dir(&host_dir).unwrap();
+        let client_game = TempDir::new("wire_client");
+        let cache = TempDir::new("wire_cache");
+        let cfg = |sub: &str| MapSyncCfg {
+            game_dir: client_game.0.clone(),
+            cache_dir: cache.0.join(sub),
+            progress: Some(Default::default()),
+        };
+        let mut hs = handshake(2, 2, 88, 30);
+        hs.map_id = "PACK_W".into();
+        hs.map_hash = want.hash;
+        hs.map_dir = Some(host_dir.clone());
+
+        // Honest CLI host.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host_t = std::thread::spawn(move || {
+            LockstepHost::accept_players_with_mods(listener, &hs_host, &[], &mut |_, _| {}).map(|_| ())
+        });
+        let ok_cfg = cfg("ok");
+        let (_c, chs, _) = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &ok_cfg).unwrap();
+        host_t.join().unwrap().unwrap();
+        let got = chs.map_dir.clone().unwrap();
+        assert_eq!(hash_map_dir(&got).unwrap(), want);
+        assert_eq!(chs.map_identity().unwrap().hash, want.hash);
+        let ctx = crate::skirmish::MapContext::load_for_handshake(&client_game.0, &chs).unwrap();
+        assert_eq!((ctx.map_id.as_str(), ctx.starts.len()), ("PACK_W", 4));
+        // A second join finds the cached copy and requests nothing.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_again = hs.clone();
+        let host_t = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ps = PeerStream::Tcp(stream);
+            ps.write_frame(&encode_handshake(&hs_again)).unwrap();
+            decode_mod_sync_req(&ps.read_frame().unwrap()).unwrap()
+        });
+        let (_c, chs2, _) = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &ok_cfg).unwrap();
+        assert_eq!(host_t.join().unwrap(), (vec![], false));
+        assert_eq!(chs2.map_dir, Some(got));
+
+        // Malicious hosts: a flipped byte, forged content under the advertised hash, oversize.
+        let honest = encode_map_bundle("PACK_W", &host_dir).unwrap();
+        let mut flipped = honest.clone();
+        let n = flipped.len();
+        flipped[n - 3] ^= 0x40;
+        let files = vec![("PACK_W_scenario.lua".to_string(), b"ScenarioInfo = {}".to_vec())];
+        let forged = crate::map_pack::encode_bundle_raw("PACK_W", want.hash, &files);
+        let oversize_total = (crate::map_pack::MAX_MAP_BUNDLE_BYTES + 64 * 1024 + 1) as u32;
+        for (case, bundle, total, expect) in [
+            ("flip", flipped, None, "hash mismatch"),
+            ("forged", forged, None, "hash mismatch"),
+            ("oversize", vec![0u8; 1024], Some(oversize_total), "exceeds"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let hs_bad = hs.clone();
+            let host_t = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                let mut ps = PeerStream::Tcp(stream);
+                ps.write_frame(&encode_handshake(&hs_bad)).unwrap();
+                let req = decode_mod_sync_req(&ps.read_frame().unwrap()).unwrap();
+                assert_eq!(req, (vec![], true), "the client asks for the map");
+                let total = total.unwrap_or(bundle.len() as u32);
+                ps.write_frame(&encode_mod_chunk(MAP_CHUNK_INDEX, total, 0, &bundle)).unwrap();
+                decode_mod_sync_ack(&ps.read_frame().unwrap()).unwrap()
+            });
+            let bad_cfg = cfg(case);
+            let Err(e) = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &bad_cfg) else {
+                panic!("{case}: tampered map accepted");
+            };
+            assert!(e.contains(expect), "{case}: {e}");
+            assert!(host_t.join().unwrap().is_err(), "{case}: the host is told");
+            let slot = cache.0.join(case);
+            assert!(crate::map_pack::synced_map_dirs(&slot).is_empty(), "{case}: nothing cached");
+            let t = bad_cfg.progress.as_ref().unwrap().lock().unwrap().clone().unwrap();
+            assert!(matches!(t.finished, Some(Err(_))), "{case}: {t:?}");
+        }
+    }
 }

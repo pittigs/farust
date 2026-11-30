@@ -117,7 +117,11 @@ pub fn resolve_vfs_path(game_dir: &Path, vfs_path: &str) -> Option<PathBuf> {
 /// id is taken is listed as `ID@hash8` ([`crate::map_pack::qualified_id`]) unless it is the very
 /// same content. Sorted by id.
 pub fn list_maps(game_dir: &Path) -> Result<Vec<MapFiles>, String> {
-    let all = list_maps_all(game_dir)?;
+    Ok(merge_map_listing(list_maps_all(game_dir)?))
+}
+
+/// Phase 88: the id rules of [`list_maps`] applied to maps in source order.
+pub fn merge_map_listing(all: Vec<MapFiles>) -> Vec<MapFiles> {
     let mut seen: Vec<(String, PathBuf)> = Vec::new();
     let mut maps: Vec<MapFiles> = Vec::with_capacity(all.len());
     for mut m in all {
@@ -146,7 +150,7 @@ pub fn list_maps(game_dir: &Path) -> Result<Vec<MapFiles>, String> {
         maps.push(m);
     }
     maps.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(maps)
+    maps
 }
 
 /// Phase 88: every discovered map in source order (stock, user folders, enabled mods' maps,
@@ -2181,5 +2185,44 @@ Scenario = {
         let data = parse_save_mission_data(save).unwrap();
         assert_eq!(data.areas.get("M1_North_Base_Area"), Some(&[215.5, 605.5, 277.5, 667.5]));
         assert_eq!(data.markers.get("CDRWarp"), Some(&[76.5, 18.0, 960.5]));
+    }
+
+    /// Phase 88: a mod map that clashes with an installed id is listed as `ID@hash8` (unless it
+    /// is byte-identical); stock / user duplicates keep first-wins; `find_map` resolves
+    /// qualified ids and folder paths.
+    #[test]
+    fn mod_and_synced_maps_merge_with_qualified_ids() {
+        use crate::map_pack::{TempDir, hash_map_dir, write_test_map};
+        let game = TempDir::new("merge_game");
+        let stock = write_test_map(&game.0.join("maps"), "MERGE_01", 0);
+        let mods = TempDir::new("merge_mod");
+        let same = write_test_map(&mods.0.join("a"), "MERGE_01", 0);
+        let other = write_test_map(&mods.0.join("b"), "MERGE_01", 5);
+        let user_dup = write_test_map(&mods.0.join("c"), "MERGE_01", 6);
+        let fresh = write_test_map(&mods.0.join("d"), "MERGE_02", 0);
+        let f = |id: &str, dir: &Path, source| map_files_from_dir(id, dir, &game.0, source).unwrap().unwrap();
+        let all = vec![
+            f("MERGE_01", &stock, MapSource::Stock),
+            f("MERGE_01", &user_dup, MapSource::Farust),
+            f("MERGE_01", &same, MapSource::Mod),
+            f("MERGE_01", &other, MapSource::Mod),
+            f("MERGE_02", &fresh, MapSource::Synced),
+        ];
+        let merged = merge_map_listing(all);
+        let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
+        let h = hash_map_dir(&other).unwrap().hash;
+        let q = crate::map_pack::qualified_id("MERGE_01", h);
+        assert_eq!(ids, vec!["MERGE_01", q.as_str(), "MERGE_02"]);
+        assert_eq!(merged[0].dir, stock, "stock wins the plain id");
+        assert_eq!(merged[1].dir, other);
+        // Qualified lookup by hash prefix (stock folder here), and a folder path.
+        let hs = hash_map_dir(&stock).unwrap().hash;
+        let found = find_map(&game.0, &crate::map_pack::qualified_id("MERGE_01", hs)).unwrap();
+        assert_eq!(found.dir, stock);
+        assert!(find_map(&game.0, "MERGE_01@00000000").is_err());
+        let by_path = find_map(&game.0, &other.to_string_lossy()).unwrap();
+        assert_eq!((by_path.id.as_str(), by_path.dir.as_path()), ("MERGE_01", other.as_path()));
+        let ctx = crate::skirmish::MapContext::load(&game.0, &other.to_string_lossy()).unwrap();
+        assert_eq!(ctx.starts.len(), 4);
     }
 }
