@@ -750,7 +750,15 @@ mod tests {
         assert_eq!(missions[0].origin, "Desert Pack");
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("broken.farust-mission") && errors[0].contains("line 2"), "{errors:?}");
-        // The mod's map hash does not change the mod's identity (blueprints only).
+        // The mission list: custom missions follow the campaign, always unlocked.
+        let mut ops = crate::campaign::builtin_operations();
+        let n = ops.len();
+        ops.push(crate::campaign::Operation::custom(&missions[0]).unwrap());
+        assert_eq!(ops[n].id, "MOD_Desert_Pack_oasis");
+        let flow = crate::campaign::CampaignFlow::new(ops, None);
+        assert!(flow.unlocked(n) && !flow.unlocked(1), "custom missions skip the campaign lock");
+        assert_eq!(flow.selected, 0, "the campaign still opens on its first operation");
+        // The mod's maps are listed (as a `Mod` source) next to the stock maps.
         let listed = crate::scenario::list_maps_in(
             &roots[0],
             &root.0,

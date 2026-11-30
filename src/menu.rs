@@ -441,7 +441,8 @@ impl MenuState {
             status_err: false,
             map_count,
             campaign: crate::campaign::CampaignFlow::new(
-                crate::campaign::builtin_operations(),
+                // Phase 88: mods' and the user's missions follow the campaign.
+                if cfg!(test) { crate::campaign::builtin_operations() } else { crate::campaign::all_operations() },
                 if cfg!(test) { None } else { Some(crate::campaign::default_progress_path()) },
             ),
             campaign_view: None,

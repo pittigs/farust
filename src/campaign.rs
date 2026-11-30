@@ -41,17 +41,47 @@ pub struct Operation {
     pub id: String,
     pub source: String,
     pub mission: Mission,
+    /// Phase 88: where a custom mission comes from (mod name or `user`); `None` = campaign.
+    /// Custom missions follow the campaign in the list and are always unlocked.
+    pub custom: Option<String>,
 }
 
 impl Operation {
     pub fn from_source(source: &str) -> Result<Self, String> {
         let mission = Mission::parse(source)?;
-        Ok(Self { id: mission.map.clone(), source: source.to_string(), mission })
+        Ok(Self { id: mission.map.clone(), source: source.to_string(), mission, custom: None })
+    }
+
+    /// Phase 88: a mission shipped by a mod / the user missions folder (progress key
+    /// `MOD_<origin>_<file stem>`).
+    pub fn custom(entry: &crate::map_pack::MissionEntry) -> Result<Self, String> {
+        let mission = Mission::parse(&entry.source)?;
+        let clean = |s: &str| -> String {
+            s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(40).collect()
+        };
+        let stem = entry.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(Self {
+            id: format!("MOD_{}_{}", clean(&entry.origin), clean(&stem)),
+            source: entry.source.clone(),
+            mission,
+            custom: Some(entry.origin.clone()),
+        })
     }
 
     pub fn title(&self) -> &str {
         &self.mission.name
     }
+}
+
+/// Phase 88: the built-in operations followed by the enabled mods' and the user's missions.
+pub fn all_operations() -> Vec<Operation> {
+    let mut ops = builtin_operations();
+    let (entries, errors) = crate::map_pack::custom_missions();
+    for e in errors {
+        eprintln!("warning: skipping mission {e}");
+    }
+    ops.extend(entries.iter().filter_map(|e| Operation::custom(e).ok()));
+    ops
 }
 
 /// The built-in operations, in campaign order.
@@ -471,12 +501,19 @@ impl CampaignFlow {
     /// The first unlocked, not yet completed operation (else the last unlocked).
     fn first_open(&self) -> usize {
         (0..self.ops.len())
-            .find(|&i| self.unlocked(i) && self.progress.op(&self.ops[i].id).completed.is_none())
+            .find(|&i| {
+                self.ops[i].custom.is_none()
+                    && self.unlocked(i)
+                    && self.progress.op(&self.ops[i].id).completed.is_none()
+            })
             .unwrap_or_else(|| (0..self.ops.len()).rev().find(|&i| self.unlocked(i)).unwrap_or(0))
     }
 
     pub fn unlocked(&self, i: usize) -> bool {
-        i < self.ops.len() && (i == 0 || self.progress.op(&self.ops[i - 1].id).completed.is_some())
+        i < self.ops.len()
+            && (i == 0
+                || self.ops[i].custom.is_some()
+                || self.progress.op(&self.ops[i - 1].id).completed.is_some())
     }
 
     pub fn op(&self) -> Option<&Operation> {
