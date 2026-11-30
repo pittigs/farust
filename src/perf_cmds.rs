@@ -888,10 +888,45 @@ pub struct LatencyProbeReport {
 /// Builds a self-contained synthetic `MapContext` and 2-army `Skirmish` with `unit_count`
 /// units for army 0 (plus enemy targets for army 1) — requires ZERO FA game data.
 pub fn build_synthetic_probe_scene(unit_count: usize) -> Result<(MapContext, Skirmish), String> {
+    use crate::skirmish::ArmySetup;
+    let (map, cat) = synthetic_probe_map_and_catalog();
+    let size = map.size;
+    let starts = map.starts.clone();
+    let setups = vec![
+        ArmySetup { name: "Player".into(), faction: 0, start: starts[0].1, team: 0 },
+        ArmySetup { name: "Enemy".into(), faction: 1, start: starts[1].1, team: 1 },
+    ];
+    let mut world = Skirmish::new(cat, map.grid.clone(), size, map.mass_points.clone(), &setups, sim::DEFAULT_SEED)?;
+    world.attach_map(&map);
+
+    // Spawn `unit_count - 1` tanks for army 0 (so together with the ACU, army 0 has `unit_count` units).
+    let spawn_n = unit_count.saturating_sub(1);
+    let cols = (spawn_n as f64).sqrt().ceil().max(1.0) as i64;
+    let base = starts[0].1;
+    for i in 0..spawn_n as i64 {
+        let ox = ((i % cols) - cols / 2) * (5 * SCALE / 2);
+        let oy = ((i / cols) - cols / 2) * (5 * SCALE / 2);
+        let x = (base.0 + ox).clamp(16 * SCALE, size.0 - 16 * SCALE);
+        let y = (base.1 + oy).clamp(16 * SCALE, size.1 - 16 * SCALE);
+        world.spawn_unit(0, "S0TNK", (x, y));
+    }
+    // Spawn a cluster of enemy units for Attack-order probing.
+    for i in 0..16i64 {
+        let x = (starts[1].1.0 + (i % 4) * 4 * SCALE).clamp(16 * SCALE, size.0 - 16 * SCALE);
+        let y = (starts[1].1.1 + (i / 4) * 4 * SCALE).clamp(16 * SCALE, size.1 - 16 * SCALE);
+        world.spawn_unit(1, "S1TNK", (x, y));
+    }
+    world.rebuild_spatial();
+    Ok((map, world))
+}
+
+/// The synthetic 512×512 two-faction map and catalog of [`build_synthetic_probe_scene`]
+/// (also the Phase 91 `sim-profile` / `desync-bisect --demo` scenario): needs no game data.
+pub fn synthetic_probe_map_and_catalog() -> (MapContext, Catalog) {
     use crate::flowfield::NavDomain;
     use crate::pathfinding::PathGrid;
     use crate::scmap::{ScMap, ScMapLighting, WaterInfo};
-    use crate::skirmish::{ArmySetup, Faction, Role, UnitType, UnitTypeExt, WeaponType};
+    use crate::skirmish::{Faction, Role, UnitType, UnitTypeExt, WeaponType};
 
     let mk_unit = |id: &str, role: Role, hp: i64, speed: i64, dmg: i64, range: i64| UnitType {
         id: id.into(),
@@ -1077,32 +1112,7 @@ pub fn build_synthetic_probe_scene(unit_count: usize) -> Result<(MapContext, Ski
         areas: std::collections::BTreeMap::new(),
     };
 
-    let setups = vec![
-        ArmySetup { name: "Player".into(), faction: 0, start: starts[0].1, team: 0 },
-        ArmySetup { name: "Enemy".into(), faction: 1, start: starts[1].1, team: 1 },
-    ];
-    let mut world = Skirmish::new(cat, grid, size, mass_points, &setups, sim::DEFAULT_SEED)?;
-    world.attach_map(&map);
-
-    // Spawn `unit_count - 1` tanks for army 0 (so together with the ACU, army 0 has `unit_count` units).
-    let spawn_n = unit_count.saturating_sub(1);
-    let cols = (spawn_n as f64).sqrt().ceil().max(1.0) as i64;
-    let base = starts[0].1;
-    for i in 0..spawn_n as i64 {
-        let ox = ((i % cols) - cols / 2) * (5 * SCALE / 2);
-        let oy = ((i / cols) - cols / 2) * (5 * SCALE / 2);
-        let x = (base.0 + ox).clamp(16 * SCALE, size.0 - 16 * SCALE);
-        let y = (base.1 + oy).clamp(16 * SCALE, size.1 - 16 * SCALE);
-        world.spawn_unit(0, "S0TNK", (x, y));
-    }
-    // Spawn a cluster of enemy units for Attack-order probing.
-    for i in 0..16i64 {
-        let x = (starts[1].1.0 + (i % 4) * 4 * SCALE).clamp(16 * SCALE, size.0 - 16 * SCALE);
-        let y = (starts[1].1.1 + (i / 4) * 4 * SCALE).clamp(16 * SCALE, size.1 - 16 * SCALE);
-        world.spawn_unit(1, "S1TNK", (x, y));
-    }
-    world.rebuild_spatial();
-    Ok((map, world))
+    (map, cat)
 }
 
 /// Runs the Phase 62 headless / offscreen input→screen latency probe on `world` + `map`.

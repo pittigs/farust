@@ -103,6 +103,9 @@ pub const HOST_ARMY: ArmyId = 0;
 pub const SYSTEM_SENDER: ArmyId = 255;
 /// Synchronized pauses each player may request per match.
 pub const MAX_PAUSES_PER_PLAYER: u8 = 3;
+/// Phase 91: per-tick hashes kept for desync dumps (≈ 1.8 h of game time, 1 MiB).
+pub const HASH_TRAIL_TICKS: usize = 1 << 16;
+
 /// Null turns exchanged after a desync (beyond the input delay) to collect peer summaries.
 const DESYNC_EXTRA_TURNS: u64 = 3;
 const MAX_CONTROLS: usize = 1024;
@@ -2050,6 +2053,14 @@ pub struct LockstepCore {
     /// Every command applied to the local world `(tick, army, command)` (all sources).
     recorded: Vec<(u64, ArmyId, Command)>,
     checkpoints: Vec<(u64, u64)>,
+    /// Phase 91: `(tick, state hash)` after every executed sim tick (the newest
+    /// [`HASH_TRAIL_TICKS`]), written to desync dumps so `farust desync-bisect` can pinpoint
+    /// the exact tick a peer's live state left the deterministic re-simulation.
+    hash_trail: VecDeque<(u64, u64)>,
+    /// Phase 91 test hook: perturb the world right after stepping to this tick (one peer
+    /// only), the way a non-deterministic bug would.
+    #[cfg(test)]
+    pub(crate) debug_perturb: Option<(u64, crate::skirmish::DebugPerturb)>,
     /// Map id used for desync-dump replays.
     pub map_id: String,
     /// Desync dump base directory (default `savegame::data_dir("desyncs")`).
@@ -2108,6 +2119,9 @@ impl LockstepCore {
             delay_changes: Vec::new(),
             recorded: Vec::new(),
             checkpoints: Vec::new(),
+            hash_trail: VecDeque::new(),
+            #[cfg(test)]
+            debug_perturb: None,
             map_id: String::from("UNKNOWN"),
             dump_dir: None,
         }
@@ -2126,6 +2140,10 @@ impl LockstepCore {
 
     fn make_packet(&mut self, world: &Skirmish) -> TurnPacket {
         let hash = world.state_hash();
+        self.packet_with_hash(world, hash)
+    }
+
+    fn packet_with_hash(&mut self, world: &Skirmish, hash: u64) -> TurnPacket {
         let turn = self.next_submit;
         self.next_submit += 1;
         self.sent.push_back(SentTurn { turn, hash, tick: world.tick(), summary: world.desync_summary() });
@@ -2434,6 +2452,7 @@ impl LockstepCore {
                 self.history.pop_front();
             }
         }
+        let mut stepped_hash = None;
         if !self.turn_paused && world.result().is_none() {
             for ai in &mut self.shared_ais {
                 ai.think(world);
@@ -2442,8 +2461,20 @@ impl LockstepCore {
             self.recorded.extend(world.pending_view().iter().map(|(a, c)| (t, *a, c.clone())));
             world.step();
             let t = world.tick();
+            #[cfg(test)]
+            if let Some((at, p)) = self.debug_perturb
+                && at == t
+            {
+                world.debug_perturb(&p);
+            }
+            let hash = world.state_hash();
+            if self.hash_trail.len() >= HASH_TRAIL_TICKS {
+                self.hash_trail.pop_front();
+            }
+            self.hash_trail.push_back((t, hash));
+            stepped_hash = Some(hash);
             if t.is_multiple_of(crate::replay::CHECKPOINT_INTERVAL) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
-                self.checkpoints.push((t, world.state_hash()));
+                self.checkpoints.push((t, hash));
             }
         }
         self.tick_in_turn += 1;
@@ -2452,8 +2483,13 @@ impl LockstepCore {
             self.next_exec += 1;
             let target_submit = self.next_exec + self.input_delay;
             let mut out = Vec::new();
+            // The world was hashed right after this call's step: reuse it.
+            let fresh = stepped_hash;
             while self.next_submit < target_submit {
-                out.push(self.make_packet(world));
+                out.push(match fresh {
+                    Some(h) => self.packet_with_hash(world, h),
+                    None => self.make_packet(world),
+                });
             }
             out
         } else {
@@ -2511,6 +2547,8 @@ impl LockstepCore {
 /// Writes `desyncs/<timestamp>-army<N>/`: `commands.farust-replay` (every command this peer
 /// executed, verifiable with `farust replay verify`), `report.txt` (report, all hashes of the
 /// offending turn, per-peer summaries) and one `peer-army<N>.txt` per summary received.
+/// Phase 91: plus `hashes.txt` (per-tick hash trail) and `state.txt` (full field dump of the
+/// live world), the inputs of `farust desync-bisect`.
 pub fn write_desync_dump(
     core: &LockstepCore,
     world: &Skirmish,
@@ -2551,6 +2589,13 @@ pub fn write_desync_dump(
         }
     }
     std::fs::write(dir.join("report.txt"), txt).map_err(|e| format!("failed to write report: {e}"))?;
+    std::fs::write(
+        dir.join(crate::desync_bisect::HASH_TRAIL_FILE),
+        crate::desync_bisect::trail_to_text(&core.hash_trail),
+    )
+    .map_err(|e| format!("failed to write hash trail: {e}"))?;
+    std::fs::write(dir.join(crate::desync_bisect::STATE_FILE), world.state_dump().to_text())
+        .map_err(|e| format!("failed to write state dump: {e}"))?;
     Ok(dir)
 }
 
@@ -4052,6 +4097,63 @@ pub(crate) mod tests {
             assert_eq!(rep.header.seed, desync_seed(p.army, 31337));
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Phase 91 exit: a desync injected on one peer (army 1's commander loses 5 hp on peer
+    /// 0's world right after tick 40, outside any command) is pinpointed by
+    /// `desync-bisect` on the two real dumps to exactly tick 40 and `units[ID].hp`.
+    #[test]
+    fn desync_bisect_pinpoints_an_injected_desync_to_its_tick_and_field() {
+        const AT: u64 = 40;
+        let base = std::env::temp_dir().join(format!(
+            "farust-bisect-test-{}-{}",
+            std::process::id(),
+            crate::savegame::utc_stamp()
+        ));
+        fn perturb_on_army0(army: ArmyId) -> Hook {
+            let mut armed = army == 0;
+            Box::new(move |core, w| {
+                if armed {
+                    armed = false;
+                    let unit = w.commander_of(1).expect("army 1 commander").id;
+                    core.debug_perturb = Some((AT, crate::skirmish::DebugPerturb::UnitHp { unit, delta: -5 }));
+                }
+                true
+            })
+        }
+        let peers = run_session(handshake(2, 2, 9191, 600), same_seed, Some(base.clone()), perturb_on_army0);
+        let dirs: Vec<PathBuf> = peers
+            .iter()
+            .map(|p| {
+                let err = p.result.as_ref().expect_err("the injected desync is detected");
+                assert!(err.contains("LOCKSTEP DESYNC"), "{err}");
+                err.split("desync dump: ").nth(1).map(PathBuf::from).expect("dump path")
+            })
+            .collect();
+        for d in &dirs {
+            assert!(d.join("hashes.txt").is_file() && d.join("state.txt").is_file(), "{}", d.display());
+        }
+        let a = crate::desync_bisect::DumpInput::load(&dirs[0]).unwrap();
+        let b = crate::desync_bisect::DumpInput::load(&dirs[1]).unwrap();
+        let rep = crate::desync_bisect::bisect(&a, &b, &mut |h| Ok(world(&h.setups, h.seed))).unwrap();
+        let text = crate::desync_bisect::format_text(&rep, 20);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(rep.first_divergent_tick, Some(AT), "{text}");
+        assert_eq!(rep.trail_divergence, Some(AT), "{text}");
+        assert_eq!(rep.live[0].first_bad_tick, Some(AT), "{text}");
+        assert_eq!(rep.live[0].last_good_tick, Some(AT - 1), "{text}");
+        assert_eq!(rep.live[1].first_bad_tick, None, "{text}");
+        assert_eq!(rep.resim_divergence, None, "same commands re-simulate identically: {text}");
+        assert!(rep.command_diff.is_none() && rep.header_diffs.is_empty(), "{text}");
+        let id = world(&setups(2), 9191).commander_of(1).unwrap().id;
+        let paths: Vec<&str> = rep.fields().iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec![format!("units[{id}].hp")], "{text}");
+        let f = &rep.fields()[0];
+        let (live, resim): (i64, i64) =
+            (f.a.as_ref().unwrap().parse().unwrap(), f.b.as_ref().unwrap().parse().unwrap());
+        assert_eq!(live - resim, -5, "{text}");
+        assert!(rep.verdict.starts_with("NON-REPRODUCIBLE"), "{text}");
+        assert!(text.contains(&format!("FIRST DIVERGENT TICK: {AT}")), "{text}");
     }
 
     #[test]

@@ -15,6 +15,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+/// Serializes tests that toggle / reset the process-global profiler.
+#[cfg(test)]
+pub static TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// Frames kept in the ring buffer (≈4 s at 60 fps).
 pub const RING_FRAMES: usize = 240;
 
@@ -42,6 +46,31 @@ thread_local! {
         depth: 0,
         events: Vec::with_capacity(64),
     });
+    /// Phase 91: artificial slowdown `(span name, percent)` for this thread (see
+    /// [`set_thread_slowdown`]).
+    static SLOWDOWN: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
+}
+
+/// Phase 91 perf-gate self-test: every span named `name` recorded on *this thread* busy-waits
+/// for an extra `percent` % of its own duration (so `sim.tick=25` makes each tick 25 %
+/// slower). Only active while recording is enabled; it adds wall time and never touches the
+/// simulation, so results stay bit-identical. Used by `farust sim-profile --inject-slowdown`
+/// to prove the CI regression gate fails; `None` clears it.
+pub fn set_thread_slowdown(spec: Option<(&str, u32)>) {
+    SLOWDOWN.with(|s| *s.borrow_mut() = spec.map(|(n, p)| (n.to_string(), p)));
+}
+
+fn injected_wait(name: &str, start: Instant) {
+    let extra = SLOWDOWN.with(|s| match &*s.borrow() {
+        Some((n, pct)) if n == name => Some(start.elapsed().mul_f64(f64::from(*pct) / 100.0)),
+        _ => None,
+    });
+    if let Some(extra) = extra {
+        let until = Instant::now() + extra;
+        while Instant::now() < until {
+            std::hint::spin_loop();
+        }
+    }
 }
 
 /// Aggregated per-name statistics.
@@ -137,6 +166,7 @@ impl Drop for Span {
         let Some(start) = self.start else {
             return;
         };
+        injected_wait(self.name, start);
         let dur_ns = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         let flush = TL.with(|t| {
             let mut t = t.borrow_mut();
@@ -362,7 +392,8 @@ mod tests {
 
     #[test]
     fn spans_fold_into_frames_and_totals() {
-        // Tests run in parallel; the global profiler is only exercised here.
+        // Tests run in parallel; the global profiler is only reset under this lock.
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         set_enabled(true);
         {
             let _a = scope("test_outer");

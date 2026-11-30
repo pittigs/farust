@@ -16,6 +16,7 @@ mod crash;
 mod dds;
 mod dds_decode;
 mod decals;
+mod desync_bisect;
 mod economy;
 mod effects;
 mod flowfield;
@@ -58,6 +59,7 @@ mod scmap;
 mod settings;
 mod shadows;
 mod sim;
+mod sim_profile;
 mod skirmish;
 mod skirmish_ai;
 mod spatial;
@@ -135,6 +137,11 @@ fn print_usage() {
     eprintln!("  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]");
     eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
     eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
+    eprintln!(
+        "  farust sim-profile [--units N] [--ticks T] [--runs R] [--seed S] [--json] [--out FILE] [--inject-slowdown SPAN=PCT]"
+    );
+    eprintln!("  farust perf-gate --base A.json.. --head B.json.. [--max-regression PCT] [--json]");
+    eprintln!("  farust desync-bisect <DUMP_A> <DUMP_B> [GAME_DIR] [--json] [--out FILE] [--max-fields N] | --demo");
     eprintln!(
         "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N]"
     );
@@ -402,6 +409,9 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "bench-render" => perf_cmds::cmd_bench_render(args),
         "latency-probe" => perf_cmds::cmd_latency_probe(args),
         "fuzz-parsers" => perf_cmds::cmd_fuzz_parsers(args),
+        "sim-profile" => sim_profile::cmd_sim_profile(args),
+        "perf-gate" => sim_profile::cmd_perf_gate(args),
+        "desync-bisect" => desync_bisect::cmd_desync_bisect(args),
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
         "replay" => cmd_replay(args),
