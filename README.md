@@ -10,6 +10,12 @@ Default: `/home/bas_pit/.local/share/Steam/steamapps/common/Supreme Commander Fo
 
 Override: `FA_PATH=/path/to/game cargo run -- inventory`
 
+First launch (no `settings.ini` yet) opens a setup wizard that checks the game folder (with a
+folder picker and a specific message for a wrong folder, a Steam library, Supreme Commander
+without FA, a partial install or a damaged archive), picks a graphics preset from the GPU and a
+language, then offers tutorial / skirmish / campaign. The folder picked there is saved as
+`game_dir=` and used when `FA_PATH` is unset; Options → Setup Wizard runs it again.
+
 ## Step 1 — done: read-only .scd inspector
 
 `.scd` files are ZIP archives. Commands:
@@ -274,6 +280,18 @@ cargo run --release -- colorblind-audit
 cargo run --release -- loc-coverage --min 95
 cargo run --release -- gamepad --seconds 10
 FARUST_UI_SCALE=150 cargo run --release -- menu --screen skirmish --size 1920x1080 --snapshot fa-unpack/renders/skirmish_150.png
+```
+
+## Step 92 — done: first-run experience
+
+- **Setup wizard** (clean profile, or just the folder check when the game folder is broken): game folder → graphics preset (from the GPU probe) → language → tutorial / skirmish / campaign. A clean profile reaches its first skirmish in 5 clicks.
+- **Install diagnostics** for any folder, plus every install found in Steam libraries (incl. app manifests), GOG / Heroic / Lutris, Wine / Proton prefixes and the Windows registry:
+
+```sh
+cargo run --release -- install-check                      # found installs + the folder in use
+cargo run --release -- install-check ~/Downloads --json   # why a folder is not the game
+cargo run --release -- first-run --snapshots /tmp/fr      # wizard driven headless to a skirmish
+cargo run --release -- menu --screen first-run-browse --snapshot /tmp/browse.png
 ```
 
 ## Step 43 — done: announcer, map ambience & adaptive music
