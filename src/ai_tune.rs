@@ -31,6 +31,8 @@ pub struct Contestant {
 pub enum Kind {
     Level(Difficulty),
     Custom(Box<Profile>),
+    /// Phase 82: `adaptive:key=value,...` with explicit controller settings.
+    Adaptive(Box<crate::skirmish_ai::adaptive::Cfg>),
 }
 
 impl Contestant {
@@ -44,6 +46,10 @@ impl Contestant {
 
     /// A difficulty name (`hard`, `hard52`, …) or the path of a profile file.
     pub fn parse(spec: &str) -> Result<Self, String> {
+        if let Some(opts) = spec.strip_prefix("adaptive:") {
+            let cfg = crate::skirmish_ai::adaptive::Cfg::parse(opts)?;
+            return Ok(Self { name: spec.to_string(), kind: Kind::Adaptive(Box::new(cfg)) });
+        }
         if let Ok(d) = spec.parse::<Difficulty>() {
             return Ok(Self::level(d));
         }
@@ -59,6 +65,7 @@ impl Contestant {
         match &self.kind {
             Kind::Level(d) => Profile::of(*d),
             Kind::Custom(p) => **p,
+            Kind::Adaptive(c) => c.profile_at(c.start),
         }
     }
 
@@ -66,6 +73,7 @@ impl Contestant {
         match &self.kind {
             Kind::Level(d) => ScriptedAi::with_difficulty(army, *d),
             Kind::Custom(p) => ScriptedAi::with_profile(army, **p),
+            Kind::Adaptive(c) => ScriptedAi::with_adaptive(army, **c),
         }
     }
 }
@@ -92,6 +100,35 @@ pub struct Outcome {
     pub ops: [[u32; 4]; 2],
     /// Phase 81: per side experimental / strategic-weapon counters.
     pub strat: [Strat; 2],
+    /// Phase 82: per side adaptive-difficulty summary (`None` unless `adaptive`).
+    pub adapt: [Option<AdaptSum>; 2],
+}
+
+/// Phase 82: how an adaptive AI's level moved over one game (0..=1000).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AdaptSum {
+    /// Time-weighted mean, minimum, maximum and final level.
+    pub mean: i64,
+    pub min: i64,
+    pub max: i64,
+    pub end: i64,
+}
+
+impl AdaptSum {
+    fn of(ai: &ScriptedAi) -> Option<Self> {
+        let st = ai.adaptive_status()?;
+        let h = ai.adaptive_history();
+        if h.is_empty() {
+            return Some(Self { mean: st.level, min: st.level, max: st.level, end: st.level });
+        }
+        let levels = h.iter().map(|x| x.1 as i64);
+        Some(Self {
+            mean: levels.clone().sum::<i64>() / h.len() as i64,
+            min: levels.clone().min().unwrap_or(0),
+            max: levels.max().unwrap_or(0),
+            end: st.level,
+        })
+    }
 }
 
 /// Phase 81 per-side counters, observed from outside the sim (not hashed, not saved).
@@ -260,7 +297,7 @@ pub fn play_traced(
             w.step();
             watch.observe(&w);
             if trace > 0 && w.tick().is_multiple_of(trace) {
-                log.push_str(&trace_line(&w, [a0.ops(), a1.ops()], &watch.s));
+                log.push_str(&trace_line(&w, [&a0, &a1], &watch.s));
             }
         }
         let winner = match w.result() {
@@ -274,6 +311,7 @@ pub fn play_traced(
             naval: w.naval_stats(),
             ops: [a0.ops(), a1.ops()],
             strat: watch.s,
+            adapt: [AdaptSum::of(&a0), AdaptSum::of(&a1)],
         };
         Ok((o, log))
     })
@@ -281,7 +319,8 @@ pub fn play_traced(
     .collect()
 }
 
-fn trace_line(w: &Skirmish, ops: [[u32; 4]; 2], strat: &[Strat; 2]) -> String {
+fn trace_line(w: &Skirmish, ais: [&ScriptedAi; 2], strat: &[Strat; 2]) -> String {
+    let ops = [ais[0].ops(), ais[1].ops()];
     use crate::flowfield::NavDomain;
     use crate::skirmish::Role;
     let mut s = format!("    t{:>6}", w.tick());
@@ -309,6 +348,19 @@ fn trace_line(w: &Skirmish, ops: [[u32; 4]; 2], strat: &[Strat; 2]) -> String {
              exp {}/{} silo {} smd {} arty {} nukes {}/{}",
             st.exp_built, st.exp_lost, st.silos, st.smds, st.arty, st.nukes, st.intercepted
         ));
+        if let Some(ad) = ais[a].adaptive_status() {
+            // Phase 82: the adaptive level and the measured lead (+ = opponent ahead) with its
+            // parts: income, army, damage trade, territory, tech, APM.
+            s.push_str(&format!(
+                " adaptive lvl {:>4} lead {:>+5} {:?} apm {}",
+                ad.level,
+                ad.lead,
+                ad.parts,
+                w.apm(a as u8)
+            ));
+        } else {
+            s.push_str(&format!(" apm {}", w.apm(a as u8)));
+        }
     }
     let (k, l) = w.naval_stats();
     s.push_str(&format!(" | ship kills {k} naval lost {l}\n"));
@@ -474,20 +526,8 @@ fn below(rng: &mut u64, n: u64) -> u64 {
 
 /// Replaces "derived" zero values by what they derive to, so the search starts from the
 /// profile's actual behaviour (`exp_income` / `pd_income` 0 = difficulty default).
-pub fn explicit(mut p: Profile) -> Profile {
-    if p.exp_income == 0 {
-        p.exp_income = if p.micro { 70 } else { 90 };
-    }
-    if p.pd_income == 0 {
-        p.pd_income = if p.micro {
-            10
-        } else if p.tech {
-            8
-        } else {
-            5
-        };
-    }
-    p
+pub fn explicit(p: Profile) -> Profile {
+    p.explicit()
 }
 
 /// Keeps related knobs consistent after a mutation.
@@ -994,6 +1034,12 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn adapt_json(a: Option<AdaptSum>) -> String {
+    a.map_or("null".into(), |a| {
+        format!("{{\"mean\":{},\"min\":{},\"max\":{},\"end\":{}}}", a.mean, a.min, a.max, a.end)
+    })
+}
+
 fn strat_json(s: &Strat) -> String {
     format!(
         "{{\"exp_built\":{},\"exp_lost\":{},\"first_exp\":{},\"silos\":{},\"smds\":{},\"first_smd\":{},\"arty\":{},\"nukes\":{},\"intercepted\":{},\"nuke_hits\":{},\"nukes_vs_smd\":{},\"first_nuke\":{}}}",
@@ -1078,6 +1124,42 @@ pub fn strat_summary(games: &[Game], out: &[Outcome], who: usize) -> Option<Stri
     ))
 }
 
+/// Phase 82: adaptive-level summary of contestant `who` over `games` (`None` unless adaptive).
+pub fn adapt_summary(games: &[Game], out: &[Outcome], who: usize) -> Option<String> {
+    let mut sums = Vec::new();
+    for (g, o) in games.iter().zip(out) {
+        let side = if g.left == who { 0 } else { 1 };
+        if let Some(a) = o.adapt[side] {
+            sums.push((a, o.winner.map(|w| w == side as u8)));
+        }
+    }
+    if sums.is_empty() {
+        return None;
+    }
+    let n = sums.len() as i64;
+    let mean = sums.iter().map(|(a, _)| a.mean).sum::<i64>() / n;
+    let end = sums.iter().map(|(a, _)| a.end).sum::<i64>() / n;
+    let mut means: Vec<i64> = sums.iter().map(|(a, _)| a.mean).collect();
+    means.sort_unstable();
+    let pct = |q: usize| means[(means.len() - 1) * q / 100];
+    let by = |r: Option<bool>| {
+        let v: Vec<i64> = sums.iter().filter(|(_, w)| *w == r).map(|(a, _)| a.mean).collect();
+        if v.is_empty() { "-".to_string() } else { (v.iter().sum::<i64>() / v.len() as i64).to_string() }
+    };
+    Some(format!(
+        "adaptive level (0..1000, 500 = normal): game mean {mean} (p10 {} / median {} / p90 {}), final {end}; \
+         range min {} max {}; mean when it won {} / lost {} / drew {}",
+        pct(10),
+        pct(50),
+        pct(90),
+        sums.iter().map(|(a, _)| a.min).min().unwrap_or(0),
+        sums.iter().map(|(a, _)| a.max).max().unwrap_or(0),
+        by(Some(true)),
+        by(Some(false)),
+        by(None)
+    ))
+}
+
 fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, options: GameOptions) -> Result<(), String> {
     let who = vec![Contestant::parse(a)?, Contestant::parse(b)?];
     let l = load(c)?;
@@ -1137,6 +1219,11 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, optio
         }
     }
     for (k, c) in who.iter().enumerate() {
+        if let Some(line) = adapt_summary(&games, &out, k) {
+            println!("  {} {line}", c.name);
+        }
+    }
+    for (k, c) in who.iter().enumerate() {
         if let Some(line) = strat_summary(&games, &out, k) {
             println!("  {} {line}", c.name);
         }
@@ -1165,7 +1252,7 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, optio
             .zip(&out)
             .map(|(g, o)| {
                 format!(
-                    "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{},\"ticks\":{},\"ship_kills\":{},\"naval_lost\":{},\"strat\":[{},{}],\"hash\":\"{:016x}\"}}",
+                    "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{},\"ticks\":{},\"ship_kills\":{},\"naval_lost\":{},\"strat\":[{},{}],\"adapt\":[{},{}],\"hash\":\"{:016x}\"}}",
                     l.maps[g.map].map_id,
                     g.seed,
                     who[g.left].name,
@@ -1176,6 +1263,8 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, optio
                     o.naval.1,
                     strat_json(&o.strat[0]),
                     strat_json(&o.strat[1]),
+                    adapt_json(o.adapt[0]),
+                    adapt_json(o.adapt[1]),
                     o.hash
                 )
             })
