@@ -290,7 +290,27 @@ pub const SEARCH: &[Range] = &[
     r("air", 0, 1, 1),
     r("naval", 0, 1, 1),
     r("energy_by_mass", 0, 1, 1),
+    // Phase 80 naval / air depth.
+    r("navy", 0, 1, 1),
+    r("naval_income", 4, 30, 2),
+    r("naval_fac_income", 6, 45, 3),
+    r("max_naval_fac", 1, 6, 1),
+    r("fleet_power", 200, 3000, 200),
+    r("air_ctl", 0, 1, 1),
+    r("drops", 0, 3, 1),
+    r("drop_size", 2, 12, 2),
 ];
+
+/// The search space limited to `names` (`None` = every [`SEARCH`] knob).
+pub fn search_space(names: Option<&str>) -> Result<Vec<Range>, String> {
+    let Some(names) = names else { return Ok(SEARCH.to_vec()) };
+    names
+        .split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(|n| SEARCH.iter().copied().find(|r| r.name == n).ok_or_else(|| format!("'{n}' is no tunable knob")))
+        .collect()
+}
 
 fn splitmix(x: &mut u64) -> u64 {
     *x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -330,27 +350,33 @@ fn repair(p: &mut Profile) {
 
 /// One to three knobs of `p` moved by 1..=`scale` steps (booleans flipped). Returns the
 /// candidate and a description such as `attack_ratio 110->130`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn mutate(p: &Profile, rng: &mut u64, scale: i64) -> (Profile, String) {
+    mutate_in(SEARCH, p, rng, scale)
+}
+
+/// [`mutate`] over the knobs of `space`.
+pub fn mutate_in(space: &[Range], p: &Profile, rng: &mut u64, scale: i64) -> (Profile, String) {
     loop {
-        let (q, desc) = mutate_once(p, rng, scale);
+        let (q, desc) = mutate_once(space, p, rng, scale);
         if q != *p {
             return (q, desc);
         }
     }
 }
 
-fn mutate_once(p: &Profile, rng: &mut u64, scale: i64) -> (Profile, String) {
-    let n = 1 + below(rng, 3) as usize;
+fn mutate_once(space: &[Range], p: &Profile, rng: &mut u64, scale: i64) -> (Profile, String) {
+    let n = (1 + below(rng, 3) as usize).min(space.len());
     let mut q = *p;
     let mut picked: Vec<usize> = Vec::new();
     while picked.len() < n {
-        let k = below(rng, SEARCH.len() as u64) as usize;
+        let k = below(rng, space.len() as u64) as usize;
         if !picked.contains(&k) {
             picked.push(k);
         }
     }
     for &k in &picked {
-        let r = SEARCH[k];
+        let r = space[k];
         let cur = q.knob(r.name).unwrap_or(r.lo);
         let mag = r.step * (1 + below(rng, scale.max(1) as u64) as i64);
         let up = below(rng, 2) == 0;
@@ -391,6 +417,8 @@ pub struct TuneSetup<'a> {
     /// Racing: a candidate whose score against the anchor trails the incumbent's by more
     /// than this many points (wins + ½ draws) is rejected without its other pool games.
     pub race: Option<f64>,
+    /// Phase 80: knobs mutated (`ai-tune --knobs`; default every [`SEARCH`] knob).
+    pub space: Vec<Range>,
 }
 
 /// Fitness of one profile against the pool.
@@ -505,12 +533,12 @@ pub fn tune(
         if deadline.is_some_and(|d| Instant::now() >= d) {
             break;
         }
-        let (mut cand, mut desc) = mutate(&best, &mut rng, scale);
+        let (mut cand, mut desc) = mutate_in(&setup.space, &best, &mut rng, scale);
         for _ in 0..32 {
             if !tried.contains(&cand.digest()) {
                 break;
             }
-            (cand, desc) = mutate(&best, &mut rng, scale);
+            (cand, desc) = mutate_in(&setup.space, &best, &mut rng, scale);
         }
         tried.insert(cand.digest());
         let bar = setup.race.map(|m| points(&best_r.vs[0]) - m);
@@ -645,6 +673,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let mut json: Option<PathBuf> = None;
     let mut race: Option<f64> = None;
     let mut trace = 0u64;
+    let mut knobs: Option<String> = None;
     let mut names: Vec<String> = Vec::new();
     let mut i = if eval || water { 3 } else { 2 };
     while i < args.len() {
@@ -665,6 +694,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--rng" => rng = value(args, &mut i, a)?.parse().map_err(|_| "invalid --rng")?,
             "--minutes" => minutes = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --minutes")?),
             "--json" => json = Some(value(args, &mut i, a)?.into()),
+            "--knobs" => knobs = Some(value(args, &mut i, a)?.into()),
             "--trace" => trace = value(args, &mut i, a)?.parse().map_err(|_| "invalid --trace")?,
             "--race" => race = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --race")?),
             "--victory" | "--unit-cap" => i += 1,
@@ -709,8 +739,15 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let start = Contestant::parse(&start)?;
     let l = load(&c)?;
     let make = world_fn(&l, options);
-    let setup =
-        TuneSetup { slots: l.slots.clone(), pool, threads: c.threads, max_ticks: c.max_ticks, make: &make, race };
+    let setup = TuneSetup {
+        slots: l.slots.clone(),
+        pool,
+        threads: c.threads,
+        max_ticks: c.max_ticks,
+        make: &make,
+        race,
+        space: search_space(knobs.as_deref())?,
+    };
     let per_iter = setup.slots.len() * 2 * setup.pool.len();
     let flags = format!(
         "--maps {} --seeds {} --factions {} --pool {} --start {} --iters {iters} --rng {rng} --max-ticks {}{}",
@@ -721,7 +758,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
         start.name,
         c.max_ticks,
         race.map(|m| format!(" --race {m}")).unwrap_or_default()
-    );
+    ) + &knobs.as_ref().map(|k| format!(" --knobs {k}")).unwrap_or_default();
     println!("ai-tune: {per_iter} games per candidate, {} threads; {flags}", c.threads);
     let mut log_file = match &log {
         Some(p) => Some(
@@ -982,6 +1019,7 @@ mod tests {
             max_ticks: 600,
             make: &test_make,
             race: Some(0.5),
+            space: SEARCH.to_vec(),
         };
         let mut seen = Vec::new();
         let res = tune(&setup, Profile::of(Difficulty::Hard52), 3, 1, None, &mut |it, _, r, _, keep, best| {
