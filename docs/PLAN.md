@@ -2665,12 +2665,75 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 
 ### Arc Q — First hour (92–96)
 
-### Phase 92 — First-run experience (planned)
-- Guided first launch: game-dir detection result with a folder picker and clear
+### Phase 92 — First-run experience (done)
+- Goal: guided first launch: game-dir detection result with a folder picker and clear
   "what is missing" diagnostics (wrong folder, SupCom without FA, partial install),
   hardware probe → graphics preset, language pick, then tutorial / skirmish / campaign.
-- Exit: on a clean profile, a scripted UI run reaches the first skirmish in ≤ 5 clicks;
-  each of 6 broken-install fixtures shows its specific message instead of a panic.
+- Install diagnostics (`src/install_check.rs`, `farust install-check [DIR...] [--json]`):
+  `diagnose(dir)` classifies a folder as OK or one specific problem — empty, not found, not a
+  folder, unreadable, Steam library root (or its `steamapps` / `common`), a folder inside the
+  install (`gamedata`, `bin`, `maps`, ...), wrong folder, Supreme Commander without FA (no
+  Seraphim `XS*` unit blueprints), partial install (lists the missing required archives of
+  `units/lua/textures/env/effects/projectiles/meshes/props.scd` and `maps/`), damaged archive
+  (zip central directory unreadable: truncated, 0 bytes, not a zip), FA without unit data —
+  plus non-fatal warnings (no `loc_*.scd`, no fonts, no sounds) and a suggestion of a nearby
+  *working* install (parent, Steam library entry, sibling, child). Reads directory listings and
+  archive indexes only (real install: ~30 ms). Headline / detail / warnings are loc keys
+  (`ui.install.*`) with actionable text. `scan_installs()` diagnoses every candidate: Steam
+  libraries incl. `appmanifest_9420.acf` `installdir`, GOG / Heroic / Lutris folders, Wine and
+  Proton (`compatdata/*/pfx/drive_c`) prefixes, the Windows registry via `reg query` (THQ,
+  GOG, Steam uninstall keys; parser unit-tested), and Steam's original Supreme Commander (9350).
+  `game_dir=` in `settings.ini` (picked in the wizard) is used after `FA_PATH`.
+- First-run wizard (`src/menu/first_run_screens.rs`, `src/first_run.rs`):
+  `ScreenId::FirstRun(Install | Browse | Hardware | Language | Start)`, opened on a clean
+  profile (`first_run_done` false; a `settings.ini` from before Phase 92 counts as done), as the
+  folder check alone when the folder in use is broken, and from Options → Setup Wizard.
+  Folder page: verdict + detail + warnings, USE SUGGESTED FOLDER, BROWSE (built-in
+  `ui_kit::DirBrowser`: sub-folders, parent, places — home, Steam `common` folders, mounts /
+  drives — with a live verdict; USE THIS FOLDER on `gamedata/` or a library root takes the
+  suggested install), SYSTEM DIALOG when `zenity` / `kdialog` / `osascript` / PowerShell
+  exists (worker thread, polled), RE-CHECK, and the detected installs list. A working pick
+  switches the menu at once (maps, art, FA text, fonts; the window re-uploads its glyph atlas
+  on `MenuEvent::GameDirChanged`). Hardware page: adapter name / class / backend from
+  `gpu_ctx::instance()` + CPU threads + RAM → LOW / MEDIUM / HIGH preset (shadows, water,
+  bloom, AA; recommendation: dedicated → HIGH, integrated → MEDIUM, small machine one lower,
+  software / virtual → LOW), overridable. Language page: the selectable languages,
+  preselected from `FARUST_LANG` or the OS locale; the wizard redraws in the pick at once.
+  Start page: TUTORIAL (the Phase 39 mission), SKIRMISH (lobby with an easy AI preselected),
+  CAMPAIGN, MAIN MENU. Finishing saves preset, language, picked folder and
+  `first_run_done=true`; SKIP SETUP saves only the flag. 86 new strings in all 11 farust
+  tables (machine-translated, glyph-checked; coverage stays ≥ 95 %).
+- Startup audit: the menu start path (settings, loc, fonts, menu art, map scan, campaign
+  list, replays, mods) only uses fallible loaders on install data; tests add damaged-font
+  loading (truncations / byte flips of FA's Arial, random bytes) and broken-fixture match
+  builds (errors, no panics). Found and fixed on the way: the Options "MOUSE" legend header
+  drew below the panel at 720p once the column had 14 rows; the suggestion search accepted
+  a broken sibling folder.
+- Exit met:
+  - `first_run_reaches_first_skirmish_in_five_clicks`: clean temp profile + synthetic FA
+    install, synthetic clicks via the menu hit tests at 1280×720 / 1280×800 / 1920×1080:
+    NEXT, NEXT, NEXT, SKIRMISH, START GAME = 5 clicks to `MenuEvent::StartSkirmish`; the
+    profile is saved and the next start goes to the main menu. Real install:
+    `farust first-run --ticks 600` → PASS in 5 clicks (RTX 5080 → HIGH, LANG=de → German
+    preselected), match built in 0.6 s and run 600 ticks.
+  - Six broken-install fixtures (random folder, Steam library root, Supreme Commander without
+    FA, partial install, truncated `units.scd`, FA without unit blueprints) each show their own
+    headline (EN and DE) through `MenuState::new` → `maybe_start_first_run` → draw, never a
+    panic (`broken_install_fixtures_show_their_message_at_startup`, plus
+    `broken_install_fixtures_each_get_their_specific_message` with 4 more cases). The release
+    binary's snapshot path (`menu DIR --screen first-run --snapshot`) on the same fixtures on
+    disk and on the Steam root showed the specific messages, the suggestion and the found
+    install; snapshots of all pages were checked by eye (1280×800, browse at 1920×1080).
+  - `cargo test --release` 593/593 (`FA_PATH=/nonexistent`), clippy clean, no new
+    dependencies; `sim-run --ticks 10000` hash `35db8f2bd7a6faf2`; RULES_VERSION 15,
+    PROTOCOL_VERSION 23 unchanged (no sim / wire change).
+- Leftovers: the wizard was driven headless and snapshotted, not clicked in a live window
+  (the native dialog and the atlas re-upload after a folder switch are untested
+  interactively); the Windows registry and macOS dialog paths are untested on those OSes;
+  the preset comes from the adapter class (the 10-second benchmark is Phase 93); archives are
+  checked by their index only (damaged entry data surfaces at load time); with a broken folder
+  the menu uses the HUD glyph font (no accents) until a working folder is picked; CJK stays
+  unselectable (Phase 90 leftover); the 86 new strings await native review.
 
 ### Phase 93 — Settings completeness & presets (planned)
 - One options screen covering every flag/env knob that players need (graphics, audio

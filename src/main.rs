@@ -20,6 +20,7 @@ mod decals;
 mod desync_bisect;
 mod economy;
 mod effects;
+mod first_run;
 mod flowfield;
 mod fuzz;
 mod gamepad;
@@ -27,6 +28,7 @@ mod gpu_ctx;
 mod gpu_cull;
 mod gpu_particles;
 mod hud;
+mod install_check;
 mod jobs;
 mod keymap;
 mod lobby;
@@ -119,6 +121,10 @@ fn print_usage() {
     eprintln!("  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)");
     eprintln!("  farust version                                    (build, rules & protocol versions)");
     eprintln!("  farust platform                                   (OS dirs + Forged Alliance install discovery)");
+    eprintln!("  farust install-check [DIR...] [--json]            (diagnose game folders: what is missing / wrong)");
+    eprintln!(
+        "  farust first-run [GAME_DIR] [--snapshots DIR] [--size WxH] [--ticks N]  (drive the first-run wizard headless to a skirmish)"
+    );
     eprintln!("  farust mods [enable <SPEC> | disable <SPEC> | conflicts] (installed & persisted blueprint mods)");
     eprintln!("  global: --mod <DIR|NAME> (repeatable) enables a blueprint mod for any subcommand");
     eprintln!("  farust map <NAME> [GAME_DIR] [--preview-png OUT.png]");
@@ -418,6 +424,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "map" => cmd_map(args),
         "mission" => mission::cmd_mission(args),
         "campaign" => menu::cmd_campaign(args),
+        "install-check" => install_check::cmd_install_check(args),
+        "first-run" => menu::cmd_first_run(args),
         "map-roundtrip" => map_author::cmd_map_roundtrip(args),
         "map-edit" => map_author::cmd_map_edit(args),
         "map-lint" => pack_lint::cmd_map_lint(args),

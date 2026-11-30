@@ -231,6 +231,12 @@ pub struct Settings {
     pub pad_invert_y: bool,
     /// Phase 90: gamepad button bindings (`pad.<button>=select|command|<key action id>`).
     pub pad: crate::gamepad::PadMap,
+    /// Phase 92: Forged Alliance folder picked in the first-run wizard (empty = auto-detect;
+    /// `FA_PATH` and a folder given on the command line still win).
+    pub game_dir: String,
+    /// Phase 92: the first-run wizard was completed or skipped. A profile written before
+    /// Phase 92 (an existing file without the key) counts as set up.
+    pub first_run_done: bool,
 }
 
 /// Phase 90 UI scale setting: `auto` picks a scale from the window size and the display's DPI
@@ -345,6 +351,8 @@ impl Default for Settings {
             pad_speed: 100,
             pad_invert_y: false,
             pad: crate::gamepad::PadMap::default(),
+            game_dir: String::new(),
+            first_run_done: false,
         }
     }
 }
@@ -356,7 +364,7 @@ pub const PAD_SPEED_MAX: u16 = 300;
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 28] = [
+pub const KEYS: [&str; 30] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -385,6 +393,8 @@ pub const KEYS: [&str; 28] = [
     "pad_deadzone",
     "pad_speed",
     "pad_invert_y",
+    "game_dir",
+    "first_run_done",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -471,6 +481,15 @@ pub fn validate_language(v: &str) -> Result<String, String> {
     Ok(norm)
 }
 
+/// Phase 92: a saved game folder (one line, no control characters; empty = auto-detect).
+pub fn validate_game_dir(v: &str) -> Result<String, String> {
+    let t = v.trim();
+    if t.len() > 4096 || t.chars().any(char::is_control) {
+        return Err("game_dir must be a single-line folder path".to_string());
+    }
+    Ok(t.to_string())
+}
+
 /// Parses a comma-separated mod spec list (`mods=uid1,uid2`), deduplicating case-insensitively.
 pub fn parse_mod_list(v: &str) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
@@ -545,6 +564,8 @@ impl Settings {
                     .ok_or_else(|| format!("'{v}' is not {PAD_SPEED_MIN}..={PAD_SPEED_MAX}"))?
             }
             "pad_invert_y" => self.pad_invert_y = parse_bool(v)?,
+            "game_dir" => self.game_dir = validate_game_dir(v)?,
+            "first_run_done" => self.first_run_done = parse_bool(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -590,6 +611,8 @@ impl Settings {
             "pad_deadzone" => self.pad_deadzone.to_string(),
             "pad_speed" => self.pad_speed.to_string(),
             "pad_invert_y" => b(self.pad_invert_y),
+            "game_dir" => self.game_dir.clone(),
+            "first_run_done" => b(self.first_run_done),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -606,6 +629,7 @@ impl Settings {
     pub fn parse(text: &str) -> (Self, Vec<String>) {
         let mut s = Self::default();
         let mut warnings = Vec::new();
+        let (mut any_key, mut saw_first_run) = (false, false);
         for (n, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') || line.starts_with('[') {
@@ -615,9 +639,15 @@ impl Settings {
                 warnings.push(format!("line {}: missing '='", n + 1));
                 continue;
             };
+            any_key = true;
+            saw_first_run |= k.trim().eq_ignore_ascii_case("first_run_done");
             if let Err(e) = s.set(k, v) {
                 warnings.push(format!("line {}: {e}", n + 1));
             }
+        }
+        // Phase 92: a profile from before the first-run wizard is already set up.
+        if any_key && !saw_first_run {
+            s.first_run_done = true;
         }
         (s, warnings)
     }
@@ -691,6 +721,12 @@ pub fn data_dir() -> Option<PathBuf> {
 
 pub fn settings_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join(FILE_NAME))
+}
+
+/// Phase 92: the game folder saved in `settings.ini` (`None` when unset or no file).
+pub fn saved_game_dir() -> Option<PathBuf> {
+    let (s, _) = Settings::load_from(&settings_path()?);
+    (!s.game_dir.is_empty()).then(|| PathBuf::from(s.game_dir))
 }
 
 // ---------------------------------------------------------------------------
@@ -989,6 +1025,8 @@ mod tests {
                 p.set_from_setting("dpad_left", "").unwrap();
                 p
             },
+            game_dir: "/games/Supreme Commander Forged Alliance".into(),
+            first_run_done: true,
         };
         let text = s.to_ini();
         for k in KEYS {
@@ -1003,6 +1041,21 @@ mod tests {
         assert_eq!(back, s);
         // Defaults round-trip too.
         assert_eq!(Settings::parse(&Settings::default().to_ini()).0, Settings::default());
+    }
+
+    /// Phase 92: a clean profile needs the first-run wizard; a profile written before Phase 92
+    /// (no `first_run_done` key) does not; an explicit `false` does.
+    #[test]
+    fn first_run_flag_defaults_and_legacy_profiles() {
+        assert!(!Settings::default().first_run_done);
+        assert!(!Settings::parse("").0.first_run_done);
+        assert!(!Settings::parse("# only a comment\n").0.first_run_done);
+        assert!(Settings::parse("resolution=1920x1080\n").0.first_run_done);
+        assert!(!Settings::parse("resolution=1920x1080\nfirst_run_done=false\n").0.first_run_done);
+        let (s, w) = Settings::parse("game_dir=  /opt/fa  \nfirst_run_done=true\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.game_dir, "/opt/fa");
+        assert!(Settings::parse("game_dir=a\u{7}b\n").1.len() == 1);
     }
 
     #[test]

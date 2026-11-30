@@ -1080,7 +1080,8 @@ pub fn available_languages() -> Vec<(String, String)> {
     {
         return db.languages.iter().map(|l| (l.code.clone(), l.name.clone())).collect();
     }
-    vec![("us".into(), language_display_name("us")), ("de".into(), language_display_name("de"))]
+    // Phase 92: without a loaded database, every language farust itself can draw.
+    selectable_builtin_languages().into_iter().map(|c| (c.to_string(), language_display_name(c))).collect()
 }
 
 fn with_db<R>(f: impl FnOnce(&LocDb, &str) -> R) -> R {

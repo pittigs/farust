@@ -2,6 +2,7 @@
 //! and Options on a single `winit` event loop that hands over cleanly to `play::PlayApp`.
 
 mod campaign_screens;
+mod first_run_screens;
 mod lobby_ii_screens;
 mod mod_browser_screen;
 mod profile_screen;
@@ -33,6 +34,7 @@ use crate::ui_kit::{
     title,
 };
 use crate::vault::{self, Bookmark, VaultEntry, VaultIndex, VaultQuery};
+pub use first_run_screens::FirstRunStep;
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
 
@@ -65,6 +67,8 @@ pub enum ScreenId {
     LobbyBrowser,
     /// Phase 87: MODS -> BROWSE ONLINE (the rendezvous mod index).
     ModBrowser,
+    /// Phase 92: first-run wizard page.
+    FirstRun(FirstRunStep),
 }
 
 impl FromStr for ScreenId {
@@ -86,8 +90,13 @@ impl FromStr for ScreenId {
             "profile" | "stats" => Ok(ScreenId::Profile),
             "lobbies" | "browser" | "lobby-browser" => Ok(ScreenId::LobbyBrowser),
             "mod-browser" | "modbrowser" | "browse-mods" | "mod-index" => Ok(ScreenId::ModBrowser),
+            "first-run" | "setup" | "welcome" | "first-run-install" => Ok(ScreenId::FirstRun(FirstRunStep::Install)),
+            "first-run-browse" => Ok(ScreenId::FirstRun(FirstRunStep::Browse)),
+            "first-run-hardware" | "first-run-graphics" => Ok(ScreenId::FirstRun(FirstRunStep::Hardware)),
+            "first-run-language" => Ok(ScreenId::FirstRun(FirstRunStep::Language)),
+            "first-run-start" => Ok(ScreenId::FirstRun(FirstRunStep::Start)),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser)"
+                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start)"
             )),
         }
     }
@@ -109,6 +118,10 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
     // Phase 88: lobby map sync looks for the host's map in this install.
     crate::map_pack::set_game_dir(game_dir);
     let mut state = MenuState::new(game_dir, &opts)?;
+    // Phase 92: clean profile -> first-run wizard; unusable game folder -> folder check.
+    if opts.snapshot.is_none() && opts.screen == ScreenId::Main && opts.connect_lobby.is_none() {
+        state.maybe_start_first_run();
+    }
 
     if let Some(ref out_path) = opts.snapshot {
         let (w, h) = opts.size.unwrap_or(state.settings.resolution);
@@ -315,6 +328,24 @@ enum Action {
     ProfileMode,
     ProfileOpt,
     ProfileExport,
+    // Phase 92 first-run wizard
+    RunFirstRun,
+    FrNext,
+    FrBack,
+    FrSkip,
+    FrBrowse,
+    FrNative,
+    FrRecheck,
+    FrUseSuggested,
+    FrPickFound(usize),
+    FrBrowser(crate::ui_kit::DirBrowserAction),
+    FrBrowserUse,
+    FrPreset(usize),
+    FrLanguage(usize),
+    FrTutorial,
+    FrSkirmish,
+    FrCampaign,
+    FrMainMenu,
 }
 
 struct MenuState {
@@ -370,6 +401,10 @@ struct MenuState {
     browser: lobby_ii_screens::BrowserPage,
     /// Phase 87: mod index browser.
     mod_browser: mod_browser_screen::ModBrowserPage,
+    /// Phase 92: first-run wizard.
+    first_run: first_run_screens::FirstRunState,
+    /// Where Options / the wizard save `settings.ini` (`None` in unit tests).
+    settings_file: Option<PathBuf>,
 }
 
 impl MenuState {
@@ -387,19 +422,7 @@ impl MenuState {
         crate::loc::init(game_dir);
 
         let fonts = Fonts::load(game_dir);
-        let mut images = ImageStore::default();
-        images.load_scd_textures(
-            game_dir,
-            &[
-                ("bg", "textures/ui/common/scx_menu/campaign-select/bg.dds"),
-                ("logo", "textures/ui/common/menus/main02/sc-logo-lg_bmp.dds"),
-                ("bg_classic", "textures/ui/common/menus/background-colossus_bmp.dds"),
-                ("bg_classic_sub", "textures/ui/common/menus/background-paint01_bmp.dds"),
-            ],
-        );
-        if !images.contains("bg") {
-            images.load_scd_textures(game_dir, &[("bg", "textures/ui/common/marketing/splash.dds")]);
-        }
+        let images = first_run_screens::load_menu_images(game_dir);
 
         let seed = opts.seed.unwrap_or(crate::sim::DEFAULT_SEED);
         let initial_map = opts.initial_map.as_deref().unwrap_or("SCMP_001");
@@ -465,6 +488,8 @@ impl MenuState {
             } else {
                 crate::mods::mods_dir()
             }),
+            first_run: first_run_screens::FirstRunState::new(game_dir),
+            settings_file: if cfg!(test) { None } else { settings::settings_path() },
         };
         match st.screen {
             ScreenId::Briefing => st.navigate(ScreenId::Briefing),
@@ -476,6 +501,20 @@ impl MenuState {
                 while st.snapshot_mode && st.profile.busy() && t0.elapsed() < Duration::from_secs(15) {
                     st.poll_profile();
                     std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            ScreenId::FirstRun(step) => {
+                // `--screen first-run-*`: open the wizard and walk to that page.
+                st.start_first_run(true);
+                let path: &[FirstRunStep] = match step {
+                    FirstRunStep::Install => &[],
+                    FirstRunStep::Browse => &[FirstRunStep::Browse],
+                    FirstRunStep::Hardware => &[FirstRunStep::Hardware],
+                    FirstRunStep::Language => &[FirstRunStep::Hardware, FirstRunStep::Language],
+                    FirstRunStep::Start => &[FirstRunStep::Hardware, FirstRunStep::Language, FirstRunStep::Start],
+                };
+                for s in path {
+                    st.first_run_go(*s);
                 }
             }
             ScreenId::ModBrowser => {
@@ -1054,6 +1093,7 @@ impl MenuState {
             ScreenId::Profile => self.draw_profile(c),
             ScreenId::LobbyBrowser => self.draw_browser(c),
             ScreenId::ModBrowser => self.draw_mod_browser(c),
+            ScreenId::FirstRun(_) => self.draw_first_run(c),
         }
     }
 
@@ -1073,6 +1113,7 @@ impl MenuState {
             ScreenId::Profile => self.profile_widgets(w, h),
             ScreenId::LobbyBrowser => self.browser_widgets(w, h),
             ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
+            ScreenId::FirstRun(_) => self.first_run_widgets(w, h),
         }
     }
 
@@ -2336,6 +2377,7 @@ impl MenuState {
             Action::SliderPadDeadzone(self.draft.pad_deadzone),
             Action::SliderPadSpeed(self.draft.pad_speed),
             Action::TogglePadInvert,
+            Action::RunFirstRun,
         ];
         for (i, act) in right.into_iter().enumerate() {
             out.push((Rect::new(rx + 14.0 + lw, y + rstep * i as f32, rctrl_w, row_h), act));
@@ -2501,6 +2543,10 @@ impl MenuState {
                     label(&tr("ui.pad_invert", "Invert Stick Y"));
                     c.checkbox(r, self.draft.pad_invert_y, st);
                 }
+                Action::RunFirstRun => {
+                    label(&tr("ui.fr.run_setup", "Setup Wizard"));
+                    c.button(r, &tr("ui.fr.run", "RUN SETUP"), st);
+                }
                 Action::Go(ScreenId::Keys) => {
                     label(&tr("ui.key_bindings", "Key Bindings"));
                     let n = self.draft.keys.conflicts().len();
@@ -2524,8 +2570,10 @@ impl MenuState {
         }
 
         // Mouse legend below the right column's rows when there is room (keys: see EDIT KEYS)
-        let ky0 = cnt.y + 52.0 + Self::options_step(cnt.h) * 13.0 + 12.0;
-        c.text(rx + 14.0, ky0, bold(14.0), "MOUSE", theme::GOLD);
+        let ky0 = cnt.y + 52.0 + Self::options_step(cnt.h) * 14.0 + 12.0;
+        if ky0 + 20.0 < cnt.bottom() - 8.0 {
+            c.text(rx + 14.0, ky0, bold(14.0), "MOUSE", theme::GOLD);
+        }
         let binds = [
             "LMB / Box : Select units   Dbl-click : Select same type",
             "RMB / Drag : Order / Formation   Ctrl+RMB drag : Area",
@@ -2587,6 +2635,23 @@ impl MenuState {
             | Action::CampaignHostCoop
             | Action::CampaignBack => return self.campaign_click(act),
             Action::StartTutorial => return MenuEvent::StartTutorial,
+            Action::RunFirstRun => self.start_first_run(true),
+            Action::FrNext
+            | Action::FrBack
+            | Action::FrSkip
+            | Action::FrBrowse
+            | Action::FrNative
+            | Action::FrRecheck
+            | Action::FrUseSuggested
+            | Action::FrPickFound(_)
+            | Action::FrBrowser(_)
+            | Action::FrBrowserUse
+            | Action::FrPreset(_)
+            | Action::FrLanguage(_)
+            | Action::FrTutorial
+            | Action::FrSkirmish
+            | Action::FrCampaign
+            | Action::FrMainMenu => return self.first_run_click(act),
             Action::ToggleColorblind => self.draft.colorblind = !self.draft.colorblind,
             Action::ToggleMouseSwap => self.draft.mouse_swap = !self.draft.mouse_swap,
             Action::ToggleSubtitles => self.draft.subtitles = !self.draft.subtitles,
@@ -3167,8 +3232,8 @@ impl MenuState {
         let last_host = validate_host_addr(&self.draft.last_host)?;
         self.draft.player_name = name;
         self.draft.last_host = last_host;
-        if let Some(p) = settings::settings_path() {
-            self.draft.save_to(&p)?;
+        if let Some(p) = self.settings_file.as_ref() {
+            self.draft.save_to(p)?;
         }
         self.settings = self.draft.clone();
         settings::set_active(Some(self.settings.clone()));
@@ -3277,6 +3342,8 @@ enum MenuEvent {
     /// Phase 67: start the briefed campaign operation.
     StartCampaign(crate::campaign::Launch),
     StartTutorial,
+    /// Phase 92: the wizard switched the game folder (fonts / art changed: rebuild the atlas).
+    GameDirChanged,
 }
 
 // ---------------------------------------------------------------------------
@@ -3363,6 +3430,12 @@ impl ShellApp {
         match ev {
             MenuEvent::None => {}
             MenuEvent::Quit => event_loop.exit(),
+            MenuEvent::GameDirChanged => {
+                if let ActiveMode::Menu(Some(ref mut gpu)) = self.active {
+                    gpu.reload_fonts(&self.state.fonts);
+                    gpu.window.request_redraw();
+                }
+            }
             MenuEvent::SettingsChanged => {
                 self.size = self.state.settings.resolution;
                 if let ActiveMode::Menu(Some(ref mut gpu)) = self.active {
@@ -3559,11 +3632,16 @@ impl ApplicationHandler for ShellApp {
         let profile_dirty = self.state.poll_profile();
         let browser_dirty = self.state.poll_browser();
         let mod_browser_dirty = self.state.poll_mod_browser();
+        let (first_run_dirty, ev) = self.state.poll_first_run();
+        if !matches!(ev, MenuEvent::None) {
+            self.handle_menu_event(event_loop, ev);
+        }
         if let ActiveMode::Menu(Some(ref gpu)) = self.active {
-            if mp_dirty || profile_dirty || browser_dirty || mod_browser_dirty {
+            if mp_dirty || profile_dirty || browser_dirty || mod_browser_dirty || first_run_dirty {
                 gpu.window.request_redraw();
             }
             let idle = matches!(self.state.mp_session, MpSession::None)
+                && self.state.first_run.native.is_none()
                 && !self.state.profile.busy()
                 && !self.state.browser.busy()
                 && !self.state.mod_browser.busy();
@@ -3646,6 +3724,12 @@ impl ApplicationHandler for ShellApp {
                             self.state.replay_scroll =
                                 (self.state.replay_scroll as i64 + d as i64).clamp(0, max as i64) as usize;
                             redraw = true;
+                        }
+                        ScreenId::FirstRun(FirstRunStep::Browse) => {
+                            if let Some(b) = self.state.first_run.browser.as_mut() {
+                                b.scroll_by(d * 3);
+                                redraw = true;
+                            }
                         }
                         ScreenId::Mods => {
                             let max = self.state.mods_items.len().saturating_sub(8);
@@ -3745,6 +3829,7 @@ impl ApplicationHandler for ShellApp {
                                 ScreenId::LobbyBrowser => self.state.navigate(ScreenId::Multiplayer),
                                 ScreenId::ModBrowser => self.state.navigate(ScreenId::Mods),
                                 ScreenId::Briefing | ScreenId::Debrief => self.state.navigate(ScreenId::Campaign),
+                                ScreenId::FirstRun(_) => self.state.first_run_back(),
                                 _ => self.state.navigate(ScreenId::Main),
                             }
                             redraw = true;
@@ -3945,6 +4030,125 @@ pub fn cmd_campaign(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Phase 92: drives the first-run wizard of a clean profile to a started skirmish with the
+/// preselected defaults (NEXT, NEXT, NEXT, SKIRMISH, START); returns the clicks and the launch.
+fn first_run_to_skirmish(
+    st: &mut MenuState,
+    size: (f32, f32),
+    mut on_screen: impl FnMut(&MenuState, usize) -> Result<(), String>,
+) -> Result<(usize, crate::lobby::LobbyLaunch), String> {
+    if !st.maybe_start_first_run() {
+        return Err("the first-run wizard did not open (profile not clean, game folder fine)".into());
+    }
+    let mut clicks = 0usize;
+    on_screen(st, clicks)?;
+    type Pred = fn(&Action) -> bool;
+    let plan: [(&str, Pred); 5] = [
+        ("NEXT (game folder)", |a| *a == Action::FrNext),
+        ("NEXT (graphics)", |a| *a == Action::FrNext),
+        ("NEXT (language)", |a| *a == Action::FrNext),
+        ("SKIRMISH", |a| *a == Action::FrSkirmish),
+        ("START", |a| *a == Action::Skirmish(LobbyAction::Start)),
+    ];
+    for (what, pred) in plan {
+        let ev = click_where(st, size, what, pred)?;
+        clicks += 1;
+        if let MenuEvent::StartSkirmish(launch) = ev {
+            return Ok((clicks, launch));
+        }
+        on_screen(st, clicks)?;
+    }
+    Err(format!("no skirmish after {clicks} clicks: {} (screen {:?})", st.status, st.screen))
+}
+
+/// `farust first-run [GAME_DIR] [--snapshots DIR] [--size WxH] [--ticks N]`: a clean temporary
+/// profile, the real menu state machine driven by clicks through the first-run wizard to a
+/// started skirmish (clicks counted), then the match built from the install and run N ticks
+/// (default 300) headless. The user's own `settings.ini` is not touched.
+pub fn cmd_first_run(args: &[String]) -> Result<(), String> {
+    let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let game_dir =
+        args.get(2).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
+    let size = flag("--size")
+        .map(|s| settings::parse_resolution(&s))
+        .transpose()?
+        .map(|(w, h)| (w as f32, h as f32))
+        .unwrap_or((1280.0, 800.0));
+    let ticks: u64 = flag("--ticks").map(|t| t.parse().map_err(|_| "bad --ticks")).transpose()?.unwrap_or(300);
+    let snapshots = flag("--snapshots").map(PathBuf::from);
+    let profile = std::env::temp_dir().join(format!("farust-first-run-{}", std::process::id())).join("settings.ini");
+    let _ = std::fs::remove_file(&profile);
+    println!("game dir: {}", game_dir.display());
+    println!("profile:  {} (clean)", profile.display());
+
+    let mut st = MenuState::new(&game_dir, &MenuOptions::default())?;
+    st.settings = Settings::default();
+    st.draft = Settings::default();
+    st.settings_file = Some(profile.clone());
+    let lang = st.settings.language.clone();
+    let d = crate::install_check::diagnose(&game_dir);
+    println!("install:  [{}] {} - {}", d.code(), d.headline(&lang), d.detail(&lang));
+    let names = ["install", "graphics", "language", "start", "lobby"];
+    let (clicks, launch) = first_run_to_skirmish(&mut st, size, |st, n| {
+        println!("[{n} clicks] {:?}: {}", st.screen, st.status);
+        if let ScreenId::FirstRun(FirstRunStep::Hardware) = st.screen
+            && let Some(hw) = &st.first_run.hardware
+        {
+            println!(
+                "    hardware: {} ({:?}, {}), {} threads, {} -> recommended {:?}",
+                hw.gpu_name,
+                hw.gpu,
+                hw.backend,
+                hw.cpu_threads,
+                hw.ram_gib.map_or("? GiB".into(), |g| format!("{g:.1} GiB")),
+                st.first_run.recommended
+            );
+        }
+        if let Some(dir) = &snapshots {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let out = dir.join(format!("first-run-{n}-{}.png", names.get(n).unwrap_or(&"screen")));
+            render_png(size.0 as u32, size.1 as u32, &out, &st.fonts, &st.images, |c| st.draw(c))?;
+            println!("    snapshot -> {}", out.display());
+        }
+        Ok(())
+    })?;
+    println!(
+        "[{clicks} clicks] skirmish started: map {} with {} armies, AI {}, seed {}",
+        launch.map_id,
+        launch.armies.len(),
+        st.ai_difficulty.name(),
+        launch.seed
+    );
+    let saved = Settings::load_from(&profile).0;
+    println!(
+        "profile saved: first_run_done={} language={} shadows={} water={} aa={}",
+        saved.first_run_done,
+        saved.language,
+        saved.shadow_quality.key(),
+        saved.water_quality.key(),
+        saved.aa.key()
+    );
+    if ticks > 0 {
+        let t0 = Instant::now();
+        let (mut session, _map, _meshes) =
+            build_skirmish_from_menu(&st.game_dir, &launch, st.ai_difficulty, st.game_options)?;
+        println!("[play] match built in {:.1}s", t0.elapsed().as_secs_f32());
+        while session.world.tick() < ticks {
+            for ai in &mut session.ais {
+                ai.think(&mut session.world);
+            }
+            session.world.step();
+        }
+        println!("[play] {} ticks, hash {:016x}", session.world.tick(), session.world.state_hash());
+    }
+    let _ = std::fs::remove_dir_all(profile.parent().unwrap_or(&profile));
+    if clicks > 5 {
+        return Err(format!("first skirmish took {clicks} clicks (limit 5)"));
+    }
+    println!("PASS: first skirmish in {clicks} clicks (limit 5)");
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Match builders
 // ---------------------------------------------------------------------------
@@ -4131,6 +4335,8 @@ mod tests {
         assert_eq!(ScreenId::from_str("profile").unwrap(), ScreenId::Profile);
         assert_eq!(ScreenId::from_str("lobbies").unwrap(), ScreenId::LobbyBrowser);
         assert_eq!(ScreenId::from_str("mod-browser").unwrap(), ScreenId::ModBrowser);
+        assert_eq!(ScreenId::from_str("first-run").unwrap(), ScreenId::FirstRun(FirstRunStep::Install));
+        assert_eq!(ScreenId::from_str("first-run-start").unwrap(), ScreenId::FirstRun(FirstRunStep::Start));
         assert!(ScreenId::from_str("bogus").is_err());
     }
 
@@ -4606,8 +4812,28 @@ mod tests {
             ScreenId::Profile,
             ScreenId::LobbyBrowser,
             ScreenId::ModBrowser,
+            ScreenId::FirstRun(FirstRunStep::Install),
+            ScreenId::FirstRun(FirstRunStep::Browse),
+            ScreenId::FirstRun(FirstRunStep::Hardware),
+            ScreenId::FirstRun(FirstRunStep::Language),
+            ScreenId::FirstRun(FirstRunStep::Start),
         ];
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        // Phase 92 wizard with a suggestion, detected installs, a browser and probed hardware.
+        st.start_first_run(true);
+        st.first_run.diagnosis.suggestion = Some(PathBuf::from("/games/Supreme Commander Forged Alliance"));
+        st.first_run.found = (0..6)
+            .map(|i| crate::install_check::Found {
+                source: "Steam",
+                diagnosis: crate::install_check::diagnose(Path::new(&format!("/nonexistent/fa{i}"))),
+            })
+            .collect();
+        st.first_run_go(FirstRunStep::Browse);
+        if let Some(b) = st.first_run.browser.as_mut() {
+            b.entries = (0..60).map(|i| format!("Folder {i:02}")).collect();
+            b.scroll = 3;
+        }
+        st.first_run_go(FirstRunStep::Hardware);
         // Dense states: an 8-player skirmish lobby and a replay list with entries.
         let maps = (0..12)
             .map(|i| crate::lobby::LobbyMap {
@@ -4661,6 +4887,168 @@ mod tests {
         }
         errors.dedup();
         assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(60)].join("\n"));
+    }
+
+    fn temp_root(tag: &str) -> crate::map_pack::TempDir {
+        let p = std::env::temp_dir().join(format!("farust-menu-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        crate::map_pack::TempDir(p)
+    }
+
+    /// Phase 92 exit: a clean profile reaches a started skirmish in <= 5 clicks with the
+    /// preselected defaults; the wizard's choices are saved and it does not come back.
+    #[test]
+    fn first_run_reaches_first_skirmish_in_five_clicks() {
+        let t = temp_root("first-run");
+        let fa = crate::install_check::fixtures::fa_install(&t.0);
+        for size in [(1280.0, 720.0), (1280.0, 800.0), (1920.0, 1080.0)] {
+            let profile = t.0.join("profile").join("settings.ini");
+            let _ = std::fs::remove_file(&profile);
+            let mut st = MenuState::new(&fa, &MenuOptions::default()).unwrap();
+            st.settings_file = Some(profile.clone());
+            assert!(!st.settings.first_run_done, "clean profile");
+            let mut screens = Vec::new();
+            let (clicks, launch) = first_run_to_skirmish(&mut st, size, |st, _| {
+                screens.push(st.screen);
+                Ok(())
+            })
+            .unwrap();
+            assert!(clicks <= 5, "{clicks} clicks");
+            assert_eq!(
+                screens,
+                vec![
+                    ScreenId::FirstRun(FirstRunStep::Install),
+                    ScreenId::FirstRun(FirstRunStep::Hardware),
+                    ScreenId::FirstRun(FirstRunStep::Language),
+                    ScreenId::FirstRun(FirstRunStep::Start),
+                    ScreenId::Skirmish,
+                ]
+            );
+            assert_eq!(launch.map_id, "SCMP_001");
+            assert!(launch.armies.len() >= 2);
+            assert_eq!(st.ai_difficulty, Difficulty::Easy, "first skirmish vs an easy AI");
+            // Saved: done flag, the recommended preset (test probe: integrated GPU -> MEDIUM).
+            let saved = Settings::load_from(&profile).0;
+            assert!(saved.first_run_done);
+            assert_eq!(
+                crate::first_run::GraphicsPreset::matching(&saved),
+                Some(crate::first_run::GraphicsPreset::Medium)
+            );
+            // The next start goes straight to the main menu.
+            let mut again = MenuState::new(&fa, &MenuOptions::default()).unwrap();
+            again.settings = saved;
+            assert!(!again.maybe_start_first_run());
+            assert_eq!(again.screen, ScreenId::Main);
+        }
+    }
+
+    /// Phase 92 exit: each of the six broken-install fixtures goes through the real startup
+    /// path (menu state, maps, art, fonts, wizard) and shows its own message, never a panic;
+    /// starting a match from it fails with an error instead of a crash.
+    #[test]
+    fn broken_install_fixtures_show_their_message_at_startup() {
+        let t = temp_root("broken");
+        let fixtures = crate::install_check::fixtures::broken_fixtures(&t.0);
+        assert_eq!(fixtures.len(), 6);
+        for (dir, code, headline) in &fixtures {
+            let mut st = MenuState::new(dir, &MenuOptions::default()).unwrap();
+            st.settings.first_run_done = true; // an existing profile: only the folder check
+            assert!(st.maybe_start_first_run(), "{code}: no folder check");
+            assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
+            assert!(!st.first_run.full);
+            assert_eq!(st.first_run.diagnosis.code(), *code);
+            let lines = st.first_run_install_lines("us");
+            assert_eq!(lines[0], *headline, "{code}");
+            assert!(lines.len() >= 2 && !lines[1].is_empty());
+            // German players read it in German.
+            assert_ne!(st.first_run_install_lines("de")[0], *headline);
+            for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+                let mut c = Canvas::new(w, h, &st.fonts, &st.images, Some((w * 0.5, h * 0.5)));
+                st.draw(&mut c);
+                assert!(c.batches.iter().map(|b| b.idx.len()).sum::<usize>() > 100, "{code}");
+            }
+            // CONTINUE ANYWAY -> main menu; every screen still draws without game data.
+            click_where(&mut st, (1280.0, 800.0), "NEXT", |a| *a == Action::FrNext).unwrap();
+            assert_eq!(st.screen, ScreenId::Main);
+            for screen in [ScreenId::Main, ScreenId::Skirmish, ScreenId::Campaign, ScreenId::Options] {
+                st.navigate(screen);
+                let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
+                st.draw(&mut c);
+            }
+            // The match builders report errors for broken data.
+            let launch = crate::lobby::LobbyLaunch {
+                map_id: "SCMP_001".into(),
+                seed: 1,
+                armies: vec![(0, "uef", 1), (1, "cybran", 2)],
+                human: Some(0),
+            };
+            let _ = build_skirmish_from_menu(dir, &launch, Difficulty::Easy, GameOptions::default()).err();
+            assert!(build_tutorial_from_menu(dir).is_err(), "{code}: tutorial built from broken data");
+        }
+    }
+
+    /// Phase 92: the folder page offers the suggested folder, the browser picks a folder by
+    /// clicks, a working pick switches the menu to it, and the wizard re-runs from Options.
+    #[test]
+    fn first_run_folder_picking_and_rerun_from_options() {
+        let t = temp_root("pick");
+        let lib = t.0.join("SteamLibrary");
+        let fa = crate::install_check::fixtures::fa_install(&lib.join("steamapps").join("common"));
+        let mut st = MenuState::new(&lib, &MenuOptions::default()).unwrap();
+        st.settings.first_run_done = true;
+        assert!(st.maybe_start_first_run());
+        assert_eq!(st.first_run.diagnosis.code(), "steam_library_root");
+        assert_eq!(st.map_count, 0);
+        let size = (1280.0, 800.0);
+        let ev = click_where(&mut st, size, "USE SUGGESTED", |a| *a == Action::FrUseSuggested).unwrap();
+        assert!(matches!(ev, MenuEvent::GameDirChanged));
+        assert_eq!(st.game_dir, fa);
+        assert!(st.first_run.diagnosis.ok());
+        assert_eq!(st.map_count, 1, "maps of the new folder");
+
+        // Browse from the library root: steamapps -> common -> the install, USE THIS FOLDER.
+        st.first_run.selected = lib.clone();
+        click_where(&mut st, size, "BROWSE", |a| *a == Action::FrBrowse).unwrap();
+        assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Browse));
+        for name in ["steamapps", "common", "Supreme Commander Forged Alliance"] {
+            let i = st.first_run.browser.as_ref().unwrap().entries.iter().position(|e| e == name).unwrap();
+            click_where(&mut st, size, name, |a| *a == Action::FrBrowser(crate::ui_kit::DirBrowserAction::Open(i)))
+                .unwrap();
+        }
+        assert!(st.first_run.browse_diag.as_ref().unwrap().ok());
+        // Into gamedata/ (one level too deep): USE THIS FOLDER still takes the install.
+        let i = st.first_run.browser.as_ref().unwrap().entries.iter().position(|e| e == "gamedata").unwrap();
+        click_where(&mut st, size, "gamedata", |a| *a == Action::FrBrowser(crate::ui_kit::DirBrowserAction::Open(i)))
+            .unwrap();
+        assert_eq!(st.first_run.browse_diag.as_ref().unwrap().code(), "inside_install");
+        click_where(&mut st, size, "USE", |a| *a == Action::FrBrowserUse).unwrap();
+        assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
+        assert_eq!(st.first_run.selected, fa);
+        assert!(st.first_run.picked && st.first_run.diagnosis.ok());
+        click_where(&mut st, size, "DONE", |a| *a == Action::FrNext).unwrap();
+        assert_eq!(st.screen, ScreenId::Main);
+        assert_eq!(st.settings.game_dir, fa.display().to_string(), "picked folder remembered");
+
+        // Options -> Setup wizard runs the full wizard again; the language page switches it.
+        st.navigate(ScreenId::Options);
+        click_where(&mut st, size, "RUN SETUP", |a| *a == Action::RunFirstRun).unwrap();
+        assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
+        assert!(st.first_run.full);
+        click_where(&mut st, size, "NEXT", |a| *a == Action::FrNext).unwrap();
+        click_where(&mut st, size, "LOW", |a| *a == Action::FrPreset(0)).unwrap();
+        click_where(&mut st, size, "NEXT", |a| *a == Action::FrNext).unwrap();
+        let de = st.first_run.languages.iter().position(|(c, _)| c == "de").unwrap();
+        click_where(&mut st, size, "Deutsch", |a| *a == Action::FrLanguage(de)).unwrap();
+        click_where(&mut st, size, "NEXT", |a| *a == Action::FrNext).unwrap();
+        assert_eq!(st.status, "Einrichtung abgeschlossen - wie möchtest du beginnen?");
+        click_where(&mut st, size, "CAMPAIGN", |a| *a == Action::FrCampaign).unwrap();
+        assert_eq!(st.screen, ScreenId::Campaign);
+        assert_eq!(st.settings.language, "de");
+        assert_eq!(
+            crate::first_run::GraphicsPreset::matching(&st.settings),
+            Some(crate::first_run::GraphicsPreset::Low)
+        );
     }
 
     /// Phase 90: the Keys screen reaches every bindable action by scrolling, at 720p and 4K.
