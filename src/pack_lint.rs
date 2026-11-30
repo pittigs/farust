@@ -982,14 +982,20 @@ mod tests {
         assert!(r.errors() >= 3);
     }
 
-    /// A map with a cliff-ringed plateau in the middle (unreachable by land) for mission lint.
+    /// A map whose centre is walled in by a 4-cell band of jagged cliffs (every band cell is too
+    /// steep, so no 8-neighbour step crosses it): the centre is unreachable by land.
     fn plateau_map(root: &Path) -> MapContext {
         let dir = write_test_map_with(root, "LINT_PLATEAU", 256, |x, z| {
-            if (92..=164).contains(&x) && (92..=164).contains(&z) { 2000 } else { 80 }
+            let d = x.abs_diff(128).max(z.abs_diff(128));
+            if (40..56).contains(&d) && (x / 4 + z / 4) % 2 == 0 { 2000 } else { 80 }
         });
         let files =
             scenario::map_files_from_dir("LINT_PLATEAU", &dir, root, scenario::MapSource::Env).unwrap().unwrap();
-        MapContext::load_files(root, &files).unwrap()
+        let map = MapContext::load_files(root, &files).unwrap();
+        let outside = reachable_cells(&map.grid, (40 * SCALE, 40 * SCALE));
+        assert!(!outside.near_world((128 * SCALE, 128 * SCALE), 4 * SCALE), "the centre must be walled in");
+        assert!(outside.near_world((216 * SCALE, 216 * SCALE), 4 * SCALE));
+        map
     }
 
     const BROKEN: &str = "mission \"Broken Pack\"
