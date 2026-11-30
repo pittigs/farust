@@ -3116,11 +3116,102 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 
 ### Arc S — Replayable single-player (102–105)
 
-### Phase 102 — Random map generator (planned)
+### Phase 102 — Random map generator (done)
 - Seeded generator (terrain, water, mass/hydro, props, symmetric spawns for 2–8
   players) writing real `.scmap` + scenario files; generated maps sync via seed only.
 - Exit: 100 seeds × 3 sizes generate valid maps that pass map lint, are fair (spawn
   resource deltas < 5 %), and AI-vs-AI completes on each.
+- **Spec & identity** (`src/mapgen.rs`): a map is a pure function of `Spec` = (generator
+  version, seed, size 5/10/20 km = 256/512/1024, players 2–8, style `land|lakes|islands|mountains`,
+  water 0–3, resources 0–2, teams 0|2). The map id *is* the spec —
+  `RMG1_S42_10KM_4P_LAND_W2_R1_T2` (`Spec::map_id` / `Spec::from_map_id`, canonical form only,
+  other generator versions are not parsed) — so lobby state and the handshake already carry it.
+- **Determinism**: integer-only pipeline — SplitMix64 streams, hashed value noise with a quintic
+  fade in 16.16 fixed point, CORDIC `atan2`/`sin`/`cos` on binary angles (exact at quarter
+  turns), integer square roots; floats appear only when an integer is written out. Row work runs
+  on N threads but rows are independent: 1 thread and N threads write identical bytes, and two
+  content hashes are pinned in a test (`generated_bytes_are_pinned`) so any platform drift fails.
+- **Symmetry**: the dihedral group D_P about the map centre (P rotations + P mirrors), spawns on
+  the mirror axes. The base field is evaluated at each point's canonical representative in the
+  fundamental wedge `[φ0, φ0 + π/P]` (blended with its mirror images near the axes so there is
+  no crease); every feature, resource and prop is placed once in canonical space and stamped at
+  all its images, and an orbit is kept only if *every* image is valid — so every spawn sees the
+  same resources by construction. For 2 and 4 players φ0 = 45° and the group is made of square
+  symmetries: the heightmap is bit-exactly symmetric (tested); other counts are symmetric up to
+  grid sampling. Two-team maps order `ARMY_1..P` around the circle so `ARMY_1..P/2` are neighbours.
+- **Terrain**: slope-limited 3-octave land field; plateaus with a 1.5-unit cliff and a ramp notch
+  cut into the top (blended over 10° so nothing protrudes); oriented rough ridges (impassable);
+  lakes (shore slope 0.35); islands style = sea floor + an island per spawn (sized to fit
+  between neighbours) + expansion islands with gentle beaches. Features whose own images would
+  overlap are shrunk to fit (narrow wedges at 6–8 players). Spawn bases (r 24–30) and every
+  resource spot are flattened. **Connectivity** is checked on the sim's own grids
+  (`flowfield::build_domain_grids`, `ai_threat::Reach`): land styles need every spawn and
+  resource land-reachable; islands need amphibious reach plus one sea component touching every
+  spawn's surroundings (naval access). A failing layout is retried with new features (up to 6
+  attempts, the last without blocking features); unreachable resource orbits are dropped.
+- **Resources & props**: per spawn 4 base mexes + a hydro behind the base; expansion clusters
+  (1–3 mexes, sometimes a hydro, more with `--resources`; islands put one on every expansion
+  island); an extra hydro between neighbouring spawns on 10/20 km. Props are FA evergreen env
+  blueprints by path (pine/oak/birch/dc trees and tree groups in noise forests, rocks and
+  fieldstones in rocky patches / near cliffs, bushes) — reclaimable through the normal
+  `MapContext::load_props` path (`ReclaimMassMax` from `env.scd`). Resources and props keep 2–3
+  units away from the fairness reach ring so rounding can never move one across it.
+- **Files** (`Generated::write_to`, temp folder + rename): `ID.scmap` written from scratch as v2.60
+  — 256² ARGB preview (splat colours + hillshade + water), heightmap (scale 1/128), `TTerrain`
+  with evergreen sky/env cubemaps, lighting, water (elevation 20 / deep 17 / abyss 5) and shader
+  params, 10 albedo + 9 normal strata (FA evergreen layer textures by path), half-res ARGB splat
+  masks (sand by water, dirt patches + base pads, gravel/rock by slope), DXT5 normal map in FA's
+  convention (x in alpha, z in green; own integer DXT5 encoder), DXT5 water map, water/terrain
+  type masks, skybox, props — and `ID_scenario.lua` (size, map/save/script paths, armies,
+  `customprops.FarustMapgen`), `ID_save.lua` (ARMY_n, MASS_n, HYDROCARBON_n, `Expansion Area`,
+  `Rally Point`, `Naval Area` / `Naval Rally Point` markers, armies), `ID_script.lua`. The
+  `.scmap` round-trips byte-exactly through `ScMap::parse`/`write`; the folder loads with the
+  normal loader, `map-lint`, `view-map` and the menu map list.
+- **CLI**: `farust mapgen --seed S --size 5|10|20 --players P [--style ..] [--water 0-3]
+  [--resources 0-2] [--teams 0|2] [--out DIR]` (default `$XDG_DATA_HOME/farust/maps`) or
+  `farust mapgen --id RMG1_…`; 20 km maps generate in ~0.2–0.4 s. Any command that takes a map id
+  (`skirmish`, `play`, `ai-arena`, `host`, …) accepts an uninstalled generated id:
+  `scenario::find_map` generates it into the synced-map cache.
+- **Sync via seed** (no wire change, `PROTOCOL_VERSION` stays 24): the handshake / lobby already
+  carry the id + Phase 88 content hash; `map_pack::find_or_generate_local_map` (used by the
+  client handshake, the lobby client's map check and `MapContext::load_for_handshake`) first
+  looks for a local copy, then regenerates a generated id with the local generator, installs it
+  into the synced cache only if its hash equals the host's, else falls back to the Phase 88
+  `FARMP1` transfer. The lobby shows `MAP: GENERATED FROM SEED (HASH VERIFIED)`.
+  Test: `generated_map_syncs_by_seed_and_falls_back_to_transfer` (no map request; an edited
+  host folder → transfer of the host's bytes).
+- **Menu**: the skirmish screen has a RANDOM MAP block under the map list (seed −/+/RANDOM,
+  size, players, style cyclers, GENERATE): the map is written to the user map folder, listed,
+  selected, and two-team maps pre-assign teams 1/2 by halves. It is then a normal user map:
+  the multiplayer host can pick it and peers regenerate it from the seed.
+- **Exit harness** `farust mapgen-check [GAME_DIR] --seeds 1-100 --sizes 5,10,20 [--threads N]
+  [--max-ticks T] [--no-ai] [--no-desync-check] [--json FILE]` (`src/mapgen_check.rs`): players
+  cycle 2..8 with the seed and the style with seed and size; per map it writes the folder, runs
+  `map-lint` (0 errors), measures fairness from the written files (per spawn: mass points,
+  hydrocarbons, prop reclaim mass within the reach radius = half the smallest spawn distance;
+  largest relative spread < 5 %), then plays hard AI on every spawn (teams by halves on team
+  maps, else FFA; factions cycle) to a tick cap, catching panics, and re-runs the game on a
+  2-thread sim pool — "completes" = no panic and the same final tick and state hash.
+- **Exit met** (`mapgen-check --seeds 1-100 --sizes 5,10,20 --threads 10 --max-ticks 18000`,
+  507 s wall on 10 of 20 cores, `target/mapgen-check.json`): **300/300** maps generated, **300/300**
+  `map-lint` with 0 errors (non-islands maps also 0 warnings; islands only the expected
+  "amphibious units only"), **300/300 fair** — worst per-spawn spread 0.00 % for mass, hydro and
+  reclaim (every spawn sees identical resources), **300/300 AI-vs-AI games completed** with no
+  panic and no desync (pooled re-run ended on the same tick + hash): 254 decisive, 46 hit the
+  30-minute cap (5 km 99/1, 10 km 93/7, 20 km 62/38); median game 11 617 ticks. Per map on
+  average: 5 km 45 mass / 5 hydro / 281 props, 10 km 66 / 8 / 1 318, 20 km 100 / 12 / 6 100;
+  generation 30 / 90 / 361 ms average, 823 ms max (single thread inside the harness).
+- Tests: CORDIC accuracy, id round trip, same bytes for 1 vs 4 threads (and another seed →
+  another map), pinned hashes, exact 2/4-player heightmap symmetry, identical per-spawn
+  resource profiles for 2–8 players, land / amphibious + naval connectivity, lint-clean folder
+  that loads (`MapContext`), decodes (preview / masks / normal map) and round-trips, regenerate
+  only on matching hash, lobby GENERATE, harness fairness from files, seed sync over the handshake.
+- `RULES_VERSION` 16 and golden hashes unchanged (no sim change).
+- Leftovers: one biome (evergreen textures / props; desert, tundra, lava are data tables away);
+  no decals or wave generators; 3/5/6/7/8-player maps are symmetric up to grid sampling only; the
+  skirmish AI ignores the Expansion / Rally / Naval markers (written for FA and future AI work);
+  the multiplayer lobby has no own random-map row (generate in SKIRMISH, then host it); islands
+  maps lint with the expected "amphibious units only" warnings.
 
 ### Phase 103 — Game modes (planned)
 - Survival waves, king of the hill, assassination/supremacy/annihilation variants,

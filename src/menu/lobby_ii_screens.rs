@@ -101,7 +101,10 @@ pub(super) fn map_sync_text(
         }
         return "MAP: EVERYONE HAS IT".into();
     }
+    let generated = crate::mapgen::Spec::from_map_id(&st.map_id).is_some();
     match local {
+        // Phase 102: regenerated from the seed in its id, content hash verified.
+        Some(true) if generated => "MAP: GENERATED FROM SEED (HASH VERIFIED)".into(),
         Some(true) => "MAP: INSTALLED".into(),
         Some(false) => format!("MAP: NOT INSTALLED - FROM HOST AT START ({mib:.1} MIB)"),
         None => String::new(),

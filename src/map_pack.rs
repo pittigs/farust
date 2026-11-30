@@ -463,6 +463,21 @@ pub fn find_local_map(game_dir: &Path, cache_root: &Path, want: &MapIdentity) ->
     cands.into_iter().find(|d| hash_map_dir(d).is_ok_and(|h| h.hash == want.hash))
 }
 
+/// Phase 102: [`find_local_map`], else — for a generated map (`RMG…` id) — regenerates it from
+/// the seed in its id and installs it into `cache_root` when the regenerated content hash equals
+/// `want.hash` (a different hash returns `None`: the caller falls back to the file transfer).
+pub fn find_or_generate_local_map(game_dir: &Path, cache_root: &Path, want: &MapIdentity) -> Option<PathBuf> {
+    find_local_map(game_dir, cache_root, want).or_else(|| {
+        match crate::mapgen::regenerate_verified(&want.id, Some(want.hash), cache_root) {
+            Ok(dir) => dir,
+            Err(e) => {
+                eprintln!("mapgen: cannot regenerate {}: {e}", want.id);
+                None
+            }
+        }
+    })
+}
+
 /// The identity of the installed map `map_id` (`ID` or `ID@hash8`) and its folder.
 pub fn local_identity(game_dir: &Path, map_id: &str) -> Result<(MapIdentity, PathBuf, MapDigest), String> {
     let files = crate::scenario::find_map(game_dir, map_id)?;

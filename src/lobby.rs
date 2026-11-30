@@ -21,6 +21,8 @@ pub const FACTIONS: [&str; 4] = crate::settings::FACTION_KEYS;
 const MAX_SLOTS: usize = 8;
 pub const ROW_H: f32 = 24.0;
 const SLOT_H: f32 = 30.0;
+/// Phase 102: height of the RANDOM MAP block under the map list.
+const RANDOM_H: f32 = 96.0;
 
 // ---------------------------------------------------------------------------
 // Pure lobby state
@@ -66,6 +68,51 @@ pub enum LobbyAction {
     SeedRandom,
     Start,
     Back,
+    /// Phase 102: random map seed / size / players / style, and GENERATE.
+    GenSeedDown,
+    GenSeedUp,
+    GenSeedRandom,
+    GenCycleSize,
+    GenCyclePlayers,
+    GenCycleStyle,
+    GenerateMap,
+}
+
+/// Phase 102: the skirmish lobby's random map settings.
+#[derive(Debug, Clone)]
+pub struct RandomMapCfg {
+    pub seed: u64,
+    pub size: u32,
+    pub players: u8,
+    pub style: crate::mapgen::Style,
+    /// Where GENERATE writes the map folder (`$XDG_DATA_HOME/farust/maps`).
+    pub out_dir: PathBuf,
+}
+
+impl Default for RandomMapCfg {
+    fn default() -> Self {
+        Self {
+            seed: 1,
+            size: 512,
+            players: 2,
+            style: crate::mapgen::Style::Land,
+            out_dir: crate::scenario::farust_maps_dir(),
+        }
+    }
+}
+
+impl RandomMapCfg {
+    pub fn spec(&self) -> Result<crate::mapgen::Spec, String> {
+        let mut s = crate::mapgen::Spec::new(self.seed, self.size, self.players)?;
+        s.style = self.style;
+        Ok(s)
+    }
+}
+
+fn time_seed() -> u64 {
+    let t =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+    (t ^ (t >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 1_000_000
 }
 
 /// Everything needed to start the match chosen in the lobby.
@@ -130,6 +177,8 @@ pub struct LobbyState {
     pub visible_rows: usize,
     previews: HashMap<String, MapPreview>,
     game_dir: PathBuf,
+    /// Phase 102: random map generator settings.
+    pub random: RandomMapCfg,
 }
 
 impl LobbyState {
@@ -160,6 +209,7 @@ impl LobbyState {
             visible_rows: 20,
             previews: HashMap::new(),
             game_dir: game_dir.to_path_buf(),
+            random: RandomMapCfg::default(),
         };
         if !s.maps.is_empty() {
             s.select_map(selected);
@@ -230,12 +280,27 @@ impl LobbyState {
             }
             LobbyAction::SeedDown => self.seed = self.seed.wrapping_sub(1),
             LobbyAction::SeedUp => self.seed = self.seed.wrapping_add(1),
-            LobbyAction::SeedRandom => {
-                let t = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos() as u64)
-                    .unwrap_or(1);
-                self.seed = (t ^ (t >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 1_000_000;
+            LobbyAction::SeedRandom => self.seed = time_seed(),
+            LobbyAction::GenSeedDown => self.random.seed = self.random.seed.wrapping_sub(1),
+            LobbyAction::GenSeedUp => self.random.seed = self.random.seed.wrapping_add(1),
+            LobbyAction::GenSeedRandom => self.random.seed = time_seed(),
+            LobbyAction::GenCycleSize => {
+                let i = crate::mapgen::SIZES.iter().position(|&s| s == self.random.size).unwrap_or(0);
+                self.random.size = crate::mapgen::SIZES[(i + 1) % crate::mapgen::SIZES.len()];
+            }
+            LobbyAction::GenCyclePlayers => {
+                let p = self.random.players + 1;
+                self.random.players = if p > crate::mapgen::MAX_PLAYERS { crate::mapgen::MIN_PLAYERS } else { p };
+            }
+            LobbyAction::GenCycleStyle => {
+                let all = crate::mapgen::Style::ALL;
+                let i = all.iter().position(|&s| s == self.random.style).unwrap_or(0);
+                self.random.style = all[(i + 1) % all.len()];
+            }
+            LobbyAction::GenerateMap => {
+                if let Err(e) = self.generate_random_map() {
+                    self.status = format!("Cannot generate: {e}");
+                }
             }
             LobbyAction::Start => match self.launch() {
                 Ok(l) => return Some(l),
@@ -244,6 +309,39 @@ impl LobbyState {
             LobbyAction::Back => {}
         }
         None
+    }
+
+    /// Phase 102: generates the random map of [`Self::random`] into its folder, lists and selects
+    /// it (two-team maps put the first half of the spots on team 1, the rest on team 2).
+    pub fn generate_random_map(&mut self) -> Result<(), String> {
+        let spec = self.random.spec()?;
+        let g = crate::mapgen::generate(&spec, crate::jobs::default_thread_count().min(8))?;
+        std::fs::create_dir_all(&self.random.out_dir)
+            .map_err(|e| format!("cannot create {}: {e}", self.random.out_dir.display()))?;
+        g.write_to(&self.random.out_dir)?;
+        let idx = match self.maps.iter().position(|m| m.id.eq_ignore_ascii_case(&g.id)) {
+            Some(i) => i,
+            None => {
+                self.maps.push(LobbyMap {
+                    id: g.id.clone(),
+                    name: spec.display_name(),
+                    size: (spec.size, spec.size),
+                    armies: spec.players as usize,
+                });
+                self.maps.len() - 1
+            }
+        };
+        self.previews.remove(&g.id);
+        self.select_map(idx);
+        if spec.teams == 2 {
+            let half = self.slots.len() / 2;
+            for (i, s) in self.slots.iter_mut().enumerate() {
+                s.team = u8::from(i >= half);
+            }
+        }
+        self.ensure_visible();
+        self.status = format!("Generated {} (hash #{:016x}) - peers regenerate it from the seed", g.id, g.hash);
+        Ok(())
     }
 
     pub fn launch(&self) -> Result<LobbyLaunch, String> {
@@ -359,7 +457,7 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
     let f = Frame::new(w, h);
     let c = f.content;
     let list = Rect::new(c.x, c.y, (c.w * 0.32).clamp(300.0, 430.0), c.h);
-    let list_inner = Rect::new(list.x + 10.0, list.y + 62.0, list.w - 20.0, list.h - 72.0);
+    let list_inner = Rect::new(list.x + 10.0, list.y + 62.0, list.w - 20.0, list.h - 72.0 - RANDOM_H);
     let rows = ((list_inner.h / ROW_H).floor() as usize).max(3);
     let mut widgets = Vec::new();
     for r in 0..rows {
@@ -372,6 +470,18 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
             LobbyAction::SelectMap(idx),
         ));
     }
+    // Phase 102: RANDOM MAP block (seed row, size / players / style / generate row).
+    let gx = list_inner.x;
+    let gw = list_inner.w;
+    let ry = list.bottom() - RANDOM_H + 22.0;
+    widgets.push((Rect::new(gx + gw * 0.40, ry, gw * 0.12, 28.0), LobbyAction::GenSeedDown));
+    widgets.push((Rect::new(gx + gw * 0.53, ry, gw * 0.12, 28.0), LobbyAction::GenSeedUp));
+    widgets.push((Rect::new(gx + gw * 0.66, ry, gw * 0.34, 28.0), LobbyAction::GenSeedRandom));
+    let ry2 = ry + 34.0;
+    widgets.push((Rect::new(gx, ry2, gw * 0.22, 28.0), LobbyAction::GenCycleSize));
+    widgets.push((Rect::new(gx + gw * 0.23, ry2, gw * 0.15, 28.0), LobbyAction::GenCyclePlayers));
+    widgets.push((Rect::new(gx + gw * 0.39, ry2, gw * 0.26, 28.0), LobbyAction::GenCycleStyle));
+    widgets.push((Rect::new(gx + gw * 0.66, ry2, gw * 0.34, 28.0), LobbyAction::GenerateMap));
     let rx = list.right() + 20.0;
     let rw = c.right() - rx;
     let slots_h = 70.0 + state.slots.len() as f32 * SLOT_H;
@@ -450,6 +560,17 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             Align::Right,
         );
     }
+    // Phase 102: random map block.
+    let gy = lay.list.bottom() - RANDOM_H;
+    c.rect(Rect::new(li.x, gy, li.w, 1.0), [0.2, 0.28, 0.34, 1.0]);
+    c.text(li.x + 2.0, gy + 2.0, bold(13.0), "RANDOM MAP", theme::GOLD);
+    c.text_in(
+        Rect::new(li.x + 2.0, gy + 22.0, li.w * 0.38, 28.0),
+        bold(14.0),
+        &format!("SEED {}", state.random.seed),
+        theme::TEXT,
+        Align::Left,
+    );
     if state.maps.len() > state.visible_rows {
         let track = Rect::new(lay.list.right() - 6.0, li.y, 3.0, li.h);
         c.rect(track, [0.15, 0.2, 0.24, 1.0]);
@@ -571,6 +692,13 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             LobbyAction::SeedRandom => c.button(*r, "RANDOM", st),
             LobbyAction::Start => c.button(*r, "START GAME", WState { primary: true, ..st }),
             LobbyAction::Back => c.button(*r, "BACK", st),
+            LobbyAction::GenSeedDown => c.button(*r, "-", st),
+            LobbyAction::GenSeedUp => c.button(*r, "+", st),
+            LobbyAction::GenSeedRandom => c.button(*r, "RANDOM", st),
+            LobbyAction::GenCycleSize => c.cycler(*r, &format!("{}KM", state.random.size * 5 / 256), st),
+            LobbyAction::GenCyclePlayers => c.cycler(*r, &format!("{}P", state.random.players), st),
+            LobbyAction::GenCycleStyle => c.cycler(*r, state.random.style.code(), st),
+            LobbyAction::GenerateMap => c.button(*r, "GENERATE", WState { primary: true, ..st }),
             LobbyAction::SelectMap(_) => {}
         }
     }
@@ -673,6 +801,32 @@ mod tests {
         s.apply(LobbyAction::CycleTeam(2));
         s.apply(LobbyAction::CycleTeam(2));
         assert!(s.launch().is_err());
+    }
+
+    #[test]
+    fn random_map_generates_lists_and_selects_it() {
+        let root = crate::map_pack::TempDir::new("lobby_gen");
+        let mut s = state();
+        s.random.out_dir = root.0.clone();
+        s.apply(LobbyAction::GenCycleSize); // 10 km -> 20 km
+        s.apply(LobbyAction::GenCycleSize); // -> 5 km
+        for _ in 0..2 {
+            s.apply(LobbyAction::GenCyclePlayers); // 2 -> 4
+        }
+        s.apply(LobbyAction::GenSeedUp);
+        s.apply(LobbyAction::GenerateMap);
+        assert!(!s.status.starts_with("Cannot"), "{}", s.status);
+        let id = "RMG1_S2_5KM_4P_LAND_W2_R1_T2";
+        assert_eq!(s.map().id, id);
+        assert!(root.0.join(id).join(format!("{id}.scmap")).is_file());
+        assert_eq!(s.slots.len(), 4);
+        assert_eq!(s.slots.iter().map(|x| x.team).collect::<Vec<_>>(), vec![0, 0, 1, 1]);
+        // Generating again keeps one entry.
+        let n = s.maps.len();
+        s.apply(LobbyAction::GenerateMap);
+        assert_eq!(s.maps.len(), n);
+        let ws = widgets(&s, 1280.0, 800.0);
+        assert!(ws.iter().any(|(_, a)| *a == LobbyAction::GenerateMap));
     }
 
     #[test]

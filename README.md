@@ -494,6 +494,27 @@ cargo run --release -- ai-tune eval hard hard52 --maps SCMP_008,SCMP_011,SCMP_02
 cargo run --release -- ai-tune eval hard hard52 --maps SCMP_020 --seeds 1 --factions uef:uef --trace 3000
 ```
 
+## Step 102 — random map generator
+
+- `farust mapgen` writes a complete FA map folder (`.scmap` v2.60 with heightmap, water, splat
+  masks, normal map, preview and reclaimable props, plus scenario / save / script Lua) from a seed,
+  size (5/10/20 km), 2–8 players and a style (`land`, `lakes`, `islands`, `mountains`). Integer-only
+  math: the same id gives the same bytes on every platform and thread count.
+- Spawns are symmetric (dihedral symmetry about the centre, exact for 2 and 4 players), every
+  spawn sees the same resources, and every spawn / resource is reachable (land, or amphibious +
+  naval on islands) — checked on the sim's own pathing grids.
+- The map id encodes the spec (`RMG1_S42_10KM_4P_LAND_W2_R1_T2`): lobby peers without the map
+  regenerate it from the seed and verify the content hash instead of downloading it (fallback:
+  the normal map transfer). SKIRMISH has a RANDOM MAP block (seed, size, players, style, GENERATE).
+- `farust mapgen-check` is the exit harness: generation, `map-lint`, per-spawn fairness and
+  hard-vs-hard AI games with a desync re-run on 100 seeds × 3 sizes.
+
+```sh
+cargo run --release -- mapgen --seed 42 --size 10 --players 4 --style lakes
+cargo run --release -- skirmish RMG1_S42_10KM_4P_LAKES_W2_R1_T2
+cargo run --release -- mapgen-check --seeds 1-100 --sizes 5,10,20 --threads 10 --json target/mapgen-check.json
+```
+
 ## License
 
 FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).

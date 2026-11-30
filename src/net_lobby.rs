@@ -1943,7 +1943,9 @@ impl NetLobbyClient {
             return;
         }
         let want = crate::map_pack::MapIdentity { id: crate::map_pack::base_id(&key.0).to_string(), hash: key.1 };
-        let have = crate::map_pack::find_local_map(&self.maps.game_dir, &self.maps.cache_dir, &want).is_some();
+        // Phase 102: generated maps count as installed once regenerated with the host's hash.
+        let have =
+            crate::map_pack::find_or_generate_local_map(&self.maps.game_dir, &self.maps.cache_dir, &want).is_some();
         self.map_local = Some(have);
         self.map_checked = Some(key);
         self.request(ClientRequest::MapStatus(have));
