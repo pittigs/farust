@@ -805,8 +805,7 @@ impl LocDb {
 
         db
     }
-
-    }
+}
 
 /// Phase 90: languages offered in Options without an FA table: those whose farust strings the
 /// UI fonts can render (CJK needs an installed `loc_<LANG>.scd` and a CJK font).
@@ -1919,6 +1918,76 @@ mod tests {
         assert!(db.unit_description_lang("us", "UEL0001").is_some());
         assert!(db.unit_description_lang("de", "UEL0001").is_some());
     }
+
+    /// Phase 90 exit: >= 95 % of farust's UI strings in every FA language from farust's own
+    /// tables alone (no FA install; English fallbacks count as missing).
+    #[test]
+    fn loc_coverage_is_at_least_95_percent_in_every_fa_language() {
+        let db = LocDb::empty("us");
+        let cov = coverage(&db);
+        assert_eq!(cov.len(), FA_LANGUAGES.len());
+        let total = farust_catalogue().len();
+        assert!(total >= 200, "catalogue has {total} strings");
+        for c in &cov {
+            assert_eq!(c.total, total);
+            assert!(c.percent() >= 95.0, "{}: {:.1}% (missing {:?})", c.code, c.percent(), c.missing);
+            assert_eq!(c.from_fa, 0, "no FA tables loaded");
+        }
+        // Tables are honest about machine translation, and the Latin / Cyrillic ones render.
+        for code in ["fr", "it", "es", "ru", "pl", "cz", "cn", "tw", "kr"] {
+            assert_eq!(farust_table(code).unwrap().status, "machine-translated", "{code}");
+        }
+        for code in ["us", "de", "fr", "it", "es", "ru", "pl", "cz"] {
+            let c = cov.iter().find(|c| c.code == code).unwrap();
+            assert_eq!(c.renderable, c.covered(), "{code}: glyphs missing from the atlas");
+        }
+        assert_eq!(selectable_builtin_languages(), vec!["us", "de", "fr", "it", "es", "ru", "pl", "cz"]);
+    }
+
+    /// Every farust translation key exists in the US master with the same `{placeholders}`, and
+    /// every literal key passed to `tr` / `tr_lang` in the sources is in the catalogue.
+    #[test]
+    fn farust_tables_match_the_catalogue_and_sources_use_catalogued_keys() {
+        let us = &farust_table("us").unwrap().entries;
+        let ph = |s: &str| {
+            let mut v: Vec<String> = s.match_indices('{').map(|(i, _)| s[i..].chars().take(3).collect()).collect();
+            v.sort();
+            v
+        };
+        for code in FA_LANGUAGES {
+            for (k, v) in &farust_table(code).unwrap().entries {
+                let en = us.get(k).unwrap_or_else(|| panic!("{code}: '{k}' not in us.lua"));
+                assert_eq!(ph(v), ph(en), "{code}: placeholders of '{k}'");
+            }
+        }
+        let mut files = Vec::new();
+        let mut dirs = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("loc.rs") {
+                    files.push(p);
+                }
+            }
+        }
+        let mut used = 0;
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            for pat in ["tr(\"", "tr_lang(&lang, \"", "tr_lang(lang, \""] {
+                for (i, _) in text.match_indices(pat) {
+                    let rest = &text[i + pat.len()..];
+                    let key = &rest[..rest.find('"').unwrap()];
+                    if ["ui.", "tt.", "key.", "order.", "group."].iter().any(|p| key.starts_with(p)) {
+                        used += 1;
+                        assert!(us.contains_key(key), "{}: '{key}' is not in data/loc/farust/us.lua", f.display());
+                    }
+                }
+            }
+        }
+        assert!(used > 50, "found only {used} tr() keys");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1997,7 +2066,9 @@ pub fn coverage(db: &LocDb) -> Vec<LangCoverage> {
                     v
                 } else if let Some(v) = builtin_lookup(code, key) {
                     c.from_farust += 1;
-                    if c.status == "machine-translated" && farust_table(code).is_some_and(|t| t.entries.contains_key(*key)) {
+                    if c.status == "machine-translated"
+                        && farust_table(code).is_some_and(|t| t.entries.contains_key(*key))
+                    {
                         c.machine_translated += 1;
                     }
                     v.to_string()
@@ -2076,8 +2147,8 @@ pub fn cmd_loc_coverage(args: &[String]) -> Result<(), String> {
             db.tooltips.len()
         );
         println!(
-            "{:<4} {:>9} {:>16} {:>5} {:>7} {:>6} {:>8} {:>8}  {}",
-            "lang", "FA table", "covered", "FA", "farust", "(MT)", "missing", "glyphs", "name"
+            "{:<4} {:>9} {:>16} {:>5} {:>7} {:>6} {:>8} {:>8}  name",
+            "lang", "FA table", "covered", "FA", "farust", "(MT)", "missing", "glyphs"
         );
         for c in &cov {
             let fa = if c.fa_entries > 0 { c.fa_entries.to_string() } else { "-".to_string() };
@@ -2102,8 +2173,12 @@ pub fn cmd_loc_coverage(args: &[String]) -> Result<(), String> {
              (loc_US.scd: {fa_us} entries); languages without it show that text in English.",
             if installed.is_empty() { "none".to_string() } else { installed.join(", ") }
         );
-        println!("FA = string from the language's own FA table; farust = data/loc/farust/<lang>.lua or the built-in table;");
-        println!("(MT) = machine-translated farust strings; glyphs = covered strings the UI fonts can draw (CJK needs a CJK font).");
+        println!(
+            "FA = string from the language's own FA table; farust = data/loc/farust/<lang>.lua or the built-in table;"
+        );
+        println!(
+            "(MT) = machine-translated farust strings; glyphs = covered strings the UI fonts can draw (CJK needs a CJK font)."
+        );
     }
     if let Some(lang) = missing_for {
         let c = cov.iter().find(|c| c.code == lang).ok_or_else(|| format!("unknown language '{lang}'"))?;

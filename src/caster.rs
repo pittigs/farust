@@ -140,7 +140,8 @@ impl CasterLayout {
             let mut tx = panel[0] + 8.0;
             for (s, label) in GRAPH_TABS {
                 let tw = label.len() as f32 * 5.2 + 12.0;
-                out.tabs.push(([tx, panel[1] + 6.0, tw, 15.0], s));
+                // Phase 90: 19 px tall so the tabs stay >= 14 px at 75 % UI scale.
+                out.tabs.push(([tx, panel[1] + 4.0, tw, 19.0], s));
                 tx += tw + 4.0;
             }
             // Plot: under the tabs + title line, above the legend.
@@ -252,7 +253,7 @@ pub fn draw_graph_panel(c: &mut Canvas, session: &PlaySession, layout: &CasterLa
         c.rect(*r, if active { [0.14, 0.42, 0.64, 0.96] } else { [0.09, 0.12, 0.17, 0.92] });
         c.outline(*r, 1.0, if active { [0.48, 0.90, 1.0, 1.0] } else { [0.26, 0.34, 0.46, 0.9] });
         let label = GRAPH_TABS.iter().find(|(t, _)| t == s).map_or("", |(_, l)| *l);
-        c.text(r[0] + 6.0, r[1] + 4.5, 1.3, label, [0.94, 0.97, 1.0, 1.0]);
+        c.text(r[0] + 6.0, r[1] + 6.5, 1.3, label, [0.94, 0.97, 1.0, 1.0]);
     }
     let now = session.world.tick();
     let (lines, peak, span) = graph_polylines(&session.stats, series, now, plot);

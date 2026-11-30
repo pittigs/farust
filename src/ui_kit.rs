@@ -1542,3 +1542,65 @@ mod tests {
         assert_eq!(fonts.measure(body(14.0), "ABC"), 3.0 * 4.0 * 2.0);
     }
 }
+
+/// Phase 90: shared checks for the UI-scale layout sweeps (menu and HUD tests).
+#[cfg(test)]
+pub mod layout_check {
+    use crate::settings::UiScale;
+
+    /// Window sizes every layout is checked at.
+    pub const RESOLUTIONS: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
+    /// UI scale settings checked at every resolution.
+    pub const SCALES: [UiScale; 6] = [
+        UiScale::Auto,
+        UiScale::Percent(75),
+        UiScale::Percent(100),
+        UiScale::Percent(125),
+        UiScale::Percent(150),
+        UiScale::Percent(200),
+    ];
+    /// Smallest side of any clickable target, in physical pixels.
+    pub const MIN_HIT_PX: f32 = 14.0;
+
+    /// `[x, y, w, h]` lies inside a `w`×`h` canvas (half a pixel of slack).
+    pub fn inside(r: [f32; 4], w: f32, h: f32) -> bool {
+        r[0] >= -0.5 && r[1] >= -0.5 && r[0] + r[2] <= w + 0.5 && r[1] + r[3] <= h + 0.5
+    }
+
+    /// Overlap of more than a pixel in both directions.
+    pub fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+        let ix = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+        let iy = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+        ix > 1.0 && iy > 1.0
+    }
+
+    /// Every problem of a list of named rects: off-canvas, too small (`targets` only, at
+    /// `scale`) and pairwise overlaps.
+    pub fn problems(rects: &[(String, [f32; 4])], w: f32, h: f32, scale: f32, targets: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        for (n, r) in rects {
+            if !inside(*r, w, h) {
+                out.push(format!("{n} {r:?} off the {w:.0}x{h:.0} canvas"));
+            }
+            if targets && r[2].min(r[3]) * scale < MIN_HIT_PX {
+                out.push(format!("{n} {r:?} smaller than {MIN_HIT_PX}px at scale {scale}"));
+            }
+        }
+        // A target nested completely inside another (a toggle inside its list row) is a
+        // deliberate priority target, not a collision.
+        let contains = |o: [f32; 4], i: [f32; 4]| {
+            i[0] >= o[0] - 0.5
+                && i[1] >= o[1] - 0.5
+                && i[0] + i[2] <= o[0] + o[2] + 0.5
+                && i[1] + i[3] <= o[1] + o[3] + 0.5
+        };
+        for (i, (na, a)) in rects.iter().enumerate() {
+            for (nb, b) in &rects[i + 1..] {
+                if overlap(*a, *b) && !contains(*a, *b) && !contains(*b, *a) {
+                    out.push(format!("{na} {a:?} overlaps {nb} {b:?}"));
+                }
+            }
+        }
+        out
+    }
+}

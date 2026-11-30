@@ -160,7 +160,14 @@ impl MatchMenuLayout {
         if !session.menu.is_open() {
             return None;
         }
-        let scale = crate::settings::ui_scale_for(width, height);
+        Self::compute_scaled(session, width, height, crate::settings::ui_scale_for(width, height))
+    }
+
+    /// Menu layout of a `width`×`height` physical window at UI `scale`.
+    pub fn compute_scaled(session: &PlaySession, width: u32, height: u32, scale: f32) -> Option<Self> {
+        if !session.menu.is_open() {
+            return None;
+        }
         let w = (width as f32 / scale).max(480.0);
         let h = (height as f32 / scale).max(360.0);
         let mut out = Self::compute_logical(session, w, h)?;
@@ -516,7 +523,8 @@ impl CardLayout {
             let chip_w = ((inner - (n as f32 - 1.0) * 3.0) / n as f32).min(56.0);
             for k in 0..n {
                 let idx = if k == 0 { 255 } else { (k - 1) as u8 };
-                groups.push(([x0 + 8.0 + k as f32 * (chip_w + 3.0), y0 + 30.0, chip_w, 18.0], idx));
+                // Phase 90: 20 px tall so the chips stay >= 14 px at 75 % UI scale.
+                groups.push(([x0 + 8.0 + k as f32 * (chip_w + 3.0), y0 + 28.0, chip_w, 20.0], idx));
             }
             for i in 0..model.page_items().len() {
                 let (c, r) = ((i % 5) as f32, (i / 5) as f32);
@@ -641,7 +649,17 @@ impl HudLayout {
     }
 
     pub fn compute_with_theme(session: &PlaySession, width: u32, height: u32, theme: crate::settings::UiTheme) -> Self {
-        let scale = crate::settings::ui_scale_for(width, height);
+        Self::compute_scaled(session, width, height, theme, crate::settings::ui_scale_for(width, height))
+    }
+
+    /// Layout of a `width`×`height` physical window at UI `scale`.
+    pub fn compute_scaled(
+        session: &PlaySession,
+        width: u32,
+        height: u32,
+        theme: crate::settings::UiTheme,
+        scale: f32,
+    ) -> Self {
         let w = (width as f32 / scale).max(480.0);
         let h = (height as f32 / scale).max(360.0);
         let classic = theme == crate::settings::UiTheme::Classic;
@@ -1916,11 +1934,9 @@ fn build_minimap_units(
                     let d = 4.0 * dot_scale;
                     let blip = crate::colorblind::hud_palette().radar_blip;
                     push_rect(fg_v, fg_i, ux - d * 0.5, uy - d * 0.5, d, d, crate::colorblind::rgba(blip, 0.85), w, h);
-                    if crate::settings::colorblind() {
-                        // Phase 90: the dark colour-blind blip gets a white rim against terrain.
-                        let o = d + 2.0;
-                        push_rect_outline(fg_v, fg_i, ux - o * 0.5, uy - o * 0.5, o, o, 1.0, [1.0; 4], w, h);
-                    }
+                    // Phase 90: the dark blip gets a white rim against terrain.
+                    let o = d + 2.0;
+                    push_rect_outline(fg_v, fg_i, ux - o * 0.5, uy - o * 0.5, o, o, 1.0, [1.0; 4], w, h);
                     continue;
                 }
                 IntelVisibility::Visible => {}
@@ -3342,9 +3358,12 @@ mod tests {
             let p = crate::ui_kit::ClassicPalette::for_faction_key(fkey);
             assert!(!p.name.is_empty());
         }
+        // Phase 90: below 1280x720 the UI scale shrinks (here to 62.5 %) and the layout is in
+        // logical pixels.
         let narrow = HudLayout::compute_with_theme(&sess, 800, 600, UiTheme::Classic);
+        assert!((narrow.scale - 0.625).abs() < 1e-4 && narrow.width >= 1280.0);
         for b in &narrow.buttons {
-            assert!(b.x + b.w <= 800.0 && b.y + b.h <= 600.0);
+            assert!(b.x + b.w <= narrow.width && b.y + b.h <= narrow.height);
         }
 
         let (mv, mi, bg_v, bg_i, _ic_v, _ic_i, fg_v, fg_i) =
@@ -3396,5 +3415,185 @@ mod tests {
         let slot0 = hud_tooltip(&sess, &layout, HudAction::CardItem(0));
         assert!(slot0.iter().any(|l| l.contains("Masse")), "{slot0:?}");
         crate::loc::set_language(&prev);
+    }
+
+    /// Phase 90 exit: the match HUD (command card, orders, queue / enhancement panels, minimap,
+    /// caster panels, replay timeline, pause / score menus) fits every window from 1280×720 to
+    /// 4K at every UI scale: nothing off-screen, no overlapping panels or targets, every
+    /// clickable target at least `MIN_HIT_PX` physical pixels.
+    #[test]
+    fn hud_layout_fits_every_resolution_and_ui_scale() {
+        use crate::settings::{UiTheme, effective_ui_scale};
+        use crate::ui_kit::layout_check::{RESOLUTIONS, SCALES, problems};
+        let player = PlaySession::new(test_world(50), 0, false, 1);
+        let mut enhance = player.clone();
+        crate::command_card::snapshot_select(&mut enhance, "enhance");
+        let mut factory = player.clone();
+        let has_factory = crate::command_card::snapshot_select(&mut factory, "factory");
+        let mut observer = PlaySession::new(test_world(72), 0, true, 1);
+        observer.caster.pip = true;
+        let mut sessions = vec![("player", player), ("enhance", enhance), ("observer", observer)];
+        if has_factory {
+            sessions.push(("factory", factory));
+        }
+        let mut errors = Vec::new();
+        for theme in [UiTheme::Modern, UiTheme::Classic] {
+            for (name, sess) in &sessions {
+                for (w, h) in RESOLUTIONS {
+                    for setting in SCALES {
+                        let s = effective_ui_scale(setting, w, h, 1.0);
+                        let l = HudLayout::compute_scaled(sess, w, h, theme, s);
+                        assert!((l.width - w as f32 / s).abs() < 0.01 && (l.height - h as f32 / s).abs() < 0.01);
+                        let ctx = format!("{theme:?} {name} {w}x{h} {} (scale {s})", setting.key());
+                        let mut targets: Vec<(String, [f32; 4])> = Vec::new();
+                        for b in &l.buttons {
+                            targets.push((format!("order {:?}", b.action), [b.x, b.y, b.w, b.h]));
+                        }
+                        for (r, t) in &l.card.tabs {
+                            targets.push((format!("tab {t}"), *r));
+                        }
+                        for (r, g) in &l.card.groups {
+                            targets.push((format!("group {g}"), *r));
+                        }
+                        if let Some(r) = l.card.page {
+                            targets.push(("page".into(), r));
+                        }
+                        for (i, r) in l.card.slots.iter().enumerate() {
+                            targets.push((format!("slot {i}"), *r));
+                        }
+                        if let Some(q) = &l.queue {
+                            for (i, (r, _)) in q.entries.iter().enumerate() {
+                                targets.push((format!("queue {i}"), *r));
+                            }
+                            if let Some((r, _)) = &q.repeat {
+                                targets.push(("repeat".into(), *r));
+                            }
+                            if let Some((r, _)) = &q.upgrade {
+                                targets.push(("upgrade".into(), *r));
+                            }
+                        }
+                        if let Some(e) = &l.enh {
+                            for (r, _, i) in &e.rows {
+                                targets.push((format!("enh {i}"), *r));
+                            }
+                        }
+                        targets.push(("minimap".into(), l.minimap));
+                        if let Some(c) = &l.caster {
+                            for (r, se) in &c.tabs {
+                                targets.push((format!("caster tab {se:?}"), *r));
+                            }
+                            if let Some(r) = c.pip {
+                                targets.push(("pip".into(), r));
+                            }
+                        }
+                        let mut panels: Vec<(String, [f32; 4])> = vec![
+                            ("card".into(), l.card.panel),
+                            ("orders".into(), l.orders_panel),
+                            ("minimap".into(), l.minimap),
+                        ];
+                        for (i, p) in l.top_panels.iter().enumerate() {
+                            panels.push((format!("top {i}"), *p));
+                        }
+                        if let Some(q) = &l.queue {
+                            panels.push(("queue".into(), q.panel));
+                        }
+                        if let Some(e) = &l.enh {
+                            panels.push(("enh".into(), e.panel));
+                        }
+                        if let Some(c) = &l.caster {
+                            if let Some((g, _)) = c.graph {
+                                panels.push(("graph".into(), g));
+                            }
+                            if let Some(r) = c.pip {
+                                panels.push(("pip".into(), r));
+                            }
+                        }
+                        // Replay timeline, laid out against this HUD.
+                        let tl = if theme == UiTheme::Classic {
+                            TimelineLayout::compute_classic(
+                                l.width,
+                                l.height,
+                                l.cluster[0] + l.cluster[2],
+                                l.cluster[0],
+                                l.cluster[1],
+                                &[],
+                                1000,
+                            )
+                        } else {
+                            TimelineLayout::compute(
+                                l.width,
+                                l.height,
+                                l.minimap,
+                                l.cluster[0] + l.cluster[2],
+                                l.card.panel[1],
+                                &[],
+                                1000,
+                            )
+                        };
+                        if *name == "player" {
+                            panels.push(("timeline".into(), tl.panel));
+                            let tl_targets: Vec<(String, [f32; 4])> = vec![
+                                ("tl pause".into(), tl.pause),
+                                ("tl slower".into(), tl.slower),
+                                ("tl faster".into(), tl.faster),
+                                ("tl view".into(), tl.view),
+                                // The seek bar's hit area is padded (see `TimelineLayout::hit`).
+                                (
+                                    "tl bar".into(),
+                                    [tl.bar[0] - 4.0, tl.bar[1] - 6.0, tl.bar[2] + 8.0, tl.bar[3] + 12.0],
+                                ),
+                            ];
+                            for p in problems(&tl_targets, l.width, l.height, s, true) {
+                                errors.push(format!("{ctx}: {p}"));
+                            }
+                        }
+                        for p in problems(&targets, l.width, l.height, s, true) {
+                            errors.push(format!("{ctx}: {p}"));
+                        }
+                        for p in problems(&panels, l.width, l.height, s, false) {
+                            errors.push(format!("{ctx}: panels: {p}"));
+                        }
+                        // Pause and score menus.
+                        let mut menu_sess = sess.clone();
+                        for menu in [MatchMenu::Pause, MatchMenu::Score { series: Series::MassIncome }] {
+                            menu_sess.menu = menu;
+                            let ml = MatchMenuLayout::compute_scaled(&menu_sess, w, h, s).unwrap();
+                            let mut rects: Vec<(String, [f32; 4])> =
+                                ml.buttons.iter().map(|b| (b.label.clone(), b.rect)).collect();
+                            for (r, i) in &ml.load_rows {
+                                rects.push((format!("load {i}"), *r));
+                            }
+                            for p in problems(&rects, l.width, l.height, s, true) {
+                                errors.push(format!("{ctx}: menu: {p}"));
+                            }
+                            for (n, r) in &rects {
+                                let pnl = ml.panel;
+                                if r[0] < pnl[0]
+                                    || r[1] < pnl[1]
+                                    || r[0] + r[2] > pnl[0] + pnl[2] + 0.5
+                                    || r[1] + r[3] > pnl[1] + pnl[3] + 0.5
+                                {
+                                    errors.push(format!("{ctx}: menu: {n} {r:?} outside its panel {pnl:?}"));
+                                }
+                            }
+                            // Hit tests take physical pixels.
+                            let b0 = &ml.buttons[0];
+                            let (cx, cy) = ((b0.rect[0] + b0.rect[2] * 0.5) * s, (b0.rect[1] + b0.rect[3] * 0.5) * s);
+                            if !b0.disabled {
+                                assert_eq!(ml.hit(cx, cy), Some(b0.action.clone()), "{ctx}");
+                            }
+                        }
+                        // Physical-pixel hit tests land on the scaled button.
+                        if let Some(b) = l.buttons.first() {
+                            let (cx, cy) = ((b.x + b.w * 0.5) * s, (b.y + b.h * 0.5) * s);
+                            assert_eq!(l.hit_test_button(cx, cy), Some(b.action), "{ctx}");
+                            assert!(l.over_hud(cx, cy), "{ctx}");
+                        }
+                    }
+                }
+            }
+        }
+        errors.dedup();
+        assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(40)].join("\n"));
     }
 }

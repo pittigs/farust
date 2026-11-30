@@ -196,7 +196,9 @@ pub const STANDARD: HudPalette = HudPalette {
     hp: [[0.22, 0.92, 0.35], [0.95, 0.78, 0.18], [0.95, 0.22, 0.20]],
     mass: [0.24, 0.86, 0.44],
     energy: [0.96, 0.80, 0.22],
-    radar_blip: [0.96, 0.30, 0.25],
+    // Phase 90 audit: the old red blip (0.96, 0.30, 0.25) was CIEDE2000 2.9 from the red team
+    // colour even with normal vision; both palettes now use the rimmed dark blip.
+    radar_blip: [0.40, 0.30, 0.35],
     good: [0.42, 0.86, 0.42],
     bad: [0.95, 0.38, 0.30],
 };

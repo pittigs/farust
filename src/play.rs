@@ -3379,8 +3379,7 @@ impl PlayApp {
                 let aspect = st.camera.aspect;
                 let (_, _, avg_h) = self.map.scmap.height_stats();
                 let fy = if self.map.scmap.water.has_water { self.map.scmap.water.elevation } else { avg_h };
-                st.camera =
-                    OrbitCamera::for_map(self.map.scmap.map_width, self.map.scmap.map_height, fy, aspect);
+                st.camera = OrbitCamera::for_map(self.map.scmap.map_width, self.map.scmap.map_height, fy, aspect);
                 st.smooth_cam.sync_from(&st.camera);
                 cam_changed = true;
             }
@@ -3399,9 +3398,7 @@ impl PlayApp {
                     _ => CK::OrbitRight,
                 };
                 let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
-                self.session
-                    .latency_probe
-                    .begin_input(crate::pending_orders::ProbeKind::CameraPan, st.frame_index);
+                self.session.latency_probe.begin_input(crate::pending_orders::ProbeKind::CameraPan, st.frame_index);
                 let moved = st.smooth_cam.set_key(ck, true, &mut st.camera, bounds);
                 self.session.latency_probe.end_input(self.session.selected.len());
                 if moved {
@@ -3560,9 +3557,8 @@ impl PlayApp {
                         Some((target_cam.yaw, target_cam.pitch)),
                         bounds,
                     );
-                    st.smooth_cam.step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| {
-                        sample_terrain_y(&self.map.scmap, x, z)
-                    });
+                    st.smooth_cam
+                        .step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| sample_terrain_y(&self.map.scmap, x, z));
                     cam_changed = true;
                 }
                 ui_changed = true;
@@ -3584,7 +3580,6 @@ impl PlayApp {
             st.window.request_redraw();
         }
     }
-
 }
 
 impl ApplicationHandler for PlayApp {

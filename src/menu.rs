@@ -2183,20 +2183,15 @@ impl MenuState {
         let c_col = if self.mods_conflicts.is_empty() { theme::good() } else { theme::bad() };
         c.text(det_in.x, conflict_top + 2.0, bold(13.5), &c_hdr, c_col);
         if self.mods_conflicts.is_empty() {
-            c.text(
-                det_in.x,
-                conflict_top + 26.0,
-                body(13.0),
-                "No blueprint or load conflicts among enabled mods.",
-                theme::good(),
-            );
-            c.text(
-                det_in.x,
-                conflict_top + 48.0,
+            // Phase 90: fitted to the panel (overflowed the window at 1280 logical px).
+            let l1 = c.fonts.fit(body(13.0), "No blueprint or load conflicts among enabled mods.", det_in.w);
+            c.text(det_in.x, conflict_top + 26.0, body(13.0), &l1, theme::good());
+            let l2 = c.fonts.fit(
                 body(12.5),
                 "Multiplayer peers missing enabled mods receive them automatically with hash verification.",
-                theme::DIM,
+                det_in.w,
             );
+            c.text(det_in.x, conflict_top + 48.0, body(12.5), &l2, theme::DIM);
         } else {
             let mut cy = conflict_top + 24.0;
             for conflict in &self.mods_conflicts {
@@ -2913,7 +2908,10 @@ impl MenuState {
                     self.keys_capture = Some((info.action, self.shift_held));
                     let how = if self.shift_held { "add an alternative for" } else { "rebind" };
                     self.set_status(
-                        format!("Press a key to {how} '{}' (Esc cancel, Del unbind, Backspace default)", crate::keymap::localized_label(info)),
+                        format!(
+                            "Press a key to {how} '{}' (Esc cancel, Del unbind, Backspace default)",
+                            crate::keymap::localized_label(info)
+                        ),
                         false,
                     );
                 }
@@ -3085,7 +3083,9 @@ impl MenuState {
                 }
                 Action::KeysBack => c.button(r, &tr("ui.back", "BACK"), st),
                 Action::KeysReset => c.button(r, &tr("ui.defaults", "DEFAULTS"), st),
-                Action::SaveOptions => c.button(r, &tr("ui.save_apply", "SAVE & APPLY"), WState { primary: true, ..st }),
+                Action::SaveOptions => {
+                    c.button(r, &tr("ui.save_apply", "SAVE & APPLY"), WState { primary: true, ..st })
+                }
                 Action::KeysScroll(d) => {
                     c.button(r, &if d < 0 { tr("ui.up", "UP") } else { tr("ui.down", "DOWN") }, st)
                 }
@@ -4579,5 +4579,106 @@ mod tests {
         st.click(1280.0, 800.0, dx, dy);
         assert!(st.settings.mods.is_empty());
         assert!(st.mods_conflicts.is_empty());
+    }
+
+    /// Phase 90 exit: every menu screen (main, skirmish lobby, multiplayer, MP lobby, replays,
+    /// mods, options, keys, campaign, briefing, debrief, profile, lobby browser, mod browser)
+    /// lays out at 1280×720 … 4K under every UI scale: all widgets on the logical canvas, no
+    /// overlapping widgets, every target at least `MIN_HIT_PX` physical pixels, and drawing
+    /// never puts geometry outside the window.
+    #[test]
+    fn menu_layout_fits_every_resolution_and_ui_scale() {
+        use crate::settings::effective_ui_scale;
+        use crate::ui_kit::layout_check::{RESOLUTIONS, SCALES, problems};
+        let screens = [
+            ScreenId::Main,
+            ScreenId::Skirmish,
+            ScreenId::Multiplayer,
+            ScreenId::MpLobby,
+            ScreenId::Replays,
+            ScreenId::Mods,
+            ScreenId::Options,
+            ScreenId::Keys,
+            ScreenId::Campaign,
+            ScreenId::Briefing,
+            ScreenId::Debrief,
+            ScreenId::Profile,
+            ScreenId::LobbyBrowser,
+            ScreenId::ModBrowser,
+        ];
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        // Dense states: an 8-player skirmish lobby and a replay list with entries.
+        let maps = (0..12)
+            .map(|i| crate::lobby::LobbyMap {
+                id: format!("M{i}"),
+                name: format!("Map {i}"),
+                size: (512, 512),
+                armies: 8,
+            })
+            .collect();
+        let mut lob = LobbyState::with_maps(Path::new("/nonexistent"), maps, "M0", 7, "Tester", 0);
+        lob.select_map(0);
+        st.lobby = Some(lob);
+        st.vault_index.entries =
+            (0..20).map(|i| sample_vault_entry(&format!("r{i}.farust-replay"), "SCMP_001")).collect();
+        st.navigate(ScreenId::Replays);
+        assert_eq!(st.replays.len(), 20);
+        let mut errors = Vec::new();
+        for screen in screens {
+            st.screen = screen;
+            for (w, h) in RESOLUTIONS {
+                for setting in SCALES {
+                    let s = effective_ui_scale(setting, w, h, 1.0);
+                    let (lw, lh) = (w as f32 / s, h as f32 / s);
+                    let ctx = format!("{screen:?} {w}x{h} {} (scale {s})", setting.key());
+                    let rects: Vec<(String, [f32; 4])> =
+                        st.widgets(lw, lh).into_iter().map(|(r, a)| (format!("{a:?}"), [r.x, r.y, r.w, r.h])).collect();
+                    if rects.is_empty() {
+                        errors.push(format!("{ctx}: no widgets"));
+                    }
+                    for p in problems(&rects, lw, lh, s, true) {
+                        errors.push(format!("{ctx}: {p}"));
+                    }
+                    let mut c = Canvas::new_scaled(w as f32, h as f32, s, &st.fonts, &st.images, None);
+                    assert!((c.w - lw).abs() < 0.01 && (c.h - lh).abs() < 0.01);
+                    st.draw(&mut c);
+                    let outside = c
+                        .batches
+                        .iter()
+                        .flat_map(|b| b.verts.iter())
+                        .filter(|v| v.pos.iter().any(|p| !p.is_finite() || p.abs() > 1.001))
+                        .count();
+                    if outside > 0 {
+                        errors.push(format!("{ctx}: {outside} vertices drawn outside the window"));
+                    }
+                }
+            }
+        }
+        errors.dedup();
+        assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(60)].join("\n"));
+    }
+
+    /// Phase 90: the Keys screen reaches every bindable action by scrolling, at 720p and 4K.
+    #[test]
+    fn keys_screen_lists_every_action_by_scrolling() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.screen = ScreenId::Keys;
+        let total = crate::keymap::actions().len();
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+            st.keys_scroll = 0;
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..200 {
+                let ws = st.widgets(w, h);
+                seen.extend(ws.iter().filter_map(|(_, a)| if let Action::KeyRow(i) = a { Some(*i) } else { None }));
+                let Some(down) = ws.iter().find_map(|(_, a)| match a {
+                    Action::KeysScroll(d) if *d > 0 => Some(*d),
+                    _ => None,
+                }) else {
+                    break;
+                };
+                st.scroll_keys(down, h);
+            }
+            assert_eq!(seen.len(), total, "{w}x{h}: rows reachable");
+        }
     }
 }
