@@ -3774,10 +3774,68 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 ### Arc S — Replayable single-player (102–105)
 
 - **After the merge with Phases 98 (formations) and 103 (game modes), rules v20** — the exit no
-  longer holds; suite on the merged build (`--seeds 64087,1,7,99,1234`): hard AI easy 25/30,
+  longer held; suite on the merged build (`--seeds 64087,1,7,99,1234`): hard AI easy 25/30,
   normal 23/30, hard 25/30 (Op 3 Red Flag 0/5 on hard, 1–2/5 on easier), normal AI on easy 14/30
-  (Ops 1, 3, 6 0/5), co-op easy pair on hard 1/30 (Op 4 seed 1234 won at 65:28). The mission
-  tuning predates formations; a retune on the merged tree is follow-up work (Phase 101b).
+  (Ops 1, 3, 6 0/5), co-op easy pair on hard 1/30 (Op 4 seed 1234 won at 65:28).
+- **Phase 101b — retune after the merge (rules v21, exit restored).** Root causes, found with
+  `--trace` and the new trace probes (`FARUST_TRACE_ARMY=N` — an army's mobile units by type /
+  order, its formations and AI phase / target; `FARUST_TRACE_NEAR=X,Z,R`;
+  `FARUST_TRACE_REACH="X,Z …"`; the human commander's HP and last attacker):
+  - *Old movement hid water*: before Phase 98 a unit with no A* path walked straight, so land
+    armies waded across the sea. Op 1's landing zone, Op 3's islands and Op 6's Fletcher / Vedetta
+    plateaus are not land-connected (`map-lint` already warned); now the land army piled up on
+    the shore — in Op 3 to the unit cap. Phase 68's water-locked island army (amphibious / hover
+    only) never fired: `island()` was gated on `tech_push`, which the Phase 79 tuned hard profile
+    turned off. **AI (campaign only)**: `island()` holds in every campaign profile; an army is
+    also water-locked when every target of the active primary objectives is beyond land reach
+    (Op 6); water-locked land factories upgrade without the income / factory-count gates (no T1
+    amphibious units — the normal AI sat on Op 1's LZ with a dozen guards).
+  - *Engine bug — attack-move standing in front of a cliff* (rules 21): an attack-moving or
+    patrolling unit stopped as soon as its acquired target was in range, even when every direct
+    shot was soaked by the terrain; Percivals on the sea floor below Op 3's naval-base island fired
+    into the cliff for 20+ minutes and, being ≥ ⅓ of their formation, held the formation still.
+    Such a unit now keeps closing in (`Skirmish::shot_blocked`, the weapon's muzzle → centre line;
+    lobbed weapons, aircraft and flat maps unchanged — `sim-run --ticks 10000` stays
+    `35db8f2bd7a6faf2`, AI goldens unchanged).
+  - *The stand-in AI did not see what a player sees*: hostile units inside an active primary
+    objective's area / within 40 m of its point are attack candidates (Op 3's last naval-base
+    factory survived 20 minutes unseen next to the army; the Arch supports are targeted now).
+  - *Campaign AI fixes found on the way* (all `campaign()`-gated, skirmish AI unchanged): the
+    commander drops an assist order that drags it off its leash (Op 4: it followed an engineer
+    300 m off the plateau into a T3 tank), falls back to its army when shelled from out of sight
+    or facing a far stronger intruder (Op 6's Fatboy), and experimentals skip targets they get no
+    closer to or their layer cannot reach (Op 6: eight Fatboys and ~70 escorts sat in the harbour
+    below Fletcher's plateau all game).
+  - *Mission data (commented in the scripts)*: **Op 3** gains FA's Princess base
+    (`M3_Princess_Base_D3` layout — four T3 air factories, point defences, SAMs, shields — and a
+    base manager with FA's air-defence patrols, more on easy): the farust port had left the palace
+    undefended and it fell to the first western raid while the slower post-Phase 98 army was still
+    crossing. Base managers of armies allied with the player are no longer scaled by difficulty /
+    co-op (no earlier mission had one). **Op 5**: QAI's "pulling my defences back" also sends its
+    m3 set-piece experimentals home (one loitered on Brackman's road).
+  - `RULES_VERSION` 20 → **21** (attack-move line of fire); rules 20 (`f5cc247`) added to
+    `LEGACY_BUILDS`. Campaign hashes change (expected).
+- **Exit met again** — `farust mission --suite campaign --seeds 64087,1,7,99,1234 --threads 15`,
+  final binary (rules v21):
+
+  | human army / mission difficulty | Op 1 | Op 2 | Op 3 | Op 4 | Op 5 | Op 6 | total |
+  |---|---|---|---|---|---|---|---|
+  | hard AI / easy | 5/5 (33:01–37:27) | 5/5 (27:14–37:29) | 5/5 (35:34–39:40) | 5/5 (40:35–42:58) | 5/5 (54:05–63:10) | 5/5 (51:41–62:31) | 30/30 |
+  | hard AI / normal | 5/5 (31:02–38:42) | 5/5 (26:44–34:15) | 5/5 (34:38–42:06) | 5/5 (39:39–42:38) | 5/5 (54:06–66:21) | 5/5 (50:54–60:19) | 30/30 |
+  | hard AI / hard | 5/5 (36:00–42:01) | 5/5 (25:58–35:29) | 5/5 (37:29–42:54) | 5/5 (39:56–46:00) | 5/5 (67:16–70:12) | 5/5 (43:40–55:00) | 30/30 |
+  | normal AI / easy | 5/5 (41:04–43:15) | 5/5 (33:45–39:35) | 5/5 (46:15–50:18) | 5/5 (42:43–44:03) | 5/5 (53:08–80:47) | 5/5 (49:07–75:23) | 30/30 |
+  | co-op pair of easy AIs / hard | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/30 |
+
+  Ten-seed spot checks (seeds 2–6 added) of the previously failing operations: hard AI on hard
+  Op 1, 3, 4, 5, 6 10/10 each; on normal Op 1, 3, 5, 6 10/10; on easy Op 1, 3 10/10, Op 6 9/10;
+  normal AI on easy Op 1, 3, 4 10/10, Op 6 9/10. Recorded hard replays verify on the final
+  binary: X1CA_001 `ce504fdb5c7d3ad4` (24047 ticks), X1CA_003 `350fe18b07cba42a` (22490 ticks).
+- Leftovers (101b): hard AI on easy Op 6 seed 6 misses the 45:00 coastal-base deadline — its
+  Fatboys and their escorts go after Fletcher's base (army 2 is hostile from tick 0 in the mission
+  data although he only turns in m2) and stall below his plateau; normal AI on easy Op 6 seed 5
+  runs out the Arch timer. The stand-in AI still attacks in small reinforcement groups (each its
+  own formation) and spams interceptors against gunship raids; making experimentals prefer the
+  objective targets fixed the first but traded it for an Op 5 loss, so it was left out.
 
 ### Phase 102 — Random map generator (done)
 - Seeded generator (terrain, water, mass/hydro, props, symmetric spawns for 2–8
