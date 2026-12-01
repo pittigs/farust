@@ -115,7 +115,7 @@ Phase 94 (laptops and integrated GPUs, `src/low_end.rs`):
 - **Render Scale** (`render_scale`): the 3D scene renders at 50–100 % of the window and is
   upscaled; the HUD, strategic icons and text stay at native resolution. `auto` = dynamic
   resolution: the scale moves in 5 % steps (50–100 %) to keep the GPU frame time under
-  16.7 ms (or 90 % of the battery cap's frame time while capped).
+  15 ms (two thirds of a 45 fps frame; while a battery cap is in force, 90 % of the capped frame time).
 - **Low-End Mode** (`low_end`): shadows and water reflections refresh on alternate frames,
   shadow maps are smaller, particle and decal budgets shrink while frames run over budget,
   worker threads are capped at 4 and material / terrain / decal textures at 1024 px.

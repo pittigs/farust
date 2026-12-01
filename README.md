@@ -21,8 +21,10 @@ language, then offers tutorial / skirmish / campaign. The folder picked there is
 Options has seven tabs (Graphics, Audio, Camera, Controls, Network, Accessibility, Interface)
 covering every player setting; changes preview live and SAVE & APPLY writes `settings.ini`
 (rows that only take effect in a match or on save are marked). **Detect best settings** (and
-the setup wizard) runs a ~10 s render benchmark and picks LOW / MEDIUM / HIGH / ULTRA
-(`farust detect-preset` in a terminal). `settings.ini` carries `schema=N`; files from every
+the setup wizard) runs a ~10 s render benchmark and picks MINIMUM / LOW / MEDIUM / HIGH / ULTRA
+(`farust detect-preset` in a terminal). For laptops and integrated GPUs (Phase 94) there are
+Render Scale (fixed or dynamic resolution, HUD stays native), Low-End Mode (half-rate shadows /
+water, frame-time effect budgets, 4 threads, smaller textures) and a Battery Frame Cap. `settings.ini` carries `schema=N`; files from every
 earlier version are migrated on load (backup kept). Every `FARUST_*` environment variable is
 listed in [docs/SETTINGS.md](docs/SETTINGS.md) (`farust env-vars`): the player-relevant ones
 have an Options row and still override the saved setting.
@@ -30,6 +32,7 @@ have an Options row and still override the saved setting.
 ```sh
 cargo run --release -- menu --screen options --tab audio --snapshot fa-unpack/renders/options_audio.png
 cargo run --release -- detect-preset --size 1920x1080
+cargo run --release -- bench-render SCMP_001 --units 1700 --teams 2v2 --profile min --emulate igpu --sim-every 4.5
 cargo run --release -- env-vars
 ```
 

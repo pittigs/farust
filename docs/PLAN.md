@@ -3151,11 +3151,129 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   (sim cost is excluded from the frame times); folder rows are typed paths (no browse button
   yet); the 44 new strings await native review.
 
-### Phase 94 — Low-end & laptop target (planned)
-- Minimum-spec profile (integrated GPU, 4 cores, 8 GB): dynamic resolution, half-rate
+### Phase 94 — Low-end & laptop target (done on mean / median fps under emulation; p95 borderline, no real iGPU run)
+- Goal: minimum-spec profile (integrated GPU, 4 cores, 8 GB): dynamic resolution, half-rate
   shadows/water, particle and decal budgets tied to frame time, battery mode cap.
-- Exit: 2v2 on a 20 km map with 1,500 units holds ≥ 45 fps at 1080p on an iGPU-class
+  Exit: 2v2 on a 20 km map with 1,500 units holds ≥ 45 fps at 1080p on an iGPU-class
   bench config (`bench-render --profile min`), image still readable at strategic zoom.
+- `src/low_end.rs` + three settings (`schema 12`, `src/settings_migrate.rs`, fixture
+  `tests/fixtures/settings/v11_phase93.ini`): `render_scale` (`auto` or 50–100 %,
+  `FARUST_RENDER_SCALE`), `low_end` (`FARUST_LOW_END`), `battery_fps_cap` (off / 30 / 45 / 60,
+  default 30, `FARUST_BATTERY_CAP`). New preset **MINIMUM** (`GraphicsPreset::Min`: LOW's knobs
+  with low shadows, detail 60 %, render scale `auto`, low-end mode on). The first-run guess gives it
+  to integrated GPUs on small machines (< 4 threads or < 7.5 GiB), LOW to 4-core / < 12 GiB iGPU
+  machines; "Detect best settings" now gives LOW a 30 fps budget and falls back to MINIMUM.
+- Render scale / dynamic resolution (`viewer.rs`): the HDR, depth, bloom and FXAA targets are
+  built at `scale × window`, and the tonemap / FXAA pass upscales them bilinearly into the
+  window. HUD, strategic icons, text and minimap are drawn after that at native resolution.
+  `DynResController`: EMA of the GPU frame time; over budget it drops at once to the
+  pixel-proportional estimate (at least one 5 % step); it goes up one step only after 30 frames
+  under 75 % of the budget, and only when the predicted time at the next step stays under 90 %;
+  8 frames cool-down after each change; range 50–100 %. Budget: 15 ms of GPU time (two thirds of a
+  45 fps frame; while a battery cap is in force, 90 % of the capped frame time). GPU time
+  comes from a new whole-frame timestamp span (query 10 in an empty pass at the start of the
+  frame → end of the post / HUD pass, culling included; `GpuSceneResources::last_gpu_frame_ms`).
+  `play.rs` feeds prep + encode CPU time and that span to `low_end_frame` after each submit.
+- Low-end mode: shadow cascades and the water reflection are re-rendered on alternate frames
+  (shadows on even, reflection on odd; both at once when nothing is cached, after a resize or
+  when water comes into view). Cascades fitted on a frame without a shadow pass wait in
+  `pending_cascades`, so receivers always use the matrices the cached atlas was rendered with.
+  Shadow tiles shrink by a quarter (low 1024² → 768², high 2048² → 1024²) and the water
+  reflection renders at 0.7× its quality's scale (low 0.5 → 0.35). `BudgetGovernor` scales
+  particle and decal budgets (`low_end::fx_scale`, 25–100 %) when frames run 5 % over budget and
+  dynamic resolution cannot help (CPU-bound, or already at its floor), and restores them 10 %
+  per step under 80 %. The particle pool caps every class at its share (`VfxSystem::set_budget_scale`;
+  bursts still evict), request density is multiplied by it, and the decal rings shrink
+  (`decals::budget`). `jobs::default_thread_count` is capped at 4 (render pool, loaders, bench
+  sim pool). Unit / LOD textures are decoded from the DDS mip level that fits 512 px
+  (`dds_decode::decode_dds_rgba8_max`, which never decodes the larger levels). Other material,
+  terrain-stratum and decal textures are box-filtered to 1024 px on upload (HUD atlases stay full
+  size). The FA textures carry no runtime mip chains here, so the smaller levels also alias less at
+  distance. SCMP_001 bench scene: GPU texture data 1,387 → 654 MiB, peak RSS of the bench process
+  6.1 → 3.3 GB.
+- Battery mode: `low_end::power_source` reads `/sys/class/power_supply` on Linux (an online
+  Mains / USB supply wins; a discharging *system* battery means battery; `scope=Device` batteries
+  such as this machine's wireless mouse are ignored), `GetSystemPowerStatus` on Windows and
+  `pmset -g batt` on macOS (not IOKit, so there is no framework FFI to maintain; untested on real
+  macOS / Windows hardware), cached for 5 s. Anywhere else it reports unknown, treated as mains.
+  `low_end::pace_frame` at the top of the match's `RedrawRequested` sleeps so frames start at most
+  `battery_fps_cap` times a second while on battery. `FARUST_POWER=battery|ac` (dev) pretends a
+  source.
+- Options → Graphics gains Render Scale (100 / 85 / 75 / 67 / 50 % / AUTO (DYNAMIC)), Low-End
+  Mode and Battery Frame Cap (16 rows; the row pitch may now shrink to 26 px so 720p still fits). 5 new strings in all 11
+  languages (machine-translated, marked). Env inventory: 3 player variables (with settings key,
+  Options row and override example) + `FARUST_POWER` (dev). `docs/SETTINGS.md` updated.
+- `bench-render`: `--profile min|low|medium|high|ultra` (the preset on default settings, bench
+  thread only), `--render-scale`, `--emulate igpu|680m`, `--teams 2v2`. `spawn_team_battle` sets up 4 armies on
+  start spots 1–4, paired by closest starts, each with a base of ~8 % structures, ~72 % tech 1–3
+  land units and ~20 % air, placed 80 % of the way to the map centre and attack-moving onto the
+  enemy team. `--sim-every` takes fractions (4.5 = the 10 Hz sim at 45 fps). The run prints the
+  render / budget scale, GPU span, texture MiB, peak RSS, sim step time and the emulated frame times.
+- **iGPU-class emulation (method and uncertainty).** Times are measured on the RTX 5080 /
+  Core Ultra 7 265K and scaled. GPU: the whole-frame GPU span × the ratio of 3DMark Time Spy
+  *Graphics* scores (RTX 5080 ~32,800 from reviews / leaks; Notebookcheck medians: Intel Iris Xe
+  G7 96EU ~1,560 → **×21**, AMD Radeon 680M ~2,300 → **×14**). CPU: prep and encode / submit
+  times and the sim step × **1.6** (Cinebench R23 single thread i5-1135G7 ~1,340 vs ~2,050 for
+  the 265K ≈ 1.5, rounded up for sustained laptop clocks), with the worker pools at 4 threads.
+  Dynamic resolution and the budgets are driven by the *emulated* times, as they would be on the
+  laptop. Frame model ("game loop"): `play.rs` prepares a frame before acquiring the swapchain
+  image while the GPU still renders the previous one (frame latency 1), then encodes and submits,
+  and the sim steps on the render thread before the frame. So a frame ≈ max(prep, GPU) + submit +
+  (sim step when one ran this frame). The pessimistic "serial" model (everything back to back)
+  is printed too. Uncertainty: synthetic-score ratios do not map linearly onto this renderer's
+  mix (iGPUs share memory bandwidth with the CPU and lose more on bandwidth-heavy passes like
+  bloom and the HDR resolve, and less on fixed per-pass overhead, which the 5080 hides). Laptop
+  iGPUs vary ±30 % with TDP (Notebookcheck's Iris Xe range is 700–1,870). The CPU factor ignores
+  cache and memory differences. Read the numbers as ±40 %, not as a measurement on real hardware.
+- Exit, `bench-render SCMP_001 --units 1700 --teams 2v2 --frames 300 --warmup-ticks 60
+  --sim-every 4.5` (SCMP_001 Burial Mounds is a 20 km map; 1,684 units alive at the first timed
+  frame, 1,483 at the end: the battle is joined), 1920×1080, 3 interleaved rounds. Load average
+  7.5–11 from other agents on the 20 threads, which shows in the CPU / sim numbers.
+  Medians, emulated, game-loop model:
+
+  | config | render scale | GPU p50 | mean fps | p50 fps | p95 fps (frames with a sim step) | serial model mean / p95 |
+  |---|---|---|---|---|---|---|
+  | MINIMUM, Iris Xe ×21, mid zoom (150) | 0.70 | 14.0 ms | 59.1 (58.8–62.5) | 65.1 | 43.7 (43.0–48.4) | 51.3 / 36.1 |
+  | MINIMUM, Radeon 680M ×14, mid zoom | 0.85 | 11.9 ms | 68.8 (61.7–70.9) | 75.9 | 48.2 (39.2–52.2) | 58.9 / 39.6 |
+  | MINIMUM, Iris Xe, strategic (900, pitch 1.1) | 0.70–0.75 | 12.8 ms | 67.3 (66.8–73.6) | 74.4 | 47.3 (46.7–50.1) | 57.1 / 38.6 |
+  | LOW (no Phase 94 machinery), Iris Xe, mid zoom | 1.00 | 23.7 ms | 36.0 | 36.7 | 28.6 | 32.9 / 25.0 |
+  | HIGH, Iris Xe, mid zoom (separate earlier run) | 1.00 | 45.7 ms | 20.2 | 20.3 | 17.9 | 19.3 / 16.7 |
+
+  Measured on the 5080 itself, MINIMUM vs HIGH in the same scene: GPU span 0.67 vs 2.18 ms. A first
+  round with a 16.7 ms dynamic-resolution budget held scale 0.75 at mean 57 / p95 41.7–45.8 fps,
+  which is why the budget is 15 ms now. Readability, checked by eye on snapshots
+  (`target/p94/exit_min_igpu_strategic.png`, `exit_min_igpu_fullmap.png`, `exit_high_strategic.png`,
+  `exit_min_igpu_mid.png`; not committed): at strategic zoom the bases, the battle's strategic icons with their
+  stack counts, the minimap and the HUD stay crisp (they are drawn at native resolution). Terrain and
+  water are softer than HIGH (bilinear 0.70–0.85 upscale, low shadows, no bloom) but nothing
+  that matters for reading the battle is lost. At mid zoom unit silhouettes, beams and shields
+  stay distinct.
+- Verdict: under this emulation the MINIMUM profile holds ≥ 45 fps mean and median on an
+  Iris-Xe-class laptop (59 / 65 fps) and a 680M (69 / 76 fps). The p95 frames are the
+  ~22 % of frames that also carry a 10 Hz sim step (~5–7 ms emulated): they sit at 43–48 fps on
+  Iris Xe and 39–52 fps on the 680M depending on machine load. The serial model puts p95 under 45.
+  So the exit is met on mean / median, borderline on p95, and not verified on real hardware.
+- Tests: dynamic resolution converges without oscillation on fixed + pixel-proportional GPU
+  models, respects bounds / hysteresis / spikes; budget governor; battery-cap waits and budgets;
+  power-source rules (desktop with a device battery = mains, `pmset` parsing); texture
+  halving; capped DDS decode picks the fitting mip; settings keys parse / validate / pack, the
+  round trip and the schema 11 fixture; particle class caps under a budget scale; a GPU test (skips
+  without an adapter): stock image unchanged, a 50 % renderer builds 160×100 targets and fills
+  the window, switched back to 100 % it is byte-identical to stock, low-end mode alternates the
+  shadow / reflection passes (both on the first frame), dynamic resolution shrinks the targets
+  when over budget; preset recognition (MINIMUM), detection fallback, the Options layout sweep with 16
+  Graphics rows, env inventory, loc catalogue. 691 tests pass with `FA_PATH=/nonexistent`.
+- Render-only: sim untouched (Phase 4 golden `35db8f2bd7a6faf2` via `sim-run --ticks 10000`),
+  `RULES_VERSION` 17, `PROTOCOL_VERSION` 25 unchanged.
+- Leftovers: no measurement on a real iGPU laptop (the factors above are the whole claim). p95
+  is dominated by the sim step on the render thread, so moving the sim off the render thread (or
+  spreading a tick over frames) would lift it more than further rendering cuts. The menu does not apply the battery cap
+  (only the match window does). Decal budgets only cover the Phase 41 dynamic marks, not the
+  map's static decals. Textures are box-filtered or picked from stored DDS mips, but there are
+  still no GPU mip chains (a real mip bias would need them). Peak RSS is 3.3 GB because every unit type in the catalogue is loaded
+  (UnitMeshCache), not just the ones in the match. Loading only the match's units would fit 8 GB
+  with more room. Power detection on macOS / Windows is untested here. The 5 new strings await
+  native review.
 
 ### Phase 95 — Stability soak & hardening (planned)
 - 8-hour soak (AI 4v4 loops, reconnects, seek-heavy replays) watching memory/handles;

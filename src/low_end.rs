@@ -35,10 +35,11 @@ use crate::settings::RenderScale;
 pub const DYNRES_MIN: f32 = 0.5;
 /// Render scale step (dynamic resolution moves and quantises in these steps).
 pub const DYNRES_STEP: f32 = 0.05;
-/// GPU frame budget of dynamic resolution without a battery cap (60 fps of GPU time: the
-/// frame also carries the encode / submit CPU time and, every few frames, a sim step, so a
-/// 45 fps floor needs this headroom).
-pub const DYNRES_TARGET_MS: f32 = 16.7;
+/// GPU frame budget of dynamic resolution without a battery cap: two thirds of a 45 fps frame
+/// (22.2 ms). The rest is headroom for the encode / submit CPU time that does not overlap the
+/// GPU and for the 10 Hz sim step that lands on every fourth or fifth frame (Phase 94 exit:
+/// with 16.7 ms the frames carrying a sim step sat right at 45 fps).
+pub const DYNRES_TARGET_MS: f32 = 15.0;
 /// Worker threads in low-end mode.
 pub const LOW_END_THREADS: usize = 4;
 /// Largest terrain / decal / prop texture side in low-end mode.
@@ -654,7 +655,7 @@ mod tests {
         let mut moves = 0;
         for i in 0..300 {
             let t = if i % 2 == 0 { 12.0 } else { 19.0 };
-            moves += usize::from(c.update(t, DYNRES_TARGET_MS).is_some());
+            moves += usize::from(c.update(t, 20.0).is_some());
         }
         assert!(moves <= 1, "{moves}");
         assert_eq!(c.update(f32::NAN, 20.0), None);
