@@ -25,6 +25,11 @@ pub fn version_line() -> String {
     )
 }
 
+/// Phase 96: short build identity recorded in replays, e.g. `farust 0.1.0 build local`.
+pub fn build_id() -> String {
+    format!("farust {} build {}", env!("CARGO_PKG_VERSION"), option_env!("FARUST_BUILD_ID").unwrap_or("local"))
+}
+
 /// Installs the crash-report panic hook (no-op with `FARUST_NO_CRASH_REPORT`).
 pub fn install() {
     if std::env::var_os("FARUST_NO_CRASH_REPORT").is_some() {

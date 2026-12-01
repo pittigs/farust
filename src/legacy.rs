@@ -1,0 +1,701 @@
+//! Phase 96: legacy replay playback through archived builds.
+//!
+//! A replay records the sim [`RULES_VERSION`] it was played under (header v5+, older files are
+//! rules 1) and, since header v7, the build that recorded it. Re-simulating it under other
+//! rules silently diverges (a rules-14 replay re-simulated under rules 18 desyncs at its first
+//! checkpoint), so this build refuses it ([`refusal`]) and plays it with the **archived build**
+//! of its rules version instead:
+//!
+//! 1. [`LEGACY_BUILDS`] maps every earlier rules version to the last commit of the main line
+//!    (`roadmap-28-57`, first-parent history) that simulated it.
+//! 2. Archived binaries live in a cache keyed by rules version:
+//!    `<data>/legacy/rules-<N>/farust[.exe]` (+ `build.txt`; `FARUST_LEGACY_DIR` moves it).
+//! 3. A missing binary is obtained, in order, from
+//!    - a GitHub release asset `farust-rules<N>-<os>-<arch>[.exe]` (the release workflow
+//!      uploads one per platform; the newest release carrying the name wins), or
+//!    - **dev fallback**: a local build of the table's commit — `git worktree add --detach`
+//!      of the commit into a temp folder of the farust git checkout (`--repo DIR`, else the
+//!      checkout around the running binary or the working directory), `cargo build --release
+//!      --locked -j N` (default 4 jobs: an old commit's full build is memory-hungry) into the
+//!      cache, then the worktree and its target folder are removed.
+//! 4. The binary must report the expected rules version (`farust version`), then runs
+//!    `replay verify|play <FILE> <GAME_DIR>` with its own data dir under the cache. `verify`
+//!    is accepted only when the old build re-simulates every checkpoint and reaches the
+//!    replay's recorded final hash.
+//!
+//! The vault (Replays screen) offers this for every replay whose rules differ: VERIFY HASH and
+//! WATCH REPLAY become "(LEGACY BUILD)" actions running on a worker thread.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use crate::replay::Replay;
+use crate::skirmish::RULES_VERSION;
+
+/// The last main-line build that simulated one rules version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LegacyBuild {
+    pub rules: u32,
+    /// Full git commit id.
+    pub commit: &'static str,
+    /// What that build was (for humans).
+    pub note: &'static str,
+}
+
+const fn lb(rules: u32, commit: &'static str, note: &'static str) -> LegacyBuild {
+    LegacyBuild { rules, commit, note }
+}
+
+/// Rules version → last commit simulating it (found by walking the first-parent history of
+/// `roadmap-28-57` for changes of `RULES_VERSION`; rules 1 = header v1–v4 replays).
+pub const LEGACY_BUILDS: &[LegacyBuild] = &[
+    lb(1, "d1d35239f5f9a4ae549bc30025e1c59e3b8dac28", "Phase 28 (before ballistics)"),
+    lb(2, "3ef3f53bd91ceebc12c284bde36ec610e79f902f", "Phase 29 ballistics"),
+    lb(3, "17d1488ee35d1fddecbefe04791fe251cdd003d7", "Phase 30 air fuel & staging"),
+    lb(4, "7115402a32f44b9c3587110ae9b6dc35319ed715", "Phase 31 engineering stations"),
+    lb(5, "35d06236cc006f2eac3b37a2e56972799f7d82f8", "Phase 32 mobile factories"),
+    lb(6, "9adb29b3ba9b18dfa522416bde72e0061a8852ec", "Phase 33 Novax, EMP, death weapons"),
+    lb(7, "8b97b213addd0912252296d2f0248f1bdc799c08", "Phase 34 prop reclaim"),
+    lb(8, "92dac0bc856f7ab6278faea24032c3bf7bc0dd66", "Phase 35 fire states"),
+    lb(9, "27f1608817fa07f782ad628a62fb31f18282518a", "Phase 36 ferries"),
+    lb(10, "cb92374b7c993b7dee528009492567ffbf04fc43", "Phase 53 ping commands"),
+    lb(11, "9dce3d868373beafd02948220a72963260af32a0", "Phase 60 structure boxes"),
+    lb(12, "c1ac3cfa2528d65ddb77551dcf4ed4c9660e9591", "Phase 59 flight model"),
+    lb(13, "4ec024dcc9aca1690a2fb6b29a2fa365cac3e459", "Phase 70 co-op campaign"),
+    lb(14, "26241882fe14534d919d72ac3368500d3bdff8c3", "Phase 71 campaign base managers"),
+    lb(15, "0a9193937ac80bc78164d535c34bee794dfffc66", "manual-fire weapon fix"),
+    lb(16, "f4c7802653ad3b0055a2b5bba50fa96a391e5c8e", "Phase 89 data-driven abilities"),
+    lb(17, "561ce7331f5a13124e44447df8df85b980a4bb76", "Phase 97 balance parity"),
+];
+
+/// How a replay of `rules` is played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dispatch {
+    /// This build simulates it.
+    Current,
+    /// An archived build simulates it.
+    Legacy(LegacyBuild),
+    /// Recorded by a newer farust: update.
+    Newer(u32),
+    /// No known build (0 or a gap in the table).
+    Unknown(u32),
+}
+
+pub fn dispatch(rules: u32) -> Dispatch {
+    if rules == RULES_VERSION {
+        Dispatch::Current
+    } else if rules > RULES_VERSION {
+        Dispatch::Newer(rules)
+    } else {
+        match LEGACY_BUILDS.iter().find(|b| b.rules == rules) {
+            Some(b) => Dispatch::Legacy(*b),
+            None => Dispatch::Unknown(rules),
+        }
+    }
+}
+
+/// Why this build will not re-simulate the replay at `path`, and what to do instead (`None`
+/// when it can).
+pub fn refusal(path: &Path, rules: u32) -> Option<String> {
+    let p = path.display();
+    match dispatch(rules) {
+        Dispatch::Current => None,
+        Dispatch::Legacy(b) => Some(format!(
+            "{p} was recorded under sim rules v{rules}; this build simulates rules v{RULES_VERSION} and would \
+             mis-play it. Play it with the archived rules-v{rules} build ({}): `farust legacy verify {p}` or \
+             `farust legacy play {p}` (Replays screen: VERIFY / WATCH (LEGACY BUILD))",
+            b.note
+        )),
+        Dispatch::Newer(r) => Some(format!(
+            "{p} was recorded by a newer farust (sim rules v{r}; this build simulates v{RULES_VERSION}): update \
+             farust to play it"
+        )),
+        Dispatch::Unknown(r) => Some(format!(
+            "{p} was recorded under sim rules v{r}, for which no archived build is known (this build simulates \
+             v{RULES_VERSION})"
+        )),
+    }
+}
+
+/// `<data>/legacy` (`FARUST_LEGACY_DIR` overrides it).
+pub fn cache_root() -> PathBuf {
+    match std::env::var_os("FARUST_LEGACY_DIR") {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => crate::savegame::data_dir("legacy"),
+    }
+}
+
+pub fn exe_name() -> &'static str {
+    if cfg!(windows) { "farust.exe" } else { "farust" }
+}
+
+pub fn rules_dir(root: &Path, rules: u32) -> PathBuf {
+    root.join(format!("rules-{rules}"))
+}
+
+pub fn binary_path(root: &Path, rules: u32) -> PathBuf {
+    rules_dir(root, rules).join(exe_name())
+}
+
+/// Release asset carrying the rules-`rules` binary for this platform.
+pub fn asset_name(rules: u32) -> String {
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    format!("farust-rules{rules}-{}-{}{ext}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Rules version a `farust version` line reports (`... (rules v14, protocol ...`).
+pub fn parse_rules_from_version(line: &str) -> Option<u32> {
+    let i = line.find("rules v")? + "rules v".len();
+    let digits: String = line[i..].chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// Final hash from a `replay verified: ... | hash=XXXXXXXXXXXXXXXX (..ms)` line.
+pub fn parse_verified_hash(out: &str) -> Option<(u64, u64)> {
+    let line = out.lines().find(|l| l.starts_with("replay verified:"))?;
+    let hex = line.split("hash=").nth(1)?.get(..16)?;
+    let ticks = line.split("ticks=").nth(1)?.split_whitespace().next()?.parse().ok()?;
+    Some((u64::from_str_radix(hex, 16).ok()?, ticks))
+}
+
+/// Runs `bin version` and checks it simulates `rules`.
+pub fn check_binary(bin: &Path, rules: u32) -> Result<(), String> {
+    let out = Command::new(bin).arg("version").output().map_err(|e| format!("run {}: {e}", bin.display()))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    match parse_rules_from_version(&text) {
+        Some(r) if r == rules => Ok(()),
+        Some(r) => Err(format!("{} simulates rules v{r}, expected v{rules}", bin.display())),
+        None => Err(format!("{} printed no rules version: {}", bin.display(), text.trim())),
+    }
+}
+
+/// Where to obtain a missing archived build.
+#[derive(Debug, Clone, Default)]
+pub struct EnsureOptions {
+    /// Releases list API (`None` = GitHub; `Some("")` = do not ask).
+    pub releases_url: Option<String>,
+    /// Build the commit locally when no release asset exists.
+    pub allow_source_build: bool,
+    /// farust git checkout for source builds (`None` = search).
+    pub repo: Option<PathBuf>,
+    /// Commit to build instead of the table's.
+    pub commit: Option<String>,
+    /// Cargo jobs of a source build.
+    pub jobs: usize,
+    /// Keep the build's target folder (faster rebuilds, several GB).
+    pub keep_target: bool,
+}
+
+/// The archived binary for `rules` in `root`, obtained when missing. `log` receives progress.
+pub fn ensure(root: &Path, rules: u32, opts: &EnsureOptions, log: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
+    let build = match dispatch(rules) {
+        Dispatch::Legacy(b) => b,
+        Dispatch::Current => return std::env::current_exe().map_err(|e| e.to_string()),
+        Dispatch::Newer(_) | Dispatch::Unknown(_) => {
+            return Err(refusal(Path::new("this replay"), rules).unwrap_or_default());
+        }
+    };
+    let bin = binary_path(root, rules);
+    if bin.is_file() {
+        check_binary(&bin, rules)?;
+        return Ok(bin);
+    }
+    let mut errors = Vec::new();
+    let url = opts.releases_url.clone().unwrap_or_else(|| crate::update_check::RELEASES_LIST_API.to_string());
+    if !url.is_empty() {
+        log(&format!("looking for release asset {} ...", asset_name(rules)));
+        match fetch_release_asset(&url, rules, &bin) {
+            Ok(()) => match check_binary(&bin, rules) {
+                Ok(()) => {
+                    write_build_txt(root, rules, &format!("release asset {}", asset_name(rules)));
+                    return Ok(bin);
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&bin);
+                    errors.push(e);
+                }
+            },
+            Err(e) => errors.push(e),
+        }
+    }
+    if opts.allow_source_build {
+        let commit = opts.commit.clone().unwrap_or_else(|| build.commit.to_string());
+        let repo = match &opts.repo {
+            Some(r) => r.clone(),
+            None => find_repo().ok_or("no farust git checkout found for a source build (pass --repo DIR)")?,
+        };
+        log(&format!(
+            "building rules v{rules} from commit {} in {} (cargo -j{}) ...",
+            &commit[..commit.len().min(12)],
+            repo.display(),
+            opts.jobs.max(1)
+        ));
+        match build_from_source(&repo, &commit, root, rules, opts.jobs.max(1), opts.keep_target, log) {
+            Ok(b) => {
+                check_binary(&b, rules)?;
+                return Ok(b);
+            }
+            Err(e) => errors.push(e),
+        }
+    } else {
+        errors.push("source builds not allowed (--build-from-source)".into());
+    }
+    Err(format!("no archived build for rules v{rules}: {}", errors.join("; ")))
+}
+
+fn write_build_txt(root: &Path, rules: u32, source: &str) {
+    let _ = std::fs::write(
+        rules_dir(root, rules).join("build.txt"),
+        format!("rules={rules}\nsource={source}\nfetched_by={}\n", crate::crash::version_line()),
+    );
+}
+
+/// Downloads the newest release asset named [`asset_name`] to `dest`.
+pub fn fetch_release_asset(list_url: &str, rules: u32, dest: &Path) -> Result<(), String> {
+    let r = crate::http_fetch::get(
+        list_url,
+        "application/vnd.github+json",
+        crate::update_check::TIMEOUT,
+        crate::http_fetch::MAX_TEXT_BYTES,
+    )?;
+    if r.status != 200 {
+        return Err(format!("releases API answered HTTP {}", r.status));
+    }
+    let name = asset_name(rules);
+    let releases = crate::update_check::parse_list(&r.text())?;
+    let url = releases
+        .iter()
+        .find_map(|rel| rel.assets.iter().find(|(n, _)| *n == name).map(|(_, u)| u.clone()))
+        .ok_or_else(|| format!("no release carries {name}"))?;
+    crate::http_fetch::download(&url, dest, Duration::from_secs(600))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// A farust git checkout: the one around the running binary (`target/release/farust`), else
+/// the working directory's.
+pub fn find_repo() -> Option<PathBuf> {
+    let is_repo = |d: &Path| {
+        d.join(".git").exists()
+            && std::fs::read_to_string(d.join("Cargo.toml")).is_ok_and(|t| t.contains("name = \"farust\""))
+    };
+    let mut starts = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        starts.push(exe);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        starts.push(cwd);
+    }
+    for s in starts {
+        let mut d = Some(s.as_path());
+        while let Some(dir) = d {
+            if is_repo(dir) {
+                return Some(dir.to_path_buf());
+            }
+            d = dir.parent();
+        }
+    }
+    None
+}
+
+fn run_logged(cmd: &mut Command, what: &str) -> Result<(), String> {
+    let out = cmd.output().map_err(|e| format!("{what}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let tail: Vec<&str> = err.lines().rev().take(12).collect();
+        Err(format!(
+            "{what} failed ({}): {}",
+            out.status,
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        ))
+    }
+}
+
+/// Dev fallback: builds `commit` of the checkout at `repo` into the cache.
+pub fn build_from_source(
+    repo: &Path,
+    commit: &str,
+    root: &Path,
+    rules: u32,
+    jobs: usize,
+    keep_target: bool,
+    log: &mut dyn FnMut(&str),
+) -> Result<PathBuf, String> {
+    let dir = rules_dir(root, rules);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    let src = dir.join("src-worktree");
+    let target = dir.join("target");
+    let git = |args: &[&str]| {
+        let mut c = Command::new("git");
+        c.arg("-C").arg(repo).args(args);
+        c
+    };
+    // The commit must be in the checkout (a shallow clone needs `git fetch --unshallow`).
+    if run_logged(&mut git(&["cat-file", "-e", &format!("{commit}^{{commit}}")]), "git cat-file").is_err() {
+        log("commit not in the checkout; fetching it from origin ...");
+        run_logged(&mut git(&["fetch", "origin", commit]), "git fetch").map_err(|e| {
+            format!("{e} (commit {commit} is not in {}; try `git fetch --unshallow`)", repo.display())
+        })?;
+    }
+    let _ = git(&["worktree", "remove", "--force"]).arg(&src).output();
+    let _ = std::fs::remove_dir_all(&src);
+    run_logged(git(&["worktree", "add", "--detach"]).arg(&src).arg(commit), "git worktree add")?;
+    let built = run_logged(
+        Command::new("cargo")
+            .current_dir(&src)
+            .env("CARGO_TARGET_DIR", &target)
+            .env("FARUST_BUILD_ID", format!("legacy-{}", &commit[..commit.len().min(12)]))
+            .args(["build", "--release", "--locked", "-j", &jobs.to_string()]),
+        "cargo build",
+    );
+    let copied = built.and_then(|()| {
+        let out = target.join("release").join(exe_name());
+        let bin = dir.join(exe_name());
+        std::fs::copy(&out, &bin).map_err(|e| format!("copy {}: {e}", out.display()))?;
+        Ok(bin)
+    });
+    let _ = git(&["worktree", "remove", "--force"]).arg(&src).output();
+    let _ = std::fs::remove_dir_all(&src);
+    let _ = git(&["worktree", "prune"]).output();
+    if !keep_target {
+        let _ = std::fs::remove_dir_all(&target);
+    }
+    let bin = copied?;
+    write_build_txt(root, rules, &format!("source build of {commit}"));
+    log(&format!("archived rules v{rules} build: {}", bin.display()));
+    Ok(bin)
+}
+
+/// Result of an archived build's `replay verify`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyVerify {
+    pub rules: u32,
+    pub ticks: u64,
+    pub final_hash: u64,
+    pub recorded_hash: u64,
+    pub output: String,
+}
+
+fn legacy_command(bin: &Path, root: &Path, rules: u32) -> Command {
+    let mut c = Command::new(bin);
+    // The old build keeps its own data dir (desync dumps, crash reports) under the cache.
+    c.env("FARUST_DATA_DIR", rules_dir(root, rules).join("data"));
+    c
+}
+
+fn absolute(p: &Path) -> PathBuf {
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Verifies `replay_path` with the archived build `bin`: every checkpoint and the recorded
+/// final hash.
+pub fn verify_with(bin: &Path, root: &Path, replay_path: &Path, game_dir: &Path) -> Result<LegacyVerify, String> {
+    let rep = Replay::load(replay_path)?;
+    let out = legacy_command(bin, root, rep.header.rules)
+        .args(["replay", "verify"])
+        .arg(absolute(replay_path))
+        .arg(absolute(game_dir))
+        .output()
+        .map_err(|e| format!("run {}: {e}", bin.display()))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let first = err.lines().find(|l| l.starts_with("error:")).unwrap_or(err.lines().next().unwrap_or(""));
+        return Err(format!("rules v{} build: {first}", rep.header.rules));
+    }
+    let (final_hash, ticks) =
+        parse_verified_hash(&stdout).ok_or_else(|| format!("unexpected output: {}", stdout.trim()))?;
+    if final_hash != rep.final_hash {
+        return Err(format!(
+            "rules v{} build reached hash {final_hash:016x}, replay recorded {:016x}",
+            rep.header.rules, rep.final_hash
+        ));
+    }
+    Ok(LegacyVerify { rules: rep.header.rules, ticks, final_hash, recorded_hash: rep.final_hash, output: stdout })
+}
+
+/// Opens the replay in the archived build's viewer window (returns once it started).
+pub fn play_with(
+    bin: &Path,
+    root: &Path,
+    replay_path: &Path,
+    game_dir: &Path,
+    extra: &[String],
+) -> Result<std::process::Child, String> {
+    let rep = Replay::load(replay_path)?;
+    legacy_command(bin, root, rep.header.rules)
+        .args(["replay", "play"])
+        .arg(absolute(replay_path))
+        .arg(absolute(game_dir))
+        .args(extra)
+        .spawn()
+        .map_err(|e| format!("run {}: {e}", bin.display()))
+}
+
+/// The menu's legacy action (worker thread): obtain the build, then verify or open the viewer.
+pub fn menu_run(replay_path: &Path, game_dir: &Path, watch: bool) -> Result<String, String> {
+    let rep = Replay::load(replay_path)?;
+    let rules = rep.header.rules;
+    let root = cache_root();
+    let opts = EnsureOptions { allow_source_build: find_repo().is_some(), jobs: 4, ..Default::default() };
+    let bin = ensure(&root, rules, &opts, &mut |_| {})?;
+    if watch {
+        play_with(&bin, &root, replay_path, game_dir, &[])?;
+        Ok(format!("Opened in the archived rules v{rules} build"))
+    } else {
+        let v = verify_with(&bin, &root, replay_path, game_dir)?;
+        Ok(format!("VERIFIED OK with the rules v{rules} build: {} ticks, hash {:016x}", v.ticks, v.final_hash))
+    }
+}
+
+fn flag(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// `farust legacy ...`
+pub fn cmd_legacy(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: farust legacy <list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE [GAME_DIR] \
+                         | clean [RULES]> [--build-from-source] [--repo DIR] [--commit SHA] [--jobs N] [--keep-target] \
+                         [--releases-url URL|none] [--cache DIR]";
+    let sub = args.get(2).map(String::as_str).ok_or(USAGE)?;
+    let root = flag(args, "--cache").map(PathBuf::from).unwrap_or_else(cache_root);
+    let opts = EnsureOptions {
+        releases_url: flag(args, "--releases-url").map(|u| if u == "none" { String::new() } else { u }),
+        allow_source_build: args.iter().any(|a| a == "--build-from-source"),
+        repo: flag(args, "--repo").map(PathBuf::from),
+        commit: flag(args, "--commit"),
+        jobs: flag(args, "--jobs").and_then(|j| j.parse().ok()).unwrap_or(4),
+        keep_target: args.iter().any(|a| a == "--keep-target"),
+    };
+    let mut log = |m: &str| eprintln!("legacy: {m}");
+    // Positional arguments after the subcommand; `--flag value` pairs are skipped, and the
+    // viewer's own flags are passed through to `replay play`.
+    let valued = ["--repo", "--commit", "--jobs", "--releases-url", "--cache"];
+    let viewer_valued = ["--speed", "--size", "--snapshot", "--snapshot-ticks", "--caster", "--vault"];
+    let (mut pos, mut extra) = (Vec::new(), Vec::new());
+    let mut i = 3;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if valued.contains(&a) {
+            i += 2;
+            continue;
+        }
+        if viewer_valued.contains(&a) {
+            extra.extend(args[i..(i + 2).min(args.len())].iter().cloned());
+            i += 2;
+            continue;
+        }
+        if a == "--mute" {
+            extra.push(a.to_string());
+        } else if !a.starts_with("--") {
+            pos.push(a.to_string());
+        }
+        i += 1;
+    }
+    let game_dir = || pos.get(1).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
+    match sub {
+        "list" => {
+            println!("cache: {}  (this build: rules v{RULES_VERSION})", root.display());
+            for b in LEGACY_BUILDS {
+                let bin = binary_path(&root, b.rules);
+                let state = if bin.is_file() { "cached" } else { "-" };
+                println!("rules v{:<3} {:<7} {}  {}", b.rules, state, &b.commit[..12], b.note);
+            }
+            Ok(())
+        }
+        "which" => {
+            let p = PathBuf::from(pos.first().ok_or(USAGE)?);
+            let rep = Replay::load(&p)?;
+            let r = rep.header.rules;
+            let build = if rep.header.build.is_empty() { "unknown (header < v7)" } else { &rep.header.build };
+            println!("{}: rules v{r}, recorded by {build}", p.display());
+            match dispatch(r) {
+                Dispatch::Current => println!("plays in this build"),
+                Dispatch::Legacy(b) => println!(
+                    "needs the archived rules v{r} build (commit {}, {}): {}",
+                    &b.commit[..12],
+                    b.note,
+                    if binary_path(&root, r).is_file() { "cached" } else { "not cached" }
+                ),
+                _ => println!("{}", refusal(&p, r).unwrap_or_default()),
+            }
+            Ok(())
+        }
+        "fetch" => {
+            let rules: u32 = pos.first().and_then(|r| r.parse().ok()).ok_or(USAGE)?;
+            let bin = ensure(&root, rules, &opts, &mut log)?;
+            println!("rules v{rules}: {}", bin.display());
+            Ok(())
+        }
+        "verify" | "play" => {
+            let p = PathBuf::from(pos.first().ok_or(USAGE)?);
+            let rep = Replay::load(&p)?;
+            let rules = rep.header.rules;
+            let bin = ensure(&root, rules, &opts, &mut log)?;
+            if sub == "play" {
+                let mut child = play_with(&bin, &root, &p, &game_dir(), &extra)?;
+                let st = child.wait().map_err(|e| e.to_string())?;
+                return if st.success() { Ok(()) } else { Err(format!("rules v{rules} viewer exited with {st}")) };
+            }
+            let v = verify_with(&bin, &root, &p, &game_dir())?;
+            println!(
+                "legacy replay verified: {} | rules v{} via {} | ticks={} | hash={:016x} (recorded {:016x})",
+                p.display(),
+                v.rules,
+                bin.display(),
+                v.ticks,
+                v.final_hash,
+                v.recorded_hash
+            );
+            Ok(())
+        }
+        "clean" => {
+            let targets: Vec<u32> = match pos.first().and_then(|r| r.parse().ok()) {
+                Some(r) => vec![r],
+                None => LEGACY_BUILDS.iter().map(|b| b.rules).collect(),
+            };
+            for r in targets {
+                let d = rules_dir(&root, r);
+                if d.exists() {
+                    std::fs::remove_dir_all(&d).map_err(|e| format!("remove {}: {e}", d.display()))?;
+                    println!("removed {}", d.display());
+                }
+            }
+            Ok(())
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Phase 96: version detection / dispatch.
+    #[test]
+    fn dispatch_by_rules_version() {
+        assert_eq!(dispatch(RULES_VERSION), Dispatch::Current);
+        assert_eq!(dispatch(RULES_VERSION + 1), Dispatch::Newer(RULES_VERSION + 1));
+        assert_eq!(dispatch(0), Dispatch::Unknown(0));
+        let Dispatch::Legacy(b) = dispatch(14) else { panic!() };
+        assert_eq!(b.commit, "26241882fe14534d919d72ac3368500d3bdff8c3");
+        // Every earlier rules version has exactly one archived build, in order, full commit ids.
+        let rules: Vec<u32> = LEGACY_BUILDS.iter().map(|b| b.rules).collect();
+        assert_eq!(rules, (1..RULES_VERSION).collect::<Vec<_>>(), "a RULES_VERSION bump adds the previous build");
+        for b in LEGACY_BUILDS {
+            assert_eq!(b.commit.len(), 40);
+            assert!(b.commit.bytes().all(|c| c.is_ascii_hexdigit()));
+            assert!(matches!(dispatch(b.rules), Dispatch::Legacy(x) if x == *b));
+        }
+    }
+
+    #[test]
+    fn refusal_points_to_legacy_playback() {
+        let p = Path::new("old.farust-replay");
+        assert!(refusal(p, RULES_VERSION).is_none());
+        let m = refusal(p, 14).unwrap();
+        assert!(m.contains("rules v14") && m.contains(&format!("rules v{RULES_VERSION}")), "{m}");
+        assert!(m.contains("farust legacy verify old.farust-replay"), "{m}");
+        assert!(refusal(p, RULES_VERSION + 3).unwrap().contains("newer farust"));
+    }
+
+    #[test]
+    fn parses_tool_output() {
+        assert_eq!(parse_rules_from_version("farust 0.1.0 (rules v14, protocol v21, linux/x86_64, build local)"), Some(14));
+        assert_eq!(parse_rules_from_version("farust 0.1.0"), None);
+        let out = "replay verified: SCMP_001 | ticks=6000 cmds=251 checkpoints=20 | hash=81ea6c4d2be8d580 (431ms)\n";
+        assert_eq!(parse_verified_hash(out), Some((0x81ea6c4d2be8d580, 6000)));
+        assert_eq!(parse_verified_hash("error: x"), None);
+        let n = asset_name(14);
+        assert!(n.starts_with("farust-rules14-") && n.contains(std::env::consts::ARCH), "{n}");
+    }
+
+    /// The committed rules-14 fixture is detected as legacy and refused by this build.
+    #[test]
+    fn rules14_fixture_dispatches_to_the_archived_build() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
+        let rep = Replay::load(&p).unwrap();
+        assert_eq!(rep.header.rules, 14);
+        assert_eq!(rep.final_hash, FIXTURE_FINAL_HASH);
+        assert_eq!(rep.final_tick, 6000);
+        assert!(rep.header.build.is_empty(), "v6 header: no build id");
+        assert!(matches!(dispatch(rep.header.rules), Dispatch::Legacy(b) if b.rules == 14));
+        assert!(rep.header.check_rules("x").is_err());
+    }
+
+    /// A release asset is found in a mocked releases list and downloaded.
+    #[test]
+    fn release_asset_download_from_mock() {
+        use crate::http_fetch::mock;
+        let name = asset_name(14);
+        let srv_base = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let b2 = srv_base.clone();
+        let n2 = name.clone();
+        let srv = mock::serve(Box::new(move |path| match path {
+            "/releases" => {
+                let base = b2.lock().unwrap().clone();
+                let json = format!(
+                    r#"[{{"tag_name":"v0.3.0","assets":[{{"name":"other","browser_download_url":"{base}/x"}}]}},
+                        {{"tag_name":"v0.2.0","assets":[{{"name":"{n2}","browser_download_url":"{base}/bin"}}]}}]"#
+                );
+                (200, vec![], json.into_bytes())
+            }
+            "/bin" => (200, vec![], b"#!/bin/sh\necho 'farust 0.0.0 (rules v14, protocol v1, x/y, build t)'\n".to_vec()),
+            _ => (404, vec![], vec![]),
+        }));
+        *srv_base.lock().unwrap() = srv.base.clone();
+        let dir = std::env::temp_dir().join(format!("farust-legacy-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dest = binary_path(&dir, 14);
+        fetch_release_asset(&format!("{}/releases", srv.base), 14, &dest).unwrap();
+        assert!(std::fs::read_to_string(&dest).unwrap().contains("rules v14"));
+        #[cfg(unix)]
+        {
+            // The fake binary is a shell script reporting rules 14: ensure accepts it from cache.
+            let opts = EnsureOptions { releases_url: Some(String::new()), ..Default::default() };
+            assert_eq!(ensure(&dir, 14, &opts, &mut |_| {}).unwrap(), dest);
+            assert!(check_binary(&dest, 15).is_err());
+        }
+        assert!(fetch_release_asset(&format!("{}/releases", srv.base), 13, &binary_path(&dir, 13)).is_err());
+        let opts = EnsureOptions { releases_url: Some(String::new()), ..Default::default() };
+        let e = ensure(&dir, 13, &opts, &mut |_| {}).unwrap_err();
+        assert!(e.contains("no archived build for rules v13"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    pub const FIXTURE: &str = "tests/fixtures/replays/rules14_scmp001.farust-replay";
+    /// Final hash the rules-14 build (commit e601d1b, the parent of the rules-15 bump 6aba97d)
+    /// recorded: `farust skirmish SCMP_001 --max-ticks 6000 --record ...` (FA data needed).
+    pub const FIXTURE_FINAL_HASH: u64 = 0x81ea_6c4d_2be8_d580;
+
+    /// Phase 96 exit (ignored: needs the FA data and builds an old commit, ~minutes):
+    /// `cargo test --release legacy_exit -- --ignored --nocapture`.
+    /// The current build (rules 18) refuses the rules-14 fixture, obtains the archived rules-14
+    /// build through the legacy mechanism (release asset, else a local build of the table's
+    /// commit) and that build plays the replay to its recorded final hash.
+    #[test]
+    #[ignore]
+    fn legacy_exit_rules14_replay_plays_to_its_recorded_hash() {
+        let game_dir = crate::scd::default_game_dir();
+        if !game_dir.join("gamedata").is_dir() {
+            eprintln!("skipped: no FA data at {}", game_dir.display());
+            return;
+        }
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
+        assert!(refusal(&p, Replay::load(&p).unwrap().header.rules).is_some());
+        let root = cache_root();
+        let opts = EnsureOptions { allow_source_build: true, jobs: 4, ..Default::default() };
+        let bin = ensure(&root, 14, &opts, &mut |m| eprintln!("legacy: {m}")).unwrap();
+        let v = verify_with(&bin, &root, &p, &game_dir).unwrap();
+        assert_eq!((v.rules, v.ticks, v.final_hash), (14, 6000, FIXTURE_FINAL_HASH));
+        eprintln!("legacy exit: rules v14 replay verified at hash {:016x} via {}", v.final_hash, bin.display());
+    }
+}

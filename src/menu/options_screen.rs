@@ -99,6 +99,8 @@ impl OptTab {
                 R::DefaultFaction,
                 R::RecordReplays,
                 R::CrashReports,
+                R::UpdateCheck,
+                R::PatchNotes,
                 R::MapsDir,
                 R::ModsDir,
                 R::ModManager,
@@ -159,6 +161,9 @@ pub enum OptRow {
     DefaultFaction,
     RecordReplays,
     CrashReports,
+    /// Phase 96: opt-in update check and the patch-notes screen.
+    UpdateCheck,
+    PatchNotes,
     MapsDir,
     ModsDir,
     ModManager,
@@ -192,7 +197,7 @@ impl OptRow {
     pub fn setting_key(self) -> Option<&'static str> {
         use OptRow as R;
         Some(match self {
-            R::Preset | R::Detect | R::KeyBindings | R::SetupWizard => return None,
+            R::Preset | R::Detect | R::KeyBindings | R::SetupWizard | R::PatchNotes => return None,
             R::Resolution => "resolution",
             R::Fullscreen => "fullscreen",
             R::Vsync => "vsync",
@@ -234,6 +239,7 @@ impl OptRow {
             R::DefaultFaction => "default_faction",
             R::RecordReplays => "record_replays",
             R::CrashReports => "crash_reports",
+            R::UpdateCheck => "update_check",
             R::MapsDir => "maps_dir",
             R::ModsDir => "mods_dir",
             R::ModManager => "mods",
@@ -258,7 +264,8 @@ impl OptRow {
             | R::Subtitles
             | R::MouseSwap
             | R::RecordReplays
-            | R::CrashReports => RowKind::Toggle,
+            | R::CrashReports
+            | R::UpdateCheck => RowKind::Toggle,
             R::Preset
             | R::Resolution
             | R::Shadows
@@ -282,14 +289,14 @@ impl OptRow {
             R::Rendezvous => RowKind::Text(FocusField::OptRendezvous),
             R::MapsDir => RowKind::Text(FocusField::OptMapsDir),
             R::ModsDir => RowKind::Text(FocusField::OptModsDir),
-            R::Detect | R::KeyBindings | R::ModManager | R::SetupWizard => RowKind::Button,
+            R::Detect | R::KeyBindings | R::ModManager | R::SetupWizard | R::PatchNotes => RowKind::Button,
         }
     }
 
     pub fn apply(self) -> Apply {
         use OptRow as R;
         match self {
-            R::Resolution | R::Fullscreen | R::Vsync | R::MapsDir | R::ModsDir => Apply::OnSave,
+            R::Resolution | R::Fullscreen | R::Vsync | R::MapsDir | R::ModsDir | R::UpdateCheck => Apply::OnSave,
             R::Preset
             | R::Shadows
             | R::Water
@@ -354,6 +361,8 @@ impl OptRow {
             R::DefaultFaction => ("ui.default_faction", "Default Faction"),
             R::RecordReplays => ("ui.opt.record_replays", "Record Replays"),
             R::CrashReports => ("ui.opt.crash_reports", "Crash Reports"),
+            R::UpdateCheck => ("ui.opt.update_check", "Check for Updates"),
+            R::PatchNotes => ("ui.patch_notes", "Patch Notes"),
             R::MapsDir => ("ui.opt.maps_dir", "Extra Maps Folder"),
             R::ModsDir => ("ui.opt.mods_dir", "Mods Folder"),
             R::ModManager => ("ui.opt.mod_manager", "Mods"),
@@ -595,6 +604,7 @@ impl MenuState {
             OptRow::MouseSwap => d.mouse_swap = !d.mouse_swap,
             OptRow::RecordReplays => d.record_replays = !d.record_replays,
             OptRow::CrashReports => d.crash_reports = !d.crash_reports,
+            OptRow::UpdateCheck => d.update_check = !d.update_check,
             OptRow::Preset => {
                 let next = GraphicsPreset::matching(d).map_or(GraphicsPreset::Low, GraphicsPreset::next);
                 next.apply(d);
@@ -636,6 +646,10 @@ impl MenuState {
             }
             OptRow::ModManager => {
                 self.navigate(ScreenId::Mods);
+                return Some(MenuEvent::None);
+            }
+            OptRow::PatchNotes => {
+                self.navigate(ScreenId::PatchNotes);
                 return Some(MenuEvent::None);
             }
             _ => return Some(MenuEvent::None),
@@ -843,6 +857,7 @@ impl MenuState {
             OptRow::MouseSwap => d.mouse_swap,
             OptRow::RecordReplays => d.record_replays,
             OptRow::CrashReports => d.crash_reports,
+            OptRow::UpdateCheck => d.update_check,
             _ => false,
         };
         match row.kind() {
@@ -920,6 +935,7 @@ impl MenuState {
                         format!("{} ({})", tr("ui.opt.open_mods", "MOD MANAGER"), d.mods.len())
                     }
                     OptRow::SetupWizard => tr("ui.fr.run", "RUN SETUP"),
+                    OptRow::PatchNotes => tr("ui.patch_notes_open", "VIEW PATCH NOTES"),
                     _ => String::new(),
                 };
                 let running = row == OptRow::Detect && self.options.bench_running();

@@ -22,12 +22,13 @@
 //! | 10 | 92 | game_dir, first_run_done | a missing `first_run_done` → `true` |
 //! | 11 | 93 | schema, voice/ambient/ui volume, effect_density, lod_detail, perf_overlay, scroll/zoom speed, force_relay, record_replays, crash_reports, maps_dir, mods_dir | `music_volume=80` → `100`; LOW / MEDIUM preset graphics gain the preset's effect density and detail |
 //! | 12 | 94 | render_scale, low_end, battery_fps_cap | |
+//! | 13 | 96 | update_check | |
 //!
 //! Unknown keys are not dropped here: [`crate::settings::Settings::parse`] keeps them verbatim
 //! (and reports them), so a file from a newer version survives a save by this one.
 
 /// The current settings format.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// One settings format: the keys its options screen introduced.
 #[derive(Debug, Clone, Copy)]
@@ -38,7 +39,7 @@ pub struct Format {
     pub added: &'static [&'static str],
 }
 
-pub const FORMATS: [Format; 12] = [
+pub const FORMATS: [Format; 13] = [
     Format {
         schema: 1,
         phase: "20",
@@ -91,6 +92,7 @@ pub const FORMATS: [Format; 12] = [
         ],
     },
     Format { schema: 12, phase: "94", added: &["render_scale", "low_end", "battery_fps_cap"] },
+    Format { schema: 13, phase: "96", added: &["update_check"] },
 ];
 
 /// One `key=value` line of the file.

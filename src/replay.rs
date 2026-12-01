@@ -7,6 +7,8 @@
 //! Versions: v1 (no teams), v2 (+ team per army), v3 (Phase 18: + [`GameOptions`]
 //! victory condition and unit cap after the army table), v4 (Phase 24: + enabled mod
 //! identities after the options). All four are readable; v1-v3 mean "no mods".
+//! v5 (Phase 29) adds the sim rules version, v6 (Phase 48) the mission script, v7 (Phase 96)
+//! the recording build's identity (legacy playback, see [`crate::legacy`]).
 
 use std::fs;
 use std::path::Path;
@@ -25,7 +27,9 @@ pub const REPLAY_VERSION_V4: u32 = 4;
 /// Phase 29: header carries the sim [`RULES_VERSION`] (v5; older files are rules 1).
 pub const REPLAY_VERSION_V5: u32 = 5;
 /// Phase 48: header carries the mission script text, if any (v6).
-pub const REPLAY_VERSION: u32 = 6;
+pub const REPLAY_VERSION_V6: u32 = 6;
+/// Phase 96: header carries the recording build's identity (v7; empty for older files).
+pub const REPLAY_VERSION: u32 = 7;
 pub const CHECKPOINT_INTERVAL: u64 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +45,8 @@ pub struct ReplayHeader {
     pub rules: u32,
     /// Phase 48: mission script the match ran (re-parsed on playback).
     pub mission: Option<String>,
+    /// Phase 96: build that recorded it ([`crate::crash::build_id`]; empty before header v7).
+    pub build: String,
 }
 
 impl ReplayHeader {
@@ -129,6 +135,7 @@ impl ReplayRecorder {
                 mods: crate::mods::active_identities(),
                 rules: RULES_VERSION,
                 mission: None,
+                build: crate::crash::build_id(),
             },
             commands: Vec::new(),
             checkpoints: Vec::new(),
@@ -590,6 +597,7 @@ impl Replay {
             }
             None => out.push(0),
         }
+        write_str(&mut out, &self.header.build);
         out.extend_from_slice(&(self.commands.len() as u32).to_le_bytes());
         for c in &self.commands {
             out.extend_from_slice(&c.tick.to_le_bytes());
@@ -641,7 +649,8 @@ impl Replay {
         let mods = if ver >= REPLAY_VERSION_V4 { crate::mods::decode_identities(data, &mut pos)? } else { Vec::new() };
         let rules = if ver >= REPLAY_VERSION_V5 { read_u32(data, &mut pos)? } else { 1 };
         let mission =
-            if ver >= REPLAY_VERSION && read_u8(data, &mut pos)? != 0 { Some(read_str(data, &mut pos)?) } else { None };
+            if ver >= REPLAY_VERSION_V6 && read_u8(data, &mut pos)? != 0 { Some(read_str(data, &mut pos)?) } else { None };
+        let build = if ver >= REPLAY_VERSION { read_str(data, &mut pos)? } else { String::new() };
         let n_cmds = read_u32(data, &mut pos)? as usize;
         let mut commands = Vec::with_capacity(n_cmds.min(100_000));
         for _ in 0..n_cmds {
@@ -660,7 +669,7 @@ impl Replay {
         let final_tick = read_u64(data, &mut pos)?;
         let final_hash = read_u64(data, &mut pos)?;
         Ok(Replay {
-            header: ReplayHeader { map_id, seed, setups, options, mods, rules, mission },
+            header: ReplayHeader { map_id, seed, setups, options, mods, rules, mission, build },
             commands,
             checkpoints,
             final_tick,

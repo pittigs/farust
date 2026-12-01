@@ -5,6 +5,7 @@ mod campaign_screens;
 mod first_run_screens;
 mod lobby_ii_screens;
 mod mod_browser_screen;
+mod patch_notes_screen;
 mod options_screen;
 mod profile_screen;
 
@@ -70,6 +71,8 @@ pub enum ScreenId {
     ModBrowser,
     /// Phase 92: first-run wizard page.
     FirstRun(FirstRunStep),
+    /// Phase 96: bundled changelog and the latest release's notes.
+    PatchNotes,
 }
 
 impl FromStr for ScreenId {
@@ -96,8 +99,9 @@ impl FromStr for ScreenId {
             "first-run-hardware" | "first-run-graphics" => Ok(ScreenId::FirstRun(FirstRunStep::Hardware)),
             "first-run-language" => Ok(ScreenId::FirstRun(FirstRunStep::Language)),
             "first-run-start" => Ok(ScreenId::FirstRun(FirstRunStep::Start)),
+            "patch-notes" | "changelog" | "whats-new" => Ok(ScreenId::PatchNotes),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start)"
+                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes)"
             )),
         }
     }
@@ -296,6 +300,9 @@ enum Action {
     ModBrowserPage(i8),
     ModBrowserSelect(usize),
     ModBrowserInstall,
+    // Phase 96 patch notes / update notice
+    PatchNotesScroll(i32),
+    OpenReleasePage,
     // Replays
     SelectReplay(usize),
     VerifyReplay,
@@ -341,6 +348,8 @@ enum Action {
     FrBrowserUse,
     FrPreset(usize),
     FrLanguage(usize),
+    /// Phase 96: first-run "check for new versions" toggle.
+    FrUpdateCheck,
     FrTutorial,
     FrSkirmish,
     FrCampaign,
@@ -406,6 +415,8 @@ struct MenuState {
     options: options_screen::OptionsState,
     /// Where Options / the wizard save `settings.ini` (`None` in unit tests).
     settings_file: Option<PathBuf>,
+    /// Phase 96: update check, patch notes scroll and the legacy replay worker.
+    update: patch_notes_screen::UpdatePage,
 }
 
 impl MenuState {
@@ -492,7 +503,12 @@ impl MenuState {
             first_run: first_run_screens::FirstRunState::new(game_dir),
             options: options_screen::OptionsState::default(),
             settings_file: if cfg!(test) { None } else { settings::settings_path() },
+            update: patch_notes_screen::UpdatePage::default(),
         };
+        // Phase 96: opt-in update check on a background thread (never blocks startup).
+        if opts.snapshot.is_none() {
+            st.update.start(settings::update_check());
+        }
         match st.screen {
             ScreenId::Briefing => st.navigate(ScreenId::Briefing),
             ScreenId::Campaign => st.navigate(ScreenId::Campaign),
@@ -1106,6 +1122,7 @@ impl MenuState {
             ScreenId::LobbyBrowser => self.draw_browser(c),
             ScreenId::ModBrowser => self.draw_mod_browser(c),
             ScreenId::FirstRun(_) => self.draw_first_run(c),
+            ScreenId::PatchNotes => self.draw_patch_notes(c),
         }
     }
 
@@ -1126,6 +1143,7 @@ impl MenuState {
             ScreenId::LobbyBrowser => self.browser_widgets(w, h),
             ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
             ScreenId::FirstRun(_) => self.first_run_widgets(w, h),
+            ScreenId::PatchNotes => self.patch_notes_widgets(w, h),
         }
     }
 
@@ -1148,11 +1166,17 @@ impl MenuState {
             ("OPTIONS", Action::Go(ScreenId::Options)),
             ("QUIT TO DESKTOP", Action::Quit),
         ];
-        items
+        let mut out: Vec<(Rect, Action)> = items
             .into_iter()
             .enumerate()
             .map(|(i, (_, act))| (Rect::new(bx, by0 + i as f32 * (bh + gap), bw, bh), act))
-            .collect()
+            .collect();
+        // Phase 96: PATCH NOTES link and the new-version notice.
+        out.push((self.patch_notes_link_rect(w, h), Action::Go(ScreenId::PatchNotes)));
+        if let Some(r) = self.update_notice_rect(w) {
+            out.push((r, Action::Go(ScreenId::PatchNotes)));
+        }
+        out
     }
 
     fn draw_main(&self, c: &mut Canvas) {
@@ -1183,10 +1207,11 @@ impl MenuState {
             tr("ui.options", "OPTIONS"),
             tr("ui.quit_desktop", "QUIT TO DESKTOP"),
         ];
-        for (i, (r, _)) in self.main_widgets(w, h).into_iter().enumerate() {
+        for (i, (r, _)) in self.main_widgets(w, h).into_iter().enumerate().take(labels.len()) {
             let st = WState { hover: c.is_hover(r), primary: i == 0, ..Default::default() };
             c.button(r, &labels[i], st);
         }
+        self.draw_update_notice(c);
 
         // Right-hand profile & engine overview card
         let rx = (w - 430.0).max(bx + 340.0);
@@ -1952,6 +1977,7 @@ impl MenuState {
         }
 
         // Paint interactive widgets (search box, list rows with thumbnails, bookmarks, share/download, footer).
+        let legacy_sel = self.replays.get(self.replay_selected).is_some_and(|it| it.entry.needs_older_build());
         for (r, act) in self.replay_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
@@ -2043,6 +2069,11 @@ impl MenuState {
                 Action::DownloadReplay => c.button(r, "DOWNLOAD", st),
                 Action::BackToMain => c.button(r, "BACK", st),
                 Action::RefreshReplays => c.button(r, "REFRESH", st),
+                // Phase 96: replays of other sim rules run in their archived build.
+                Action::VerifyReplay if legacy_sel => c.button(r, "VERIFY (LEGACY BUILD)", st),
+                Action::WatchReplay if legacy_sel => {
+                    c.button(r, "WATCH (LEGACY BUILD)", WState { primary: true, ..st })
+                }
                 Action::VerifyReplay => c.button(r, "VERIFY HASH", st),
                 Action::WatchReplay => c.button(r, "WATCH REPLAY", WState { primary: true, ..st }),
                 _ => {}
@@ -2381,6 +2412,7 @@ impl MenuState {
             | Action::ModBrowserPage(_)
             | Action::ModBrowserSelect(_)
             | Action::ModBrowserInstall => self.mod_browser_click(act),
+            Action::PatchNotesScroll(_) | Action::OpenReleasePage => self.patch_notes_click(act),
             Action::CampaignSelect(_)
             | Action::CampaignDifficulty
             | Action::CampaignBriefing
@@ -2401,6 +2433,7 @@ impl MenuState {
             | Action::FrBrowserUse
             | Action::FrPreset(_)
             | Action::FrLanguage(_)
+            | Action::FrUpdateCheck
             | Action::FrTutorial
             | Action::FrSkirmish
             | Action::FrCampaign
@@ -2561,6 +2594,14 @@ impl MenuState {
                 self.refresh_replays(true);
                 self.set_status(format!("Vault refreshed ({} replays)", self.replays.len()), false);
             }
+            Action::VerifyReplay | Action::WatchReplay | Action::WatchReplayBookmark(_)
+                if self.replays.get(self.replay_selected).is_some_and(|it| it.entry.needs_older_build()) =>
+            {
+                // Phase 96: never mis-play a replay of other sim rules; use its archived build.
+                let it = &self.replays[self.replay_selected];
+                let (path, rules) = (it.path.clone(), it.entry.rules);
+                self.start_legacy(path, rules, !matches!(act, Action::VerifyReplay));
+            }
             Action::VerifyReplay => {
                 if let Some(it) = self.replays.get(self.replay_selected) {
                     let t0 = Instant::now();
@@ -2696,6 +2737,8 @@ impl MenuState {
                     self.set_status(e, true);
                 } else {
                     self.set_status("Settings saved and applied", false);
+                    // Phase 96: turning the update check on starts it now.
+                    self.update.start(settings::with_env(self.settings.clone()).update_check);
                     return MenuEvent::SettingsChanged;
                 }
             }
@@ -3371,18 +3414,28 @@ impl ApplicationHandler for ShellApp {
         let (first_run_dirty, ev) = self.state.poll_first_run();
         // Phase 93: "Detect best settings" progress / result.
         let bench_dirty = self.state.poll_bench();
+        // Phase 96: update check / legacy replay worker.
+        let update_dirty = self.state.poll_update();
         if !matches!(ev, MenuEvent::None) {
             self.handle_menu_event(event_loop, ev);
         }
         if let ActiveMode::Menu(Some(ref gpu)) = self.active {
-            if mp_dirty || profile_dirty || browser_dirty || mod_browser_dirty || first_run_dirty || bench_dirty {
+            if mp_dirty
+                || profile_dirty
+                || browser_dirty
+                || mod_browser_dirty
+                || first_run_dirty
+                || bench_dirty
+                || update_dirty
+            {
                 gpu.window.request_redraw();
             }
             let idle = matches!(self.state.mp_session, MpSession::None)
                 && self.state.first_run.native.is_none()
                 && !self.state.profile.busy()
                 && !self.state.browser.busy()
-                && !self.state.mod_browser.busy();
+                && !self.state.mod_browser.busy()
+                && !self.state.update.busy();
             let wait_ms = if idle { 100 } else { 20 };
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(wait_ms)));
         }
@@ -3465,6 +3518,10 @@ impl ApplicationHandler for ShellApp {
                         }
                         ScreenId::Keys => {
                             self.state.scroll_keys(d * 2, h);
+                            redraw = true;
+                        }
+                        ScreenId::PatchNotes => {
+                            self.state.patch_notes_wheel(d);
                             redraw = true;
                         }
                         ScreenId::Replays => {
@@ -4207,6 +4264,7 @@ mod tests {
             mods: vec![],
             rules: crate::skirmish::RULES_VERSION,
             mission: None,
+            build: String::new(),
         };
     }
 
