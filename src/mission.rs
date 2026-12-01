@@ -3241,17 +3241,21 @@ when at 10:00 do win 0
         assert!(eco[0] > solo.mission_eco()[1][0], "co-op income {} > solo {}", eco[0], solo.mission_eco()[1][0]);
     }
 
-    /// Phase 101: a unit a base does not build (a scripted guard dropped into it) garrisons the
-    /// base instead of leaving with its next wave.
+    /// Phase 101: a unit a base does not build (a scripted guard dropped into it) is left to its
+    /// script instead of leaving with the base's next wave.
     #[test]
-    fn phase101_base_manager_garrisons_scripted_units_it_does_not_build() {
+    fn phase101_base_manager_leaves_scripted_units_it_does_not_build_alone() {
         let src = format!("{BASE_TEST_MISSION}\nwhen at 0:02 do spawn 1 BT2 x1 at 205,205\n");
         let mut w = base_test_world(&src);
         w.run(60);
         let rt = w.mission().unwrap();
         let bt2 = w.units().find(|u| u.army == 1 && u.type_id == "BT2").expect("spawned guard").id;
-        assert!(rt.bases[0].garrison.contains(&bt2), "garrisoned");
-        assert!(!rt.bases[0].pool.contains(&bt2), "not part of a wave");
+        assert!(!rt.bases[0].garrison.contains(&bt2) && !rt.bases[0].pool.contains(&bt2), "left alone");
+        let u = w.unit(bt2).unwrap();
+        assert!(
+            u.orders.is_empty() && (u.pos.x, u.pos.y) == (205 * SCALE, 205 * SCALE),
+            "still idle where it was dropped"
+        );
     }
 
     #[test]

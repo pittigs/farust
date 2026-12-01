@@ -676,7 +676,10 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      charge / reload, beam and DoT pulses), weapons fire every `reset` ticks (was
 ///      `reset + 1`), torpedoes / depth charges only hit naval / submarine targets,
 ///      `TargetRestrict*` AIR honoured, `Defense` / `Death` weapons never fire at units.
-pub const RULES_VERSION: u32 = 17;
+/// 18 = Phase 101 campaign polish: co-op scaling of enemy script spawns and base-manager
+///      waves / income by difficulty, base managers garrison scripted units they do not build,
+///      `order` may name a commander by type (old co-op campaign replays would diverge).
+pub const RULES_VERSION: u32 = 18;
 
 /// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
 /// operations that already declare 8 armies).

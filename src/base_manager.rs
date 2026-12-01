@@ -578,7 +578,8 @@ fn think(
         s.garrison.iter().filter(|id| w.unit(**id).is_some_and(|u| u.type_id.eq_ignore_ascii_case(ty))).count()
     };
     // Phase 101: only types this base builds (its wave / guard templates, its engineers) join the
-    // pool; anything else that appears idle in the base (a scripted experimental guard) garrisons.
+    // pool; anything else that appears idle in the base (a scripted experimental guard) is left
+    // to its script.
     let builds = |ty: &str| {
         d.engineers.as_ref().is_some_and(|(e, _)| e.eq_ignore_ascii_case(ty))
             || d.schedules
@@ -595,7 +596,6 @@ fn think(
         }
         let Some((is_eng, ty)) = w.unit(id).map(|u| (u.role == Role::Engineer, u.type_id.clone())) else { continue };
         if !is_eng && !builds(&ty) {
-            s.garrison.push(id);
             continue;
         }
         if is_eng {
