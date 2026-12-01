@@ -3266,7 +3266,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   - Tests: queue order / branch swap / cancel / drop-on-new-order, grid narrow / remove /
     one / cycle, unit view economy + progress + veterancy, wheel segments, pings / markers,
     strings parser (escapes, `#` header lines), transmission timing, UI cue names.
-    `cargo test --release` 690/690 with `FA_PATH=/nonexistent` (two parallel runs), clippy
+    `cargo test --release` 688/688 with `FA_PATH=/nonexistent` (two parallel runs; the FA-gated voice exit test also passes on the real install), clippy
     clean, `sim-run --ticks 10000` `35db8f2bd7a6faf2`; RULES_VERSION 17 and PROTOCOL_VERSION
     25 unchanged (no sim / wire change; mission digests only hash the log length, so the
     added voice cues leave campaign hashes alone).
