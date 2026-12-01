@@ -373,3 +373,10 @@ key.ping_wheel="Roue de signaux / marqueurs"
 tt.sel_group_hint="Clic : seulement eux  Maj : désélectionner  Ctrl : une unité"
 tt.sel_cycle="Parcourir les sous-groupes"
 tt.enh_queue_hint="Amélioration en file - cliquer pour annuler"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="MINIMUM"
+ui.opt.render_scale="Échelle de rendu"
+ui.opt.render_scale_auto="AUTO (DYNAMIQUE)"
+ui.opt.low_end="Mode bas de gamme"
+ui.opt.battery_cap="Limite d'images sur batterie"

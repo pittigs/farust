@@ -46,6 +46,7 @@ mod keymap;
 mod lobby;
 mod lobby_ii;
 mod loc;
+mod low_end;
 mod map_author;
 mod map_pack;
 mod mapgen;

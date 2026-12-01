@@ -373,3 +373,10 @@ key.ping_wheel="핑/마커 휠"
 tt.sel_group_hint="클릭: 이것만  Shift: 선택 해제  Ctrl: 한 유닛"
 tt.sel_cycle="하위 그룹 순환"
 tt.enh_queue_hint="대기 중인 강화 - 클릭하여 취소"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="최소"
+ui.opt.render_scale="렌더 배율"
+ui.opt.render_scale_auto="자동 (동적)"
+ui.opt.low_end="저사양 모드"
+ui.opt.battery_cap="배터리 프레임 제한"

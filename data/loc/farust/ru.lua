@@ -373,3 +373,10 @@ key.ping_wheel="Колесо сигналов / меток"
 tt.sel_group_hint="Клик: только эти  Shift: снять выбор  Ctrl: одна единица"
 tt.sel_cycle="Переключать подгруппы"
 tt.enh_queue_hint="Улучшение в очереди - клик отменяет"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="МИНИМУМ"
+ui.opt.render_scale="Масштаб рендеринга"
+ui.opt.render_scale_auto="АВТО (ДИНАМИЧЕСКИЙ)"
+ui.opt.low_end="Режим слабого ПК"
+ui.opt.battery_cap="Лимит кадров от батареи"

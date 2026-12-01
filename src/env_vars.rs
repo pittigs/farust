@@ -74,6 +74,19 @@ pub const ENV_VARS: &[EnvVar] = &[
     ),
     player("FARUST_NO_RECORD", "record_replays", ("1", "false"), "do not write the automatic match replay"),
     player("FARUST_NO_CRASH_REPORT", "crash_reports", ("1", "false"), "do not write crash reports"),
+    player(
+        "FARUST_RENDER_SCALE",
+        "render_scale",
+        ("auto", "auto"),
+        "3D render scale: auto (dynamic) or 50..100 percent",
+    ),
+    player(
+        "FARUST_LOW_END",
+        "low_end",
+        ("1", "true"),
+        "low-end mode: half-rate shadows / water, frame-time effect budgets, 4 threads",
+    ),
+    player("FARUST_BATTERY_CAP", "battery_fps_cap", ("45", "45"), "frame cap on battery power (0 = off)"),
     // --- developer / benchmarking ------------------------------------------------------
     env("FARUST_PROFILE_EXIT", Class::Dev, "print the profiler span table on exit"),
     env("FARUST_PARTICLES", Class::Dev, "=cpu forces the CPU particle fallback"),
@@ -91,6 +104,7 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_MAPS_CACHE_DIR", Class::Dev, "cache of maps downloaded from lobby hosts"),
     env("FARUST_MAPGEN_DEBUG", Class::Dev, "print random map generator layout attempts (Phase 102)"),
     env("FARUST_MODS_CACHE_DIR", Class::Dev, "cache of mods downloaded from lobby hosts"),
+    env("FARUST_POWER", Class::Dev, "=battery / =ac pretends the power source (battery frame cap testing)"),
     // --- tests / snapshots -------------------------------------------------------------
     env("FARUST_FIXED_TIME", Class::Test, "pin the shader clock (seconds) for byte-comparable snapshots"),
     env("FARUST_SNAPSHOT_SELECT", Class::Test, "snapshot hook: preselect units / open card panels"),

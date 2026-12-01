@@ -238,3 +238,10 @@ key.ping_wheel="Ping-/Markierungsrad"
 tt.sel_group_hint="Klick: nur diese  Umschalt: abwählen  Strg: eine Einheit"
 tt.sel_cycle="Untergruppen durchschalten"
 tt.enh_queue_hint="Eingereihte Verbesserung - Klick bricht ab"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="MINIMUM"
+ui.opt.render_scale="Renderauflösung"
+ui.opt.render_scale_auto="AUTO (DYNAMISCH)"
+ui.opt.low_end="Low-End-Modus"
+ui.opt.battery_cap="Akku-Bildratenlimit"

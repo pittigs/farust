@@ -373,3 +373,10 @@ key.ping_wheel="信号/标记轮盘"
 tt.sel_group_hint="单击：仅选这些  Shift：取消选择  Ctrl：一个单位"
 tt.sel_cycle="循环切换子组"
 tt.enh_queue_hint="排队中的强化 - 单击取消"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="最低"
+ui.opt.render_scale="渲染比例"
+ui.opt.render_scale_auto="自动（动态）"
+ui.opt.low_end="低配模式"
+ui.opt.battery_cap="电池帧率上限"

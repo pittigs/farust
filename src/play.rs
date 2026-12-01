@@ -229,6 +229,8 @@ impl UnitMeshCache {
                 }
 
                 let threads = crate::jobs::default_thread_count();
+                // Phase 94: low-end mode decodes unit textures from a smaller mip level.
+                let tex_max = crate::low_end::RenderProfile::current().max_mesh_texture();
                 crate::jobs::par_map_ordered(&entries, threads, |_, (id, role, target_span, l)| {
                     let mut loaded = None;
                     for suf in ["_lod0.scm", "_lod1.scm"] {
@@ -238,11 +240,11 @@ impl UnitMeshCache {
                         {
                             let spec = files
                                 .get(&format!("units/{l}/{l}_specteam.dds"))
-                                .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok());
+                                .and_then(|b| crate::dds_decode::decode_dds_rgba8_max(b, tex_max).ok());
                             norm.spec_glow = spec.as_ref().map(SpecGlowMap::from_spec_team);
                             norm.albedo = files
                                 .get(&format!("units/{l}/{l}_albedo.dds"))
-                                .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok())
+                                .and_then(|b| crate::dds_decode::decode_dds_rgba8_max(b, tex_max).ok())
                                 .map(|albedo| scene::pack_albedo_team_mask(albedo, spec.as_ref()));
                             loaded = Some(norm);
                             break;
@@ -4577,6 +4579,8 @@ impl ApplicationHandler for PlayApp {
                 self.run_key_action(action, shift);
             }
             WindowEvent::RedrawRequested => {
+                // Phase 94: battery frame cap (no-op on mains / cap off).
+                crate::low_end::pace_frame();
                 // Phase 23: OS cursor follows the targeting mode.
                 use crate::command_card::OrderKind as OK;
                 use winit::window::CursorIcon as CI;
@@ -4689,12 +4693,17 @@ impl ApplicationHandler for PlayApp {
                 let mut encoder = st
                     .device
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("play_win_encoder") });
+                let t_encode = Instant::now();
                 {
                     let _p = crate::profiler::scope("render.encode_submit");
                     st.resources.encode_draw(&mut encoder, &resolve_view, st.clear_color);
                     st.queue.submit(Some(encoder.finish()));
                     st.resources.gpu_timer_after_submit();
                 }
+                // Phase 94: dynamic resolution / effect budgets follow the frame time.
+                let cpu_ms = prep_ms + t_encode.elapsed().as_secs_f64() * 1000.0;
+                let gpu_frame_ms = st.resources.last_gpu_frame_ms().max(gpu_ms);
+                st.resources.low_end_frame(&st.device, cpu_ms, gpu_frame_ms);
                 {
                     let _p = crate::profiler::scope("render.present");
                     frame.present();

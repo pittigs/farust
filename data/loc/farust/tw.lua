@@ -373,3 +373,10 @@ key.ping_wheel="信號/標記輪盤"
 tt.sel_group_hint="點擊：僅選這些  Shift：取消選擇  Ctrl：一個單位"
 tt.sel_cycle="循環切換子組"
 tt.enh_queue_hint="排隊中的強化 - 點擊取消"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="最低"
+ui.opt.render_scale="渲染比例"
+ui.opt.render_scale_auto="自動（動態）"
+ui.opt.low_end="低階模式"
+ui.opt.battery_cap="電池幀率上限"

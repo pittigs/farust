@@ -371,6 +371,9 @@ pub struct VfxSystem {
     class: FxClass,
     density: f32,
     density_acc: f32,
+    /// Phase 94: share of each class budget in use (`1` = the full budget; the low-end
+    /// governor lowers it when frames run over budget).
+    budget_scale: f32,
     serial: u32,
     eye: Option<[f32; 3]>,
     stats: PoolStats,
@@ -401,6 +404,7 @@ impl VfxSystem {
             class: FxClass::Weapon,
             density: 1.0,
             density_acc: 0.0,
+            budget_scale: 1.0,
             serial: 0,
             eye: None,
             stats: PoolStats::default(),
@@ -468,6 +472,18 @@ impl VfxSystem {
         }
     }
 
+    /// Phase 94: uses `s` (`0.05..=1`) of every class budget; live particles above a lowered
+    /// budget age out, new low-priority requests are dropped and bursts evict until it fits.
+    pub fn set_budget_scale(&mut self, s: f32) {
+        self.budget_scale = if s.is_finite() { s.clamp(0.05, 1.0) } else { 1.0 };
+    }
+
+    /// Class budget in use (see [`Self::set_budget_scale`]).
+    fn soft_budget(&self, c: usize) -> u32 {
+        let b = self.classes[c].budget;
+        if self.budget_scale >= 1.0 { b } else { ((b as f32 * self.budget_scale) as u32).clamp(16.min(b), b) }
+    }
+
     /// Camera eye of the last frame (distance thinning under budget pressure).
     pub fn set_eye(&mut self, eye: [f32; 3]) {
         self.eye = Some(eye);
@@ -516,13 +532,15 @@ impl VfxSystem {
 
     fn occupancy(&self, c: usize) -> f32 {
         let cp = &self.classes[c];
-        cp.live.len() as f32 / cp.budget.max(1) as f32
+        cp.live.len() as f32 / self.soft_budget(c).max(1) as f32
     }
 
     /// Takes a slot of class `c` for a particle of `lifetime` (already `age` old): a free one,
     /// else (high priority only) the oldest live one of the class.
     fn alloc(&mut self, c: usize, age: f32, lifetime: f32, high_priority: bool) -> Option<u32> {
-        let slot = match self.classes[c].free.pop() {
+        let full = self.classes[c].live.len() as u32 >= self.soft_budget(c);
+        let free = if full { None } else { self.classes[c].free.pop() };
+        let slot = match free {
             Some(s) => s,
             None if high_priority => {
                 let s = loop {
@@ -1531,6 +1549,29 @@ mod tests {
                 assert_eq!(k >= 8, p.mode == 0.0 && p.size_start < 0.9 && p.lifetime < 0.2, "slot {k}");
             }
         }
+    }
+
+    /// Phase 94: a lowered budget scale caps every class at its share (16 at least); bursts
+    /// still evict their oldest, scale 1 is the full budget again.
+    #[test]
+    fn budget_scale_caps_the_classes() {
+        let mut vfx = VfxSystem::with_backend(false, PoolBudgets([64, 64, 64, 64]));
+        vfx.set_budget_scale(0.25);
+        for _ in 0..60 {
+            vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        }
+        assert_eq!(vfx.stats().live[FxClass::Weapon as usize], 16);
+        assert!(vfx.stats().dropped_full > 0);
+        for i in 0..20 {
+            vfx.spawn_explosion([i as f32, 0.0, 0.0], 2.0);
+        }
+        assert_eq!(vfx.stats().live[FxClass::Burst as usize], 16);
+        assert!(vfx.stats().evicted > 0);
+        vfx.set_budget_scale(1.0);
+        for _ in 0..60 {
+            vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        }
+        assert_eq!(vfx.stats().live[FxClass::Weapon as usize], 64);
     }
 
     /// Density 3 places three particles per request (jittered copies with the original's

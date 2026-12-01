@@ -83,6 +83,9 @@ impl OptTab {
                 R::Gamma,
                 R::EffectDensity,
                 R::LodDetail,
+                R::RenderScale,
+                R::LowEnd,
+                R::BatteryCap,
                 R::PerfOverlay,
             ],
             Self::Audio => &[R::Master, R::Music, R::Sfx, R::Voice, R::Ambient, R::UiSound],
@@ -106,7 +109,7 @@ impl OptTab {
 }
 
 /// Most rows on one tab (the row pitch is the same on every tab).
-pub const MAX_ROWS: usize = 13;
+pub const MAX_ROWS: usize = 16;
 
 /// One Options row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +126,10 @@ pub enum OptRow {
     Gamma,
     EffectDensity,
     LodDetail,
+    /// Phase 94: internal 3D resolution / dynamic resolution, low-end mode, battery cap.
+    RenderScale,
+    LowEnd,
+    BatteryCap,
     PerfOverlay,
     Master,
     Music,
@@ -196,6 +203,9 @@ impl OptRow {
             R::Gamma => "gamma",
             R::EffectDensity => "effect_density",
             R::LodDetail => "lod_detail",
+            R::RenderScale => "render_scale",
+            R::LowEnd => "low_end",
+            R::BatteryCap => "battery_fps_cap",
             R::PerfOverlay => "perf_overlay",
             R::Master => "master_volume",
             R::Music => "music_volume",
@@ -237,6 +247,7 @@ impl OptRow {
             R::Fullscreen
             | R::Vsync
             | R::Bloom
+            | R::LowEnd
             | R::PerfOverlay
             | R::EdgeScroll
             | R::CardHotkeys
@@ -253,6 +264,8 @@ impl OptRow {
             | R::Shadows
             | R::Water
             | R::Aa
+            | R::RenderScale
+            | R::BatteryCap
             | R::UiScale
             | R::UiTheme
             | R::Language
@@ -285,6 +298,8 @@ impl OptRow {
             | R::Gamma
             | R::EffectDensity
             | R::LodDetail
+            | R::RenderScale
+            | R::LowEnd
             | R::PerfOverlay
             | R::RecordReplays => Apply::NextMatch,
             _ => Apply::Live,
@@ -307,6 +322,9 @@ impl OptRow {
             R::Gamma => ("ui.gamma", "Gamma"),
             R::EffectDensity => ("ui.opt.effect_density", "Effect Density"),
             R::LodDetail => ("ui.opt.lod_detail", "Detail Distance"),
+            R::RenderScale => ("ui.opt.render_scale", "Render Scale"),
+            R::LowEnd => ("ui.opt.low_end", "Low-End Mode"),
+            R::BatteryCap => ("ui.opt.battery_cap", "Battery Frame Cap"),
             R::PerfOverlay => ("ui.opt.perf_overlay", "Performance Overlay"),
             R::Master => ("ui.master_volume", "Master Volume"),
             R::Music => ("ui.music_volume", "Music Volume"),
@@ -418,7 +436,8 @@ impl OptLayout {
         let ctrl_x = ix + label_w + 16.0;
         // Below the panel's 30 px title strip.
         let top = panel.y + 44.0;
-        let step = ((panel.h - 56.0) / MAX_ROWS as f32).clamp(30.0, 44.0);
+        // Phase 94: 16 Graphics rows fit a 720p window with a 26 px pitch.
+        let step = ((panel.h - 56.0) / MAX_ROWS as f32).clamp(26.0, 44.0);
         let row_h = (step - 8.0).clamp(22.0, 32.0);
         Self { tabs, panel, label_w, ctrl_x, ctrl_w, tag_x: ctrl_x + ctrl_w + 14.0, top, step, row_h }
     }
@@ -559,6 +578,13 @@ impl MenuState {
             OptRow::Vsync => d.vsync = !d.vsync,
             OptRow::Bloom => d.bloom = !d.bloom,
             OptRow::PerfOverlay => d.perf_overlay = !d.perf_overlay,
+            OptRow::LowEnd => d.low_end = !d.low_end,
+            OptRow::RenderScale => d.render_scale = d.render_scale.next_preset(),
+            OptRow::BatteryCap => {
+                let caps = settings::BATTERY_CAPS;
+                let i = caps.iter().position(|c| *c == d.battery_fps_cap).map_or(0, |i| i + 1);
+                d.battery_fps_cap = caps[i % caps.len()];
+            }
             OptRow::EdgeScroll => d.edge_scroll = !d.edge_scroll,
             OptRow::CardHotkeys => d.card_hotkeys = !d.card_hotkeys,
             OptRow::Gamepad => d.gamepad = !d.gamepad,
@@ -806,6 +832,7 @@ impl MenuState {
             OptRow::Vsync => d.vsync,
             OptRow::Bloom => d.bloom,
             OptRow::PerfOverlay => d.perf_overlay,
+            OptRow::LowEnd => d.low_end,
             OptRow::EdgeScroll => d.edge_scroll,
             OptRow::CardHotkeys => d.card_hotkeys,
             OptRow::Gamepad => d.gamepad,
@@ -835,6 +862,14 @@ impl MenuState {
                     OptRow::Shadows => d.shadow_quality.key().to_string(),
                     OptRow::Water => d.water_quality.key().to_string(),
                     OptRow::Aa => d.aa.label().to_string(),
+                    OptRow::RenderScale => match d.render_scale {
+                        settings::RenderScale::Auto => tr("ui.opt.render_scale_auto", "AUTO (DYNAMIC)"),
+                        p => p.label(),
+                    },
+                    OptRow::BatteryCap => match d.battery_fps_cap {
+                        0 => tr("ui.off", "OFF"),
+                        c => format!("{c} FPS"),
+                    },
                     OptRow::UiTheme => d.ui_theme.label().to_string(),
                     OptRow::Language => crate::loc::language_display_name(lang),
                     OptRow::DefaultFaction => faction_label(d.default_faction),

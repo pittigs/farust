@@ -260,6 +260,13 @@ pub struct Settings {
     pub crash_reports: bool,
     pub maps_dir: String,
     pub mods_dir: String,
+    /// Phase 94 low-end target: internal 3D resolution (`auto` = dynamic resolution, else a
+    /// fixed `50..=100` percent; HUD stays native), low-end mode (half-rate shadow / water
+    /// updates, smaller shadow maps, frame-time particle / decal budgets, 4 worker threads,
+    /// 1024 px texture cap) and the frame cap on battery power (`0` = off).
+    pub render_scale: RenderScale,
+    pub low_end: bool,
+    pub battery_fps_cap: u16,
     /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
     /// a key binding for an action that no longer exists), kept verbatim and written back.
     pub unknown: Vec<(String, String)>,
@@ -392,6 +399,9 @@ impl Default for Settings {
             crash_reports: true,
             maps_dir: String::new(),
             mods_dir: String::new(),
+            render_scale: RenderScale::Percent(100),
+            low_end: false,
+            battery_fps_cap: BATTERY_CAP_DEFAULT,
             unknown: Vec::new(),
         }
     }
@@ -405,10 +415,75 @@ pub const PAD_SPEED_MAX: u16 = 300;
 pub const EFFECT_DENSITY_RANGE: (u16, u16) = (25, 200);
 pub const LOD_DETAIL_RANGE: (u16, u16) = (50, 200);
 pub const CAMERA_SPEED_RANGE: (u16, u16) = (25, 300);
+/// Phase 94: fixed render scale range (percent) and the battery frame cap.
+pub const RENDER_SCALE_RANGE: (u16, u16) = (50, 100);
+pub const BATTERY_CAP_DEFAULT: u16 = 30;
+/// Options cycler values of `battery_fps_cap` (the file accepts `0` or `15..=240`).
+pub const BATTERY_CAPS: [u16; 4] = [0, 30, 45, 60];
+
+/// Phase 94: internal 3D resolution (`render_scale`): dynamic (`auto`) or a fixed percentage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderScale {
+    Auto,
+    Percent(u16),
+}
+
+/// Options cycler values of [`RenderScale`] (the file accepts any `50..=100`).
+pub const RENDER_SCALE_PRESETS: [RenderScale; 6] = [
+    RenderScale::Percent(100),
+    RenderScale::Percent(85),
+    RenderScale::Percent(75),
+    RenderScale::Percent(67),
+    RenderScale::Percent(50),
+    RenderScale::Auto,
+];
+
+impl RenderScale {
+    pub fn key(self) -> String {
+        match self {
+            Self::Auto => "auto".to_string(),
+            Self::Percent(p) => p.to_string(),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Auto => "AUTO".to_string(),
+            Self::Percent(p) => format!("{p}%"),
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<Self> {
+        let t = v.trim().trim_end_matches('%').trim();
+        if t.eq_ignore_ascii_case("auto") || t.eq_ignore_ascii_case("dynamic") {
+            return Some(Self::Auto);
+        }
+        let p: u16 = t.parse().ok()?;
+        (RENDER_SCALE_RANGE.0..=RENDER_SCALE_RANGE.1).contains(&p).then_some(Self::Percent(p))
+    }
+
+    /// Next Options cycler value (wrapping).
+    pub fn next_preset(self) -> Self {
+        let i = RENDER_SCALE_PRESETS.iter().position(|p| *p == self).map_or(0, |i| i + 1);
+        RENDER_SCALE_PRESETS[i % RENDER_SCALE_PRESETS.len()]
+    }
+}
+
+/// `battery_fps_cap`: `0` (off) or `15..=240` frames per second.
+pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
+    let t = v.trim();
+    if t.eq_ignore_ascii_case("off") {
+        return Ok(0);
+    }
+    t.parse::<u16>()
+        .ok()
+        .filter(|c| *c == 0 || (15..=240).contains(c))
+        .ok_or_else(|| format!("'{t}' is not off, 0 or 15..=240"))
+}
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 43] = [
+pub const KEYS: [&str; 46] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -452,6 +527,9 @@ pub const KEYS: [&str; 43] = [
     "crash_reports",
     "maps_dir",
     "mods_dir",
+    "render_scale",
+    "low_end",
+    "battery_fps_cap",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -645,6 +723,13 @@ impl Settings {
             "crash_reports" => self.crash_reports = parse_bool(v)?,
             "maps_dir" => self.maps_dir = validate_game_dir(v)?,
             "mods_dir" => self.mods_dir = validate_game_dir(v)?,
+            "render_scale" => {
+                self.render_scale = RenderScale::parse(v).ok_or_else(|| {
+                    format!("'{v}' is not auto or {}..={}", RENDER_SCALE_RANGE.0, RENDER_SCALE_RANGE.1)
+                })?
+            }
+            "low_end" => self.low_end = parse_bool(v)?,
+            "battery_fps_cap" => self.battery_fps_cap = parse_battery_cap(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -705,6 +790,9 @@ impl Settings {
             "crash_reports" => b(self.crash_reports),
             "maps_dir" => self.maps_dir.clone(),
             "mods_dir" => self.mods_dir.clone(),
+            "render_scale" => self.render_scale.key(),
+            "low_end" => b(self.low_end),
+            "battery_fps_cap" => self.battery_fps_cap.to_string(),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -884,6 +972,7 @@ pub fn set_active(s: Option<Settings>) {
     RENDER_POST_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
     UI_SCALE_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
     LIVE_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
+    LOW_END_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
     CRASH_FLAG.store(0, std::sync::atomic::Ordering::Relaxed);
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
@@ -959,6 +1048,9 @@ pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String
     env("FARUST_MODS", &mut |v| parse_mod_list(v).map(|m| s.mods = m).is_ok());
     env("FARUST_MODS_DIR", &mut |v| (!v.trim().is_empty()).then(|| s.mods_dir = v.trim().to_string()).is_some());
     env("FARUST_MAPS_DIR", &mut |v| (!v.trim().is_empty()).then(|| s.maps_dir = v.trim().to_string()).is_some());
+    env("FARUST_RENDER_SCALE", &mut |v| RenderScale::parse(v).map(|r| s.render_scale = r).is_some());
+    env("FARUST_LOW_END", &mut |v| parse_bool(v).map(|b| s.low_end = b).is_ok());
+    env("FARUST_BATTERY_CAP", &mut |v| parse_battery_cap(v).map(|c| s.battery_fps_cap = c).is_ok());
     // Multipliers (`1.5`) map onto the percentage settings, clamped to the menu's range.
     env("FARUST_FX_DENSITY", &mut |v| {
         let pct = |f: f32| (f * 100.0).round().clamp(EFFECT_DENSITY_RANGE.0 as f32, EFFECT_DENSITY_RANGE.1 as f32);
@@ -1035,6 +1127,42 @@ fn live_packed() -> u64 {
     let p = pack_live(&effective());
     LIVE_CACHE.store(p, Relaxed);
     p
+}
+
+/// Phase 94 packed low-end values (bit 63 = known): render scale % (bits 0..8, 0 = auto),
+/// low-end mode (bit 8), battery frame cap (bits 16..32).
+static LOW_END_CACHE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn pack_low_end(s: &Settings) -> u64 {
+    let scale = match s.render_scale {
+        RenderScale::Auto => 0,
+        RenderScale::Percent(p) => u64::from(p.min(255)),
+    };
+    (1u64 << 63) | scale | u64::from(s.low_end) << 8 | u64::from(s.battery_fps_cap) << 16
+}
+
+/// Phase 94: `(render scale, low-end mode, battery frame cap)` in effect (thread override,
+/// else the active settings with environment overrides; cached until [`set_active`]).
+pub fn low_end_values() -> (RenderScale, bool, u16) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let p = match thread_override() {
+        Some(s) => pack_low_end(&s),
+        None => {
+            let c = LOW_END_CACHE.load(Relaxed);
+            if c >> 63 != 0 {
+                c
+            } else {
+                let p = pack_low_end(&with_env(active().unwrap_or_default()));
+                LOW_END_CACHE.store(p, Relaxed);
+                p
+            }
+        }
+    };
+    let scale = match (p & 0xFF) as u16 {
+        0 => RenderScale::Auto,
+        v => RenderScale::Percent(v),
+    };
+    (scale, (p >> 8) & 1 == 1, ((p >> 16) & 0xFFFF) as u16)
 }
 
 /// Phase 93: particle effect density multiplier (`effect_density` / `FARUST_FX_DENSITY`).
@@ -1407,6 +1535,9 @@ mod tests {
             crash_reports: false,
             maps_dir: "/srv/fa maps".into(),
             mods_dir: "C:\\Games\\farust mods".into(),
+            render_scale: RenderScale::Auto,
+            low_end: true,
+            battery_fps_cap: 45,
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();
@@ -1424,6 +1555,41 @@ mod tests {
         assert_eq!(back, s);
         // Defaults round-trip too.
         assert_eq!(Settings::parse(&Settings::default().to_ini()).0, Settings::default());
+    }
+
+    /// Phase 94: render scale, low-end mode and battery cap parse, validate and pack.
+    #[test]
+    fn low_end_keys_parse_and_validate() {
+        let mut s = Settings::default();
+        assert_eq!(s.render_scale, RenderScale::Percent(100));
+        assert!(!s.low_end);
+        assert_eq!(s.battery_fps_cap, BATTERY_CAP_DEFAULT);
+        s.set("render_scale", "75%").unwrap();
+        assert_eq!(s.render_scale, RenderScale::Percent(75));
+        s.set("render_scale", "AUTO").unwrap();
+        assert_eq!(s.render_scale, RenderScale::Auto);
+        assert!(s.set("render_scale", "40").is_err() && s.set("render_scale", "120").is_err());
+        assert_eq!(s.render_scale, RenderScale::Auto, "invalid values leave it");
+        s.set("battery_fps_cap", "off").unwrap();
+        assert_eq!(s.battery_fps_cap, 0);
+        s.set("battery_fps_cap", "45").unwrap();
+        assert_eq!(s.battery_fps_cap, 45);
+        assert!(s.set("battery_fps_cap", "5").is_err());
+        s.set("low_end", "on").unwrap();
+        assert!(s.low_end);
+        // The cycler visits every preset and wraps.
+        let mut r = RenderScale::Percent(100);
+        for _ in 0..RENDER_SCALE_PRESETS.len() {
+            r = r.next_preset();
+        }
+        assert_eq!(r, RenderScale::Percent(100));
+        assert_eq!(RenderScale::Percent(67).next_preset(), RenderScale::Percent(50));
+        assert_eq!(RenderScale::Auto.label(), "AUTO");
+        // Thread override reaches the packed accessor.
+        let v = with_thread_override(s.clone(), low_end_values);
+        assert_eq!(v, (RenderScale::Auto, true, 45));
+        let p = pack_low_end(&Settings { render_scale: RenderScale::Percent(85), ..Settings::default() });
+        assert_eq!(p & 0xFF, 85);
     }
 
     /// Phase 92: a clean profile needs the first-run wizard; a profile written before Phase 92

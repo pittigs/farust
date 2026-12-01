@@ -373,3 +373,10 @@ key.ping_wheel="Ruota segnali / marcatori"
 tt.sel_group_hint="Clic: solo questi  Maiusc: deseleziona  Ctrl: un'unità"
 tt.sel_cycle="Scorri i sottogruppi"
 tt.enh_queue_hint="Potenziamento in coda - clic per annullare"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="MINIMO"
+ui.opt.render_scale="Scala di rendering"
+ui.opt.render_scale_auto="AUTO (DINAMICA)"
+ui.opt.low_end="Modalità fascia bassa"
+ui.opt.battery_cap="Limite FPS a batteria"

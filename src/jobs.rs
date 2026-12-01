@@ -26,7 +26,9 @@ fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
 
 /// Returns available hardware parallelism (minimum 1).
 pub fn default_thread_count() -> usize {
-    thread::available_parallelism().map(|n| n.get().max(1)).unwrap_or(1)
+    let n = thread::available_parallelism().map(|n| n.get().max(1)).unwrap_or(1);
+    // Phase 94: low-end mode caps the worker pools (4-core minimum spec).
+    crate::low_end::thread_cap().map_or(n, |c| n.min(c))
 }
 
 /// Executes `f(index, &item)` across `threads.max(1)` scoped worker threads

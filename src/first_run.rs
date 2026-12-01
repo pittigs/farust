@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use crate::settings::{AaMode, Settings, ShadowQuality, WaterQuality};
+use crate::settings::{AaMode, RenderScale, Settings, ShadowQuality, WaterQuality};
 
 /// Broad GPU class from the adapter's device type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +86,10 @@ pub fn parse_meminfo_gib(meminfo: &str) -> Option<f32> {
 /// (every knob stays editable; a changed knob shows the preset as CUSTOM).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GraphicsPreset {
+    /// Phase 94: the minimum-spec profile (integrated GPU, 4 cores, 8 GB): dynamic resolution,
+    /// low-end mode (half-rate shadows / water, frame-time effect budgets, 4 threads, 1024 px
+    /// textures), LOW's other knobs with low shadows.
+    Min,
     Low,
     Medium,
     High,
@@ -103,14 +107,18 @@ pub struct PresetValues {
     /// Percent (`effect_density`, `lod_detail`).
     pub effect_density: u16,
     pub lod_detail: u16,
+    /// Phase 94: internal resolution and low-end mode.
+    pub render_scale: RenderScale,
+    pub low_end: bool,
 }
 
 impl GraphicsPreset {
-    pub const ALL: [GraphicsPreset; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
+    pub const ALL: [GraphicsPreset; 5] = [Self::Min, Self::Low, Self::Medium, Self::High, Self::Ultra];
 
     pub fn label(self, lang: &str) -> String {
         let t = |k: &str, fb: &str| crate::loc::tr_lang(lang, k, fb);
         match self {
+            Self::Min => t("ui.fr.preset_min", "MINIMUM"),
             Self::Low => t("ui.fr.preset_low", "LOW"),
             Self::Medium => t("ui.fr.preset_medium", "MEDIUM"),
             Self::High => t("ui.fr.preset_high", "HIGH"),
@@ -120,6 +128,7 @@ impl GraphicsPreset {
 
     pub fn key(self) -> &'static str {
         match self {
+            Self::Min => "min",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
@@ -135,8 +144,15 @@ impl GraphicsPreset {
             aa,
             effect_density,
             lod_detail,
+            render_scale: RenderScale::Percent(100),
+            low_end: false,
         };
         match self {
+            Self::Min => PresetValues {
+                render_scale: RenderScale::Auto,
+                low_end: true,
+                ..v(ShadowQuality::Low, WaterQuality::Low, false, AaMode::Off, 50, 60)
+            },
             Self::Low => v(ShadowQuality::Off, WaterQuality::Low, false, AaMode::Off, 50, 75),
             Self::Medium => v(ShadowQuality::Low, WaterQuality::Low, true, AaMode::Fxaa, 75, 90),
             Self::High => v(ShadowQuality::High, WaterQuality::High, true, AaMode::Msaa4, 100, 100),
@@ -152,6 +168,8 @@ impl GraphicsPreset {
         s.aa = v.aa;
         s.effect_density = v.effect_density;
         s.lod_detail = v.lod_detail;
+        s.render_scale = v.render_scale;
+        s.low_end = v.low_end;
     }
 
     fn of(s: &Settings) -> PresetValues {
@@ -162,6 +180,8 @@ impl GraphicsPreset {
             aa: s.aa,
             effect_density: s.effect_density,
             lod_detail: s.lod_detail,
+            render_scale: s.render_scale,
+            low_end: s.low_end,
         }
     }
 
@@ -169,6 +189,12 @@ impl GraphicsPreset {
     pub fn matching(s: &Settings) -> Option<Self> {
         let have = Self::of(s);
         Self::ALL.into_iter().find(|p| p.values() == have)
+    }
+
+    /// Parses a preset key (`min`, `low`, `medium`, `high`, `ultra`).
+    pub fn parse(v: &str) -> Option<Self> {
+        let t = v.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|p| p.key() == t || (t == "minimum" && *p == Self::Min))
     }
 
     /// The next preset (wrapping), for the Options cycler.
@@ -180,13 +206,16 @@ impl GraphicsPreset {
 
 /// The preset for this machine from its hardware class alone (the Phase 92 guess; the Phase 93
 /// benchmark in [`crate::graphics_bench`] replaces it once it has measured): dedicated GPUs get HIGH (MEDIUM with few cores or little
-/// RAM), integrated GPUs MEDIUM (LOW on small machines), software / virtual / unknown LOW.
+/// RAM), integrated GPUs MEDIUM (Phase 94: MINIMUM on small machines, LOW on the 4-core /
+/// 8 GB minimum spec), software / virtual / unknown LOW.
 pub fn recommend_preset(hw: &HardwareInfo) -> GraphicsPreset {
     let small = hw.cpu_threads < 4 || hw.ram_gib.is_some_and(|g| g < 7.5);
+    let min_spec = hw.cpu_threads <= 4 || hw.ram_gib.is_some_and(|g| g < 12.0);
     match hw.gpu {
         GpuClass::Discrete if small => GraphicsPreset::Medium,
         GpuClass::Discrete => GraphicsPreset::High,
-        GpuClass::Integrated if small => GraphicsPreset::Low,
+        GpuClass::Integrated if small => GraphicsPreset::Min,
+        GpuClass::Integrated if min_spec => GraphicsPreset::Low,
         GpuClass::Integrated => GraphicsPreset::Medium,
         GpuClass::Virtual | GpuClass::Software | GpuClass::Unknown | GpuClass::None => GraphicsPreset::Low,
     }
@@ -304,7 +333,9 @@ mod tests {
         assert_eq!(recommend_preset(&hw(GpuClass::Discrete, 8, Some(4.0))), GraphicsPreset::Medium);
         assert_eq!(recommend_preset(&hw(GpuClass::Integrated, 8, Some(16.0))), GraphicsPreset::Medium);
         assert_eq!(recommend_preset(&hw(GpuClass::Integrated, 8, None)), GraphicsPreset::Medium);
-        assert_eq!(recommend_preset(&hw(GpuClass::Integrated, 2, Some(8.0))), GraphicsPreset::Low);
+        assert_eq!(recommend_preset(&hw(GpuClass::Integrated, 2, Some(8.0))), GraphicsPreset::Min);
+        assert_eq!(recommend_preset(&hw(GpuClass::Integrated, 4, Some(7.7))), GraphicsPreset::Low);
+        assert_eq!(recommend_preset(&hw(GpuClass::Integrated, 8, Some(7.0))), GraphicsPreset::Min);
         for g in [GpuClass::Software, GpuClass::Virtual, GpuClass::Unknown, GpuClass::None] {
             assert_eq!(recommend_preset(&hw(g, 32, Some(64.0))), GraphicsPreset::Low);
         }

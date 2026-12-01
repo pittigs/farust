@@ -373,3 +373,10 @@ key.ping_wheel="Kolo signálů / značek"
 tt.sel_group_hint="Klik: jen tyto  Shift: zrušit výběr  Ctrl: jedna jednotka"
 tt.sel_cycle="Procházet podskupiny"
 tt.enh_queue_hint="Vylepšení ve frontě - kliknutím zrušíte"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="MINIMUM"
+ui.opt.render_scale="Měřítko vykreslování"
+ui.opt.render_scale_auto="AUTO (DYNAMICKÉ)"
+ui.opt.low_end="Režim slabého hardwaru"
+ui.opt.battery_cap="Limit snímků na baterii"

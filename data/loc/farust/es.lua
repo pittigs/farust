@@ -373,3 +373,10 @@ key.ping_wheel="Rueda de avisos / marcadores"
 tt.sel_group_hint="Clic: solo estos  Mayús: deseleccionar  Ctrl: una unidad"
 tt.sel_cycle="Recorrer subgrupos"
 tt.enh_queue_hint="Mejora en cola - clic para cancelar"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="MÍNIMO"
+ui.opt.render_scale="Escala de renderizado"
+ui.opt.render_scale_auto="AUTO (DINÁMICA)"
+ui.opt.low_end="Modo de gama baja"
+ui.opt.battery_cap="Límite de FPS con batería"

@@ -373,3 +373,10 @@ key.ping_wheel="Ping / marker wheel"
 tt.sel_group_hint="Click: only these  Shift: deselect  Ctrl: one unit"
 tt.sel_cycle="Cycle sub-groups"
 tt.enh_queue_hint="Queued enhancement - click to cancel"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap.
+ui.fr.preset_min="MINIMUM"
+ui.opt.render_scale="Render Scale"
+ui.opt.render_scale_auto="AUTO (DYNAMIC)"
+ui.opt.low_end="Low-End Mode"
+ui.opt.battery_cap="Battery Frame Cap"
