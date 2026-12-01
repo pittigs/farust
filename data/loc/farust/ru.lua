@@ -367,3 +367,10 @@ ui.opt.testing="ТЕСТ {p}... {s} с"
 ui.opt.ui_volume="Громкость интерфейса"
 ui.opt.voice_volume="Громкость голоса"
 ui.opt.zoom_speed="Скорость зума"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="МИНИМУМ"
+ui.opt.render_scale="Масштаб рендеринга"
+ui.opt.render_scale_auto="АВТО (ДИНАМИЧЕСКИЙ)"
+ui.opt.low_end="Режим слабого ПК"
+ui.opt.battery_cap="Лимит кадров от батареи"

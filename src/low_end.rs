@@ -67,6 +67,7 @@ impl RenderProfile {
     }
 
     /// Whether the default (pre-Phase-94) rendering path is unchanged.
+    #[cfg(test)]
     pub fn is_stock(&self) -> bool {
         self.render_scale == RenderScale::Percent(100) && !self.low_end
     }
@@ -89,7 +90,7 @@ impl RenderProfile {
 
     /// Shadow cascade tile size for a quality's stock tile.
     pub fn shadow_tile(&self, stock: u32) -> u32 {
-        if self.low_end { (stock * 3 / 4).min(1024).max(256) } else { stock }
+        if self.low_end { (stock * 3 / 4).clamp(256, 1024) } else { stock }
     }
 
     /// Water reflection scale for a quality's stock scale.
@@ -468,6 +469,7 @@ fn detect_power() -> PowerSource {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // macOS detection, tested everywhere
 /// `pmset -g batt` first line: `Now drawing from 'Battery Power'` / `'AC Power'`.
 pub fn parse_pmset(out: &str) -> PowerSource {
     if out.contains("'Battery Power'") {
@@ -757,7 +759,8 @@ mod tests {
         assert!((fixed.initial_scale() - 0.67).abs() < 1e-6 && !fixed.is_stock());
         let m = IgpuModel::parse("igpu").unwrap();
         assert_eq!(m, IgpuModel::IRIS_XE);
-        assert_eq!(m.scale(2.0, 1.0), (3.2, 21.0));
+        let (c, g) = m.scale(2.0, 1.0);
+        assert!((c - 3.2).abs() < 1e-6 && (g - 21.0).abs() < 1e-9);
         assert!(IgpuModel::parse("nope").is_none());
     }
 }

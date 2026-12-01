@@ -1551,6 +1551,29 @@ mod tests {
         }
     }
 
+    /// Phase 94: a lowered budget scale caps every class at its share (16 at least); bursts
+    /// still evict their oldest, scale 1 is the full budget again.
+    #[test]
+    fn budget_scale_caps_the_classes() {
+        let mut vfx = VfxSystem::with_backend(false, PoolBudgets([64, 64, 64, 64]));
+        vfx.set_budget_scale(0.25);
+        for _ in 0..60 {
+            vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        }
+        assert_eq!(vfx.stats().live[FxClass::Weapon as usize], 16);
+        assert!(vfx.stats().dropped_full > 0);
+        for i in 0..20 {
+            vfx.spawn_explosion([i as f32, 0.0, 0.0], 2.0);
+        }
+        assert_eq!(vfx.stats().live[FxClass::Burst as usize], 16);
+        assert!(vfx.stats().evicted > 0);
+        vfx.set_budget_scale(1.0);
+        for _ in 0..60 {
+            vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        }
+        assert_eq!(vfx.stats().live[FxClass::Weapon as usize], 64);
+    }
+
     /// Density 3 places three particles per request (jittered copies with the original's
     /// lifetime) until the class passes the copy threshold; fractional densities accumulate.
     #[test]

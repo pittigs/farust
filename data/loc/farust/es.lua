@@ -367,3 +367,10 @@ ui.opt.testing="PROBANDO {p}... {s} s"
 ui.opt.ui_volume="Volumen de interfaz"
 ui.opt.voice_volume="Volumen de voces"
 ui.opt.zoom_speed="Velocidad de zoom"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="MÍNIMO"
+ui.opt.render_scale="Escala de renderizado"
+ui.opt.render_scale_auto="AUTO (DINÁMICA)"
+ui.opt.low_end="Modo de gama baja"
+ui.opt.battery_cap="Límite de FPS con batería"

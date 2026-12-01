@@ -1535,6 +1535,9 @@ mod tests {
             crash_reports: false,
             maps_dir: "/srv/fa maps".into(),
             mods_dir: "C:\\Games\\farust mods".into(),
+            render_scale: RenderScale::Auto,
+            low_end: true,
+            battery_fps_cap: 45,
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();
@@ -1552,6 +1555,41 @@ mod tests {
         assert_eq!(back, s);
         // Defaults round-trip too.
         assert_eq!(Settings::parse(&Settings::default().to_ini()).0, Settings::default());
+    }
+
+    /// Phase 94: render scale, low-end mode and battery cap parse, validate and pack.
+    #[test]
+    fn low_end_keys_parse_and_validate() {
+        let mut s = Settings::default();
+        assert_eq!(s.render_scale, RenderScale::Percent(100));
+        assert!(!s.low_end);
+        assert_eq!(s.battery_fps_cap, BATTERY_CAP_DEFAULT);
+        s.set("render_scale", "75%").unwrap();
+        assert_eq!(s.render_scale, RenderScale::Percent(75));
+        s.set("render_scale", "AUTO").unwrap();
+        assert_eq!(s.render_scale, RenderScale::Auto);
+        assert!(s.set("render_scale", "40").is_err() && s.set("render_scale", "120").is_err());
+        assert_eq!(s.render_scale, RenderScale::Auto, "invalid values leave it");
+        s.set("battery_fps_cap", "off").unwrap();
+        assert_eq!(s.battery_fps_cap, 0);
+        s.set("battery_fps_cap", "45").unwrap();
+        assert_eq!(s.battery_fps_cap, 45);
+        assert!(s.set("battery_fps_cap", "5").is_err());
+        s.set("low_end", "on").unwrap();
+        assert!(s.low_end);
+        // The cycler visits every preset and wraps.
+        let mut r = RenderScale::Percent(100);
+        for _ in 0..RENDER_SCALE_PRESETS.len() {
+            r = r.next_preset();
+        }
+        assert_eq!(r, RenderScale::Percent(100));
+        assert_eq!(RenderScale::Percent(67).next_preset(), RenderScale::Percent(50));
+        assert_eq!(RenderScale::Auto.label(), "AUTO");
+        // Thread override reaches the packed accessor.
+        let v = with_thread_override(s.clone(), low_end_values);
+        assert_eq!(v, (RenderScale::Auto, true, 45));
+        let p = pack_low_end(&Settings { render_scale: RenderScale::Percent(85), ..Settings::default() });
+        assert_eq!(p & 0xFF, 85);
     }
 
     /// Phase 92: a clean profile needs the first-run wizard; a profile written before Phase 92

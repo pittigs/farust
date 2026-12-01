@@ -367,3 +367,10 @@ ui.opt.testing="測試 {p}... {s} 秒"
 ui.opt.ui_volume="介面音量"
 ui.opt.voice_volume="語音音量"
 ui.opt.zoom_speed="縮放速度"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="最低"
+ui.opt.render_scale="渲染比例"
+ui.opt.render_scale_auto="自動（動態）"
+ui.opt.low_end="低階模式"
+ui.opt.battery_cap="電池幀率上限"

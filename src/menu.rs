@@ -4670,6 +4670,8 @@ mod tests {
         st.click(size.0, size.1, r.center().0, r.center().1);
         assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Ultra));
         st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Min));
+        st.click(size.0, size.1, r.center().0, r.center().1);
         assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Low));
         let r = at(&st, &|a| *a == Action::Opt(OptRow::Bloom));
         st.click(size.0, size.1, r.center().0, r.center().1);
@@ -4858,7 +4860,7 @@ mod tests {
         assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
         assert!(st.first_run.full);
         click_where(&mut st, size, "NEXT", |a| *a == Action::FrNext).unwrap();
-        click_where(&mut st, size, "LOW", |a| *a == Action::FrPreset(0)).unwrap();
+        click_where(&mut st, size, "LOW", |a| *a == Action::FrPreset(1)).unwrap();
         click_where(&mut st, size, "NEXT", |a| *a == Action::FrNext).unwrap();
         let de = st.first_run.languages.iter().position(|(c, _)| c == "de").unwrap();
         click_where(&mut st, size, "Deutsch", |a| *a == Action::FrLanguage(de)).unwrap();

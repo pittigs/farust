@@ -36,6 +36,9 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_PROFILE` | `perf_overlay` | Graphics → Performance Overlay | `overlay` → `true` | profiler on (=overlay: F12 overlay shown from the start) |
 | `FARUST_NO_RECORD` | `record_replays` | Interface → Record Replays | `1` → `false` | do not write the automatic match replay |
 | `FARUST_NO_CRASH_REPORT` | `crash_reports` | Interface → Crash Reports | `1` → `false` | do not write crash reports |
+| `FARUST_RENDER_SCALE` | `render_scale` | Graphics → Render Scale | `auto` → `auto` | 3D render scale: auto (dynamic) or 50..100 percent |
+| `FARUST_LOW_END` | `low_end` | Graphics → Low-End Mode | `1` → `true` | low-end mode: half-rate shadows / water, frame-time effect budgets, 4 threads |
+| `FARUST_BATTERY_CAP` | `battery_fps_cap` | Graphics → Battery Frame Cap | `45` → `45` | frame cap on battery power (0 = off) |
 
 ### Developer / debugging (env-only)
 
@@ -57,6 +60,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_MAPS_CACHE_DIR` | cache of maps downloaded from lobby hosts (and regenerated random maps) |
 | `FARUST_MAPGEN_DEBUG` | print random map generator layout attempts (Phase 102) |
 | `FARUST_MODS_CACHE_DIR` | cache of mods downloaded from lobby hosts |
+| `FARUST_POWER` | =battery / =ac pretends the power source (battery frame cap testing) |
 
 ### Tests and snapshots (env-only)
 
@@ -95,15 +99,29 @@ restart.
 **Detect best settings** (Graphics tab, and automatically on the first-run hardware page)
 renders a 1,000-unit battle offscreen at your resolution for about 10 seconds (HIGH first,
 then ULTRA or MEDIUM) and picks the highest preset whose 90th-percentile frame time fits:
-ULTRA ≤ 11.1 ms, HIGH ≤ 16.7 ms, MEDIUM ≤ 25 ms, else LOW (`src/graphics_bench.rs`,
-`farust detect-preset` runs it in the terminal).
+ULTRA ≤ 11.1 ms, HIGH ≤ 16.7 ms, MEDIUM ≤ 25 ms, LOW ≤ 33.3 ms, else MINIMUM
+(`src/graphics_bench.rs`, `farust detect-preset` runs it in the terminal).
 
-| Preset | Shadows | Water | Bloom | AA | Effect density | Detail distance |
-|---|---|---|---|---|---|---|
-| LOW | off | low | off | off | 50 % | 75 % |
-| MEDIUM | low | low | on | FXAA | 75 % | 90 % |
-| HIGH | high | high | on | MSAA 4x | 100 % | 100 % |
-| ULTRA | high | high | on | MSAA 4x | 150 % | 150 % |
+| Preset | Shadows | Water | Bloom | AA | Effect density | Detail distance | Render scale | Low-end mode |
+|---|---|---|---|---|---|---|---|---|
+| MINIMUM | low | low | off | off | 50 % | 60 % | auto (dynamic) | on |
+| LOW | off | low | off | off | 50 % | 75 % | 100 % | off |
+| MEDIUM | low | low | on | FXAA | 75 % | 90 % | 100 % | off |
+| HIGH | high | high | on | MSAA 4x | 100 % | 100 % | 100 % | off |
+| ULTRA | high | high | on | MSAA 4x | 150 % | 150 % | 100 % | off |
+
+Phase 94 (laptops and integrated GPUs, `src/low_end.rs`):
+
+- **Render Scale** (`render_scale`): the 3D scene renders at 50–100 % of the window and is
+  upscaled; the HUD, strategic icons and text stay at native resolution. `auto` = dynamic
+  resolution: the scale moves in 5 % steps (50–100 %) to keep the GPU frame time under
+  16.7 ms (or 90 % of the battery cap's frame time while capped).
+- **Low-End Mode** (`low_end`): shadows and water reflections refresh on alternate frames,
+  shadow maps are smaller, particle and decal budgets shrink while frames run over budget,
+  worker threads are capped at 4 and material / terrain / decal textures at 1024 px.
+- **Battery Frame Cap** (`battery_fps_cap`, default 30, off / 30 / 45 / 60): on battery
+  power (Linux `/sys/class/power_supply`, Windows `GetSystemPowerStatus`, macOS
+  `pmset -g batt`) the match frame rate is capped. `FARUST_POWER=battery` pretends a battery.
 
 ## Settings file versions
 
@@ -125,3 +143,4 @@ verbatim and reported. Fixtures of every earlier format live in `tests/fixtures/
 | 9 | 90 | ui_scale, gamepad, pad_deadzone, pad_speed, pad_invert_y, `pad.<button>` | |
 | 10 | 92 | game_dir, first_run_done | missing `first_run_done` → `true` (profile predates the wizard) |
 | 11 | 93 | schema, voice_volume, ambient_volume, ui_volume, effect_density, lod_detail, perf_overlay, scroll_speed, zoom_speed, force_relay, record_replays, crash_reports, maps_dir, mods_dir | `music_volume=80` (the old default, which never reached the mixer) → `100`; graphics matching the Phase 92 LOW / MEDIUM preset gain that preset's effect density and detail distance |
+| 12 | 94 | render_scale, low_end, battery_fps_cap | |

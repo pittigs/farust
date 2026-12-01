@@ -367,3 +367,10 @@ ui.opt.testing="TEST {p}... {s} s"
 ui.opt.ui_volume="Hlasitost rozhraní"
 ui.opt.voice_volume="Hlasitost hlasů"
 ui.opt.zoom_speed="Rychlost přiblížení"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap (machine-translated).
+ui.fr.preset_min="MINIMUM"
+ui.opt.render_scale="Měřítko vykreslování"
+ui.opt.render_scale_auto="AUTO (DYNAMICKÉ)"
+ui.opt.low_end="Režim slabého hardwaru"
+ui.opt.battery_cap="Limit snímků na baterii"

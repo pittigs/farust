@@ -127,6 +127,7 @@ fn make_post_uniforms(lighting: &ScMapLighting, bloom_enabled: bool, gamma: f32,
 /// `[texel, enabled, 0, 0]` for [`Uniforms::shadow_params`]. Only the pre-Phase-75 shaders
 /// used by `Off` read it, so `Off` keeps its old value `[1, 0, 0, 0]` (PCF returns fully lit);
 /// the cascaded shaders read their own [`crate::shadows::CsmUniform`].
+#[cfg(test)]
 fn shadow_uniform_params(quality: ShadowQuality) -> [f32; 4] {
     shadow_uniform_params_for(crate::shadows::CascadeConfig::for_quality(quality))
 }
@@ -7474,6 +7475,120 @@ mod tests {
             // Dry pixels only pick up the bloom halo of the changed water (a few levels).
             assert!(dry_max <= 4, "{name}: {dry_changed} dry pixels changed by up to {dry_max}");
         }
+    }
+
+    /// Phase 94: the stock profile renders the pre-phase image (a renderer built at 50 % and
+    /// set back to 100 % is byte-identical to a stock one), a scaled renderer builds smaller 3D
+    /// targets and still fills the window, and low-end mode alternates the shadow and water
+    /// reflection passes (both on the first frame, when nothing is cached yet).
+    #[test]
+    fn low_end_profile_scales_targets_and_alternates_cached_passes() {
+        let instance = crate::gpu_ctx::instance();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })) else {
+            eprintln!("skipping low-end render test: no GPU adapter");
+            return;
+        };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+        else {
+            eprintln!("skipping low-end render test: no device");
+            return;
+        };
+        let (w, h) = (320u32, 200u32);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let msaa4 = hdr_msaa4_supported(&adapter);
+        let (scene, camera) = synthetic_water_scene();
+        let (tex, view) = create_attachment(
+            &device,
+            w,
+            h,
+            format,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            "low_end_test",
+        );
+        let render = |r: &mut GpuSceneResources| -> (Vec<u8>, DrawStats) {
+            r.update_camera(&queue, &camera);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            r.encode_draw(&mut enc, &view, scene.clear_color);
+            queue.submit(Some(enc.finish()));
+            let px = crate::perf_cmds::read_texture_rgba_for_tests(&device, &queue, &tex, w, h);
+            (px, r.draw_stats())
+        };
+        let make = |s: crate::settings::Settings| {
+            crate::settings::with_thread_override(s, || {
+                let mut r = GpuSceneResources::new_with_shadows(
+                    &device,
+                    &queue,
+                    &scene,
+                    format,
+                    w,
+                    h,
+                    msaa4,
+                    &camera,
+                    ShadowQuality::High,
+                );
+                r.set_water_quality(&device, WaterQuality::High);
+                r.set_fixed_time(Some(3.0));
+                r
+            })
+        };
+        let base = crate::settings::Settings::default();
+        let mut stock = make(base.clone());
+        assert_eq!((stock.post.width, stock.post.height), (w, h));
+        let (img_stock, st0) = render(&mut stock);
+        assert!(st0.shadow_cascades > 0 && st0.reflection_draws > 0, "{st0:?}");
+        // Stock: both passes on every frame, the governor is idle.
+        let (_, st1) = render(&mut stock);
+        assert!(st1.shadow_cascades > 0 && st1.reflection_draws > 0, "{st1:?}");
+        stock.low_end_frame(&device, 50.0, 50.0);
+        assert_eq!(stock.render_scale(), 1.0);
+
+        // Half resolution: smaller targets, the window still fully drawn.
+        let half =
+            crate::settings::Settings { render_scale: crate::settings::RenderScale::Percent(50), ..base.clone() };
+        let mut scaled = make(half);
+        assert_eq!((scaled.post.width, scaled.post.height), (160, 100));
+        let (img_half, _) = render(&mut scaled);
+        assert!(img_half.chunks(4).all(|p| p[3] == 255), "the upscale covers the window");
+        let diff = img_half.iter().zip(&img_stock).filter(|(a, b)| a != b).count();
+        assert!(diff > 0, "a 50 % render differs from the native one");
+        // Back to 100 %: the stock image, byte for byte.
+        assert!(scaled.set_render_scale(&device, 1.0));
+        assert_eq!((scaled.post.width, scaled.post.height), (w, h));
+        let (img_back, _) = render(&mut scaled);
+        assert!(img_back == img_stock, "100 % render scale is the stock image");
+
+        // Low-end mode: first frame renders both, then they alternate.
+        let low = crate::settings::Settings { low_end: true, ..base };
+        let mut le = make(low);
+        let mut pattern = Vec::new();
+        for _ in 0..5 {
+            let (_, st) = render(&mut le);
+            pattern.push((st.shadow_cascades > 0, st.reflection_draws > 0));
+        }
+        assert_eq!(pattern[0], (true, true), "{pattern:?}");
+        for w2 in pattern[1..].windows(2) {
+            assert!(w2[0].0 != w2[1].0 && w2[0].1 != w2[1].1, "{pattern:?}");
+            assert!(w2[0].0 != w2[0].1, "{pattern:?}");
+        }
+        // Dynamic resolution reacts to an over-budget GPU time.
+        let auto = crate::settings::Settings {
+            render_scale: crate::settings::RenderScale::Auto,
+            ..crate::settings::Settings::default()
+        };
+        let mut dynres = make(auto);
+        let s0 = dynres.render_scale();
+        crate::settings::with_thread_override(crate::settings::Settings::default(), || {
+            dynres.low_end_frame(&device, 1.0, 100.0);
+        });
+        assert!(dynres.render_scale() < s0);
+        assert_eq!(dynres.post.width, crate::low_end::scaled_size((w, h), dynres.render_scale()).0);
+        let (img_dyn, _) = render(&mut dynres);
+        assert_eq!(img_dyn.len(), img_stock.len());
     }
 
     /// Phase 75: shadows-off output is independent of the shadow path (a fresh `Off` resource

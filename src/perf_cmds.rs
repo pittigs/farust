@@ -814,6 +814,18 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
     Ok(())
 }
 
+/// Tight RGBA8 readback of a render target (tests).
+#[cfg(test)]
+pub(crate) fn read_texture_rgba_for_tests(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    read_texture_rgba(device, queue, tex, width, height).expect("texture readback")
+}
+
 /// Per-pixel change between two RGBA images: `(mean max-channel |Δ| over all pixels, fraction of
 /// pixels with |Δ| > 24)`.
 fn image_change(a: &[u8], b: &[u8]) -> (f64, f64) {

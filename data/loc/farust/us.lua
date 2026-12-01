@@ -367,3 +367,10 @@ ui.opt.testing="TESTING {p}... {s} s"
 ui.opt.ui_volume="Interface Volume"
 ui.opt.voice_volume="Voice Volume"
 ui.opt.zoom_speed="Zoom Speed"
+
+-- Phase 94: minimum preset, render scale, low-end mode, battery frame cap.
+ui.fr.preset_min="MINIMUM"
+ui.opt.render_scale="Render Scale"
+ui.opt.render_scale_auto="AUTO (DYNAMIC)"
+ui.opt.low_end="Low-End Mode"
+ui.opt.battery_cap="Battery Frame Cap"
