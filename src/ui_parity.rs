@@ -1181,6 +1181,193 @@ mod tests {
         assert_eq!(plan_enhancement(&s, &after, "T3Engineering").unwrap(), vec!["T3Engineering"]);
     }
 
+    fn session_with_acu_enhancements() -> (PlaySession, UnitId) {
+        use crate::skirmish::tests::test_catalog;
+        let mut cat = test_catalog();
+        let mut specs = acu_specs();
+        for s in &mut specs {
+            s.cost_mass = 5 * SCALE;
+            s.cost_energy = 50 * SCALE;
+            s.build_work = 400;
+        }
+        cat.types.get_mut("RC").unwrap().ext.enhancements = specs;
+        let grid = crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE);
+        let setups = [
+            crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
+            crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+        ];
+        let w = Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), vec![], &setups, 100).unwrap();
+        let acu = w.commander_of(0).unwrap().id;
+        (PlaySession::new(w, 0, false, 1), acu)
+    }
+
+    /// Runs the session until `done` (pumping the queue like the window loop does).
+    fn run_until(s: &mut PlaySession, ticks: u32, done: impl Fn(&PlaySession) -> bool) -> Vec<Vec<(String, String)>> {
+        let mut seen: Vec<Vec<(String, String)>> = Vec::new();
+        for _ in 0..ticks {
+            s.pump_enh_queue();
+            s.step_sim();
+            let acu = s.world.commander_of(0).unwrap();
+            if seen.last() != Some(&acu.enh.installed) {
+                seen.push(acu.enh.installed.clone());
+            }
+            if done(s) {
+                break;
+            }
+        }
+        seen
+    }
+
+    fn slot(s: &PlaySession, acu: UnitId, slot: &str) -> Option<String> {
+        s.world.unit(acu).unwrap().enh.installed.iter().find(|(sl, _)| sl == slot).map(|(_, n)| n.clone())
+    }
+
+    #[test]
+    fn enhancement_queue_installs_prerequisites_first_and_swaps_branches() {
+        let (mut s, acu) = session_with_acu_enhancements();
+        assert!(s.queue_enhancement(acu, "T3Engineering"));
+        assert_eq!(s.ui.enh_queue.queued(acu), vec!["AdvancedEngineering", "T3Engineering"]);
+        assert!(s.queue_enhancement(acu, "ShieldGeneratorField"), "other slots queue behind");
+        assert_eq!(s.ui.enh_queue.position(acu, "ShieldGeneratorField"), Some(4));
+        assert!(!s.queue_enhancement(acu, "T3Engineering"), "no duplicates");
+        assert_eq!(s.ui.ui_sounds.last(), Some(&UiSound::Error));
+        let history = run_until(&mut s, 6000, |s| s.ui.enh_queue.is_empty());
+        assert!(s.ui.enh_queue.is_empty(), "queue drained: {history:?}");
+        // Installed in queue order, one at a time.
+        let lch: Vec<Option<String>> = history.iter().map(|h| h.iter().find(|(sl, _)| sl == "LCH").map(|x| x.1.clone())).collect();
+        let first_t3 = lch.iter().position(|n| n.as_deref() == Some("T3Engineering")).unwrap();
+        assert!(lch[..first_t3].iter().any(|n| n.as_deref() == Some("AdvancedEngineering")), "{history:?}");
+        assert_eq!(slot(&s, acu, "LCH").as_deref(), Some("T3Engineering"));
+        assert_eq!(slot(&s, acu, "Back").as_deref(), Some("ShieldGeneratorField"));
+        // A different branch: the installed one is removed first.
+        assert!(s.queue_enhancement(acu, "ResourceAllocation"));
+        assert_eq!(s.ui.enh_queue.queued(acu), vec!["T3EngineeringRemove", "ResourceAllocation"]);
+        run_until(&mut s, 6000, |s| s.ui.enh_queue.is_empty());
+        assert_eq!(slot(&s, acu, "LCH").as_deref(), Some("ResourceAllocation"));
+        // The unit view lists the slots with what is installed.
+        let v = UnitView::of(&s.world, acu, 1, Some(&s.ui.enh_queue)).unwrap();
+        let names: Vec<&str> = v.slots.iter().map(|x| x.slot.as_str()).collect();
+        assert_eq!(names, ["LCH", "Back"]);
+        assert!(v.slots.iter().all(|x| x.installed.is_some()), "{:?}", v.slots);
+    }
+
+    #[test]
+    fn enhancement_queue_cancel_drops_dependents_and_stops_the_running_one() {
+        let (mut s, acu) = session_with_acu_enhancements();
+        assert!(s.queue_enhancement(acu, "T3Engineering"));
+        assert!(s.queue_enhancement(acu, "Shield"));
+        // Cancelling AdvancedEngineering (running) also drops T3Engineering (same slot).
+        s.step_sim();
+        s.step_sim();
+        assert!(matches!(s.world.unit(acu).unwrap().orders.front(), Some(UnitOrder::Enhance(n)) if n == "AdvancedEngineering"));
+        s.cancel_enhancement(acu, 0);
+        assert_eq!(s.ui.enh_queue.queued(acu), vec!["Shield"]);
+        run_until(&mut s, 6000, |s| s.ui.enh_queue.is_empty());
+        assert_eq!(slot(&s, acu, "LCH"), None, "cancelled before it finished");
+        assert_eq!(slot(&s, acu, "Back").as_deref(), Some("Shield"));
+        // A queue is dropped when the player gives the unit another order mid-install.
+        assert!(s.queue_enhancement(acu, "AdvancedEngineering"));
+        s.step_sim();
+        s.step_sim();
+        s.issue_local(Command::Stop { units: vec![acu] });
+        run_until(&mut s, 200, |_| false);
+        assert!(s.ui.enh_queue.is_empty());
+        assert_eq!(slot(&s, acu, "LCH"), None);
+    }
+
+    #[test]
+    fn selection_grid_narrows_removes_and_cycles_sub_groups() {
+        let mut w = crate::skirmish::tests::test_world(5);
+        let acu = w.commander_of(0).unwrap().id;
+        let tanks: Vec<UnitId> = (0..3).map(|i| w.spawn_unit(0, "RT", ((60 + i) * SCALE, 60 * SCALE)).unwrap()).collect();
+        let engs: Vec<UnitId> = (0..2).map(|i| w.spawn_unit(0, "RENG", ((60 + i) * SCALE, 70 * SCALE)).unwrap()).collect();
+        let mut s = PlaySession::new(w, 0, false, 1);
+        let all: Vec<UnitId> = [vec![acu], tanks.clone(), engs.clone()].concat();
+        s.selected = all.clone();
+        let g = s.selection_grid_groups();
+        assert_eq!(g.iter().map(|g| g.type_id.as_str()).collect::<Vec<_>>(), ["RC", "RT", "RENG"]);
+        assert_eq!(g[1].units, tanks);
+        assert!(s.unit_view().is_none(), "several types: grid, not details");
+        // Tab-style cycling: each type, then the whole selection again; Shift goes back.
+        s.cycle_subgroup(false);
+        assert_eq!(s.selected, vec![acu]);
+        assert_eq!(s.active_subgroup(), Some(0));
+        assert_eq!(s.selection_grid_groups().len(), 3, "the grid keeps showing the full selection");
+        s.cycle_subgroup(false);
+        assert_eq!(s.selected, tanks);
+        s.cycle_subgroup(false);
+        assert_eq!(s.selected, engs);
+        s.cycle_subgroup(false);
+        assert_eq!(s.selected, all);
+        s.cycle_subgroup(true);
+        assert_eq!(s.selected, engs);
+        // Grid clicks: Shift removes a type, Ctrl keeps one unit, a plain click narrows.
+        s.selected = all.clone();
+        s.ui.subgroup = None;
+        s.trigger_sel_group(1, true, false);
+        assert_eq!(s.selected, [vec![acu], engs.clone()].concat());
+        s.selected = all.clone();
+        s.trigger_sel_group(2, false, true);
+        assert_eq!(s.selected, vec![engs[0]]);
+        s.selected = all.clone();
+        s.trigger_sel_group(1, false, false);
+        assert_eq!(s.selected, tanks);
+        let v = s.unit_view().unwrap();
+        assert_eq!((v.type_id.as_str(), v.selection_count), ("RT", 3));
+        assert!(v.dps_surface > 0.0 && v.range > 0.0 && v.speed > 0.0, "{v:?}");
+        // A single-type selection cannot be cycled.
+        s.ui.ui_sounds.clear();
+        s.cycle_subgroup(false);
+        assert_eq!(s.ui.ui_sounds, vec![UiSound::Error]);
+    }
+
+    #[test]
+    fn unit_view_shows_economy_progress_and_veterancy() {
+        let mut w = crate::skirmish::tests::test_world(9);
+        let acu = w.commander_of(0).unwrap().id;
+        w.issue(0, Command::Build { builder: acu, unit_type: "RF".into(), x: 64 * SCALE, y: 50 * SCALE, queue: false });
+        for _ in 0..60 {
+            w.step();
+            if w.unit(acu).unwrap().build.is_some() {
+                break;
+            }
+        }
+        let v = UnitView::of(&w, acu, 1, None).unwrap();
+        let (kind, _, p) = v.progress.clone().expect("building");
+        assert_eq!(kind, ProgressKind::Build);
+        assert!((0..=1000).contains(&p));
+        assert!(v.econ.mass_out > 0.0 && v.econ.energy_out > 0.0, "build drain {:?}", v.econ);
+        assert!(v.econ.mass_in > 0.0, "the ACU produces mass {:?}", v.econ);
+        assert!(!v.econ_line().is_empty());
+        assert_eq!(v.vet_frac(), 0.0);
+        assert_eq!(v.vet_next, Some(w.catalog().get(&v.type_id).unwrap().vet_thresholds[0]));
+    }
+
+    #[test]
+    fn ping_wheel_sends_chat_pings_sim_pings_and_toggles_markers() {
+        let mut s = PlaySession::new(crate::skirmish::tests::test_world(3), 0, false, 1);
+        s.open_ping_wheel((300.0, 300.0), (80 * SCALE, 90 * SCALE));
+        assert!(s.ui.ping_wheel.is_some());
+        let item = s.ui.ping_wheel.unwrap().item_at(300.0, 240.0);
+        assert_eq!(item, Some(WheelItem::Alert));
+        assert!(s.close_ping_wheel(item));
+        assert!(s.ui.ping_wheel.is_none());
+        s.step_sim();
+        assert_eq!(s.chat.pings.len(), 1, "local echo of the chat ping");
+        assert_eq!(s.world.pings().count(), 1, "Phase 53 sim ping for allied AIs");
+        // Markers are chat-only and toggle.
+        s.open_ping_wheel((0.0, 0.0), (10 * SCALE, 10 * SCALE));
+        s.close_ping_wheel(Some(WheelItem::Marker));
+        assert_eq!(s.chat.markers.len(), 1);
+        s.send_ping_kind(crate::chat::PingKind::Marker, 12 * SCALE, 10 * SCALE);
+        assert!(s.chat.markers.is_empty(), "placing on your own marker removes it");
+        s.step_sim();
+        assert_eq!(s.world.pings().count(), 1, "markers never reach the sim");
+        // Cancel sends nothing.
+        s.open_ping_wheel((0.0, 0.0), (10 * SCALE, 10 * SCALE));
+        assert!(!s.close_ping_wheel(None));
+    }
+
     #[test]
     fn wheel_segments_follow_the_cursor_angle() {
         let w = PingWheel { center: (100.0, 100.0), world: (0, 0), hover: None };

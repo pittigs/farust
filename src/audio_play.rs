@@ -3366,6 +3366,133 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         }
     }
 
+    /// Phase 100 exit: every campaign operation voices every transmission, its briefing and
+    /// both debriefs. Static part (no game data): every `say` names a cue and sits in a trigger
+    /// whose phase is reachable. With FA data: every cue resolves to a sound in the install's
+    /// banks; every `say` fires through the mission engine, becomes a transmission with FA's
+    /// subtitle text and is voiced by the audio engine; briefing / debrief voices play in the
+    /// menu audio.
+    #[test]
+    fn phase100_every_campaign_operation_plays_all_its_voice_cues() {
+        use crate::mission::{Action, Mission};
+        use crate::transmission::{TransmissionQueue, mission_voice_map, voice_library};
+        let ops = crate::campaign::builtin_operations();
+        assert_eq!(ops.len(), 6);
+        for op in &ops {
+            let m = &op.mission;
+            let says = m.say_lines();
+            assert!(says.len() >= 25, "{}: {} lines", op.id, says.len());
+            let unvoiced: Vec<&str> = says.iter().filter(|(_, v)| v.is_none()).map(|(t, _)| *t).collect();
+            assert!(unvoiced.is_empty(), "{}: unvoiced transmissions {unvoiced:?}", op.id);
+            assert!(m.briefing.iter().any(|b| b.voice.is_some()), "{}: briefing voice", op.id);
+            assert!(m.debrief_win_voice.is_some() && m.debrief_lose_voice.is_some(), "{}: debrief voices", op.id);
+            // Every phase is reachable, so every scoped `say` can fire.
+            let idx = |id: &str| m.phases.iter().position(|p| p.id == id);
+            let mut reach = vec![false; m.phases.len()];
+            if let Some(r) = reach.first_mut() {
+                *r = true;
+            }
+            for _ in 0..m.phases.len() {
+                for t in &m.triggers {
+                    if t.phase.as_deref().and_then(idx).is_none_or(|p| reach[p]) {
+                        for a in &t.actions {
+                            if let Action::Phase(id) = a
+                                && let Some(p) = idx(id)
+                            {
+                                reach[p] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for t in &m.triggers {
+                let voiced = t.actions.iter().any(|a| matches!(a, Action::Say { voice: Some(_), .. }));
+                if voiced {
+                    let p = t.phase.as_deref().and_then(idx);
+                    assert!(p.is_none_or(|p| reach[p]), "{}: say in unreachable phase {:?}", op.id, t.phase);
+                }
+            }
+        }
+
+        let gd = crate::scd::default_game_dir();
+        if !gd.join("sounds").join("Voice").is_dir() {
+            return;
+        }
+        for r in crate::transmission::campaign_voice_report(&gd) {
+            assert!(r.complete(), "{}: {r:?}", r.op);
+        }
+        let lib = voice_library(Some(&gd));
+        let mut ga = GameAudio::offline(&gd).expect("FA sound banks");
+        let mut menu = MenuAudio::offline(&gd).expect("FA sound banks");
+        for op in &ops {
+            let says = op.mission.say_lines();
+            // Fire every line through the mission engine (one trigger, same tick, file order).
+            let actions: Vec<String> = says
+                .iter()
+                .map(|(t, v)| {
+                    assert!(!t.contains('"'), "{t}");
+                    format!("say \"{t}\" voice {}", v.unwrap())
+                })
+                .collect();
+            let src = format!(
+                "mission \"Voice {}\"\nmap TESTMAP\nvictory sandbox\narmy 0 faction red human\narmy 1 faction blue ai none\n\
+                 when at 0:01 do {}\n",
+                op.id,
+                actions.join("; ")
+            );
+            let mut w = crate::skirmish::tests::test_world(1);
+            w.set_mission(Mission::parse(&src).unwrap());
+            w.run(15);
+            let rt = w.mission().unwrap();
+            let fired: Vec<&str> = rt.voices.iter().map(|(_, c)| c.as_str()).collect();
+            let want: Vec<&str> = says.iter().map(|(_, v)| v.unwrap()).collect();
+            assert_eq!(fired, want, "{}", op.id);
+            // Transmission queue → audio, one line at a time.
+            let map = mission_voice_map(&rt.mission);
+            let mut q = TransmissionQueue::default();
+            let mut voiced = Vec::new();
+            for k in 0..want.len() {
+                // Fed as the mission says them (a same-tick burst beyond the queue cap drops
+                // its oldest lines by design).
+                q.sync_mission_log(&rt.log[..=k], |t| map.get(t).cloned(), &lib);
+                q.update(0.1, Some(false));
+                q.update(0.5, Some(false));
+                let line = q.subtitle().cloned().expect("a line on screen");
+                ga.dialogue_voice = None;
+                ga.announcer_voice = None;
+                assert_eq!(ga.pump_transmission(&mut q), Some(true), "{}: {:?}", op.id, line.cue);
+                assert!(q.current.as_ref().unwrap().voiced);
+                if lib.get(line.cue.as_deref().unwrap()).is_some() {
+                    assert!(line.from_fa, "{:?}: FA subtitle text", line.cue);
+                }
+                voiced.push(line.cue.clone().unwrap());
+                if let Some(v) = ga.dialogue_voice.take() {
+                    ga.engine.fade_out(v, 0.0);
+                }
+                ga.engine.render(64);
+                q.update(2.0, Some(false));
+            }
+            assert_eq!(voiced, want.iter().map(|c| c.to_string()).collect::<Vec<_>>(), "{}", op.id);
+            for c in &want {
+                assert!(ga.played.get(*c).is_some_and(|n| *n > 0), "{}: {c} never played", op.id);
+            }
+            // Briefing and debrief voices in the menu.
+            let m = &op.mission;
+            for cue in [m.briefing.iter().find_map(|b| b.voice.clone()), m.debrief_win_voice.clone(), m.debrief_lose_voice.clone()]
+            {
+                let cue = cue.unwrap();
+                assert!(menu.set_voice(Some(&cue)), "{}: {cue}", op.id);
+                assert_eq!(menu.voice(), Some(cue.as_str()));
+            }
+        }
+        assert!(menu.set_voice(None));
+        assert!(menu.play_ui(crate::ui_parity::menu_cues::CLICK));
+        // Every HUD sound request names a playable cue.
+        for snd in crate::ui_parity::UiSound::all() {
+            assert!(ga.play(&snd.cue(), SPEC_UI, None, 1.0), "{snd:?} -> {}", snd.cue());
+        }
+    }
+
     #[test]
     fn unit_ack_cues_resolve_for_move_build_attack_and_stop_before_sim_tick() {
         use crate::pending_orders::{AckUnitInfo, OrderFeedbackKind};
