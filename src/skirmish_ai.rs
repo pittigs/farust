@@ -391,6 +391,8 @@ pub struct Profile {
     /// Phase 82: at most this many factories produce at a time (the oldest; 0 = all), so a
     /// softened adaptive AI does not keep running every factory it built while harder.
     pub busy_fac: usize,
+    /// Phase 82: units each fixed wave grows by (`wave_units + wave_grow * waves`, at most 30).
+    pub wave_grow: usize,
 }
 
 impl Profile {
@@ -464,6 +466,7 @@ impl Profile {
             idle_delay: 0,
             mex_cap: 0,
             busy_fac: 0,
+            wave_grow: 4,
         };
         match d {
             Difficulty::Easy => Self {
@@ -711,6 +714,7 @@ profile_knobs!(
     idle_delay,
     mex_cap,
     busy_fac,
+    wave_grow,
 );
 
 impl Profile {
@@ -3248,7 +3252,7 @@ impl Smart {
                 }
                 let target = self.choose_target(v, v.gather, power, None);
                 let ready = if p.wave_units > 0 {
-                    army.len() >= (p.wave_units + 4 * self.waves as usize).min(30)
+                    army.len() >= (p.wave_units + p.wave_grow * self.waves as usize).min(30)
                 } else {
                     let risk = target.map(|t| t.1).unwrap_or(0);
                     let need = (risk * p.attack_ratio / 100).max(p.min_attack_power);
@@ -3742,21 +3746,6 @@ mod tests {
         assert_eq!(q, vec![100, 2675, -1001, 333_333_333_333, 900], "{q:?}");
     }
 
-    /// Plays `ais` on the test catalog; returns the world (stops at a result).
-    fn play_ais(seed: u64, ais: &mut [ScriptedAi; 2], ticks: u64) -> Skirmish {
-        let mut w = test_world(seed);
-        for _ in 0..ticks {
-            for ai in ais.iter_mut() {
-                ai.think(&mut w);
-            }
-            w.step();
-            if w.result().is_some() {
-                break;
-            }
-        }
-        w
-    }
-
     #[test]
     fn adaptive_tracks_the_opponent_within_its_limits() {
         use adaptive::{EVAL_TICKS, LEVEL_MAX};
@@ -3812,7 +3801,7 @@ mod tests {
             assert!(vs_idle.2 == 0 && vs_idle.3 < 0, "bottoms out against an idle opponent: {ends:?}");
             assert_eq!(vs_hard.2 > c.start, vs_hard.3 > 0, "ends on the side of its lead: {ends:?}");
         }
-        assert!(ends.iter().any(|e| e.0.is_some() && e.4 > c.start + 200), "climbs against hard: {ends:?}");
+        assert!(ends.iter().any(|e| e.0.is_some() && e.4 > c.start && e.2 > c.start), "climbs against hard: {ends:?}");
     }
 
     #[test]
@@ -3837,7 +3826,7 @@ mod tests {
         // Off by default: every shipped profile keeps its behaviour.
         for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Hard19, Difficulty::Hard52] {
             let p = Profile::of(d);
-            assert_eq!((p.idle_delay, p.mex_cap, p.busy_fac), (0, 0, 0), "{d}");
+            assert_eq!((p.idle_delay, p.mex_cap, p.busy_fac, p.wave_grow), (0, 0, 0, 4), "{d}");
         }
     }
 
@@ -4074,7 +4063,7 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 68);
+        assert_eq!(Profile::KNOBS.len(), 69);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 

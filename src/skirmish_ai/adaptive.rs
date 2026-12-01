@@ -13,10 +13,12 @@
 //!   last [`TRADE_SAMPLES`]). Income dominates (weights 10 : 2 : 1 : 2 : 0 : 1 for income,
 //!   army, trade, territory, tech, APM): the economy decides long games, while army value and
 //!   trade swing with every engagement.
-//! - **Controller** ([`Cfg`]): a velocity-form PI on the lead with a dead-band (±60), a rate
-//!   limit of 50 per evaluation (100 per minute) that opens to 150 (300 per minute, gains
-//!   doubled) only while the lead is clear (≥ 150 either way), and hard bounds `0..=1000`. It
-//!   starts at 650 (between `normal` and `hard`) and nothing moves before the 1-minute warm-up.
+//! - **Controller** ([`Cfg`]): a velocity-form PI on the lead with a dead-band (±60) and hard
+//!   bounds `0..=1000`. Rate limit: 50 per evaluation (100 per minute) either way; while the
+//!   lead is clear (≥ 150) the gains double and falling may go 150 per evaluation (300 per
+//!   minute). Below level 500 the target lead shifts in the player's favour (`mercy`, up to
+//!   +300 at level 0). It starts at 800 (between `normal` and `hard`); nothing moves before
+//!   the 1-minute warm-up.
 //! - **Mapping** ([`profile_at`]): the level picks a point on a piecewise-linear path of
 //!   profiles — 0 the soft `data/ai/adaptive-floor.profile`, 500 `normal`, 1000 the tuned
 //!   `hard` — interpolating every knob (switches flip half-way), so eco build rate, decision
@@ -90,10 +92,14 @@ impl Default for Cfg {
         // Phase 82 dev-set sweeps (`ai-tune eval adaptive:... standin-weak|standin-strong`,
         // docs/PLAN.md): an income-heavy lead (army value and damage trade mislead — a big idle
         // army is no progress while the other side out-ecos it 2:1; who techs first says
-        // little), a start a little above normal, a 1-minute warm-up (a beginner's economy is
-        // visible by then) and a fast rate only while the lead is clear.
+        // little); a start near hard, because a good player's economy only pulls away after
+        // 5–8 minutes and a late climb never catches up, while a beginner's is obvious after
+        // one minute (warm-up) and the fast fall gets there within ~3 minutes; a fast rate only
+        // while the lead is clear, rising more slowly than falling (an economy answers late, so a
+        // fast climb overshoots); and mercy, because at equal income a weaker player still
+        // loses the fights.
         Self {
-            start: 650,
+            start: 800,
             warmup: 600,
             dead_band: 60,
             kp: 600,
@@ -103,8 +109,8 @@ impl Default for Cfg {
             fast_until: u64::MAX,
             fast: 150,
             fast_lead: 150,
-            fast_up: 150,
-            mercy: 0,
+            fast_up: 50,
+            mercy: 300,
             weights: [10, 2, 1, 2, 0, 1],
             floor: *floor(),
             mid: Profile::of(Difficulty::Normal),
@@ -300,12 +306,11 @@ pub fn sample(w: &Skirmish, me: ArmyId) -> Sample {
             s[k].army += w.catalog().get(&u.type_id).map_or(0, |t| t.cost_mass) / SCALE;
         }
     }
-    for k in 0..2 {
-        s[k].tier = tier[k];
-        if n[k] > 1 {
-            let x = &mut s[k];
+    for ((x, t), n) in s.iter_mut().zip(tier).zip(n) {
+        x.tier = t;
+        if n > 1 {
             for v in [&mut x.inc, &mut x.army, &mut x.dmg, &mut x.kills, &mut x.lost, &mut x.mex, &mut x.apm] {
-                *v /= n[k];
+                *v /= n;
             }
         }
     }
@@ -333,14 +338,14 @@ impl Adapt {
 
     /// Per-metric differences and their weighted mean over the sample window.
     fn measure(&self) -> ([i64; 6], i64) {
-        let n = self.samples.len().min(AVG_SAMPLES).max(1);
+        let n = self.samples.len().clamp(1, AVG_SAMPLES);
         let recent = self.samples.iter().rev().take(n);
         let mut avg = [Side::default(); 2];
         for smp in recent {
-            for k in 0..2 {
-                avg[k].inc += smp.s[k].inc;
-                avg[k].army += smp.s[k].army;
-                avg[k].mex += smp.s[k].mex;
+            for (a, x) in avg.iter_mut().zip(smp.s) {
+                a.inc += x.inc;
+                a.army += x.army;
+                a.mex += x.mex;
             }
         }
         let n = n as i64;

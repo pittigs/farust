@@ -34,3 +34,4 @@ mex_cap = 6
 wave_units = 6
 threat_targets = 0
 busy_fac = 1
+wave_grow = 2

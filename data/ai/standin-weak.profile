@@ -2,7 +2,7 @@
 # Plays like a beginner through the normal command path: slow reactions (a decision every
 # 4 s, at most 3 orders each), factories and engineers left idle for 20 s, a sloppy
 # opening, few engineers and factories, late tech, no scouting, and small fixed waves sent
-# without looking at the defence.
+# without looking at the defence (8 units, one more each wave).
 base = normal
 think = 40
 max_cmds = 3
@@ -31,3 +31,4 @@ fac_t2_income = 25
 fac_t3_income = 60
 air = 0
 idle_delay = 200
+wave_grow = 1
