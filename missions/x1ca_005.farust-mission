@@ -13,12 +13,12 @@ map X1CA_005
 victory sandbox
 
 # --- Briefing & debriefing ---
-briefing "[Date]: 26-September-3847"
+briefing "[Date]: 26-September-3847" voice X05_B01
 briefing "[HQ]: After Hades, QAI goes. The Seven Hand Node led us to Pearl II, where its mainframe sits under a mountain of Cybran hardware."
 briefing "[HQ]: Hex5 holds the ground where Fletcher wants to land. Push him off it, then finish him in his southern fortress."
 briefing "[HQ]: When the way is clear, Dr. Brackman comes down in person to pull QAI's plug. Nothing touches him, Commander. Nothing."
-debrief victory "[Brackman]: There we are. Quiet at last. Do you know, I think it was frightened at the end? Thank you, Commander."
-debrief defeat "[HQ]: Pearl II is lost, and QAI is still awake. We will not get a second shot at this."
+debrief victory "[Brackman]: There we are. Quiet at last. Do you know, I think it was frightened at the end? Thank you, Commander." voice X05_Brackman__04026
+debrief defeat "[HQ]: Pearl II is lost, and QAI is still awake. We will not get a second shot at this." voice X05_Hall_DB01_04027
 
 # --- Phases (X1CA_005 M1Area / M2Area / M3Area) ---
 phase m1 "Pearl II: the landing zone" area M1Area
@@ -540,68 +540,68 @@ start 4 URL0402 x1 at 730.5,323.5
 # Phase m1 — Fletcher's landing zone
 # ------------------------------------------------------------------------------
 during m1
-when at 0:00 do camera Cam_1_1 zoom 120; nis 0:10; camera Cam_1_2 zoom 120 over 0:03; camera Cam_1_4 zoom 110 over 0:04; camera Cam_1_5 zoom 90 over 0:03; say "[HQ]: You're on Pearl II, Commander. Hex5 has dug in right where Fletcher needs to land, east of you. Clear it. HQ out."
-when at 0:12 do say "[Fletcher]: I'm sitting in orbit with a fleet's worth of hardware and nowhere to put it. Make me a hole, Commander."
-when at 0:30 do say "[HQ]: Hex5 also runs three resource camps and a prison. We think one of the Loyalist commanders is in that prison. HQ out."
-when at 2:00 do say "[Hex5]: Oh, it's YOU. QAI said you'd come. QAI says a lot of things about you."
+when at 0:00 do camera Cam_1_1 zoom 120; nis 0:10; camera Cam_1_2 zoom 120 over 0:03; camera Cam_1_4 zoom 110 over 0:04; camera Cam_1_5 zoom 90 over 0:03; say "[HQ]: You're on Pearl II, Commander. Hex5 has dug in right where Fletcher needs to land, east of you. Clear it. HQ out." voice X05_HQ_M01_03788
+when at 0:12 do say "[Fletcher]: I'm sitting in orbit with a fleet's worth of hardware and nowhere to put it. Make me a hole, Commander." voice X05_HQ_M01_03795
+when at 0:30 do say "[HQ]: Hex5 also runs three resource camps and a prison. We think one of the Loyalist commanders is in that prison. HQ out." voice X05_Rhiza_M01_03818
+when at 2:00 do say "[Hex5]: Oh, it's YOU. QAI said you'd come. QAI says a lot of things about you." voice X05_Hex5_M01_03789
 when every 2:30 from 2:00 do spawn 2 URL0107 x4 at 700.5,605.5 attack 284.5,599.5; spawn 2 URL0103 x2 at 700.5,605.5 attack 284.5,599.5
 when every 3:00 from 3:00 do spawn 2 URA0103 x3 at 682.5,592.5 attack 284.5,599.5
 when difficulty hard and every 2:30 from 3:15 do spawn 2 URL0202 x4 at 700.5,605.5 attack 284.5,599.5
-when difficulty easy and at 1:00 do say "[Fletcher]: Here's something to hold you over."; reinforce 0 UEL0202 x6 at 300.5,640.5 move 300.5,600.5 in 0:30
-when count 2 structures in area M1_ResourceBase1_Area == 0 and count 2 structures in area M1_ResourceBase2_Area == 0 and count 2 structures in area M1_ResourceBase3_Area == 0 do objective m1_fire complete; say "[HQ]: All three resource camps are down. Hex5 is running on fumes. HQ out."
-when count 2 structures in 567.5,679.5 r40 <= 1 do objective m1_prison complete; say "[HQ]: The prison guards are gone. The Loyalist commander is out and asking for orders -- she's yours. HQ out."; spawn 0 UAL0301 x1 at 560.5,672.5
+when difficulty easy and at 1:00 do say "[Fletcher]: Here's something to hold you over." voice X05_HQ_M01_04939; reinforce 0 UEL0202 x6 at 300.5,640.5 move 300.5,600.5 in 0:30
+when count 2 structures in area M1_ResourceBase1_Area == 0 and count 2 structures in area M1_ResourceBase2_Area == 0 and count 2 structures in area M1_ResourceBase3_Area == 0 do objective m1_fire complete; say "[HQ]: All three resource camps are down. Hex5 is running on fumes. HQ out." voice X05_HQ_M01_03814
+when count 2 structures in 567.5,679.5 r40 <= 1 do objective m1_prison complete; say "[HQ]: The prison guards are gone. The Loyalist commander is out and asking for orders -- she's yours. HQ out." voice X05_Amalia_M01_03822; spawn 0 UAL0301 x1 at 560.5,672.5
 # Like FA's objective: Hex5's factories and defences in the zone (economy buildings do not count)
-when count 2 URB0201 in area M1_FletcherLandingArea == 0 and count 2 URB0202 in area M1_FletcherLandingArea == 0 and count 2 URB0301 in area M1_FletcherLandingArea == 0 and count 2 URB0302 in area M1_FletcherLandingArea == 0 and count 2 URB2101 in area M1_FletcherLandingArea == 0 and count 2 URB2104 in area M1_FletcherLandingArea == 0 and count 2 URB2204 in area M1_FletcherLandingArea == 0 and count 2 URB2301 in area M1_FletcherLandingArea == 0 do objective m1_lz complete; defeat 2; say "[Fletcher]: That's what I like to see. Coming down!"; phase m2
-when at 35:00 do say "[Fletcher]: Commander, I can't hold orbit forever. Ten minutes and I'm gone."
-when at 45:00 do objective m1_lz fail; say "[HQ]: Fletcher has pulled out. Without him we cannot take Pearl II."; lose 0
+when count 2 URB0201 in area M1_FletcherLandingArea == 0 and count 2 URB0202 in area M1_FletcherLandingArea == 0 and count 2 URB0301 in area M1_FletcherLandingArea == 0 and count 2 URB0302 in area M1_FletcherLandingArea == 0 and count 2 URB2101 in area M1_FletcherLandingArea == 0 and count 2 URB2104 in area M1_FletcherLandingArea == 0 and count 2 URB2204 in area M1_FletcherLandingArea == 0 and count 2 URB2301 in area M1_FletcherLandingArea == 0 do objective m1_lz complete; defeat 2; say "[Fletcher]: That's what I like to see. Coming down!" voice X05_Fletcher_M01_03796; phase m2
+when at 35:00 do say "[Fletcher]: Commander, I can't hold orbit forever. Ten minutes and I'm gone." voice X05_HQ_M01_03794
+when at 45:00 do objective m1_lz fail; say "[HQ]: Fletcher has pulled out. Without him we cannot take Pearl II." voice X05_HQ_DB01_04956; lose 0
 
 # ------------------------------------------------------------------------------
 # Phase m2 — Hex5's southern fortress (map expands south); Fletcher builds up
 # ------------------------------------------------------------------------------
 during m2
-when at 0:00 do nis 0:08; camera Cam_2_1 zoom 130 over 0:04; camera Cam_2_2 zoom 110 over 0:04; say "[HQ]: Fletcher is down. Hex5's fortress is in the southern mountains -- he's been building experimentals in there. Kill him. HQ out."; spawn 1 UEL0001 x1 at 801.5,505.5; spawn 1 UEB1105 x1 at 813.5,516.5; spawn 1 UEB0302 x1 at 822.5,519.5; spawn 1 UEB1105 x1 at 811.5,522.5; spawn 1 UEB1105 x1 at 819.5,510.5; spawn 1 UEB1101 x1 at 784.5,514.5; spawn 1 UEB1101 x1 at 786.5,516.5; spawn 1 UEB1101 x1 at 784.5,508.5; spawn 1 UEB0302 x1 at 789.5,511.5; spawn 1 UEB1101 x1 at 786.5,522.5; spawn 1 UEB0301 x1 at 781.5,519.5; spawn 1 UEB1101 x1 at 792.5,516.5; spawn 1 UEB1101 x1 at 778.5,514.5; spawn 1 UEB0302 x1 at 814.5,511.5; spawn 1 UEB2204 x1 at 845.5,545.5; spawn 1 UEB2301 x1 at 815.5,490.5; spawn 1 UEB2301 x1 at 811.5,520.5; spawn 1 UEB2204 x1 at 811.5,506.5; spawn 1 UEB2301 x1 at 788.5,490.5; spawn 1 UEB2204 x1 at 758.5,483.5; spawn 1 UEB2301 x1 at 786.5,520.5; spawn 1 UEB2204 x1 at 792.5,506.5; spawn 1 UEB2204 x1 at 847.5,482.5; spawn 1 UEB2204 x1 at 758.5,545.5; spawn 1 UEB2204 x1 at 845.5,516.5; spawn 1 UEB2204 x1 at 784.5,568.5; spawn 1 UEB4201 x1 at 784.5,566.5; spawn 1 UEB2301 x1 at 784.5,570.5; spawn 1 UEB2204 x1 at 758.5,517.5; spawn 1 UEB2301 x1 at 819.5,570.5; spawn 1 UEB2204 x1 at 819.5,568.5; spawn 1 UEB2204 x1 at 798.5,508.5; spawn 1 UEB2301 x1 at 857.5,546.5; spawn 1 UEB2301 x1 at 740.5,551.5; spawn 1 UEB5202 x1 at 845.5,541.5; spawn 1 UEB2301 x1 at 746.5,487.5; spawn 1 UEB5202 x1 at 758.5,541.5; spawn 1 UEB2301 x1 at 857.5,486.5; spawn 1 UEB1201 x1 at 815.5,520.5; spawn 1 UEB1101 x1 at 817.5,516.5; spawn 1 UEB1101 x1 at 819.5,514.5; spawn 1 UEB1201 x1 at 823.5,512.5; spawn 1 UEB3104 x1 at 802.5,527.5; spawn 1 UEB4301 x1 at 845.5,498.5; spawn 1 UEB4301 x1 at 845.5,534.5; spawn 1 UEB4301 x1 at 758.5,535.5; spawn 1 UEB4301 x1 at 758.5,499.5; spawn 1 UEB4301 x1 at 780.5,506.5; spawn 1 UEB4301 x1 at 823.5,506.5
-when at 0:10 do say "[Fletcher]: Base is up. I'll be building Fatboys as fast as this rock lets me."
-when at 0:30 do say "[Hex5]: Fletcher! QAI has a special message for you. It's very, very large."
+when at 0:00 do nis 0:08; camera Cam_2_1 zoom 130 over 0:04; camera Cam_2_2 zoom 110 over 0:04; say "[HQ]: Fletcher is down. Hex5's fortress is in the southern mountains -- he's been building experimentals in there. Kill him. HQ out." voice X05_Brackman_M01_04438; spawn 1 UEL0001 x1 at 801.5,505.5; spawn 1 UEB1105 x1 at 813.5,516.5; spawn 1 UEB0302 x1 at 822.5,519.5; spawn 1 UEB1105 x1 at 811.5,522.5; spawn 1 UEB1105 x1 at 819.5,510.5; spawn 1 UEB1101 x1 at 784.5,514.5; spawn 1 UEB1101 x1 at 786.5,516.5; spawn 1 UEB1101 x1 at 784.5,508.5; spawn 1 UEB0302 x1 at 789.5,511.5; spawn 1 UEB1101 x1 at 786.5,522.5; spawn 1 UEB0301 x1 at 781.5,519.5; spawn 1 UEB1101 x1 at 792.5,516.5; spawn 1 UEB1101 x1 at 778.5,514.5; spawn 1 UEB0302 x1 at 814.5,511.5; spawn 1 UEB2204 x1 at 845.5,545.5; spawn 1 UEB2301 x1 at 815.5,490.5; spawn 1 UEB2301 x1 at 811.5,520.5; spawn 1 UEB2204 x1 at 811.5,506.5; spawn 1 UEB2301 x1 at 788.5,490.5; spawn 1 UEB2204 x1 at 758.5,483.5; spawn 1 UEB2301 x1 at 786.5,520.5; spawn 1 UEB2204 x1 at 792.5,506.5; spawn 1 UEB2204 x1 at 847.5,482.5; spawn 1 UEB2204 x1 at 758.5,545.5; spawn 1 UEB2204 x1 at 845.5,516.5; spawn 1 UEB2204 x1 at 784.5,568.5; spawn 1 UEB4201 x1 at 784.5,566.5; spawn 1 UEB2301 x1 at 784.5,570.5; spawn 1 UEB2204 x1 at 758.5,517.5; spawn 1 UEB2301 x1 at 819.5,570.5; spawn 1 UEB2204 x1 at 819.5,568.5; spawn 1 UEB2204 x1 at 798.5,508.5; spawn 1 UEB2301 x1 at 857.5,546.5; spawn 1 UEB2301 x1 at 740.5,551.5; spawn 1 UEB5202 x1 at 845.5,541.5; spawn 1 UEB2301 x1 at 746.5,487.5; spawn 1 UEB5202 x1 at 758.5,541.5; spawn 1 UEB2301 x1 at 857.5,486.5; spawn 1 UEB1201 x1 at 815.5,520.5; spawn 1 UEB1101 x1 at 817.5,516.5; spawn 1 UEB1101 x1 at 819.5,514.5; spawn 1 UEB1201 x1 at 823.5,512.5; spawn 1 UEB3104 x1 at 802.5,527.5; spawn 1 UEB4301 x1 at 845.5,498.5; spawn 1 UEB4301 x1 at 845.5,534.5; spawn 1 UEB4301 x1 at 758.5,535.5; spawn 1 UEB4301 x1 at 758.5,499.5; spawn 1 UEB4301 x1 at 780.5,506.5; spawn 1 UEB4301 x1 at 823.5,506.5
+when at 0:10 do say "[Fletcher]: Base is up. I'll be building Fatboys as fast as this rock lets me." voice X05_Fletcher_M02_04711
+when at 0:30 do say "[Hex5]: Fletcher! QAI has a special message for you. It's very, very large." voice X05_Hex5_M02_03825
 when every 2:30 from 1:00 do spawn 3 URL0303 x3 at 775.5,698.5 attack 801.5,505.5; spawn 3 URL0202 x4 at 464.5,703.5 attack 284.5,599.5
 when every 3:00 from 2:00 do spawn 3 URA0203 x2 at 919.5,822.5 attack 284.5,599.5; spawn 3 URA0203 x2 at 866.5,583.5 attack 801.5,505.5
 when difficulty hard and every 2:30 from 2:00 do spawn 3 URL0303 x3 at 464.5,703.5 attack 284.5,599.5
 # Experimental set pieces: Hex5's Monkeylords walk north one at a time
-when at 6:00 do say "[HQ]: Monkeylord coming out of the mountains, heading for Fletcher! HQ out."; spawn 3 URL0402 x1 at 727.5,900.5 attack 801.5,505.5
-when difficulty hard and at 12:00 do say "[HQ]: Second Monkeylord, also going for Fletcher. HQ out."; spawn 3 URL0402 x1 at 621.5,926.5 attack 801.5,505.5
+when at 6:00 do say "[HQ]: Monkeylord coming out of the mountains, heading for Fletcher! HQ out." voice X05_HQ_M02_04943; spawn 3 URL0402 x1 at 727.5,900.5 attack 801.5,505.5
+when difficulty hard and at 12:00 do say "[HQ]: Second Monkeylord, also going for Fletcher. HQ out." voice X05_Fletcher_M02_05111; spawn 3 URL0402 x1 at 621.5,926.5 attack 801.5,505.5
 when difficulty hard and at 9:00 do spawn 3 URA0401 x1 at 864.5,830.0 attack 284.5,599.5
 when every 4:00 from 4:00 do spawn 1 UEL0303 x6 at 801.5,560.5 attack 884.5,908.5
-when at 8:00 do say "[Fletcher]: First Fatboy's rolling. Point me at something."; spawn 1 UEL0401 x1 at 806.5,560.5 attack 884.5,908.5
+when at 8:00 do say "[Fletcher]: First Fatboy's rolling. Point me at something." voice X05_Fletcher_M02_04712; spawn 1 UEL0401 x1 at 806.5,560.5 attack 884.5,908.5
 when at 16:00 do spawn 1 UEL0401 x1 at 806.5,560.5 attack 884.5,908.5
-when at 0:05 and dead commander 1 and objective m2_fletcher active do objective m2_fletcher fail; say "[HQ]: Fletcher's ACU is down! He made it to an escape pod. His base is on its own. HQ out."
-when dead commander 3 do objective m2_hex5 complete; objective m2_fletcher complete; defeat 3; say "[Hex5]: QAI ... QAI, help me--"; say "[HQ]: Hex5 is dead. And Commander -- Brackman is on his way down. HQ out."; phase m3
-when at 50:00 do say "[HQ]: Hex5 is still breathing and QAI is moving its defences up. We have ten minutes, Commander. HQ out."
-when at 60:00 do objective m2_hex5 fail; say "[HQ]: QAI has sealed the mainframe. We're too late."; lose 0
+when at 0:05 and dead commander 1 and objective m2_fletcher active do objective m2_fletcher fail; say "[HQ]: Fletcher's ACU is down! He made it to an escape pod. His base is on its own. HQ out." voice X05_Fletcher_M03_04715
+when dead commander 3 do objective m2_hex5 complete; objective m2_fletcher complete; defeat 3; say "[Hex5]: QAI ... QAI, help me--" voice X05_Hex5_T01_04436; say "[HQ]: Hex5 is dead. And Commander -- Brackman is on his way down. HQ out." voice X05_HQ_M02_03854; phase m3
+when at 50:00 do say "[HQ]: Hex5 is still breathing and QAI is moving its defences up. We have ten minutes, Commander. HQ out." voice X05_Fletcher_M02_03847
+when at 60:00 do objective m2_hex5 fail; say "[HQ]: QAI has sealed the mainframe. We're too late." voice X05_Hall_M03_03867; lose 0
 
 # ------------------------------------------------------------------------------
 # Phase m3 — QAI's mainframe and Brackman's escort (full map)
 # ------------------------------------------------------------------------------
 during m3
-when at 0:00 do nis 0:10; camera Cam_3_1 zoom 140 over 0:03; camera Cam_3_2 zoom 120 over 0:04; camera Cam_3_4 zoom 110 over 0:03; say "[QAI]: You cannot stop what is already finished."; spawn 5 XRL0403 x1 at 37.5,641.5 move 300.5,600.5
-when at 0:12 do say "[Brackman]: Hello, Commander! I'm coming in on the west side in my, ah, little walker. I'll wait at your base until you have cleared the way to the mainframe."
-when at 0:30 do say "[HQ]: QAI's land base guards the approach to the mainframe. Its factories go first, then Brackman walks in. HQ out."; reinforce 0 XEL0305 x6 at 300.5,560.5 move 330.5,540.5 in 0:40
+when at 0:00 do nis 0:10; camera Cam_3_1 zoom 140 over 0:03; camera Cam_3_2 zoom 120 over 0:04; camera Cam_3_4 zoom 110 over 0:03; say "[QAI]: You cannot stop what is already finished." voice X05_QAI_M02_03855; spawn 5 XRL0403 x1 at 37.5,641.5 move 300.5,600.5
+when at 0:12 do say "[Brackman]: Hello, Commander! I'm coming in on the west side in my, ah, little walker. I'll wait at your base until you have cleared the way to the mainframe." voice X05_Brackman_M02_03843
+when at 0:30 do say "[HQ]: QAI's land base guards the approach to the mainframe. Its factories go first, then Brackman walks in. HQ out." voice X05_HQ_M03_03879; reinforce 0 XEL0305 x6 at 300.5,560.5 move 330.5,540.5 in 0:40
 when every 2:30 from 1:30 and objective m3_path active do spawn 4 URL0303 x3 at 652.5,297.5 attack 300.5,600.5; spawn 4 URL0202 x4 at 464.5,172.5 attack 300.5,600.5
 when every 3:00 from 2:00 and objective m3_path active do spawn 4 URA0203 x4 at 740.5,210.5 attack 300.5,600.5
 when difficulty hard and every 2:30 from 2:00 and objective m3_path active do spawn 4 XRL0305 x3 at 652.5,297.5 attack 300.5,600.5
 # Experimental set pieces from QAI's experimental base
-when at 5:00 and objective m3_path active do say "[QAI]: I have built something for your doctor."; spawn 4 URL0402 x1 at 468.5,250.5 attack 300.5,600.5
-when at 10:00 and objective m3_path active do say "[HQ]: QAI is sending a Fatboy it stole from us! HQ out."; spawn 4 UEL0401 x1 at 457.0,243.0 attack 300.5,600.5
+when at 5:00 and objective m3_path active do say "[QAI]: I have built something for your doctor." voice X05_QAI_M03_04446; spawn 4 URL0402 x1 at 468.5,250.5 attack 300.5,600.5
+when at 10:00 and objective m3_path active do say "[HQ]: QAI is sending a Fatboy it stole from us! HQ out." voice X05_HQ_M03_04445; spawn 4 UEL0401 x1 at 457.0,243.0 attack 300.5,600.5
 when difficulty hard and at 7:30 and objective m3_path active do spawn 4 URA0401 x1 at 468.5,251.0 attack 300.5,600.5
-when count 4 URB0301 in area M3_QAI_Land_Base == 0 and count 4 URB0302 in area M3_QAI_Land_Base == 0 do objective m3_path complete; say "[HQ]: The way is open. Dr. Brackman, you're clear to go. HQ out."; say "[Brackman]: Oh, splendid. Off we go, then."; say "[QAI]: Pulling my defences back. Come, then, doctor."; order 5 XRL0403 move 648.5,227.5
-when count 4 structures in area M3_QAI_Exper_Base == 0 do objective m3_exp complete; say "[HQ]: QAI's experimental yard is rubble. HQ out."
-when count 5 XRL0403 in area M3_BrackmanEscortArea >= 1 do objective m3_escort complete; objective m3_brackman complete; say "[Brackman]: Now then, QAI. Let us have a little chat."
-when at 0:05 and count 5 XRL0403 == 0 and objective m3_brackman active do objective m3_brackman fail; say "[HQ]: Brackman is down! Get him out of there -- this operation is over."; lose 0
-when at 45:00 do say "[QAI]: Your doctor is old. I am patient."
-when at 55:00 do objective m3_escort fail; say "[HQ]: QAI has copied itself off Pearl II. We were too slow."; lose 0
-when objective m3_escort complete do say "[QAI]: ..."; defeat 4
+when count 4 URB0301 in area M3_QAI_Land_Base == 0 and count 4 URB0302 in area M3_QAI_Land_Base == 0 do objective m3_path complete; say "[HQ]: The way is open. Dr. Brackman, you're clear to go. HQ out." voice X05_HQ_M03_03888; say "[Brackman]: Oh, splendid. Off we go, then." voice X05_HQ_M03_03868; say "[QAI]: Pulling my defences back. Come, then, doctor." voice X05_QAI_M03_04448; order 5 XRL0403 move 648.5,227.5
+when count 4 structures in area M3_QAI_Exper_Base == 0 do objective m3_exp complete; say "[HQ]: QAI's experimental yard is rubble. HQ out." voice X05_HQ_M03_03882
+when count 5 XRL0403 in area M3_BrackmanEscortArea >= 1 do objective m3_escort complete; objective m3_brackman complete; say "[Brackman]: Now then, QAI. Let us have a little chat." voice X05_Brackman_M03_04447
+when at 0:05 and count 5 XRL0403 == 0 and objective m3_brackman active do objective m3_brackman fail; say "[HQ]: Brackman is down! Get him out of there -- this operation is over." voice X05_Hall_M03_03870; lose 0
+when at 45:00 do say "[QAI]: Your doctor is old. I am patient." voice X05_HQ_M03_03869
+when at 55:00 do objective m3_escort fail; say "[HQ]: QAI has copied itself off Pearl II. We were too slow." voice X05_HQ_DB01_04956; lose 0
+when objective m3_escort complete do say "[QAI]: ..." voice X05_QAI_M03_04450; defeat 4
 
 # ------------------------------------------------------------------------------
 # Victory & defeat (any phase)
 # ------------------------------------------------------------------------------
 during all
-when all primary complete do say "[HQ]: QAI is offline. Outstanding work, Commander."; win 0
-when dead commander 0 do say "[HQ]: We've lost the Commander. Pull back."; lose 0
+when all primary complete do say "[HQ]: QAI is offline. Outstanding work, Commander." voice X05_Brackman_M03_03895; win 0
+when dead commander 0 do say "[HQ]: We've lost the Commander. Pull back." voice X05_HQ_DB01_04957; lose 0

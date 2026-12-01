@@ -96,6 +96,7 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_SNAPSHOT_SELECT", Class::Test, "snapshot hook: preselect units / open card panels"),
     env("FARUST_SNAPSHOT_TAB", Class::Test, "snapshot hook: command card tech tab"),
     env("FARUST_SNAPSHOT_HOVER", Class::Test, "snapshot hook: hover the first card entry"),
+    env("FARUST_SNAPSHOT_WHEEL", Class::Test, "snapshot hook: open the ping wheel and place a marker"),
     // --- rendezvous server --------------------------------------------------------------
     env("FARUST_RENDEZVOUS_MODS_DIR", Class::Server, "server: hosted mod archives"),
     env("FARUST_RENDEZVOUS_REPLAY_DIR", Class::Server, "server: shared replay store"),

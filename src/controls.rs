@@ -210,6 +210,25 @@ pub struct UiState {
     pub nis_skipped: Option<u64>,
     /// Phase 67: mission phase changes already announced.
     pub mission_phases: usize,
+    // ----- Phase 100 interface parity -----
+    /// Live Ctrl modifier (selection-grid Ctrl+click).
+    pub ctrl_held: bool,
+    /// Mission dialogue: subtitles shown one line at a time, voiced by the audio side.
+    pub transmissions: crate::transmission::TransmissionQueue,
+    /// Real time of the last transmission update.
+    pub transmissions_at: Option<Instant>,
+    /// Cached `say` caption → voice cue map of the running mission (keyed by its address).
+    pub mission_voice_map: Option<(usize, std::sync::Arc<std::collections::HashMap<String, String>>)>,
+    /// UI sound requests for the audio side.
+    pub ui_sounds: Vec<crate::ui_parity::UiSound>,
+    /// Client-side enhancement queue.
+    pub enh_queue: crate::ui_parity::EnhQueue,
+    /// Tab-style sub-group cycle.
+    pub subgroup: Option<crate::ui_parity::SubgroupCycle>,
+    /// Open ping / marker wheel.
+    pub ping_wheel: Option<crate::ui_parity::PingWheel>,
+    /// Economy overlay (per-unit income / drain over own units).
+    pub econ_overlay: bool,
 }
 
 impl UiState {
@@ -543,100 +562,6 @@ pub fn project_to_screen(camera: &OrbitCamera, p: [f32; 3], width: f32, height: 
 // ---------------------------------------------------------------------------
 // Stats card
 // ---------------------------------------------------------------------------
-
-/// Sustained DPS of a unit (whole HP per second).
-pub fn unit_dps(u: &crate::skirmish::Unit) -> f64 {
-    u.weapons
-        .iter()
-        .map(|w| (w.damage * w.burst.shots()) as f64 / SCALE as f64 * TICK_HZ as f64 / w.reset.max(1) as f64)
-        .sum()
-}
-
-fn fmt_k(v: i64) -> String {
-    let whole = v / SCALE;
-    if whole.abs() >= 10_000 { format!("{}K", whole / 1000) } else { whole.to_string() }
-}
-
-/// Text lines for the hover / selection stats card (`header`, then details).
-pub fn unit_card_lines(world: &Skirmish, id: UnitId, selection_count: usize) -> Vec<String> {
-    let Some(u) = world.unit(id) else {
-        return Vec::new();
-    };
-    let ut = world.catalog().get(&u.type_id);
-    let fallback = ut.map(|t| t.name.trim()).unwrap_or("");
-    let role_name = crate::loc::unit_display_name(&u.type_id, fallback);
-    let name = match crate::loc::unit_proper_name(&u.type_id) {
-        Some(proper) if !proper.eq_ignore_ascii_case(&role_name) => format!("{proper} - {role_name}"),
-        _ => role_name,
-    };
-    let mut lines = Vec::new();
-    let head = if selection_count > 1 {
-        format!("{} ({}) X{}", name, u.type_id, selection_count)
-    } else {
-        format!("{} ({})", name, u.type_id)
-    };
-    lines.push(head.chars().take(40).collect());
-    let mut hp = format!("HP {}/{}", fmt_k(u.hp), fmt_k(u.max_hp));
-    if u.shield_max_hp > 0 {
-        let kind = if u.shield_personal { "PSHD" } else { "SHD" };
-        let off = if u.shield_on { "" } else { " OFF" };
-        hp.push_str(&format!("  {kind} {}/{}{off}", fmt_k(u.shield_hp), fmt_k(u.shield_max_hp)));
-    }
-    lines.push(hp);
-    if !u.weapons.is_empty() {
-        lines.push(format!("DPS {:.0}  RNG {}", unit_dps(u), u.max_range / SCALE));
-    }
-    lines.push(format!("KILLS {}  VET {}  ARMY {}", u.vet_kills, u.vet_level, u.army));
-    if let Some(t) = ut {
-        lines.push(format!("COST M{} E{}", fmt_k(t.cost_mass), fmt_k(t.cost_energy)));
-        let mut flags = Vec::new();
-        if u.radar_stealth {
-            flags.push("STEALTH".to_string());
-        }
-        if u.cloaked {
-            flags.push("CLOAK".to_string());
-        }
-        if u.omni_radius > 0 {
-            flags.push(format!("OMNI {}", u.omni_radius / SCALE));
-        }
-        if let Some(ref tr) = t.ext.transport {
-            flags.push(format!("CARGO {}/{}", u.cargo.len(), tr.slots()));
-        }
-        if !flags.is_empty() {
-            lines.push(flags.join(" "));
-        }
-    }
-    if !u.enh.installed.is_empty() {
-        let names: Vec<&str> = u.enh.installed.iter().map(|(_, n)| n.as_str()).collect();
-        let txt: String = format!("ENH {}", names.join(" ")).chars().take(40).collect();
-        lines.push(txt);
-    }
-    if let Some(crate::skirmish::UnitOrder::Enhance(en)) = u.orders.front() {
-        lines.push(format!("ENHANCING {en}").chars().take(40).collect());
-    }
-    if u.carried_by.is_some() {
-        lines.push("ABOARD TRANSPORT".to_string());
-    }
-    if let Some(job) = &u.build {
-        lines.push(format!("BUILD {} {}%", job.unit_type, job.progress_permille() / 10));
-    }
-    if !u.production.is_empty() {
-        let mut q: Vec<(String, usize)> = Vec::new();
-        for t in &u.production {
-            match q.last_mut() {
-                Some((last, c)) if last == t => *c += 1,
-                _ => q.push((t.clone(), 1)),
-            }
-        }
-        let s: Vec<String> = q.iter().take(3).map(|(t, c)| format!("{t}X{c}")).collect();
-        let more = if q.len() > 3 { " .." } else { "" };
-        let rpt = if u.repeat_queue { " [RPT]" } else { "" };
-        lines.push(format!("QUEUE {}{}{}", s.join(" "), more, rpt));
-    } else if u.repeat_queue {
-        lines.push("REPEAT QUEUE ON".to_string());
-    }
-    lines
-}
 
 // ---------------------------------------------------------------------------
 // PlaySession controller extensions
@@ -1664,14 +1589,6 @@ impl PlaySession {
         self.ui.hover_unit = new;
         changed
     }
-
-    /// Unit shown on the stats card: hovered unit, else the first selected unit.
-    pub fn card_unit(&self) -> Option<(UnitId, usize)> {
-        if let Some(h) = self.ui.hover_unit.filter(|&id| self.world.unit(id).is_some()) {
-            return Some((h, 1));
-        }
-        self.selected.iter().copied().find(|&id| self.world.unit(id).is_some()).map(|id| (id, self.selected.len()))
-    }
 }
 
 pub fn fmt_ticks(t: u64) -> String {
@@ -2244,8 +2161,8 @@ mod tests {
         s.trigger_toggle_repeat();
         s.step_sim();
         assert!(s.world.unit(fac).unwrap().repeat_queue);
-        let lines = unit_card_lines(&s.world, fac, 1);
-        assert!(lines.iter().any(|l| l.contains("REPEAT")), "{lines:?}");
+        let view = crate::ui_parity::UnitView::of(&s.world, fac, 1, None).unwrap();
+        assert!(view.flags.iter().any(|l| l.contains("REPEAT")), "{view:?}");
 
         s.trigger_toggle_repeat();
         s.step_sim();

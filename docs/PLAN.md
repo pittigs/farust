@@ -1259,7 +1259,7 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   (`objective … active` deadline + rectangle counts at runtime, both operations parse with a
   completion trigger and marker for every primary and a trigger into every phase, campaign order
   and locking).
-- Not done: X1CA_002/003 have no voice cues (captions only); Op 3's bombers are a scripted defeat,
+- Not done: X1CA_002/003 have no voice cues (captions only; voiced in Phase 100); Op 3's bombers are a scripted defeat,
   not flying experimentals; `--difficulty hard` Op 3 not 100%.
 
 ### Phase 69 — Operations 4–6 (done)
@@ -1319,7 +1319,7 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   `5b265a8f2dbbff7d` unchanged. 440/440 tests (static walk of all six scripts: every phase
   reachable, every primary completable, losable; `order` at runtime; six-op unlock chain; suite
   error without game data).
-- Not done: captions only (no voice cues) for ops 2–6; Op 5 Brackman escort is a plain move (no
+- Not done: captions only (no voice cues) for ops 2–6 (voiced in Phase 100); Op 5 Brackman escort is a plain move (no
   path-following escort AI); normal AI does not finish Op 6 within 2 h; nukes, the control
   centre and faction-specific secondaries of ops 4–6 are left out.
 
@@ -3282,12 +3282,94 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 - Exit: 10 chosen community script maps load; ≥ 7 play to completion with the same
   outcome on 1t and Nt.
 
-### Phase 100 — Interface parity & polish (planned)
-- Remaining FA UI behaviours: unit-view panel details, enhancement queue UI,
+### Phase 100 — Interface parity & polish (done)
+- Goal: remaining FA UI behaviours: unit-view panel details, enhancement queue UI,
   multi-selection grid with sub-group cycling, economy overlay, ping/marker wheel, and
   a full sound-cue pass (incl. the campaign voice cues still missing from 67–71).
-- Exit: checklist of FA HUD features (docs/UI-PARITY.md) 100 % ticked or waived with a
-  reason; every campaign operation plays all its voice cues.
+- Checklist `docs/UI-PARITY.md`: 62 FA HUD behaviours (economy bar / overlay, unit view,
+  multi-selection, card / orders / queues, minimap / pings, objectives / transmissions,
+  avatars / sounds, chat / score / misc), each with a code + test pointer or a waiver.
+  **62 / 62 resolved: 56 done, 6 waived** (fabricator toggles and resource gifts need new sim
+  commands; transmission log viewer → Phase 101; ACU / idle-factory avatars are covered by
+  hotkeys, the unit view and the orders panel; mid-match diplomacy needs sim support).
+  `ui_parity_checklist_is_fully_resolved` parses the file and keeps the summary honest.
+- Unit view (`src/ui_parity.rs` `UnitView`, drawn by `src/hud_parity.rs`; replaces the old
+  floating stats card): portrait with tier and army colour, name / description, HP, shield,
+  fuel, veterancy pips + progress to the next level and kills, DPS vs surface / air (the
+  Phase 97 fire-cycle numbers), range, speed, per-unit mass / energy flow, build / upgrade /
+  enhancement progress bar, one box per enhancement slot (installed + queued count), status
+  tags. Hovering a world unit shows it (FA rollover). Classic: bottom-right above the replay
+  timeline; modern: above the minimap; caster graphs stop above it.
+- Multi-selection grid: one cell per unit type (icon, count, mean health; commander,
+  experimentals, combat, engineers, structures; `+N MORE` overflow); click = only that type,
+  Shift+click = remove it, Ctrl+click = one unit. Tab-style sub-group cycling
+  (`Ctrl+Tab`, Shift = back) walks the type groups and returns to the whole selection, the
+  grid keeps the full selection with the active group highlighted.
+- Enhancement queue: client-side `EnhQueue` that issues ordinary `Command::Enhance` when the
+  previous enhancement finishes (no new command: protocol 25 / rules 17 unchanged).
+  `plan_enhancement` queues missing prerequisites and, FAF style, the removal of a
+  conflicting installed branch first (e.g. `T3EngineeringRemove` before Resource
+  Allocation). Queue chips with progress in the enhancement panel, `#n` badges on rows;
+  click / RMB cancels an entry and every later entry of that slot; cancelling the running one
+  stops the unit; another order mid-install drops the queue (as in FA).
+- Economy: the bar shows stored / storage, gross income **and** drain (summed per-unit flow,
+  cached per tick) and flashes when a resource stalls; unit count shows `/cap`. Economy
+  overlay (`Ctrl+Shift+E`): per-unit net mass / energy labels over the focus army's units.
+- Ping / marker wheel (`Alt+Q` with the cursor on the map or minimap): alert / move / attack
+  / marker segments, LMB sends, RMB / Esc cancels. Pings go out as before (allies-only chat
+  line + `Command::Ping` for allied AIs); markers are a new chat ping kind (`#PING K`) that
+  persists 10 min, is drawn on the minimap and is removed by placing one on your own.
+- Sound-cue pass: `UiSound` requests → FA `Interface` cues (HUD click / rollover / tab /
+  enhancement / error on rejected input, objective new / complete / failed, score and pause
+  windows, camera bookmarks, ping sent / received, economy toggle, transmission open / close
+  chirps per faction); menu rollover / click (`MenuAudio`); briefing voice
+  (`Op_Briefing/X0N_B01`) on the briefing screen and the debrief voice per outcome.
+  `farust audio cues` lists them all (172 slots; the 2 missing are the SupCom-1-only
+  storage-full announcer cues, as in Phase 43).
+- Campaign transmissions (`src/transmission.rs`): `VoiceLibrary` reads FA's own
+  `maps/X1CA_00N/X1CA_00N_strings.lua` tables from the install (979 voiced lines; nothing is
+  copied into git); every mission `say` becomes a `Transmission` shown one at a time in a
+  transmission window (faction portrait, speaker, wrapped words) until its voice ends
+  (reading time without audio), voiced by `GameAudio::pump_transmission`, with FA's words as
+  the subtitle and the script caption as fallback; the NIS letterbox shows the same line.
+  Mission DSL: `debrief victory|defeat "TEXT" voice CUE`.
+- Voice cues: every `say` of ops 1–6 now names an FA cue (ops 2–6 had none; op 1's six
+  later-phase lines were silent and its per-paragraph briefing cues did not exist):
+  X1CA_001 31/31 lines, 32 cues; X1CA_002 31/31, 34; X1CA_003 35/35, 38; X1CA_004 34/34,
+  37; X1CA_005 37/37, 39; X1CA_006 37/37, 39 — all resolve to sounds in the install, all
+  with FA subtitle text, plus briefing and both debriefs per operation (`farust audio
+  voices`). The captions stay farust's own wording; the cue is the FA line that fits the
+  situation best.
+- New key actions `cycle_subgroup`, `econ_overlay`, `ping_wheel` (rebindable, labelled in all
+  11 languages); new tooltips for grid cells and queue entries (11 languages); snapshot hooks
+  `FARUST_SNAPSHOT_SELECT=grid|queue|talk|econ` (comma-separated) and
+  `FARUST_SNAPSHOT_WHEEL=1`.
+- Exit met:
+  - `docs/UI-PARITY.md` 100 % resolved (test above).
+  - `phase100_every_campaign_operation_plays_all_its_voice_cues`: static (no game data) —
+    every `say` of every operation is voiced and sits in a reachable phase, briefing and both
+    debriefs voiced; with FA data — every cue resolves to a playable sound, every line fires
+    through the mission engine (`rt.voices` in order), becomes a transmission with FA text and
+    is played by the audio engine, briefing / debrief voices play in the menu audio, every
+    `UiSound` cue plays.
+  - Layout sweep `hud_layout_fits_every_resolution_and_ui_scale` gained the selection grid
+    (15 types, overflow), a transmission on screen and an enhancement queue: 1280×720 …
+    3840×2160 × auto / 75–200 %, both themes, no overlaps, every target ≥ 14 px.
+  - Snapshots checked by eye (`fa-unpack/renders/p100_*.png`, SCMP_001): classic grid +
+    transmission, modern queue + transmission + unit view, classic enhancement queue chips,
+    economy overlay + ping wheel + marker.
+  - Tests: queue order / branch swap / cancel / drop-on-new-order, grid narrow / remove /
+    one / cycle, unit view economy + progress + veterancy, wheel segments, pings / markers,
+    strings parser (escapes, `#` header lines), transmission timing, UI cue names.
+    `cargo test --release` 688/688 with `FA_PATH=/nonexistent` (two parallel runs; the FA-gated voice exit test also passes on the real install), clippy
+    clean, `sim-run --ticks 10000` `35db8f2bd7a6faf2`; RULES_VERSION 17 and PROTOCOL_VERSION
+    25 unchanged (no sim / wire change; mission digests only hash the log length, so the
+    added voice cues leave campaign hashes alone).
+- Leftovers: transmission log viewer; mass fabricator toggles and resource gifts (need sim
+  commands); no ACU / idle-factory avatar column; the marker has no text label; the tutorial
+  and `hold_the_line` are not voiced (no FA lines for them); ops 2–6 lines use the closest FA
+  cue, so the spoken words can differ from the farust caption (the subtitle follows the
+  voice); the 3×5 HUD font still renders some new texts when no TrueType atlas is loaded.
 
 ### Phase 101 — Campaign polish (planned)
 - Briefing screens with map previews, mid-mission cinematics via the camera script,

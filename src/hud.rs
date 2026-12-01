@@ -93,6 +93,10 @@ pub enum HudAction {
     Upgrade,
     /// Enhancement row (index into `PlaySession::enhancement_panel`).
     EnhanceRow(u16),
+    /// Phase 100: selection grid cell (index into `PlaySession::selection_grid_groups`).
+    SelGroup(u16),
+    /// Phase 100: enhancement queue entry (index into the unit's queue).
+    EnhQueueItem(u16),
 }
 
 /// Phase 21 modal match overlay.
@@ -582,6 +586,8 @@ pub struct EnhLayout {
     pub headers: Vec<([f32; 4], String)>,
     /// `(rect, row, index into PlaySession::enhancement_panel rows)`.
     pub rows: Vec<([f32; 4], EnhRow, usize)>,
+    /// Phase 100: queued enhancements `(rect, queue index, name)` (click / RMB cancels).
+    pub queue: Vec<([f32; 4], usize, String)>,
 }
 
 impl EnhLayout {
@@ -596,19 +602,30 @@ impl EnhLayout {
         let ncols = slots.len().clamp(1, 4);
         slots.truncate(ncols);
         let max_rows = slots.iter().map(|s| rows.iter().filter(|r| r.slot == *s).count()).max().unwrap_or(0).min(8);
-        let ph = 24.0 + 16.0 + max_rows as f32 * (ENH_ROW_H + 2.0) + 6.0;
+        // Phase 100: a row of queued enhancements under the title.
+        let queued = session.ui.enh_queue.queued(unit);
+        let qh = if queued.is_empty() { 0.0 } else { 24.0 };
+        let ph = 24.0 + qh + 16.0 + max_rows as f32 * (ENH_ROW_H + 2.0) + 6.0;
         let panel = [x0, top - MARGIN - ph, full_w, ph];
         let col_w = (full_w - 16.0 - (ncols as f32 - 1.0) * 6.0) / ncols as f32;
         let mut headers = Vec::new();
         let mut out = Vec::new();
         for (c, s) in slots.iter().enumerate() {
             let cx = x0 + 8.0 + c as f32 * (col_w + 6.0);
-            headers.push(([cx, panel[1] + 24.0, col_w, 14.0], s.clone()));
+            headers.push(([cx, panel[1] + 24.0 + qh, col_w, 14.0], s.clone()));
             for (k, (idx, r)) in rows.iter().enumerate().filter(|(_, r)| r.slot == *s).take(max_rows).enumerate() {
-                out.push(([cx, panel[1] + 40.0 + k as f32 * (ENH_ROW_H + 2.0), col_w, ENH_ROW_H], r.clone(), idx));
+                out.push(([cx, panel[1] + 40.0 + qh + k as f32 * (ENH_ROW_H + 2.0), col_w, ENH_ROW_H], r.clone(), idx));
             }
         }
-        Some(Self { panel, unit, headers, rows: out })
+        let chip_w = 118.0;
+        let max_chips = (((full_w - 16.0 - 70.0) + 4.0) / (chip_w + 4.0)).floor().max(1.0) as usize;
+        let queue = queued
+            .into_iter()
+            .take(max_chips)
+            .enumerate()
+            .map(|(k, n)| ([x0 + 78.0 + k as f32 * (chip_w + 4.0), panel[1] + 24.0, chip_w, 20.0], k, n))
+            .collect();
+        Some(Self { panel, unit, headers, rows: out, queue })
     }
 }
 
@@ -636,6 +653,10 @@ pub struct HudLayout {
     pub cluster: [f32; 4],
     /// Phase 72 caster panels (spectate sessions only, hidden while a menu is open).
     pub caster: Option<crate::caster::CasterLayout>,
+    /// Phase 100: unit-view panel (details or selection grid).
+    pub unit_view: Option<crate::hud_parity::UnitViewLayout>,
+    /// Phase 100: transmission (subtitle) window while a line is on screen.
+    pub transmission: Option<[f32; 4]>,
 }
 
 fn faction_palette(session: &PlaySession) -> crate::ui_kit::ClassicPalette {
@@ -724,6 +745,12 @@ impl HudLayout {
             }
         });
 
+        let uv_rect = crate::hud_parity::unit_view_rect(w, h, classic, minimap, timeline.as_ref().map(|t| t.panel[1]));
+        let unit_view = crate::hud_parity::UnitViewLayout::compute(session, uv_rect);
+        // The observer panel (spectate sessions) is OBSERVER_COL_X[last] + 34 wide.
+        let observer_w =
+            (session.spectate && !session.menu.is_open()).then_some(OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0);
+        let transmission = crate::hud_parity::transmission_rect(session, w, classic, &top_panels, observer_w);
         let caster = (session.spectate && !session.menu.is_open()).then(|| {
             let mut top = top_panels.first().map_or(48.0, |p| p[1] + p[3]);
             if session.world.mission().is_some_and(|m| !m.mission.objectives.is_empty()) {
@@ -733,7 +760,18 @@ impl HudLayout {
             if let Some(t) = &timeline {
                 bottom = bottom.min(t.panel[1] - 8.0);
             }
-            crate::caster::CasterLayout::compute(&session.caster, session.world.armies().len(), w, h, top, bottom)
+            let mut c =
+                crate::caster::CasterLayout::compute(&session.caster, session.world.armies().len(), w, h, top, bottom);
+            // Phase 100: the graph panel stops above the unit view's reserved rect.
+            if let Some((g, plot)) = &mut c.graph
+                && g[0] + g[2] > uv_rect[0]
+                && g[1] + g[3] > uv_rect[1] - 8.0
+            {
+                let gh = (uv_rect[1] - 8.0 - g[1]).max(90.0);
+                plot[3] = (plot[3] - (g[3] - gh)).max(20.0);
+                g[3] = gh;
+            }
+            c
         });
 
         Self {
@@ -752,6 +790,8 @@ impl HudLayout {
             enh,
             cluster,
             caster,
+            unit_view,
+            transmission,
         }
     }
 
@@ -759,6 +799,7 @@ impl HudLayout {
         [Some(self.card.panel), Some(self.orders_panel)]
             .into_iter()
             .chain([self.queue.as_ref().map(|q| q.panel), self.enh.as_ref().map(|e| e.panel)])
+            .chain([self.unit_view.as_ref().map(|u| u.panel)])
             .flatten()
             .chain(self.top_panels.iter().copied())
     }
@@ -836,10 +877,16 @@ impl HudLayout {
                 return Some(HudAction::Upgrade);
             }
         }
-        if let Some(e) = &self.enh
-            && let Some((_, _, idx)) = e.rows.iter().find(|(r, _, _)| rect_hit(*r, px, py))
-        {
-            return Some(HudAction::EnhanceRow(*idx as u16));
+        if let Some(e) = &self.enh {
+            if let Some((_, _, idx)) = e.rows.iter().find(|(r, _, _)| rect_hit(*r, px, py)) {
+                return Some(HudAction::EnhanceRow(*idx as u16));
+            }
+            if let Some((_, k, _)) = e.queue.iter().find(|(r, _, _)| rect_hit(*r, px, py)) {
+                return Some(HudAction::EnhQueueItem(*k as u16));
+            }
+        }
+        if let Some(a) = self.unit_view.as_ref().and_then(|u| u.hit(px, py)) {
+            return Some(a);
         }
         None
     }
@@ -980,13 +1027,23 @@ fn build_hud_geometry_impl(
                 h,
             );
             push_rect_outline(&mut fg_v, &mut fg_i, mx0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
-            let m_txt = format!(
-                "M {}/{} (+{:.1})",
-                a.mass / SCALE,
-                a.mass_cap / SCALE,
-                a.income_mass as f64 * TICK_HZ as f64 / SCALE as f64
-            );
+            let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
+            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass, ae.mass_out);
             draw_text(&mut fg_v, &mut fg_i, mx0, econ[1] + 27.0, 1.5, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
+            if stalling(a.mass, a.mass_cap, a.income_mass, ae.mass_out) {
+                push_rect_outline(
+                    &mut fg_v,
+                    &mut fg_i,
+                    mx0 - 2.0,
+                    econ[1] + 8.0,
+                    bw + 4.0,
+                    15.0,
+                    2.0,
+                    stall_flash(),
+                    w,
+                    h,
+                );
+            }
 
             let ex0 = div_x + 10.0;
             push_rect(&mut v, &mut i, ex0, econ[1] + 10.0, bw, 11.0, [0.14, 0.12, 0.06, 0.96], w, h);
@@ -1002,13 +1059,22 @@ fn build_hud_geometry_impl(
                 h,
             );
             push_rect_outline(&mut fg_v, &mut fg_i, ex0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
-            let e_txt = format!(
-                "E {}/{} (+{:.0})",
-                a.energy / SCALE,
-                a.energy_cap / SCALE,
-                a.income_energy as f64 * TICK_HZ as f64 / SCALE as f64
-            );
+            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy, ae.energy_out);
             draw_text(&mut fg_v, &mut fg_i, ex0, econ[1] + 27.0, 1.5, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
+            if stalling(a.energy, a.energy_cap, a.income_energy, ae.energy_out) {
+                push_rect_outline(
+                    &mut fg_v,
+                    &mut fg_i,
+                    ex0 - 2.0,
+                    econ[1] + 8.0,
+                    bw + 4.0,
+                    15.0,
+                    2.0,
+                    stall_flash(),
+                    w,
+                    h,
+                );
+            }
         }
 
         let secs = session.world.tick() / TICK_HZ;
@@ -1016,7 +1082,7 @@ fn build_hud_geometry_impl(
         let n_units = session.hud_cache.borrow_mut().own_mobile_units(&session.world, session.human_army);
         let top_txt = format!("{} {:02}:{:02} [{}]", p.name, secs / 60, secs % 60, speed_str);
         draw_text(&mut fg_v, &mut fg_i, clock[0] + 10.0, clock[1] + 10.0, 1.55, &top_txt, p.title_gold, w, h);
-        let sub_txt = format!("UNITS:{n_units} SEL:{}", session.selected.len());
+        let sub_txt = format!("UNITS:{}{} SEL:{}", n_units, unit_cap_suffix(session), session.selected.len());
         draw_text(&mut fg_v, &mut fg_i, clock[0] + 10.0, clock[1] + 24.0, 1.4, &sub_txt, [0.90, 0.95, 1.0, 1.0], w, h);
 
         if let Some(res) = session.world.result() {
@@ -1082,13 +1148,12 @@ fn build_hud_geometry_impl(
                 w,
                 h,
             );
-            let m_txt = format!(
-                "M {}/{} (+{:.1})",
-                a.mass / SCALE,
-                a.mass_cap / SCALE,
-                a.income_mass as f64 * TICK_HZ as f64 / SCALE as f64
-            );
+            let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
+            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass, ae.mass_out);
             draw_text(&mut fg_v, &mut fg_i, 14.0, 26.0, 1.6, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
+            if stalling(a.mass, a.mass_cap, a.income_mass, ae.mass_out) {
+                push_rect_outline(&mut fg_v, &mut fg_i, 12.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
+            }
 
             // Energy gauge
             push_rect(&mut v, &mut i, 214.0, 10.0, 180.0, 11.0, [0.12, 0.15, 0.18, 0.95], w, h);
@@ -1103,24 +1168,23 @@ fn build_hud_geometry_impl(
                 w,
                 h,
             );
-            let e_txt = format!(
-                "E {}/{} (+{:.0})",
-                a.energy / SCALE,
-                a.energy_cap / SCALE,
-                a.income_energy as f64 * TICK_HZ as f64 / SCALE as f64
-            );
+            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy, ae.energy_out);
             draw_text(&mut fg_v, &mut fg_i, 214.0, 26.0, 1.6, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
+            if stalling(a.energy, a.energy_cap, a.income_energy, ae.energy_out) {
+                push_rect_outline(&mut fg_v, &mut fg_i, 212.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
+            }
         }
 
         let secs = session.world.tick() / TICK_HZ;
         let speed_str = if session.paused { "PAUSED".to_string() } else { format!("{}X", session.speed) };
         let n_units = session.hud_cache.borrow_mut().own_mobile_units(&session.world, session.human_army);
         let mid_txt = format!(
-            "{:02}:{:02} [{}] UNITS:{} SEL:{}",
+            "{:02}:{:02} [{}] UNITS:{}{} SEL:{}",
             secs / 60,
             secs % 60,
             speed_str,
             n_units,
+            unit_cap_suffix(session),
             session.selected.len()
         );
         draw_text(&mut fg_v, &mut fg_i, 420.0, 16.0, 1.9, &mid_txt, [0.92, 0.95, 1.0, 1.0], w, h);
@@ -1169,151 +1233,42 @@ fn build_hud_geometry_impl(
         draw_command_interface(session, &layout, &mut hb);
     }
 
-    // 3b. Hover / selection stats card (above minimap in Modern, bottom-right Unit Avatar in Classic)
-    if let Some((cid, count)) = session.card_unit() {
-        let lines = crate::controls::unit_card_lines(&session.world, cid, count);
-        if !lines.is_empty() {
-            let portrait = if pal.is_some() { 54.0 } else { 0.0 };
-            let (cw, ch, lh) = if let Some(ref fonts) = ttf_fonts {
-                let lh = 17.0f32;
-                let max_w = lines
-                    .iter()
-                    .enumerate()
-                    .map(|(li, l)| fonts.measure(if li == 0 { ttf_bold(14.0) } else { ttf_body(12.5) }, l))
-                    .fold(0.0f32, f32::max);
-                let cw = (max_w + 26.0 + portrait).clamp(180.0 + portrait, 390.0);
-                let ch = (lines.len() as f32 * lh + 16.0).max(if pal.is_some() { 70.0 } else { 0.0 });
-                (cw, ch, lh)
-            } else {
-                let ts = 1.5;
-                let lh = 5.0 * ts + 5.0;
-                let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
-                let cw = (max_chars * 4.0 * ts + 22.0 + portrait).clamp(160.0 + portrait, 360.0);
-                let ch = (lines.len() as f32 * lh + 16.0).max(if pal.is_some() { 68.0 } else { 0.0 });
-                (cw, ch, lh)
-            };
-            let cx = w - cw - (if pal.is_some() { 6.0 } else { 12.0 });
-            let cy = if pal.is_some() {
-                let floor_y = layout.timeline.as_ref().map(|tl| tl.panel[1] - 8.0).unwrap_or(h - 6.0);
-                (floor_y - ch).max(52.0)
-            } else {
-                (my - ch - 12.0).max(52.0)
-            };
-            if let Some(p) = pal {
-                push_classic_chrome(&mut v, &mut i, &mut fg_v, &mut fg_i, [cx, cy, cw, ch], &p, 4.0, w, h);
-                if let Some(u) = session.world.unit(cid) {
-                    let pr = [cx + 8.0, cy + 8.0, 44.0, 44.0];
-                    push_rect(&mut v, &mut i, pr[0], pr[1], pr[2], pr[3], [0.02, 0.03, 0.05, 0.96], w, h);
-                    push_rect_outline(&mut fg_v, &mut fg_i, pr[0], pr[1], pr[2], pr[3], 1.2, p.border_outer, w, h);
-                    let mut hb = HudBufs {
-                        v: &mut v,
-                        i: &mut i,
-                        ic_v: &mut ic_v,
-                        ic_i: &mut ic_i,
-                        fg_v: &mut fg_v,
-                        fg_i: &mut fg_i,
-                        w,
-                        h,
-                        pal,
-                    };
-                    if !hb.icon(&u.type_id, [pr[0] + 2.0, pr[1] + 2.0, pr[2] - 4.0, pr[3] - 4.0], 0.98) {
-                        let rgb = army_rgb(&session.world, u.army);
-                        push_rect(
-                            &mut fg_v,
-                            &mut fg_i,
-                            pr[0] + 6.0,
-                            pr[1] + 6.0,
-                            pr[2] - 12.0,
-                            pr[3] - 12.0,
-                            [rgb[0], rgb[1], rgb[2], 0.9],
-                            w,
-                            h,
-                        );
-                    }
-                    let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-                    push_rect(
-                        &mut fg_v,
-                        &mut fg_i,
-                        pr[0],
-                        pr[1] + pr[3] + 3.0,
-                        pr[2],
-                        4.0,
-                        [0.12, 0.15, 0.18, 0.95],
-                        w,
-                        h,
-                    );
-                    push_rect(
-                        &mut fg_v,
-                        &mut fg_i,
-                        pr[0],
-                        pr[1] + pr[3] + 3.0,
-                        pr[2] * frac,
-                        4.0,
-                        [0.22, 0.92, 0.35, 0.95],
-                        w,
-                        h,
-                    );
-                }
-                for (li, line) in lines.iter().enumerate() {
-                    let col = if li == 0 { p.title_gold } else { [0.90, 0.94, 1.0, 1.0] };
-                    if let Some(ref fonts) = ttf_fonts {
-                        let st = if li == 0 { ttf_bold(14.0) } else { ttf_body(12.5) };
-                        let fit = fonts.fit(st, line, cw - 68.0);
-                        fonts.push_hud_text(
-                            &mut ttf_v,
-                            &mut ttf_i,
-                            cx + 60.0,
-                            cy + 7.0 + li as f32 * lh,
-                            st,
-                            &fit,
-                            col,
-                            w,
-                            h,
-                        );
-                    } else {
-                        draw_text(&mut fg_v, &mut fg_i, cx + 60.0, cy + 8.0 + li as f32 * lh, 1.5, line, col, w, h);
-                    }
-                }
-            } else {
-                push_rect(&mut v, &mut i, cx, cy, cw, ch, [0.05, 0.07, 0.11, 0.88], w, h);
-                if let Some(u) = session.world.unit(cid) {
-                    let rgb = army_rgb(&session.world, u.army);
-                    push_rect(&mut fg_v, &mut fg_i, cx, cy, 4.0, ch, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
-                    let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-                    push_rect(
-                        &mut fg_v,
-                        &mut fg_i,
-                        cx + 4.0,
-                        cy + ch - 3.0,
-                        (cw - 4.0) * frac,
-                        3.0,
-                        [0.22, 0.92, 0.35, 0.95],
-                        w,
-                        h,
-                    );
-                }
-                push_rect_outline(&mut fg_v, &mut fg_i, cx, cy, cw, ch, 1.2, [0.30, 0.44, 0.64, 0.95], w, h);
-                for (li, line) in lines.iter().enumerate() {
-                    let col = if li == 0 { [1.0, 0.92, 0.55, 1.0] } else { [0.88, 0.93, 1.0, 1.0] };
-                    if let Some(ref fonts) = ttf_fonts {
-                        let st = if li == 0 { ttf_bold(14.0) } else { ttf_body(12.5) };
-                        let fit = fonts.fit(st, line, cw - 20.0);
-                        fonts.push_hud_text(
-                            &mut ttf_v,
-                            &mut ttf_i,
-                            cx + 12.0,
-                            cy + 6.0 + li as f32 * lh,
-                            st,
-                            &fit,
-                            col,
-                            w,
-                            h,
-                        );
-                    } else {
-                        draw_text(&mut fg_v, &mut fg_i, cx + 12.0, cy + 7.0 + li as f32 * lh, 1.5, line, col, w, h);
-                    }
-                }
-            }
+    // 3b. Phase 100 unit view (hovered / selected unit details or the selection grid) and
+    // the transmission window; the economy overlay sits under every panel.
+    {
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        if session.ui.econ_overlay && !session.menu.is_open() {
+            crate::hud_parity::draw_econ_overlay(
+                &mut d,
+                session,
+                camera,
+                &map.scmap,
+                width,
+                height,
+                layout.scale,
+                |x, y| layout.over_hud_l(x, y),
+            );
+        }
+        if let Some(uv) = &layout.unit_view {
+            crate::hud_parity::draw_unit_view(&mut d, session, uv);
+        }
+        if let Some(r) = layout.transmission
+            && !session.nis_letterbox()
+        {
+            crate::hud_parity::draw_transmission(&mut d, session, r);
         }
     }
 
@@ -1543,6 +1498,24 @@ fn build_hud_geometry_impl(
             }
         }
     }
+    // Phase 100: map markers on the minimap.
+    {
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        crate::hud_parity::draw_minimap_markers(&mut d, session, layout.minimap, (map_w, map_h));
+    }
     // Camera focus reticle on minimap
     push_camera_reticle(camera, layout.minimap, (map_w, map_h), &mut fg_v, &mut fg_i, w, h);
 
@@ -1641,8 +1614,28 @@ fn build_hud_geometry_impl(
         crate::caster::draw_follow_label(&mut crate::caster::Canvas { v: &mut fg_v, i: &mut fg_i, w, h }, session);
     }
 
+    // 6a''. Phase 100 ping / marker wheel.
+    if session.ui.ping_wheel.is_some() && !session.menu.is_open() {
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        crate::hud_parity::draw_ping_wheel(&mut d, session);
+    }
+
     // 6b. Phase 23/37 tooltip and targeting-mode label at the cursor
     if !session.menu.is_open()
+        && session.ui.ping_wheel.is_none()
         && let Some(cur) = cursor_l
     {
         let mut hb = HudBufs {
@@ -1830,8 +1823,9 @@ fn build_hud_geometry_impl(
         let bar = (h * 0.11).round();
         push_rect(&mut fg_v, &mut fg_i, 0.0, 0.0, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
         push_rect(&mut fg_v, &mut fg_i, 0.0, h - bar, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
-        if !session.status_banner.is_empty() {
-            let t: String = session.status_banner.chars().take(110).collect();
+        let caption = session.ui.transmissions.subtitle().map(|t| t.caption()).unwrap_or_default();
+        if !caption.is_empty() {
+            let t: String = caption.chars().take(110).collect();
             draw_text(
                 &mut fg_v,
                 &mut fg_i,
@@ -2137,6 +2131,33 @@ impl HudBufs<'_> {
     }
 }
 
+/// Phase 100: economy bar text `M 640/650 +12.0 -8.5` (stored / storage, gross income per
+/// second, drain per second), like FA's resource bar.
+fn econ_text(tag: &str, stored: i64, cap: i64, income_per_tick: i64, drain_per_s: f32) -> String {
+    let inc = income_per_tick as f64 * TICK_HZ as f64 / SCALE as f64;
+    let fmt = |v: f64| if v.abs() < 100.0 { format!("{v:.1}") } else { format!("{v:.0}") };
+    format!("{tag} {}/{} +{} -{}", stored / SCALE, cap / SCALE, fmt(inc), fmt(drain_per_s as f64))
+}
+
+/// Phase 100: storage (nearly) empty while drain exceeds income — FA flashes the bar.
+fn stalling(stored: i64, cap: i64, income_per_tick: i64, drain_per_s: f32) -> bool {
+    let inc = income_per_tick as f32 * TICK_HZ as f32 / SCALE as f32;
+    stored <= (cap / 50).max(SCALE) && drain_per_s > inc + 0.05
+}
+
+fn stall_flash() -> [f32; 4] {
+    // Two-level blink in 0.3 s steps (not a smooth pulse) so consecutive HUD builds within a
+    // frame stay byte-identical (the split-dot cache test compares them).
+    let on = ((crate::ui_parity::ui_clock_secs() / 0.3) as u64).is_multiple_of(2);
+    [1.0, 0.22, 0.18, if on { 0.95 } else { 0.35 }]
+}
+
+/// Phase 100: `/cap` after the unit count when the match has a unit cap.
+fn unit_cap_suffix(session: &PlaySession) -> String {
+    let cap = session.world.options().unit_cap;
+    if cap > 0 { format!("/{cap}") } else { String::new() }
+}
+
 fn text_w(s: &str, scale: f32) -> f32 {
     s.chars().count() as f32 * 4.0 * scale
 }
@@ -2363,10 +2384,20 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             if let EnhState::InProgress(p) = row.state {
                 b.bg([r[0], r[1], r[2] * p as f32 / 1000.0, r[3]], [0.22, 0.50, 0.28, 0.95]);
             }
-            b.outline(*r, 1.0, if hover { slot_brd_active } else { slot_brd });
-            let cost = match row.state {
-                EnhState::Installed => "OK".to_string(),
-                EnhState::InProgress(p) => format!("{}%", p / 10),
+            // Phase 100: queued rows carry their queue position and an amber border.
+            let queued = session.ui.enh_queue.position(e.unit, &row.name);
+            let brd = if queued.is_some() {
+                [1.0, 0.74, 0.20, 0.95]
+            } else if hover {
+                slot_brd_active
+            } else {
+                slot_brd
+            };
+            b.outline(*r, 1.0, brd);
+            let cost = match (row.state, queued) {
+                (EnhState::Installed, _) => "OK".to_string(),
+                (EnhState::InProgress(p), _) => format!("{}%", p / 10),
+                (_, Some(q)) => format!("#{q}"),
                 _ => format!("M{}", fmt_cost(row.cost_mass)),
             };
             let cw = text_w(&cost, 1.3);
@@ -2374,6 +2405,33 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             let enh_lbl = crate::loc::enhancement_name(&enh_uid, &row.name, &row.display);
             b.text(r[0] + 5.0, r[1] + 8.0, 1.3, &trunc(&enh_lbl.to_uppercase(), max_chars), txt);
             b.text(r[0] + r[2] - cw - 5.0, r[1] + 8.0, 1.3, &cost, txt);
+        }
+        // Phase 100: the enhancement queue (click / RMB cancels an entry).
+        if !e.queue.is_empty() {
+            b.text(e.panel[0] + 8.0, e.queue[0].0[1] + 7.0, 1.3, "QUEUE", [0.55, 0.72, 0.90, 1.0]);
+            let unit = session.world.unit(e.unit);
+            let spec_of = |n: &str| session.world.catalog().get(&enh_uid).and_then(|t| t.ext.enhancement(n)).cloned();
+            for (r, k, name) in &e.queue {
+                let hover = session.ui.hud_hover == Some(HudAction::EnhQueueItem(*k as u16));
+                b.bg(*r, if hover { slot_hover } else { slot_bg });
+                let running = unit.is_some_and(
+                    |u| matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Enhance(n)) if n == name),
+                );
+                if running && let Some(j) = unit.and_then(|u| u.build.as_ref()) {
+                    let p = j.progress_permille() as f32 / 1000.0;
+                    b.bg([r[0], r[1], r[2] * p, r[3]], [0.22, 0.50, 0.28, 0.95]);
+                }
+                b.outline(*r, 1.0, if hover { slot_brd_active } else { [1.0, 0.74, 0.20, 0.9] });
+                let spec = spec_of(name);
+                let label = match &spec {
+                    Some(sp) => crate::loc::enhancement_name(&enh_uid, &sp.name, &sp.display),
+                    None => name.clone(),
+                };
+                let label = if spec.as_ref().is_some_and(|sp| sp.is_removal()) { format!("- {label}") } else { label };
+                let max_chars = (((r[2] - 22.0) / (4.0 * 1.25)).floor().max(3.0)) as usize;
+                b.text(r[0] + 4.0, r[1] + 7.0, 1.25, &format!("{}", k + 1), title_col);
+                b.text(r[0] + 14.0, r[1] + 7.0, 1.25, &trunc(&label.to_uppercase(), max_chars), [0.94, 0.97, 1.0, 1.0]);
+            }
         }
     }
 }
@@ -2511,6 +2569,37 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
             format!("{} {}/{}", crate::loc::tr("tt.page", "Page"), layout.card.model.page + 1, layout.card.model.pages),
             crate::loc::tr("tt.page_hint", "Click to cycle command card page"),
         ],
+        // Phase 100: selection grid cell and enhancement queue entry.
+        HudAction::SelGroup(i) => match session.selection_grid_groups().get(i as usize) {
+            Some(g) => {
+                let fb = cat.get(&g.type_id).map(|t| t.name.as_str()).unwrap_or(&g.type_id);
+                vec![
+                    format!("{} x {}", g.units.len(), crate::loc::unit_display_name(&g.type_id, fb)),
+                    crate::loc::tr("tt.sel_group_hint", "Click: only these  Shift: deselect  Ctrl: one unit"),
+                    format!(
+                        "{}: {}",
+                        crate::loc::tr("tt.sel_cycle", "Cycle sub-groups"),
+                        keymap.label(crate::keymap::Action::CycleSubgroup).unwrap_or_default()
+                    ),
+                ]
+            }
+            None => Vec::new(),
+        },
+        HudAction::EnhQueueItem(k) => {
+            let Some((unit, _)) = session.enhancement_panel() else { return Vec::new() };
+            let q = session.ui.enh_queue.queued(unit);
+            let Some(name) = q.get(k as usize) else { return Vec::new() };
+            let type_id = session.world.unit(unit).map(|u| u.type_id.clone()).unwrap_or_default();
+            let disp = cat
+                .get(&type_id)
+                .and_then(|t| t.ext.enhancement(name))
+                .map(|s| crate::loc::enhancement_name(&type_id, &s.name, &s.display))
+                .unwrap_or_else(|| name.clone());
+            vec![
+                format!("{}. {disp}", k + 1),
+                crate::loc::tr("tt.enh_queue_hint", "Queued enhancement - click to cancel"),
+            ]
+        }
         _ => Vec::new(),
     }
 }
@@ -2692,6 +2781,8 @@ struct DotLayer {
 pub struct HudCache {
     observer: Option<(WorldStamp, Vec<ObserverRow>)>,
     own_units: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
+    /// Phase 100: the army's summed per-unit income / drain (economy bar).
+    army_econ: Option<(WorldStamp, crate::skirmish::ArmyId, crate::ui_parity::UnitEcon)>,
     idle_engineers: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     dots: Vec<DotLayer>,
     /// Unclaimed mass pad overlay of the 3D frame: `(stamp, zoom boost bits, map)` key.
@@ -2727,6 +2818,23 @@ impl HudCache {
                 let n = session.idle_engineers().len();
                 self.idle_engineers = Some((stamp, session.human_army, n));
                 n
+            }
+        }
+    }
+
+    /// Phase 100: the army's gross income and drain per second (FA's economy bar shows both).
+    pub(crate) fn army_econ(
+        &mut self,
+        world: &crate::skirmish::Skirmish,
+        army: crate::skirmish::ArmyId,
+    ) -> crate::ui_parity::UnitEcon {
+        let stamp = WorldStamp::of(world);
+        match self.army_econ {
+            Some((s, a, e)) if s == stamp && a == army => e,
+            _ => {
+                let e = crate::ui_parity::army_econ(world, army);
+                self.army_econ = Some((stamp, army, e));
+                e
             }
         }
     }
@@ -3434,7 +3542,43 @@ mod tests {
         let has_factory = crate::command_card::snapshot_select(&mut factory, "factory");
         let mut observer = PlaySession::new(test_world(72), 0, true, 1);
         observer.caster.pip = true;
-        let mut sessions = vec![("player", player), ("enhance", enhance), ("observer", observer)];
+        // Phase 100: multi-selection grid (many types, overflow cell), unit view with a
+        // transmission on screen, and an enhancement panel with queued enhancements.
+        let mut grid = player.clone();
+        let mut ids: Vec<crate::skirmish::UnitId> = grid.world.commander_of(0).map(|u| u.id).into_iter().collect();
+        for (i, t) in ["RT", "RENG", "RA", "RT2", "RAIR", "RF", "RM", "RP", "RPD", "RRAD", "RSH", "RF2", "RT", "RENG"]
+            .iter()
+            .enumerate()
+        {
+            for k in 0..(1 + i % 3) {
+                if let Some(id) =
+                    grid.world.spawn_unit(0, t, ((60 + i as i64 * 2) * SCALE, (60 + k as i64 * 2) * SCALE))
+                {
+                    ids.push(id);
+                }
+            }
+        }
+        grid.selected = ids;
+        let mut talk = player.clone();
+        talk.ui.transmissions.push(crate::transmission::Transmission::from_say(
+            "[HQ]: A rather long transmission that wraps over more than one line of the window, HQ out.",
+            None,
+            &crate::transmission::VoiceLibrary::default(),
+        ));
+        talk.ui.transmissions.update(0.1, None);
+        talk.ui.transmissions.update(0.5, None);
+        assert!(talk.ui.transmissions.subtitle().is_some());
+        let (mut enhq, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        enhq.selected = vec![acu];
+        assert!(enhq.queue_enhancement(acu, "T3Engineering") && enhq.queue_enhancement(acu, "ShieldGeneratorField"));
+        let mut sessions = vec![
+            ("player", player),
+            ("enhance", enhance),
+            ("observer", observer),
+            ("grid", grid),
+            ("talk", talk),
+            ("enhqueue", enhq),
+        ];
         if has_factory {
             sessions.push(("factory", factory));
         }
@@ -3478,6 +3622,14 @@ mod tests {
                             for (r, _, i) in &e.rows {
                                 targets.push((format!("enh {i}"), *r));
                             }
+                            for (r, k, _) in &e.queue {
+                                targets.push((format!("enh queue {k}"), *r));
+                            }
+                        }
+                        if let Some(u) = &l.unit_view {
+                            for (r, i) in &u.cells {
+                                targets.push((format!("sel group {i}"), *r));
+                            }
                         }
                         targets.push(("minimap".into(), l.minimap));
                         if let Some(c) = &l.caster {
@@ -3501,6 +3653,12 @@ mod tests {
                         }
                         if let Some(e) = &l.enh {
                             panels.push(("enh".into(), e.panel));
+                        }
+                        if let Some(u) = &l.unit_view {
+                            panels.push(("unit view".into(), u.panel));
+                        }
+                        if let Some(t) = l.transmission {
+                            panels.push(("transmission".into(), t));
                         }
                         if let Some(c) = &l.caster {
                             if let Some((g, _)) = c.graph {
@@ -3533,6 +3691,18 @@ mod tests {
                             )
                         };
                         if *name == "player" {
+                            // In a replay the unit view sits above the timeline (classic).
+                            if l.unit_view.is_some() {
+                                panels.retain(|(n, _)| n != "unit view");
+                                let r = crate::hud_parity::unit_view_rect(
+                                    l.width,
+                                    l.height,
+                                    l.classic,
+                                    l.minimap,
+                                    Some(tl.panel[1]),
+                                );
+                                panels.push(("unit view (replay)".into(), r));
+                            }
                             panels.push(("timeline".into(), tl.panel));
                             let tl_targets: Vec<(String, [f32; 4])> = vec![
                                 ("tl pause".into(), tl.pause),

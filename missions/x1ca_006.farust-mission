@@ -14,12 +14,12 @@ map X1CA_006
 victory sandbox
 
 # --- Briefing & debriefing ---
-briefing "[Date]: 03-October-3847"
+briefing "[Date]: 03-October-3847" voice X06_B01
 briefing "[HQ]: QAI's gate codes got us to Earth. The Seraphim are building a Quantum Arch here; once it is open, their whole species walks through."
 briefing "[HQ]: Fletcher and Rhiza are already down. Fletcher has lent you his forward camp on the coast. First job: the Seraphim base right next to it."
 briefing "[HQ]: Then the Arch, Commander. Whatever it costs. There is nothing after this one."
-debrief victory "[HQ]: The Arch is gone. Earth is still ours. Commander ... it's over. Thank you."
-debrief defeat "[HQ]: The Arch is open. Lights are going out across the colonies, one by one."
+debrief victory "[HQ]: The Arch is gone. Earth is still ours. Commander ... it's over. Thank you." voice X06_Hall_DB01_04028
+debrief defeat "[HQ]: The Arch is open. Lights are going out across the colonies, one by one." voice X06_Hall_DB01_04029
 
 # --- Phases (X1CA_006 M1Area / M2Area / M3Area) ---
 phase m1 "Earth: the coastal base" area M1Area
@@ -609,68 +609,68 @@ start 6 XSL0401 x1 at 518.5,824.5
 # Phase m1 — the coastal Seraphim base
 # ------------------------------------------------------------------------------
 during m1
-when at 0:00 do camera Cam_1_1 zoom 120; nis 0:10; camera Cam_1_2 zoom 120 over 0:03; camera Cam_1_4 zoom 110 over 0:04; camera Cam_1_6 zoom 90 over 0:03; say "[HQ]: Welcome home, Commander. That Seraphim base south of Fletcher's camp has to go before we can move on the Arch. HQ out."
-when at 0:12 do say "[Fletcher]: Camp's yours, along with a Fatboy and my best sub-commander. Don't scratch the paint."
-when at 0:20 do say "[Rhiza]: And a Colossus from the Princess, with her blessing. I hold the northwest."
-when at 1:00 do say "[HQ]: They have two Ythothas sitting in that base. Don't walk into them piecemeal. HQ out."
+when at 0:00 do camera Cam_1_1 zoom 120; nis 0:10; camera Cam_1_2 zoom 120 over 0:03; camera Cam_1_4 zoom 110 over 0:04; camera Cam_1_6 zoom 90 over 0:03; say "[HQ]: Welcome home, Commander. That Seraphim base south of Fletcher's camp has to go before we can move on the Arch. HQ out." voice X06_HQ_M01_03903
+when at 0:12 do say "[Fletcher]: Camp's yours, along with a Fatboy and my best sub-commander. Don't scratch the paint." voice X06_Fletcher_M01_03904
+when at 0:20 do say "[Rhiza]: And a Colossus from the Princess, with her blessing. I hold the northwest." voice X06_Rhiza_M01_03909
+when at 1:00 do say "[HQ]: They have two Ythothas sitting in that base. Don't walk into them piecemeal. HQ out." voice X06_HQ_M01_04959
 when every 2:30 from 2:00 do spawn 4 XSL0303 x2 at 552.5,478.5 attack 791.5,269.5; spawn 4 XSL0202 x3 at 552.5,478.5 attack 791.5,269.5
 when every 3:00 from 3:00 do spawn 4 XSA0203 x3 at 580.5,460.5 attack 791.5,269.5
 when difficulty hard and every 2:30 from 3:15 do spawn 4 XSL0303 x2 at 683.5,477.5 attack 791.5,269.5
 when difficulty hard and at 0:01 do spawn 4 XSL0401 x1 at 623.5,435.5
-when difficulty easy and at 1:00 do say "[Fletcher]: Some extra muscle, on the house."; reinforce 0 UEL0303 x4 at 820.5,250.5 move 790.5,300.5 in 0:30
-when count 4 XSB0301 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0302 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0303 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0201 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0202 in area M1_Seraphim_Base_Area == 0 and count 4 XSB1303 in area M1_Seraphim_Base_Area == 0 and count 4 XSB1301 in area M1_Seraphim_Base_Area == 0 do objective m1_base complete; defeat 4; say "[HQ]: The coastal base is finished. Commander, stand by -- something's wrong with Fletcher's signal. HQ out."; phase m2
-when at 35:00 do say "[HQ]: The Arch is coming along faster than we thought. Ten minutes to break that base, Commander. HQ out."
-when at 45:00 do objective m1_base fail; say "[HQ]: We're out of time. The Arch is opening."; lose 0
+when difficulty easy and at 1:00 do say "[Fletcher]: Some extra muscle, on the house." voice X06_HQ_M01_04470; reinforce 0 UEL0303 x4 at 820.5,250.5 move 790.5,300.5 in 0:30
+when count 4 XSB0301 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0302 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0303 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0201 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0202 in area M1_Seraphim_Base_Area == 0 and count 4 XSB1303 in area M1_Seraphim_Base_Area == 0 and count 4 XSB1301 in area M1_Seraphim_Base_Area == 0 do objective m1_base complete; defeat 4; say "[HQ]: The coastal base is finished. Commander, stand by -- something's wrong with Fletcher's signal. HQ out." voice X06_Hall_M01_03915; phase m2
+when at 35:00 do say "[HQ]: The Arch is coming along faster than we thought. Ten minutes to break that base, Commander. HQ out." voice X06_Rhiza_M01_04472
+when at 45:00 do objective m1_base fail; say "[HQ]: We're out of time. The Arch is opening." voice X06_Hall_DB01_04029; lose 0
 
 # ------------------------------------------------------------------------------
 # Phase m2 — Fletcher turns; kill him and Vedetta (map expands north and west)
 # ------------------------------------------------------------------------------
 during m2
-when at 0:00 do nis 0:12; camera Cam_2_1 zoom 140 over 0:04; camera Cam_2_3 zoom 120 over 0:04; camera Cam_2_4 zoom 110 over 0:04; say "[Fletcher]: Sorry, Commander. I've done the math. Nobody beats them. The ones who survive this are the ones who make a deal."
-when at 0:08 do say "[HQ]: Fletcher has gone over! He's turning his base on you -- and the Order's Vedetta is with him. Both commanders have to die. HQ out."
-when at 0:20 do say "[Rhiza]: I will keep the Order busy from the north. Do not trust anything Fletcher gave you, Commander. Except the Fatboy. The Fatboy is ours now."
+when at 0:00 do nis 0:12; camera Cam_2_1 zoom 140 over 0:04; camera Cam_2_3 zoom 120 over 0:04; camera Cam_2_4 zoom 110 over 0:04; say "[Fletcher]: Sorry, Commander. I've done the math. Nobody beats them. The ones who survive this are the ones who make a deal." voice X06_Fletcher_M02_04482
+when at 0:08 do say "[HQ]: Fletcher has gone over! He's turning his base on you -- and the Order's Vedetta is with him. Both commanders have to die. HQ out." voice X06_HQ_M02_04483
+when at 0:20 do say "[Rhiza]: I will keep the Order busy from the north. Do not trust anything Fletcher gave you, Commander. Except the Fatboy. The Fatboy is ours now." voice X06_Rhiza_M02_04485
 when every 2:30 from 1:00 do spawn 2 UEL0303 x3 at 930.5,95.5 attack 791.5,269.5; spawn 2 UEL0202 x4 at 930.5,95.5 attack 791.5,269.5
 when every 3:00 from 2:00 do spawn 2 UEA0203 x4 at 900.5,95.5 attack 791.5,269.5
 when every 3:00 from 1:30 do spawn 3 UAL0303 x3 at 190.5,382.5 attack 116.5,107.5; spawn 3 UAA0203 x3 at 140.5,440.5 attack 791.5,269.5
 when every 3:00 from 2:30 do spawn 5 XSL0303 x2 at 404.5,648.5 attack 791.5,269.5; spawn 5 XSA0203 x3 at 494.5,643.5 attack 116.5,107.5
 when difficulty hard and every 2:30 from 2:00 do spawn 2 XEL0305 x2 at 930.5,95.5 attack 791.5,269.5
 when every 3:00 from 2:00 do spawn 1 UAL0303 x4 at 150.5,150.5 attack 143.5,424.5
-when at 9:00 do say "[HQ]: Fletcher's eastern Fatboy is on the move! HQ out."; spawn 2 UEL0401 x1 at 949.0,79.0 attack 791.5,269.5
-when difficulty hard and at 6:00 do say "[HQ]: The Order is sending its Colossus!"; spawn 3 UAL0401 x1 at 185.5,394.5 attack 791.5,269.5
-when dead commander 2 do objective m2_fletcher complete; defeat 2; say "[HQ]: Fletcher is dead. ... He was a good officer, once. HQ out."
-when dead commander 3 do objective m2_vedetta complete; defeat 3; say "[Rhiza]: Vedetta has fallen. The Order is broken."
-when count 5 XSB0301 == 0 and count 5 XSB0302 == 0 and count 5 XSB0303 == 0 do objective m2_forward complete; defeat 5; say "[HQ]: The Seraphim forward base is down. The road south is open. HQ out."
-when objective m2_fletcher complete and objective m2_vedetta complete do say "[HQ]: Both traitors are dead. Now the Arch, Commander. HQ out."; phase m3
-when at 45:00 do say "[HQ]: The Arch is almost ready. Ten minutes, Commander!"
-when at 55:00 do objective m2_fletcher fail; say "[HQ]: Too late. The Arch is open."; lose 0
+when at 9:00 do say "[HQ]: Fletcher's eastern Fatboy is on the move! HQ out." voice X06_HQ_M02_04490; spawn 2 UEL0401 x1 at 949.0,79.0 attack 791.5,269.5
+when difficulty hard and at 6:00 do say "[HQ]: The Order is sending its Colossus!" voice X06_Hall_M02_03953; spawn 3 UAL0401 x1 at 185.5,394.5 attack 791.5,269.5
+when dead commander 2 do objective m2_fletcher complete; defeat 2; say "[HQ]: Fletcher is dead. ... He was a good officer, once. HQ out." voice X06_Hall_M02_03956
+when dead commander 3 do objective m2_vedetta complete; defeat 3; say "[Rhiza]: Vedetta has fallen. The Order is broken." voice X06_HQ_M02_03958
+when count 5 XSB0301 == 0 and count 5 XSB0302 == 0 and count 5 XSB0303 == 0 do objective m2_forward complete; defeat 5; say "[HQ]: The Seraphim forward base is down. The road south is open. HQ out." voice X06_HQ_M02_03957
+when objective m2_fletcher complete and objective m2_vedetta complete do say "[HQ]: Both traitors are dead. Now the Arch, Commander. HQ out." voice X06_HQ_M02_03968; phase m3
+when at 45:00 do say "[HQ]: The Arch is almost ready. Ten minutes, Commander!" voice X06_Hall_M03_03988
+when at 55:00 do objective m2_fletcher fail; say "[HQ]: Too late. The Arch is open." voice X06_Kael_M02_03969; lose 0
 
 # ------------------------------------------------------------------------------
 # Phase m3 — the Quantum Arch (full map). Experimental set pieces: the Arch rifts Ythothas and an
 # Ahwassa experimental bomber onto the field while the stronghold holds.
 # ------------------------------------------------------------------------------
 during m3
-when at 0:00 do nis 0:12; camera Cam_3_1 zoom 150 over 0:04; camera Cam_3_2 zoom 120 over 0:04; camera Cam_3_3 zoom 100 over 0:04; say "[HQ]: There it is. The Quantum Arch, two support pylons and every Seraphim left on Earth around it. Bring it down. HQ out."; defeat 5
-when at 0:14 do say "[Seraphim]: You are small, and you are late."
-when at 0:30 do say "[HQ]: Everything we have left is gating to you. HQ out."; reinforce 0 XEL0305 x8 at 600.5,500.5 move 560.5,620.5 in 0:40; reinforce 0 UEL0401 x1 at 620.5,500.5 move 580.5,620.5 in 0:50
-when at 1:00 do say "[Rhiza]: My fleet sails south with you, Commander."; spawn 1 UAS0302 x2 at 300.5,200.5 attack 216.5,843.5; spawn 1 UAS0201 x4 at 300.5,220.5 attack 216.5,843.5
+when at 0:00 do nis 0:12; camera Cam_3_1 zoom 150 over 0:04; camera Cam_3_2 zoom 120 over 0:04; camera Cam_3_3 zoom 100 over 0:04; say "[HQ]: There it is. The Quantum Arch, two support pylons and every Seraphim left on Earth around it. Bring it down. HQ out." voice X06_HQ_M03_03971; defeat 5
+when at 0:14 do say "[Seraphim]: You are small, and you are late." voice X06_Seth-iavow_M03_03997
+when at 0:30 do say "[HQ]: Everything we have left is gating to you. HQ out." voice X06_Hall_M03_03972; reinforce 0 XEL0305 x8 at 600.5,500.5 move 560.5,620.5 in 0:40; reinforce 0 UEL0401 x1 at 620.5,500.5 move 580.5,620.5 in 0:50
+when at 1:00 do say "[Rhiza]: My fleet sails south with you, Commander." voice X06_Rhiza_M01_03923; spawn 1 UAS0302 x2 at 300.5,200.5 attack 216.5,843.5; spawn 1 UAS0201 x4 at 300.5,220.5 attack 216.5,843.5
 when every 2:30 from 1:30 until 30:00 do spawn 6 XSL0303 x3 at 452.5,754.5 attack 791.5,269.5; spawn 6 XSL0202 x4 at 352.5,760.5 attack 791.5,269.5
 when every 3:00 from 2:00 until 30:00 do spawn 6 XSA0203 x4 at 440.5,762.5 attack 791.5,269.5; spawn 6 XSA0303 x2 at 570.5,812.5 attack 791.5,269.5
 when difficulty hard and every 2:30 from 2:00 until 30:00 do spawn 6 XSL0303 x3 at 470.5,770.5 attack 791.5,269.5
-when at 4:00 do say "[HQ]: Seraphim sub-commander coming through the Arch! HQ out."; spawn 6 XSL0301 x1 at 424.6,854.6 attack 452.5,754.5
-when at 6:00 do say "[HQ]: The Arch is rifting in an experimental!"; spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
-when at 13:00 do say "[HQ]: Another Ythotha through the Arch!"; spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
+when at 4:00 do say "[HQ]: Seraphim sub-commander coming through the Arch! HQ out." voice X06_Thel-Uuthow_M03_03998; spawn 6 XSL0301 x1 at 424.6,854.6 attack 452.5,754.5
+when at 6:00 do say "[HQ]: The Arch is rifting in an experimental!" voice X06_HQ_M03_03987; spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
+when at 13:00 do say "[HQ]: Another Ythotha through the Arch!" voice X06_HQ_M03_04000; spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
 when difficulty hard and every 5:00 from 9:30 until 30:00 do spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
-when at 9:00 do say "[HQ]: Experimental bomber coming off the Arch -- it's heading for Rhiza's base!"; say "[Rhiza]: Let it come. My sky is full of guns."; spawn 6 XSA0402 x1 at 424.5,855.5 attack 116.5,107.5
-when difficulty hard and at 16:00 do say "[HQ]: Second experimental bomber, heading north!"; spawn 6 XSA0402 x1 at 424.5,855.5 attack 116.5,107.5
-when at 8:00 do say "[Rhiza]: Gunships of the Princess, Commander. Make them count."; spawn 1 UAA0203 x8 at 300.5,400.5 attack 424.5,855.5
-when count 6 XSC1901 == 0 do objective m3_arch complete; say "[HQ]: The Arch is down! Repeat, the Arch is down!"
-when dead commander 6 do objective m3_tau complete; say "[HQ]: The Seraphim commander is dead. HQ out."
-when at 65:00 do say "[Seraphim]: It is nearly time."; say "[HQ]: The Arch is about to fully open. Five minutes!"
-when at 70:00 and objective m3_arch active do objective m3_arch fail; say "[HQ]: The Arch is open. God help us."; lose 0
+when at 9:00 do say "[HQ]: Experimental bomber coming off the Arch -- it's heading for Rhiza's base!" voice X06_HQ_M03_03975; say "[Rhiza]: Let it come. My sky is full of guns." voice X06_Rhiza_M03_03976; spawn 6 XSA0402 x1 at 424.5,855.5 attack 116.5,107.5
+when difficulty hard and at 16:00 do say "[HQ]: Second experimental bomber, heading north!" voice X06_Rhiza_M02_04474; spawn 6 XSA0402 x1 at 424.5,855.5 attack 116.5,107.5
+when at 8:00 do say "[Rhiza]: Gunships of the Princess, Commander. Make them count." voice X06_Rhiza_M01_04468; spawn 1 UAA0203 x8 at 300.5,400.5 attack 424.5,855.5
+when count 6 XSC1901 == 0 do objective m3_arch complete; say "[HQ]: The Arch is down! Repeat, the Arch is down!" voice X06_Hall_M03_04503
+when dead commander 6 do objective m3_tau complete; say "[HQ]: The Seraphim commander is dead. HQ out." voice X06_HQ_M03_04002
+when at 65:00 do say "[Seraphim]: It is nearly time." voice X06_Seth-iavow_M03_04500; say "[HQ]: The Arch is about to fully open. Five minutes!" voice X06_Hall_M03_03989
+when at 70:00 and objective m3_arch active do objective m3_arch fail; say "[HQ]: The Arch is open. God help us." voice X06_Rhiza_M02_05599; lose 0
 
 # ------------------------------------------------------------------------------
 # Victory & defeat (any phase)
 # ------------------------------------------------------------------------------
 during all
-when all primary complete do say "[HQ]: Earth is safe. All units, stand down."; win 0
-when dead commander 0 do say "[HQ]: Commander! ... We've lost the Commander."; lose 0
+when all primary complete do say "[HQ]: Earth is safe. All units, stand down." voice X06_Princess_M03_04504; win 0
+when dead commander 0 do say "[HQ]: Commander! ... We've lost the Commander." voice X06_HQ_DB01_04963; lose 0

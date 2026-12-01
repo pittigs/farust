@@ -44,6 +44,10 @@ pub struct ChatState {
     pub outbox: Vec<(bool, String)>,
     /// Phase 23: active map pings (received like allies-only chat lines).
     pub pings: Vec<Ping>,
+    /// Phase 100: map markers (persistent pings).
+    pub markers: Vec<Ping>,
+    /// Phase 100: senders of pings / markers received since the audio last looked (max 8).
+    pub received: Vec<Option<ArmyId>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -54,6 +58,12 @@ pub struct ChatState {
 pub const PING_SECS: f64 = 8.0;
 /// Pings kept at once (oldest dropped).
 pub const MAX_PINGS: usize = 16;
+/// Phase 100: seconds a map marker stays (until its owner removes it).
+pub const MARKER_SECS: f64 = 600.0;
+/// Phase 100: markers kept at once (oldest dropped).
+pub const MAX_MARKERS: usize = 16;
+/// Phase 100: a marker placed this close (milli) to the same player's marker removes it.
+pub const MARKER_TOGGLE_RADIUS: i64 = 12_000;
 /// Wire prefix: a ping travels as an allies-only chat line `#PING <A|M|X> <x> <z>` (world
 /// milli-units), so it reuses the lockstep chat channel and its allies filter unchanged.
 pub const PING_PREFIX: &str = "#PING ";
@@ -63,6 +73,8 @@ pub enum PingKind {
     Alert,
     Move,
     Attack,
+    /// Phase 100: persistent map marker (wheel); placing one on your own marker removes it.
+    Marker,
 }
 
 impl PingKind {
@@ -71,6 +83,17 @@ impl PingKind {
             PingKind::Alert => 'A',
             PingKind::Move => 'M',
             PingKind::Attack => 'X',
+            PingKind::Marker => 'K',
+        }
+    }
+
+    /// Phase 53 `Command::Ping` kind (markers are chat-only).
+    pub fn sim_code(self) -> Option<u8> {
+        match self {
+            PingKind::Alert => Some(0),
+            PingKind::Move => Some(1),
+            PingKind::Attack => Some(2),
+            PingKind::Marker => None,
         }
     }
 
@@ -79,6 +102,7 @@ impl PingKind {
             PingKind::Alert => "ALERT",
             PingKind::Move => "MOVE",
             PingKind::Attack => "ATTACK",
+            PingKind::Marker => "MARKER",
         }
     }
 
@@ -87,6 +111,7 @@ impl PingKind {
             PingKind::Alert => [1.0, 0.86, 0.22],
             PingKind::Move => [0.30, 0.80, 1.0],
             PingKind::Attack => [1.0, 0.28, 0.22],
+            PingKind::Marker => [0.86, 0.62, 1.0],
         }
     }
 }
@@ -112,6 +137,7 @@ pub fn decode_ping(text: &str) -> Option<(PingKind, i64, i64)> {
         "A" => PingKind::Alert,
         "M" => PingKind::Move,
         "X" => PingKind::Attack,
+        "K" => PingKind::Marker,
         _ => return None,
     };
     let x: i64 = it.next()?.parse().ok()?;
@@ -178,6 +204,22 @@ impl ChatState {
             return;
         }
         if let Some((kind, x, z)) = decode_ping(&text) {
+            if self.received.len() < 8 {
+                self.received.push(from);
+            }
+            if kind == PingKind::Marker {
+                let near = |p: &Ping| p.from == from && (p.x - x).abs().max((p.z - z).abs()) <= MARKER_TOGGLE_RADIUS;
+                if self.markers.iter().any(near) {
+                    self.markers.retain(|p| !near(p));
+                } else {
+                    self.markers.push(Ping { from, kind, x, z, at: Instant::now() });
+                    if self.markers.len() > MAX_MARKERS {
+                        let drop = self.markers.len() - MAX_MARKERS;
+                        self.markers.drain(..drop);
+                    }
+                }
+                return;
+            }
             self.pings.push(Ping { from, kind, x, z, at: Instant::now() });
             if self.pings.len() > MAX_PINGS {
                 let drop = self.pings.len() - MAX_PINGS;
@@ -249,8 +291,14 @@ impl ChatState {
             .collect()
     }
 
+    /// Phase 100: live map markers.
+    pub fn active_markers(&self, now: Instant) -> impl Iterator<Item = &Ping> {
+        self.markers.iter().filter(move |p| now.saturating_duration_since(p.at).as_secs_f64() < MARKER_SECS)
+    }
+
     /// Drops expired pings; returns whether any are still live.
     pub fn prune_pings(&mut self, now: Instant) -> bool {
+        self.markers.retain(|p| now.saturating_duration_since(p.at).as_secs_f64() < MARKER_SECS);
         self.pings.retain(|p| now.saturating_duration_since(p.at).as_secs_f64() < PING_SECS);
         !self.pings.is_empty()
     }

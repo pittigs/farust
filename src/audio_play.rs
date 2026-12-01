@@ -1341,10 +1341,12 @@ pub struct GameAudio {
     ambient_retry: u32,
     announcer: AnnouncerQueue,
     announcer_voice: Option<u64>,
-    /// Phase 49: index into `MissionRuntime::voices` already enqueued and sequential VO queue.
-    mission_voices_seen: usize,
-    dialogue_queue: std::collections::VecDeque<String>,
+    /// Phase 49 / 100: voice of the transmission on screen (`PlaySession::ui.transmissions`).
     dialogue_voice: Option<u64>,
+    /// Phase 100: transmission window open (its faction for the closing chirp).
+    comm_open: Option<Option<crate::ui_parity::CommFaction>>,
+    /// Phase 100: HUD element whose rollover sound played last.
+    last_hover: Option<crate::hud::HudAction>,
     econ_watch: EconWatch,
     seen_experimentals: HashSet<UnitId>,
     enemy_nukes: HashMap<u32, bool>,
@@ -1409,9 +1411,9 @@ impl GameAudio {
             ambient_retry: 0,
             announcer: AnnouncerQueue::default(),
             announcer_voice: None,
-            mission_voices_seen: 0,
-            dialogue_queue: std::collections::VecDeque::new(),
             dialogue_voice: None,
+            comm_open: None,
+            last_hover: None,
             econ_watch: EconWatch::default(),
             seen_experimentals: HashSet::new(),
             enemy_nukes: HashMap::new(),
@@ -1506,8 +1508,9 @@ impl GameAudio {
             self.engine.fade_out(v, 0.1);
         }
         self.announcer.clear_pending();
-        self.dialogue_queue.clear();
-        self.mission_voices_seen = s.world.mission().map_or(0, |rt| rt.voices.len());
+        // Phase 100: a seek skips the dialogue backlog.
+        s.ui.transmissions.clear();
+        s.ui.transmissions.seen = s.world.mission().map_or(0, |rt| rt.log.len());
         let focus = Self::focus_army(s);
         self.stamp = self.stamp.wrapping_add(1);
         self.units.clear();
@@ -1711,7 +1714,6 @@ impl GameAudio {
         let real_dt = dt / s.speed.max(1) as f32;
         if self.primed && tick == self.last_tick {
             // No sim progress since last frame (paused / input-only redraw): skip the scan.
-            self.pump_mission_dialogue(&s.world);
             self.pump_announcer();
             self.update_music_and_ambience(0.0, 0.0, cam);
             return;
@@ -1884,8 +1886,7 @@ impl GameAudio {
             self.econ_watch.seed(a.mass, a.mass_cap, a.energy, a.energy_cap);
         }
 
-        // ---- Phase 49 mission dialogue & Phase 43 announcer (render-side only) ------
-        self.pump_mission_dialogue(&s.world);
+        // ---- Phase 43 announcer (render-side only; mission dialogue: `pump_transmission`) --
         if primed && s.world.result().is_none() {
             self.detect_announcer_events(
                 &s.world,
@@ -2055,46 +2056,67 @@ impl GameAudio {
         }
     }
 
-    fn pump_mission_dialogue(&mut self, world: &Skirmish) {
-        if let Some(rt) = world.mission() {
-            if rt.voices.len() < self.mission_voices_seen {
-                self.mission_voices_seen = rt.voices.len();
-                self.dialogue_queue.clear();
-            }
-            for (_, cue) in &rt.voices[self.mission_voices_seen..] {
-                if self.dialogue_queue.len() >= 8 {
-                    self.dialogue_queue.pop_front();
-                }
-                self.dialogue_queue.push_back(cue.clone());
-            }
-            self.mission_voices_seen = rt.voices.len();
-        } else {
-            self.mission_voices_seen = 0;
-        }
-        let dlg_active = self.dialogue_voice.is_some_and(|v| self.engine.voice_active(v));
-        if !dlg_active {
+    /// Phase 100: voices the transmission on screen (one at a time, after any announcer
+    /// line) with the faction's comm chirp when the window opens, and closes it with the
+    /// outgoing chirp when the queue runs dry. Returns whether its voice is still playing.
+    pub fn pump_transmission(&mut self, q: &mut crate::transmission::TransmissionQueue) -> Option<bool> {
+        use crate::ui_parity::{CommFaction, UiSound};
+        if !self.dialogue_voice.is_some_and(|v| self.engine.voice_active(v)) {
             self.dialogue_voice = None;
         }
         let ann_active = self.announcer_voice.is_some_and(|v| self.engine.voice_active(v));
-        if dlg_active || ann_active {
-            return;
-        }
-        while let Some(name) = self.dialogue_queue.pop_front() {
-            let id = match self.cues.get(name.as_str()) {
-                Some(c) => *c,
+        if let Some(cur) = &q.current
+            && cur.age >= 0.0
+            && !cur.voiced
+            && !cur.unvoiced
+            && !ann_active
+            && self.dialogue_voice.is_none()
+        {
+            let fac = CommFaction::parse(&cur.line.faction);
+            if self.comm_open.is_none() {
+                self.play(&UiSound::CommIn(fac).cue(), SPEC_UI, None, 0.8);
+                self.comm_open = Some(fac);
+            }
+            let id = cur.line.cue.clone().and_then(|name| match self.cues.get(name.as_str()) {
+                Some(c) => c.map(|c| (name, c)),
                 None => {
                     let resolved = self.engine.resolve(&name, SPEC_DIALOGUE);
                     self.cues.insert(name.clone(), resolved);
-                    resolved
+                    resolved.map(|c| (name, c))
                 }
-            };
-            if let Some(cid) = id
-                && let TriggerOutcome::Played(vid) = self.engine.trigger(cid, None, 1.0)
-            {
-                *self.played.entry(name).or_insert(0) += 1;
-                self.dialogue_voice = Some(vid);
-                break;
+            });
+            match id.map(|(name, cid)| (name, self.engine.trigger(cid, None, 1.0))) {
+                Some((name, TriggerOutcome::Played(vid))) => {
+                    *self.played.entry(name).or_insert(0) += 1;
+                    self.dialogue_voice = Some(vid);
+                    q.mark_voiced();
+                }
+                _ => q.mark_unvoiced(),
             }
+        }
+        if q.current.is_none()
+            && q.pending_len() == 0
+            && let Some(fac) = self.comm_open.take()
+        {
+            self.play(&UiSound::CommOut(fac).cue(), SPEC_UI, None, 0.8);
+        }
+        Some(self.dialogue_voice.is_some())
+    }
+
+    /// Phase 100: plays queued UI sound requests and HUD rollovers.
+    pub fn pump_ui_sounds(&mut self, s: &mut PlaySession) {
+        for snd in std::mem::take(&mut s.ui.ui_sounds) {
+            self.play(&snd.cue(), SPEC_UI, None, 1.0);
+        }
+        if s.ui.hud_hover != self.last_hover {
+            self.last_hover = s.ui.hud_hover;
+            if let Some(snd) = s.ui.hud_hover.and_then(crate::ui_parity::UiSound::rollover_for) {
+                self.play(&snd.cue(), SPEC_UI, None, 0.6);
+            }
+        }
+        let me = Some(s.human_army);
+        if std::mem::take(&mut s.chat.received).into_iter().any(|from| from != me) {
+            self.play(&crate::ui_parity::UiSound::PingReceived.cue(), SPEC_UI, None, 1.0);
         }
     }
 
@@ -2436,14 +2458,113 @@ pub fn frame(s: &mut PlaySession, scmap: Option<&ScMap>, game_dir: Option<&Path>
         }
         ga.after_step(s, cam);
         ga.before_step(s);
+        ga.pump_ui_sounds(s);
+        s.pump_transmissions();
+        let playing = ga.pump_transmission(&mut s.ui.transmissions);
+        s.step_transmissions(playing);
         let caps = std::mem::take(&mut ga.captions);
         if crate::settings::subtitles()
             && let Some(c) = caps.last()
         {
             s.status_banner = c.clone();
         }
+    } else {
+        // No audio: dialogue runs on reading time, UI sounds are dropped.
+        s.ui.ui_sounds.clear();
+        s.chat.received.clear();
+        s.pump_transmissions();
+        s.step_transmissions(None);
     }
     s.audio = slot;
+}
+
+/// Phase 100: front-end audio — menu rollover / click cues and the campaign briefing and
+/// debrief voices. Built lazily by the menu shell and dropped while a match runs (the
+/// match has its own [`GameAudio`]).
+pub struct MenuAudio {
+    engine: AudioEngine,
+    cues: HashMap<String, Option<CueId>>,
+    voice: Option<(String, u64)>,
+    volumes_gen: u64,
+    /// Cues played (tests / logs).
+    pub played: BTreeMap<String, u32>,
+}
+
+impl MenuAudio {
+    /// Realtime menu audio; `None` without FA sound banks.
+    pub fn new(game_dir: &Path) -> Option<Self> {
+        if !game_dir.join("sounds").is_dir() {
+            return None;
+        }
+        Self::with_engine(AudioEngine::new(Some(game_dir), false))
+    }
+
+    /// Offline (no device) menu audio for tests.
+    #[cfg(test)]
+    pub fn offline(game_dir: &Path) -> Option<Self> {
+        Self::with_engine(AudioEngine::offline(Some(game_dir)))
+    }
+
+    fn with_engine(engine: AudioEngine) -> Option<Self> {
+        (engine.cue_count() > 0).then(|| Self {
+            engine,
+            cues: HashMap::new(),
+            voice: None,
+            volumes_gen: 0,
+            played: BTreeMap::new(),
+        })
+    }
+
+    fn resolve(&mut self, name: &str, spec: CueSpec) -> Option<CueId> {
+        let gen_now = crate::settings::generation();
+        if self.volumes_gen != gen_now {
+            self.volumes_gen = gen_now;
+            self.engine.set_user_volumes(&crate::settings::audio_volumes());
+        }
+        if let Some(c) = self.cues.get(name) {
+            return *c;
+        }
+        let c = self.engine.resolve(name, spec);
+        self.cues.insert(name.to_string(), c);
+        c
+    }
+
+    /// Plays a UI cue (see [`crate::ui_parity::menu_cues`]).
+    pub fn play_ui(&mut self, name: &str) -> bool {
+        let Some(id) = self.resolve(name, SPEC_UI) else { return false };
+        let ok = matches!(self.engine.trigger(id, None, 0.8), TriggerOutcome::Played(_));
+        if ok {
+            *self.played.entry(name.to_string()).or_insert(0) += 1;
+        }
+        ok
+    }
+
+    /// Plays `cue` as the screen's voice (briefing / debrief), replacing any other; `None`
+    /// stops it. Re-requesting the voice already playing does nothing.
+    pub fn set_voice(&mut self, cue: Option<&str>) -> bool {
+        if self.voice.as_ref().map(|(c, _)| c.as_str()) == cue {
+            return true;
+        }
+        if let Some((_, v)) = self.voice.take() {
+            self.engine.fade_out(v, 0.25);
+        }
+        let Some(name) = cue else { return true };
+        let Some(id) = self.resolve(name, SPEC_DIALOGUE) else { return false };
+        match self.engine.trigger(id, None, 1.0) {
+            TriggerOutcome::Played(v) => {
+                *self.played.entry(name.to_string()).or_insert(0) += 1;
+                self.voice = Some((name.to_string(), v));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The voice cue currently playing.
+    #[cfg(test)]
+    pub fn voice(&self) -> Option<&str> {
+        self.voice.as_ref().filter(|(_, v)| self.engine.voice_active(*v)).map(|(c, _)| c.as_str())
+    }
 }
 
 /// Window-event hook: audio hotkeys (F3 mute, F4/F5 volume).
@@ -2728,6 +2849,13 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
     }
     for ev in AnnouncerEvent::ALL {
         add(&format!("announcer: {}", ev.slug()), ev.default_cues()[0]);
+    }
+    // Phase 100: HUD / transmission / objective / menu sound cues.
+    for snd in crate::ui_parity::UiSound::all() {
+        add(&format!("UI: {snd:?}"), &snd.cue());
+    }
+    for c in crate::ui_parity::menu_cues::ALL {
+        add("menu", c);
     }
     let mut missing = 0;
     for (slot, name) in &rows {
@@ -3201,9 +3329,9 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             ambient_retry: 0,
             announcer: AnnouncerQueue::default(),
             announcer_voice: None,
-            mission_voices_seen: 0,
-            dialogue_queue: std::collections::VecDeque::new(),
             dialogue_voice: None,
+            comm_open: None,
+            last_hover: None,
             econ_watch: EconWatch::default(),
             seen_experimentals: HashSet::new(),
             enemy_nukes: HashMap::new(),
@@ -3214,17 +3342,158 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             announced: BTreeMap::new(),
             captions: Vec::new(),
         };
-        ga.pump_mission_dialogue(&w);
-        assert_eq!(ga.mission_voices_seen, 2);
-        assert!(ga.dialogue_queue.is_empty(), "unresolvable offline cues drain cleanly");
+        // Phase 100: the lines go through the transmission queue (one at a time).
+        let lib = crate::transmission::VoiceLibrary::default();
+        let voice_map = crate::transmission::mission_voice_map(&w.mission().unwrap().mission);
+        let mut q = crate::transmission::TransmissionQueue::default();
+        q.sync_mission_log(&w.mission().unwrap().log, |t| voice_map.get(t).cloned(), &lib);
+        assert_eq!(q.pending_len(), 2);
+        q.update(0.1, None);
+        q.update(0.5, None);
+        assert_eq!(q.subtitle().unwrap().cue.as_deref(), Some("X01_HQ_M01_02881"));
+        let mut q_real = q.clone();
+        assert_eq!(ga.pump_transmission(&mut q), Some(false));
+        assert!(q.current.as_ref().unwrap().unvoiced, "unresolvable offline cues fall back to reading time");
         assert_eq!(w.state_hash(), hash_before, "dialogue playback never mutates sim state");
 
         let gd = crate::scd::default_game_dir();
         if let Some(mut real_ga) = GameAudio::offline(&gd) {
-            real_ga.pump_mission_dialogue(&w);
+            assert_eq!(real_ga.pump_transmission(&mut q_real), Some(true));
             assert_eq!(real_ga.played.get("X01_HQ_M01_02881"), Some(&1));
-            assert_eq!(real_ga.dialogue_queue.len(), 1, "second line waits until first finishes");
+            assert!(real_ga.played.contains_key("UI_Comm_UEF_In"), "{:?}", real_ga.played);
+            assert_eq!(q_real.pending_len(), 1, "second line waits until first finishes");
             assert_eq!(w.state_hash(), hash_before);
+        }
+    }
+
+    /// Phase 100 exit: every campaign operation voices every transmission, its briefing and
+    /// both debriefs. Static part (no game data): every `say` names a cue and sits in a trigger
+    /// whose phase is reachable. With FA data: every cue resolves to a sound in the install's
+    /// banks; every `say` fires through the mission engine, becomes a transmission with FA's
+    /// subtitle text and is voiced by the audio engine; briefing / debrief voices play in the
+    /// menu audio.
+    #[test]
+    fn phase100_every_campaign_operation_plays_all_its_voice_cues() {
+        use crate::mission::{Action, Mission};
+        use crate::transmission::{TransmissionQueue, mission_voice_map, voice_library};
+        let ops = crate::campaign::builtin_operations();
+        assert_eq!(ops.len(), 6);
+        for op in &ops {
+            let m = &op.mission;
+            let says = m.say_lines();
+            assert!(says.len() >= 25, "{}: {} lines", op.id, says.len());
+            let unvoiced: Vec<&str> = says.iter().filter(|(_, v)| v.is_none()).map(|(t, _)| *t).collect();
+            assert!(unvoiced.is_empty(), "{}: unvoiced transmissions {unvoiced:?}", op.id);
+            assert!(m.briefing.iter().any(|b| b.voice.is_some()), "{}: briefing voice", op.id);
+            assert!(m.debrief_win_voice.is_some() && m.debrief_lose_voice.is_some(), "{}: debrief voices", op.id);
+            // Every phase is reachable, so every scoped `say` can fire.
+            let idx = |id: &str| m.phases.iter().position(|p| p.id == id);
+            let mut reach = vec![false; m.phases.len()];
+            if let Some(r) = reach.first_mut() {
+                *r = true;
+            }
+            for _ in 0..m.phases.len() {
+                for t in &m.triggers {
+                    if t.phase.as_deref().and_then(idx).is_none_or(|p| reach[p]) {
+                        for a in &t.actions {
+                            if let Action::Phase(id) = a
+                                && let Some(p) = idx(id)
+                            {
+                                reach[p] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for t in &m.triggers {
+                let voiced = t.actions.iter().any(|a| matches!(a, Action::Say { voice: Some(_), .. }));
+                if voiced {
+                    let p = t.phase.as_deref().and_then(idx);
+                    assert!(p.is_none_or(|p| reach[p]), "{}: say in unreachable phase {:?}", op.id, t.phase);
+                }
+            }
+        }
+
+        let gd = crate::scd::default_game_dir();
+        if !gd.join("sounds").join("Voice").is_dir() {
+            return;
+        }
+        for r in crate::transmission::campaign_voice_report(&gd) {
+            assert!(r.complete(), "{}: {r:?}", r.op);
+            assert!(r.no_text.is_empty(), "{}: lines without FA subtitles {:?}", r.op, r.no_text);
+        }
+        let lib = voice_library(Some(&gd));
+        let mut ga = GameAudio::offline(&gd).expect("FA sound banks");
+        let mut menu = MenuAudio::offline(&gd).expect("FA sound banks");
+        for op in &ops {
+            let says = op.mission.say_lines();
+            // Fire every line through the mission engine (one trigger, same tick, file order).
+            let actions: Vec<String> = says
+                .iter()
+                .map(|(t, v)| {
+                    assert!(!t.contains('"'), "{t}");
+                    format!("say \"{t}\" voice {}", v.unwrap())
+                })
+                .collect();
+            let src = format!(
+                "mission \"Voice {}\"\nmap TESTMAP\nvictory sandbox\narmy 0 faction red human\narmy 1 faction blue ai none\n\
+                 when at 0:01 do {}\n",
+                op.id,
+                actions.join("; ")
+            );
+            let mut w = crate::skirmish::tests::test_world(1);
+            w.set_mission(Mission::parse(&src).unwrap());
+            w.run(15);
+            let rt = w.mission().unwrap();
+            let fired: Vec<&str> = rt.voices.iter().map(|(_, c)| c.as_str()).collect();
+            let want: Vec<&str> = says.iter().map(|(_, v)| v.unwrap()).collect();
+            assert_eq!(fired, want, "{}", op.id);
+            // Transmission queue → audio, one line at a time.
+            let map = mission_voice_map(&rt.mission);
+            let mut q = TransmissionQueue::default();
+            let mut voiced = Vec::new();
+            for k in 0..want.len() {
+                // Fed as the mission says them (a same-tick burst beyond the queue cap drops
+                // its oldest lines by design).
+                q.sync_mission_log(&rt.log[..=k], |t| map.get(t).cloned(), &lib);
+                q.update(0.1, Some(false));
+                q.update(0.5, Some(false));
+                let line = q.subtitle().cloned().expect("a line on screen");
+                ga.dialogue_voice = None;
+                ga.announcer_voice = None;
+                assert_eq!(ga.pump_transmission(&mut q), Some(true), "{}: {:?}", op.id, line.cue);
+                assert!(q.current.as_ref().unwrap().voiced);
+                if lib.get(line.cue.as_deref().unwrap()).is_some() {
+                    assert!(line.from_fa, "{:?}: FA subtitle text", line.cue);
+                }
+                voiced.push(line.cue.clone().unwrap());
+                if let Some(v) = ga.dialogue_voice.take() {
+                    ga.engine.fade_out(v, 0.0);
+                }
+                ga.engine.render(64);
+                q.update(2.0, Some(false));
+            }
+            assert_eq!(voiced, want.iter().map(|c| c.to_string()).collect::<Vec<_>>(), "{}", op.id);
+            for c in &want {
+                assert!(ga.played.get(*c).is_some_and(|n| *n > 0), "{}: {c} never played", op.id);
+            }
+            // Briefing and debrief voices in the menu.
+            let m = &op.mission;
+            for cue in [
+                m.briefing.iter().find_map(|b| b.voice.clone()),
+                m.debrief_win_voice.clone(),
+                m.debrief_lose_voice.clone(),
+            ] {
+                let cue = cue.unwrap();
+                assert!(menu.set_voice(Some(&cue)), "{}: {cue}", op.id);
+                assert_eq!(menu.voice(), Some(cue.as_str()));
+            }
+        }
+        assert!(menu.set_voice(None));
+        assert!(menu.play_ui(crate::ui_parity::menu_cues::CLICK));
+        // Every HUD sound request names a playable cue.
+        for snd in crate::ui_parity::UiSound::all() {
+            assert!(ga.play(&snd.cue(), SPEC_UI, None, 1.0), "{snd:?} -> {}", snd.cue());
         }
     }
 

@@ -465,21 +465,17 @@ pub struct EnhRow {
     pub state: EnhState,
 }
 
+/// Phase 100: display order of an enhancement slot (left arm, right arm, back, other).
+pub fn slot_order(slot: &str) -> u8 {
+    slot_rank(slot)
+}
+
 fn slot_rank(slot: &str) -> u8 {
     match slot.to_ascii_uppercase().as_str() {
         "LCH" => 0,
         "RCH" => 1,
         "BACK" => 2,
         _ => 3,
-    }
-}
-
-pub fn slot_label(slot: &str) -> &'static str {
-    match slot_rank(slot) {
-        0 => "LEFT ARM",
-        1 => "RIGHT ARM",
-        2 => "BACK",
-        _ => "OTHER",
     }
 }
 
@@ -1228,6 +1224,8 @@ impl PlaySession {
         Some((u.id, enhancement_rows(specs, &u.enh.installed, active)))
     }
 
+    /// Phase 100: click on an enhancement row queues it (with whatever it needs first, FAF
+    /// style); the queue sends it when the unit is free.
     pub fn trigger_enhance_row(&mut self, idx: usize) {
         let Some((unit, rows)) = self.enhancement_panel() else {
             return;
@@ -1236,19 +1234,33 @@ impl PlaySession {
             return;
         };
         match row.state {
-            EnhState::Available => {
-                self.issue_local(Command::Enhance { unit, name: row.name.clone() });
-                self.status_banner =
-                    format!("Installing {} (M{} E{})", row.display, row.cost_mass / SCALE, row.cost_energy / SCALE);
-            }
-            EnhState::Installed => self.status_banner = format!("{} already installed", row.display),
+            EnhState::Installed => self.ui_error(format!("{} already installed", row.display)),
             EnhState::InProgress(p) => self.status_banner = format!("{} in progress ({}%)", row.display, p / 10),
-            EnhState::Locked => {
-                self.status_banner = match &row.prerequisite {
-                    Some(p) => format!("{} requires {p}", row.display),
-                    None => format!("{} slot is occupied", slot_label(&row.slot)),
+            EnhState::Available | EnhState::Locked => {
+                if self.ui.enh_queue.position(unit, &row.name).is_some() {
+                    self.ui_error(format!("{} is already queued", row.display));
+                } else {
+                    self.queue_enhancement(unit, &row.name);
                 }
             }
+        }
+    }
+
+    /// Phase 100: RMB on an enhancement row cancels it when queued or being installed.
+    pub fn cancel_enhance_row(&mut self, idx: usize) {
+        let Some((unit, rows)) = self.enhancement_panel() else {
+            return;
+        };
+        let Some(row) = rows.get(idx) else {
+            return;
+        };
+        match self.ui.enh_queue.position(unit, &row.name) {
+            Some(pos) => self.cancel_enhancement(unit, pos - 1),
+            None if matches!(row.state, EnhState::InProgress(_)) => {
+                self.issue_local(Command::Stop { units: vec![unit] });
+                self.status_banner = format!("Cancelled {}", row.display);
+            }
+            None => self.ui_error(format!("{} is not queued", row.display)),
         }
     }
 
@@ -1674,6 +1686,17 @@ impl PlaySession {
 /// unit class, and for `factory` / `enhance` starts a short queue / enhancement on the
 /// (throw-away) session clone so the panels show progress.
 pub fn snapshot_select(s: &mut PlaySession, what: &str) -> bool {
+    // Phase 100: several modes at once (`grid,talk,econ`).
+    if what.contains(',') {
+        let mut any = false;
+        for w in what.split(',') {
+            any |= snapshot_select(s, w.trim());
+        }
+        return any;
+    }
+    if snapshot_select_parity(s, what) {
+        return true;
+    }
     let army = s.human_army;
     let pick = |s: &PlaySession, f: &dyn Fn(&crate::skirmish::Unit) -> bool| {
         let mut v: Vec<&crate::skirmish::Unit> = s.world.units().filter(|u| u.army == army && f(u)).collect();
@@ -1725,6 +1748,95 @@ pub fn snapshot_select(s: &mut PlaySession, what: &str) -> bool {
     }
     s.selected.retain(|u| s.world.unit(*u).is_some());
     true
+}
+
+/// Phase 100 snapshot modes: `grid` (a mixed army selected: selection grid), `queue` (the
+/// commander with queued enhancements), `talk` (a transmission on screen: FA's text when the
+/// install has it), `econ` (economy overlay over a small base).
+fn snapshot_select_parity(s: &mut PlaySession, what: &str) -> bool {
+    let army = s.human_army;
+    let Some(acu) = s.world.commander_of(army).map(|u| (u.id, u.pos.x, u.pos.y)) else {
+        return false;
+    };
+    let fac = s.world.army(army).map(|a| a.faction).and_then(|f| s.world.catalog().factions.get(f)).cloned();
+    match what {
+        "grid" => {
+            let Some(f) = fac else { return false };
+            let mut ids = vec![acu.0];
+            let mut types: Vec<String> = f.land_units.iter().take(5).cloned().collect();
+            types.push(f.engineer.clone());
+            for (i, t) in types.iter().enumerate() {
+                for k in 0..(1 + i % 3) {
+                    let p = (acu.1 + (i as i64 * 4 - 10) * SCALE, acu.2 + (12 + k as i64 * 4) * SCALE);
+                    if let Some(id) = s.world.spawn_unit(army, t, p) {
+                        ids.push(id);
+                    }
+                }
+            }
+            s.selected = ids;
+            true
+        }
+        "queue" => {
+            s.selected = vec![acu.0];
+            let Some((_, rows)) = s.enhancement_panel() else { return false };
+            // The deepest chain first (its prerequisites are queued with it), then another slot.
+            let mut want: Vec<String> = Vec::new();
+            if let Some(r) = rows.iter().filter(|r| r.prerequisite.is_some()).max_by_key(|r| r.cost_mass) {
+                want.push(r.name.clone());
+                if let Some(o) = rows.iter().find(|o| o.slot != r.slot && o.state == EnhState::Available) {
+                    want.push(o.name.clone());
+                }
+            }
+            for n in want {
+                s.queue_enhancement(acu.0, &n);
+            }
+            for _ in 0..30 {
+                s.pump_enh_queue();
+                s.step_sim();
+            }
+            true
+        }
+        "talk" => {
+            let lib = crate::transmission::voice_library(None);
+            let t = crate::transmission::Transmission::from_say(
+                "[Fletcher]: You just gated into a hell of a mess, Colonel, but I'm glad you're here.",
+                Some("X01_Fletcher_M01_03419"),
+                &lib,
+            );
+            s.ui.transmissions.push(t);
+            s.ui.transmissions.update(0.1, None);
+            s.ui.transmissions.update(0.5, None);
+            true
+        }
+        "econ" => {
+            let Some(f) = fac else { return false };
+            for (i, t) in [&f.generator, &f.generator, &f.factory].iter().enumerate() {
+                let p = (acu.1 + (i as i64 * 12 - 12) * SCALE, acu.2 - 16 * SCALE);
+                s.world.spawn_unit(army, t, p);
+            }
+            let fid = s.world.units().find(|u| u.army == army && u.role.is_factory()).map(|u| u.id);
+            if let Some(fid) = fid {
+                let t = f.engineer.clone();
+                s.world.issue(army, Command::Produce { factory: fid, unit_type: t, count: 3 });
+            }
+            s.world.issue(
+                army,
+                Command::Build {
+                    builder: acu.0,
+                    unit_type: f.generator.clone(),
+                    x: acu.1 + 14 * SCALE,
+                    y: acu.2 + 6 * SCALE,
+                    queue: false,
+                },
+            );
+            for _ in 0..25 {
+                s.world.step();
+            }
+            s.ui.econ_overlay = true;
+            true
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@
 //!   `camera P [zoom D] [over m:ss]` (timed moves queue after each other).
 //! - Objective markers: `objective ID primary|secondary "TEXT" [at P | area AREA]` (minimap/HUD).
 //! - Campaign shell data: `difficulty easy|normal|hard` (condition `difficulty [OP] D`),
-//!   `briefing "TEXT" [voice CUE]`, `debrief victory|defeat "TEXT"`.
+//!   `briefing "TEXT" [voice CUE]`, `debrief victory|defeat "TEXT" [voice CUE]` (Phase 100 voice).
 //!
 //! Phase 68 additions (existing scripts unchanged):
 //! - `count … in area X0,Z0,X1,Z1 OP N` (a world rectangle) next to `in area AREA`.
@@ -474,6 +474,9 @@ pub struct Mission {
     /// Phase 67: debrief texts for victory / defeat.
     pub debrief_win: Option<String>,
     pub debrief_lose: Option<String>,
+    /// Phase 100: voice cues of the debrief texts (`debrief victory "TEXT" voice CUE`).
+    pub debrief_win_voice: Option<String>,
+    pub debrief_lose_voice: Option<String>,
     /// Phase 70: human players (`coop N`; 1 = single player). Partners are inserted right
     /// after the human army, so `coop_group` is `[human, human + 1, ...]`.
     pub players: usize,
@@ -491,6 +494,39 @@ pub struct Mission {
     pub bases: Vec<crate::base_manager::BaseDecl>,
     /// The exact source text (stored in replays).
     pub source: String,
+}
+
+impl Mission {
+    /// Phase 100: every `say "TEXT" [voice CUE]` of the triggers, in file order.
+    pub fn say_lines(&self) -> Vec<(&str, Option<&str>)> {
+        self.triggers
+            .iter()
+            .flat_map(|t| t.actions.iter())
+            .filter_map(|a| match a {
+                Action::Say { text, voice } => Some((text.as_str(), voice.as_deref())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Phase 100: every voice cue the mission names (briefing, `say`, debrief), deduplicated
+    /// in first-use order.
+    pub fn voice_cues(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let all = self
+            .briefing
+            .iter()
+            .filter_map(|b| b.voice.as_deref())
+            .chain(self.say_lines().into_iter().filter_map(|(_, v)| v))
+            .chain(self.debrief_win_voice.as_deref())
+            .chain(self.debrief_lose_voice.as_deref());
+        for c in all {
+            if !out.iter().any(|o| o == c) {
+                out.push(c.to_string());
+            }
+        }
+        out
+    }
 }
 
 /// Phase 70: most human players in a co-op operation.
@@ -907,6 +943,8 @@ impl Mission {
             briefing: Vec::new(),
             debrief_win: None,
             debrief_lose: None,
+            debrief_win_voice: None,
+            debrief_lose_voice: None,
             players: 1,
             coop_starts: Vec::new(),
             coop_group: Vec::new(),
@@ -1075,9 +1113,20 @@ impl Mission {
                 }
                 "debrief" => {
                     let text = t.get(2).cloned().ok_or_else(|| err("debrief needs victory|defeat \"TEXT\"".into()))?;
+                    let voice = match (t.get(3).map(String::as_str), t.get(4)) {
+                        (None, _) => None,
+                        (Some("voice"), Some(cue)) if t.len() == 5 => Some(cue.clone()),
+                        _ => return Err(err("debrief: expected 'voice CUE'".into())),
+                    };
                     match t.get(1).map(String::as_str) {
-                        Some("victory" | "win") => m.debrief_win = Some(text),
-                        Some("defeat" | "lose") => m.debrief_lose = Some(text),
+                        Some("victory" | "win") => {
+                            m.debrief_win = Some(text);
+                            m.debrief_win_voice = voice;
+                        }
+                        Some("defeat" | "lose") => {
+                            m.debrief_lose = Some(text);
+                            m.debrief_lose_voice = voice;
+                        }
                         _ => return Err(err("debrief must be victory or defeat".into())),
                     }
                 }

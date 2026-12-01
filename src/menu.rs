@@ -170,6 +170,8 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         modifiers: ModifiersState::empty(),
         lmb_down: false,
         campaign_match: false,
+        audio: MenuAudioSlot::Uninit,
+        hover_widget: None,
     };
     event_loop.run_app(&mut app).map_err(|e| format!("menu event loop error: {e}"))?;
     if let Some(err) = app.init_err {
@@ -3044,9 +3046,64 @@ struct ShellApp {
     lmb_down: bool,
     /// Phase 67: the running match is a campaign operation (debrief on exit).
     campaign_match: bool,
+    /// Phase 100: menu sounds + briefing / debrief voices (dropped during a match).
+    audio: MenuAudioSlot,
+    /// Phase 100: widget under the cursor (rollover sound on change).
+    hover_widget: Option<Rect>,
+}
+
+/// Phase 100: lazily started menu audio.
+enum MenuAudioSlot {
+    Uninit,
+    Off,
+    On(Box<crate::audio_play::MenuAudio>),
+}
+
+impl MenuState {
+    /// Phase 100: the voice this screen plays — the operation's briefing wave on the
+    /// briefing, the victory / defeat debrief line on the debrief.
+    fn screen_voice(&self) -> Option<String> {
+        match self.screen {
+            ScreenId::Briefing => self.campaign.op()?.mission.briefing.iter().find_map(|b| b.voice.clone()),
+            ScreenId::Debrief => {
+                let d = self.campaign.debrief.as_ref()?;
+                let op = self.campaign.ops.iter().find(|o| o.id == d.op_id)?;
+                match d.report.outcome {
+                    crate::campaign::Outcome::Victory => op.mission.debrief_win_voice.clone(),
+                    _ => op.mission.debrief_lose_voice.clone(),
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 impl ShellApp {
+    /// Phase 100: the menu audio, started on first use (`None` without FA sounds).
+    fn menu_audio(&mut self) -> Option<&mut crate::audio_play::MenuAudio> {
+        if let MenuAudioSlot::Uninit = self.audio {
+            self.audio = match crate::audio_play::MenuAudio::new(&self.state.game_dir) {
+                Some(a) => MenuAudioSlot::On(Box::new(a)),
+                None => MenuAudioSlot::Off,
+            };
+        }
+        match &mut self.audio {
+            MenuAudioSlot::On(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Phase 100: keeps the screen's voice playing (briefing / debrief) or silent.
+    fn sync_menu_voice(&mut self) {
+        let want = self.state.screen_voice();
+        if want.is_none() && !matches!(self.audio, MenuAudioSlot::On(_)) {
+            return;
+        }
+        if let Some(a) = self.menu_audio() {
+            a.set_voice(want.as_deref());
+        }
+    }
+
     /// Leaves a finished / abandoned match: campaign operations go to the debrief.
     fn handle_play_exit(&mut self, event_loop: &ActiveEventLoop, exit: PlayExit) {
         if std::mem::take(&mut self.campaign_match)
@@ -3102,6 +3159,8 @@ impl ShellApp {
             return;
         }
         self.active = ActiveMode::Match(play);
+        // Phase 100: the match has its own audio; the menu's restarts afterwards.
+        self.audio = MenuAudioSlot::Uninit;
     }
 
     fn handle_menu_event(&mut self, event_loop: &ActiveEventLoop, ev: MenuEvent) {
@@ -3304,6 +3363,7 @@ impl ApplicationHandler for ShellApp {
             return;
         }
 
+        self.sync_menu_voice();
         let mp_dirty = self.poll_mp(event_loop);
         let profile_dirty = self.state.poll_profile();
         let browser_dirty = self.state.poll_browser();
@@ -3375,6 +3435,16 @@ impl ApplicationHandler for ShellApp {
             WindowEvent::CursorMoved { position, .. } => {
                 let p = (position.x as f32 / ui_scale, position.y as f32 / ui_scale);
                 self.hover = Some(p);
+                // Phase 100: menu rollover sound when the cursor enters another widget.
+                let under = self.state.widgets(w, h).iter().rev().find(|(r, _)| r.contains(p.0, p.1)).map(|(r, _)| *r);
+                if under != self.hover_widget {
+                    self.hover_widget = under;
+                    if under.is_some()
+                        && let Some(a) = self.menu_audio()
+                    {
+                        a.play_ui(crate::ui_parity::menu_cues::ROLLOVER);
+                    }
+                }
                 if self.lmb_down {
                     self.state.drag_slider(w, h, p.0, p.1);
                 }
@@ -3424,6 +3494,12 @@ impl ApplicationHandler for ShellApp {
                 self.lmb_down = pressed;
                 self.state.shift_held = self.modifiers.shift_key();
                 if pressed && let Some((px, py)) = self.hover {
+                    // Phase 100: click sound on any widget.
+                    if self.state.widgets(w, h).iter().any(|(r, _)| r.contains(px, py))
+                        && let Some(a) = self.menu_audio()
+                    {
+                        a.play_ui(crate::ui_parity::menu_cues::CLICK);
+                    }
                     let ev = self.state.click(w, h, px, py);
                     self.handle_menu_event(event_loop, ev);
                     redraw = true;
