@@ -256,6 +256,25 @@ pub fn unit_econ(world: &Skirmish, u: &Unit) -> UnitEcon {
     e
 }
 
+/// Sum of [`unit_econ`] over `army`'s units (gross income and drain per second).
+pub fn army_econ(world: &Skirmish, army: crate::skirmish::ArmyId) -> UnitEcon {
+    let mut t = UnitEcon::default();
+    for u in world.units().filter(|u| u.army == army) {
+        let e = unit_econ(world, u);
+        t.mass_in += e.mass_in;
+        t.mass_out += e.mass_out;
+        t.energy_in += e.energy_in;
+        t.energy_out += e.energy_out;
+    }
+    t
+}
+
+/// Seconds since the first call (HUD animations such as the stall flash).
+pub fn ui_clock_secs() -> f32 {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f32()
+}
+
 /// `"+5.0"` / `"-12"` style rate text (one decimal below 10).
 pub fn fmt_rate(v: f32) -> String {
     let a = v.abs();
@@ -1380,6 +1399,33 @@ mod tests {
         // Cancel sends nothing.
         s.open_ping_wheel((0.0, 0.0), (10 * SCALE, 10 * SCALE));
         assert!(!s.close_ping_wheel(None));
+    }
+
+    /// Phase 100 exit: every row of the FA HUD checklist is ticked or waived with a reason,
+    /// and the summary line counts them.
+    #[test]
+    fn ui_parity_checklist_is_fully_resolved() {
+        let doc = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/UI-PARITY.md"))
+            .expect("docs/UI-PARITY.md");
+        let (mut done, mut waived) = (0, 0);
+        for line in doc.lines().filter(|l| l.starts_with("| ") && l[2..].starts_with(|c: char| c.is_ascii_digit())) {
+            let cols: Vec<&str> = line.split(" | ").collect();
+            assert!(cols.len() >= 4, "{line}");
+            match cols[2].trim() {
+                "✅" => done += 1,
+                "⚪" => {
+                    waived += 1;
+                    assert!(cols[3].trim().len() > 20, "waived without a reason: {line}");
+                }
+                other => panic!("unresolved row ({other}): {line}"),
+            }
+        }
+        assert!(done >= 50, "{done}");
+        let total = done + waived;
+        assert!(
+            doc.contains(&format!("{total} / {total} rows resolved — {done} done, {waived} waived")),
+            "summary line out of date: {done} done, {waived} waived"
+        );
     }
 
     #[test]

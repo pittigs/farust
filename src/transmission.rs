@@ -216,6 +216,13 @@ pub fn parse_voice_lines(src: &str) -> Vec<VoiceLine> {
                 Some((_, used)) => i += used,
                 None => i += 1,
             },
+            // `--` Lua comments and the `# ...` header lines of FA's generated tables (which
+            // contain stray apostrophes such as `# Fletcher\'s Arrival`).
+            b'#' => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
             b'-' if b.get(i + 1) == Some(&b'-') => {
                 while i < b.len() && b[i] != b'\n' {
                     i += 1;
@@ -535,6 +542,9 @@ pub fn print_campaign_voices(game_dir: &Path) -> Result<(), String> {
         for c in &r.missing {
             println!("    MISSING {c}");
         }
+        for c in &r.no_text {
+            println!("    no FA subtitle text (caption shown): {c}");
+        }
         if !r.complete() {
             bad += 1;
         }
@@ -551,7 +561,7 @@ mod tests {
 BriefingData = {
   {phase = 0, character = '<LOC Date>Date', text = '<LOC X02_B01_000_010>01-August-3847'},
 }
-# Celene Death / Actor: Celene
+# Celene's Death / Actor: Celene
 X02_D01_020 = {
   {text = '<LOC X02_D01_020_010>[{i Celene}]: Wait! I\'m not ready to die!', vid = 'X02_Celene_D01_03178.sfd', bank = 'X02_VO', cue = 'X02_Celene_D01_03178', faction = 'Aeon'},
 }

@@ -3420,6 +3420,7 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         }
         for r in crate::transmission::campaign_voice_report(&gd) {
             assert!(r.complete(), "{}: {r:?}", r.op);
+            assert!(r.no_text.is_empty(), "{}: lines without FA subtitles {:?}", r.op, r.no_text);
         }
         let lib = voice_library(Some(&gd));
         let mut ga = GameAudio::offline(&gd).expect("FA sound banks");

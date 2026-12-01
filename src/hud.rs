@@ -1026,13 +1026,12 @@ fn build_hud_geometry_impl(
                 h,
             );
             push_rect_outline(&mut fg_v, &mut fg_i, mx0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
-            let m_txt = format!(
-                "M {}/{} (+{:.1})",
-                a.mass / SCALE,
-                a.mass_cap / SCALE,
-                a.income_mass as f64 * TICK_HZ as f64 / SCALE as f64
-            );
+            let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
+            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass, ae.mass_out);
             draw_text(&mut fg_v, &mut fg_i, mx0, econ[1] + 27.0, 1.5, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
+            if stalling(a.mass, a.mass_cap, a.income_mass, ae.mass_out) {
+                push_rect_outline(&mut fg_v, &mut fg_i, mx0 - 2.0, econ[1] + 8.0, bw + 4.0, 15.0, 2.0, stall_flash(), w, h);
+            }
 
             let ex0 = div_x + 10.0;
             push_rect(&mut v, &mut i, ex0, econ[1] + 10.0, bw, 11.0, [0.14, 0.12, 0.06, 0.96], w, h);
@@ -1048,13 +1047,11 @@ fn build_hud_geometry_impl(
                 h,
             );
             push_rect_outline(&mut fg_v, &mut fg_i, ex0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
-            let e_txt = format!(
-                "E {}/{} (+{:.0})",
-                a.energy / SCALE,
-                a.energy_cap / SCALE,
-                a.income_energy as f64 * TICK_HZ as f64 / SCALE as f64
-            );
+            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy, ae.energy_out);
             draw_text(&mut fg_v, &mut fg_i, ex0, econ[1] + 27.0, 1.5, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
+            if stalling(a.energy, a.energy_cap, a.income_energy, ae.energy_out) {
+                push_rect_outline(&mut fg_v, &mut fg_i, ex0 - 2.0, econ[1] + 8.0, bw + 4.0, 15.0, 2.0, stall_flash(), w, h);
+            }
         }
 
         let secs = session.world.tick() / TICK_HZ;
@@ -1062,7 +1059,7 @@ fn build_hud_geometry_impl(
         let n_units = session.hud_cache.borrow_mut().own_mobile_units(&session.world, session.human_army);
         let top_txt = format!("{} {:02}:{:02} [{}]", p.name, secs / 60, secs % 60, speed_str);
         draw_text(&mut fg_v, &mut fg_i, clock[0] + 10.0, clock[1] + 10.0, 1.55, &top_txt, p.title_gold, w, h);
-        let sub_txt = format!("UNITS:{n_units} SEL:{}", session.selected.len());
+        let sub_txt = format!("UNITS:{}{} SEL:{}", n_units, unit_cap_suffix(session), session.selected.len());
         draw_text(&mut fg_v, &mut fg_i, clock[0] + 10.0, clock[1] + 24.0, 1.4, &sub_txt, [0.90, 0.95, 1.0, 1.0], w, h);
 
         if let Some(res) = session.world.result() {
@@ -1128,13 +1125,12 @@ fn build_hud_geometry_impl(
                 w,
                 h,
             );
-            let m_txt = format!(
-                "M {}/{} (+{:.1})",
-                a.mass / SCALE,
-                a.mass_cap / SCALE,
-                a.income_mass as f64 * TICK_HZ as f64 / SCALE as f64
-            );
+            let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
+            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass, ae.mass_out);
             draw_text(&mut fg_v, &mut fg_i, 14.0, 26.0, 1.6, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
+            if stalling(a.mass, a.mass_cap, a.income_mass, ae.mass_out) {
+                push_rect_outline(&mut fg_v, &mut fg_i, 12.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
+            }
 
             // Energy gauge
             push_rect(&mut v, &mut i, 214.0, 10.0, 180.0, 11.0, [0.12, 0.15, 0.18, 0.95], w, h);
@@ -1149,24 +1145,23 @@ fn build_hud_geometry_impl(
                 w,
                 h,
             );
-            let e_txt = format!(
-                "E {}/{} (+{:.0})",
-                a.energy / SCALE,
-                a.energy_cap / SCALE,
-                a.income_energy as f64 * TICK_HZ as f64 / SCALE as f64
-            );
+            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy, ae.energy_out);
             draw_text(&mut fg_v, &mut fg_i, 214.0, 26.0, 1.6, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
+            if stalling(a.energy, a.energy_cap, a.income_energy, ae.energy_out) {
+                push_rect_outline(&mut fg_v, &mut fg_i, 212.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
+            }
         }
 
         let secs = session.world.tick() / TICK_HZ;
         let speed_str = if session.paused { "PAUSED".to_string() } else { format!("{}X", session.speed) };
         let n_units = session.hud_cache.borrow_mut().own_mobile_units(&session.world, session.human_army);
         let mid_txt = format!(
-            "{:02}:{:02} [{}] UNITS:{} SEL:{}",
+            "{:02}:{:02} [{}] UNITS:{}{} SEL:{}",
             secs / 60,
             secs % 60,
             speed_str,
             n_units,
+            unit_cap_suffix(session),
             session.selected.len()
         );
         draw_text(&mut fg_v, &mut fg_i, 420.0, 16.0, 1.9, &mid_txt, [0.92, 0.95, 1.0, 1.0], w, h);
@@ -2106,6 +2101,32 @@ impl HudBufs<'_> {
     }
 }
 
+/// Phase 100: economy bar text `M 640/650 +12.0 -8.5` (stored / storage, gross income per
+/// second, drain per second), like FA's resource bar.
+fn econ_text(tag: &str, stored: i64, cap: i64, income_per_tick: i64, drain_per_s: f32) -> String {
+    let inc = income_per_tick as f64 * TICK_HZ as f64 / SCALE as f64;
+    let fmt = |v: f64| if v.abs() < 100.0 { format!("{v:.1}") } else { format!("{v:.0}") };
+    format!("{tag} {}/{} +{} -{}", stored / SCALE, cap / SCALE, fmt(inc), fmt(drain_per_s as f64))
+}
+
+/// Phase 100: storage (nearly) empty while drain exceeds income — FA flashes the bar.
+fn stalling(stored: i64, cap: i64, income_per_tick: i64, drain_per_s: f32) -> bool {
+    let inc = income_per_tick as f32 * TICK_HZ as f32 / SCALE as f32;
+    stored <= (cap / 50).max(SCALE) && drain_per_s > inc + 0.05
+}
+
+fn stall_flash() -> [f32; 4] {
+    let t = crate::ui_parity::ui_clock_secs();
+    let a = 0.45 + 0.45 * (t * std::f32::consts::TAU * 1.5).sin().abs();
+    [1.0, 0.22, 0.18, a]
+}
+
+/// Phase 100: `/cap` after the unit count when the match has a unit cap.
+fn unit_cap_suffix(session: &PlaySession) -> String {
+    let cap = session.world.options().unit_cap;
+    if cap > 0 { format!("/{cap}") } else { String::new() }
+}
+
 fn text_w(s: &str, scale: f32) -> f32 {
     s.chars().count() as f32 * 4.0 * scale
 }
@@ -2726,6 +2747,8 @@ struct DotLayer {
 pub struct HudCache {
     observer: Option<(WorldStamp, Vec<ObserverRow>)>,
     own_units: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
+    /// Phase 100: the army's summed per-unit income / drain (economy bar).
+    army_econ: Option<(WorldStamp, crate::skirmish::ArmyId, crate::ui_parity::UnitEcon)>,
     idle_engineers: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     dots: Vec<DotLayer>,
     /// Unclaimed mass pad overlay of the 3D frame: `(stamp, zoom boost bits, map)` key.
@@ -2761,6 +2784,23 @@ impl HudCache {
                 let n = session.idle_engineers().len();
                 self.idle_engineers = Some((stamp, session.human_army, n));
                 n
+            }
+        }
+    }
+
+    /// Phase 100: the army's gross income and drain per second (FA's economy bar shows both).
+    pub(crate) fn army_econ(
+        &mut self,
+        world: &crate::skirmish::Skirmish,
+        army: crate::skirmish::ArmyId,
+    ) -> crate::ui_parity::UnitEcon {
+        let stamp = WorldStamp::of(world);
+        match self.army_econ {
+            Some((s, a, e)) if s == stamp && a == army => e,
+            _ => {
+                let e = crate::ui_parity::army_econ(world, army);
+                self.army_econ = Some((stamp, army, e));
+                e
             }
         }
     }
