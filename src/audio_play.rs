@@ -2478,6 +2478,95 @@ pub fn frame(s: &mut PlaySession, scmap: Option<&ScMap>, game_dir: Option<&Path>
     s.audio = slot;
 }
 
+/// Phase 100: front-end audio — menu rollover / click cues and the campaign briefing and
+/// debrief voices. Built lazily by the menu shell and dropped while a match runs (the
+/// match has its own [`GameAudio`]).
+pub struct MenuAudio {
+    engine: AudioEngine,
+    cues: HashMap<String, Option<CueId>>,
+    voice: Option<(String, u64)>,
+    volumes_gen: u64,
+    /// Cues played (tests / logs).
+    pub played: BTreeMap<String, u32>,
+}
+
+impl MenuAudio {
+    /// Realtime menu audio; `None` without FA sound banks.
+    pub fn new(game_dir: &Path) -> Option<Self> {
+        if !game_dir.join("sounds").is_dir() {
+            return None;
+        }
+        Self::with_engine(AudioEngine::new(Some(game_dir), false))
+    }
+
+    /// Offline (no device) menu audio for tests.
+    #[cfg(test)]
+    pub fn offline(game_dir: &Path) -> Option<Self> {
+        Self::with_engine(AudioEngine::offline(Some(game_dir)))
+    }
+
+    fn with_engine(engine: AudioEngine) -> Option<Self> {
+        (engine.cue_count() > 0).then(|| Self {
+            engine,
+            cues: HashMap::new(),
+            voice: None,
+            volumes_gen: 0,
+            played: BTreeMap::new(),
+        })
+    }
+
+    fn resolve(&mut self, name: &str, spec: CueSpec) -> Option<CueId> {
+        let gen_now = crate::settings::generation();
+        if self.volumes_gen != gen_now {
+            self.volumes_gen = gen_now;
+            self.engine.set_user_volumes(&crate::settings::audio_volumes());
+        }
+        if let Some(c) = self.cues.get(name) {
+            return *c;
+        }
+        let c = self.engine.resolve(name, spec);
+        self.cues.insert(name.to_string(), c);
+        c
+    }
+
+    /// Plays a UI cue (see [`crate::ui_parity::menu_cues`]).
+    pub fn play_ui(&mut self, name: &str) -> bool {
+        let Some(id) = self.resolve(name, SPEC_UI) else { return false };
+        let ok = matches!(self.engine.trigger(id, None, 0.8), TriggerOutcome::Played(_));
+        if ok {
+            *self.played.entry(name.to_string()).or_insert(0) += 1;
+        }
+        ok
+    }
+
+    /// Plays `cue` as the screen's voice (briefing / debrief), replacing any other; `None`
+    /// stops it. Re-requesting the voice already playing does nothing.
+    pub fn set_voice(&mut self, cue: Option<&str>) -> bool {
+        if self.voice.as_ref().map(|(c, _)| c.as_str()) == cue {
+            return true;
+        }
+        if let Some((_, v)) = self.voice.take() {
+            self.engine.fade_out(v, 0.25);
+        }
+        let Some(name) = cue else { return true };
+        let Some(id) = self.resolve(name, SPEC_DIALOGUE) else { return false };
+        match self.engine.trigger(id, None, 1.0) {
+            TriggerOutcome::Played(v) => {
+                *self.played.entry(name.to_string()).or_insert(0) += 1;
+                self.voice = Some((name.to_string(), v));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The voice cue currently playing.
+    #[cfg(test)]
+    pub fn voice(&self) -> Option<&str> {
+        self.voice.as_ref().filter(|(_, v)| self.engine.voice_active(*v)).map(|(c, _)| c.as_str())
+    }
+}
+
 /// Window-event hook: audio hotkeys (F3 mute, F4/F5 volume).
 pub fn window_event(s: &mut PlaySession, event: &WindowEvent) {
     if let SessionAudio::On(ga) = &mut s.audio {
@@ -2760,6 +2849,13 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
     }
     for ev in AnnouncerEvent::ALL {
         add(&format!("announcer: {}", ev.slug()), ev.default_cues()[0]);
+    }
+    // Phase 100: HUD / transmission / objective / menu sound cues.
+    for snd in crate::ui_parity::UiSound::all() {
+        add(&format!("UI: {snd:?}"), &snd.cue());
+    }
+    for c in crate::ui_parity::menu_cues::ALL {
+        add("menu", c);
     }
     let mut missing = 0;
     for (slot, name) in &rows {

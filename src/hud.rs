@@ -586,6 +586,8 @@ pub struct EnhLayout {
     pub headers: Vec<([f32; 4], String)>,
     /// `(rect, row, index into PlaySession::enhancement_panel rows)`.
     pub rows: Vec<([f32; 4], EnhRow, usize)>,
+    /// Phase 100: queued enhancements `(rect, queue index, name)` (click / RMB cancels).
+    pub queue: Vec<([f32; 4], usize, String)>,
 }
 
 impl EnhLayout {
@@ -600,19 +602,30 @@ impl EnhLayout {
         let ncols = slots.len().clamp(1, 4);
         slots.truncate(ncols);
         let max_rows = slots.iter().map(|s| rows.iter().filter(|r| r.slot == *s).count()).max().unwrap_or(0).min(8);
-        let ph = 24.0 + 16.0 + max_rows as f32 * (ENH_ROW_H + 2.0) + 6.0;
+        // Phase 100: a row of queued enhancements under the title.
+        let queued = session.ui.enh_queue.queued(unit);
+        let qh = if queued.is_empty() { 0.0 } else { 24.0 };
+        let ph = 24.0 + qh + 16.0 + max_rows as f32 * (ENH_ROW_H + 2.0) + 6.0;
         let panel = [x0, top - MARGIN - ph, full_w, ph];
         let col_w = (full_w - 16.0 - (ncols as f32 - 1.0) * 6.0) / ncols as f32;
         let mut headers = Vec::new();
         let mut out = Vec::new();
         for (c, s) in slots.iter().enumerate() {
             let cx = x0 + 8.0 + c as f32 * (col_w + 6.0);
-            headers.push(([cx, panel[1] + 24.0, col_w, 14.0], s.clone()));
+            headers.push(([cx, panel[1] + 24.0 + qh, col_w, 14.0], s.clone()));
             for (k, (idx, r)) in rows.iter().enumerate().filter(|(_, r)| r.slot == *s).take(max_rows).enumerate() {
-                out.push(([cx, panel[1] + 40.0 + k as f32 * (ENH_ROW_H + 2.0), col_w, ENH_ROW_H], r.clone(), idx));
+                out.push(([cx, panel[1] + 40.0 + qh + k as f32 * (ENH_ROW_H + 2.0), col_w, ENH_ROW_H], r.clone(), idx));
             }
         }
-        Some(Self { panel, unit, headers, rows: out })
+        let chip_w = 118.0;
+        let max_chips = (((full_w - 16.0 - 70.0) + 4.0) / (chip_w + 4.0)).floor().max(1.0) as usize;
+        let queue = queued
+            .into_iter()
+            .take(max_chips)
+            .enumerate()
+            .map(|(k, n)| ([x0 + 78.0 + k as f32 * (chip_w + 4.0), panel[1] + 24.0, chip_w, 20.0], k, n))
+            .collect();
+        Some(Self { panel, unit, headers, rows: out, queue })
     }
 }
 
@@ -640,6 +653,10 @@ pub struct HudLayout {
     pub cluster: [f32; 4],
     /// Phase 72 caster panels (spectate sessions only, hidden while a menu is open).
     pub caster: Option<crate::caster::CasterLayout>,
+    /// Phase 100: unit-view panel (details or selection grid).
+    pub unit_view: Option<crate::hud_parity::UnitViewLayout>,
+    /// Phase 100: transmission (subtitle) window while a line is on screen.
+    pub transmission: Option<[f32; 4]>,
 }
 
 fn faction_palette(session: &PlaySession) -> crate::ui_kit::ClassicPalette {
@@ -728,6 +745,9 @@ impl HudLayout {
             }
         });
 
+        let uv_rect = crate::hud_parity::unit_view_rect(w, h, classic, minimap, timeline.as_ref().map(|t| t.panel[1]));
+        let unit_view = crate::hud_parity::UnitViewLayout::compute(session, uv_rect);
+        let transmission = crate::hud_parity::transmission_rect(session, w, classic, &top_panels);
         let caster = (session.spectate && !session.menu.is_open()).then(|| {
             let mut top = top_panels.first().map_or(48.0, |p| p[1] + p[3]);
             if session.world.mission().is_some_and(|m| !m.mission.objectives.is_empty()) {
@@ -737,7 +757,18 @@ impl HudLayout {
             if let Some(t) = &timeline {
                 bottom = bottom.min(t.panel[1] - 8.0);
             }
-            crate::caster::CasterLayout::compute(&session.caster, session.world.armies().len(), w, h, top, bottom)
+            let mut c =
+                crate::caster::CasterLayout::compute(&session.caster, session.world.armies().len(), w, h, top, bottom);
+            // Phase 100: the graph panel stops above the unit view's reserved rect.
+            if let Some((g, plot)) = &mut c.graph
+                && g[0] + g[2] > uv_rect[0]
+                && g[1] + g[3] > uv_rect[1] - 8.0
+            {
+                let gh = (uv_rect[1] - 8.0 - g[1]).max(90.0);
+                plot[3] = (plot[3] - (g[3] - gh)).max(20.0);
+                g[3] = gh;
+            }
+            c
         });
 
         Self {
@@ -756,6 +787,8 @@ impl HudLayout {
             enh,
             cluster,
             caster,
+            unit_view,
+            transmission,
         }
     }
 
@@ -763,6 +796,7 @@ impl HudLayout {
         [Some(self.card.panel), Some(self.orders_panel)]
             .into_iter()
             .chain([self.queue.as_ref().map(|q| q.panel), self.enh.as_ref().map(|e| e.panel)])
+            .chain([self.unit_view.as_ref().map(|u| u.panel)])
             .flatten()
             .chain(self.top_panels.iter().copied())
     }
@@ -840,10 +874,16 @@ impl HudLayout {
                 return Some(HudAction::Upgrade);
             }
         }
-        if let Some(e) = &self.enh
-            && let Some((_, _, idx)) = e.rows.iter().find(|(r, _, _)| rect_hit(*r, px, py))
-        {
-            return Some(HudAction::EnhanceRow(*idx as u16));
+        if let Some(e) = &self.enh {
+            if let Some((_, _, idx)) = e.rows.iter().find(|(r, _, _)| rect_hit(*r, px, py)) {
+                return Some(HudAction::EnhanceRow(*idx as u16));
+            }
+            if let Some((_, k, _)) = e.queue.iter().find(|(r, _, _)| rect_hit(*r, px, py)) {
+                return Some(HudAction::EnhQueueItem(*k as u16));
+            }
+        }
+        if let Some(a) = self.unit_view.as_ref().and_then(|u| u.hit(px, py)) {
+            return Some(a);
         }
         None
     }
@@ -1173,151 +1213,35 @@ fn build_hud_geometry_impl(
         draw_command_interface(session, &layout, &mut hb);
     }
 
-    // 3b. Hover / selection stats card (above minimap in Modern, bottom-right Unit Avatar in Classic)
-    if let Some((cid, count)) = session.card_unit() {
-        let lines = crate::controls::unit_card_lines(&session.world, cid, count);
-        if !lines.is_empty() {
-            let portrait = if pal.is_some() { 54.0 } else { 0.0 };
-            let (cw, ch, lh) = if let Some(ref fonts) = ttf_fonts {
-                let lh = 17.0f32;
-                let max_w = lines
-                    .iter()
-                    .enumerate()
-                    .map(|(li, l)| fonts.measure(if li == 0 { ttf_bold(14.0) } else { ttf_body(12.5) }, l))
-                    .fold(0.0f32, f32::max);
-                let cw = (max_w + 26.0 + portrait).clamp(180.0 + portrait, 390.0);
-                let ch = (lines.len() as f32 * lh + 16.0).max(if pal.is_some() { 70.0 } else { 0.0 });
-                (cw, ch, lh)
-            } else {
-                let ts = 1.5;
-                let lh = 5.0 * ts + 5.0;
-                let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
-                let cw = (max_chars * 4.0 * ts + 22.0 + portrait).clamp(160.0 + portrait, 360.0);
-                let ch = (lines.len() as f32 * lh + 16.0).max(if pal.is_some() { 68.0 } else { 0.0 });
-                (cw, ch, lh)
-            };
-            let cx = w - cw - (if pal.is_some() { 6.0 } else { 12.0 });
-            let cy = if pal.is_some() {
-                let floor_y = layout.timeline.as_ref().map(|tl| tl.panel[1] - 8.0).unwrap_or(h - 6.0);
-                (floor_y - ch).max(52.0)
-            } else {
-                (my - ch - 12.0).max(52.0)
-            };
-            if let Some(p) = pal {
-                push_classic_chrome(&mut v, &mut i, &mut fg_v, &mut fg_i, [cx, cy, cw, ch], &p, 4.0, w, h);
-                if let Some(u) = session.world.unit(cid) {
-                    let pr = [cx + 8.0, cy + 8.0, 44.0, 44.0];
-                    push_rect(&mut v, &mut i, pr[0], pr[1], pr[2], pr[3], [0.02, 0.03, 0.05, 0.96], w, h);
-                    push_rect_outline(&mut fg_v, &mut fg_i, pr[0], pr[1], pr[2], pr[3], 1.2, p.border_outer, w, h);
-                    let mut hb = HudBufs {
-                        v: &mut v,
-                        i: &mut i,
-                        ic_v: &mut ic_v,
-                        ic_i: &mut ic_i,
-                        fg_v: &mut fg_v,
-                        fg_i: &mut fg_i,
-                        w,
-                        h,
-                        pal,
-                    };
-                    if !hb.icon(&u.type_id, [pr[0] + 2.0, pr[1] + 2.0, pr[2] - 4.0, pr[3] - 4.0], 0.98) {
-                        let rgb = army_rgb(&session.world, u.army);
-                        push_rect(
-                            &mut fg_v,
-                            &mut fg_i,
-                            pr[0] + 6.0,
-                            pr[1] + 6.0,
-                            pr[2] - 12.0,
-                            pr[3] - 12.0,
-                            [rgb[0], rgb[1], rgb[2], 0.9],
-                            w,
-                            h,
-                        );
-                    }
-                    let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-                    push_rect(
-                        &mut fg_v,
-                        &mut fg_i,
-                        pr[0],
-                        pr[1] + pr[3] + 3.0,
-                        pr[2],
-                        4.0,
-                        [0.12, 0.15, 0.18, 0.95],
-                        w,
-                        h,
-                    );
-                    push_rect(
-                        &mut fg_v,
-                        &mut fg_i,
-                        pr[0],
-                        pr[1] + pr[3] + 3.0,
-                        pr[2] * frac,
-                        4.0,
-                        [0.22, 0.92, 0.35, 0.95],
-                        w,
-                        h,
-                    );
-                }
-                for (li, line) in lines.iter().enumerate() {
-                    let col = if li == 0 { p.title_gold } else { [0.90, 0.94, 1.0, 1.0] };
-                    if let Some(ref fonts) = ttf_fonts {
-                        let st = if li == 0 { ttf_bold(14.0) } else { ttf_body(12.5) };
-                        let fit = fonts.fit(st, line, cw - 68.0);
-                        fonts.push_hud_text(
-                            &mut ttf_v,
-                            &mut ttf_i,
-                            cx + 60.0,
-                            cy + 7.0 + li as f32 * lh,
-                            st,
-                            &fit,
-                            col,
-                            w,
-                            h,
-                        );
-                    } else {
-                        draw_text(&mut fg_v, &mut fg_i, cx + 60.0, cy + 8.0 + li as f32 * lh, 1.5, line, col, w, h);
-                    }
-                }
-            } else {
-                push_rect(&mut v, &mut i, cx, cy, cw, ch, [0.05, 0.07, 0.11, 0.88], w, h);
-                if let Some(u) = session.world.unit(cid) {
-                    let rgb = army_rgb(&session.world, u.army);
-                    push_rect(&mut fg_v, &mut fg_i, cx, cy, 4.0, ch, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
-                    let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-                    push_rect(
-                        &mut fg_v,
-                        &mut fg_i,
-                        cx + 4.0,
-                        cy + ch - 3.0,
-                        (cw - 4.0) * frac,
-                        3.0,
-                        [0.22, 0.92, 0.35, 0.95],
-                        w,
-                        h,
-                    );
-                }
-                push_rect_outline(&mut fg_v, &mut fg_i, cx, cy, cw, ch, 1.2, [0.30, 0.44, 0.64, 0.95], w, h);
-                for (li, line) in lines.iter().enumerate() {
-                    let col = if li == 0 { [1.0, 0.92, 0.55, 1.0] } else { [0.88, 0.93, 1.0, 1.0] };
-                    if let Some(ref fonts) = ttf_fonts {
-                        let st = if li == 0 { ttf_bold(14.0) } else { ttf_body(12.5) };
-                        let fit = fonts.fit(st, line, cw - 20.0);
-                        fonts.push_hud_text(
-                            &mut ttf_v,
-                            &mut ttf_i,
-                            cx + 12.0,
-                            cy + 6.0 + li as f32 * lh,
-                            st,
-                            &fit,
-                            col,
-                            w,
-                            h,
-                        );
-                    } else {
-                        draw_text(&mut fg_v, &mut fg_i, cx + 12.0, cy + 7.0 + li as f32 * lh, 1.5, line, col, w, h);
-                    }
-                }
-            }
+    // 3b. Phase 100 unit view (hovered / selected unit details or the selection grid) and
+    // the transmission window; the economy overlay sits under every panel.
+    {
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        if session.ui.econ_overlay && !session.menu.is_open() {
+            crate::hud_parity::draw_econ_overlay(&mut d, session, camera, &map.scmap, width, height, layout.scale, |x, y| {
+                layout.over_hud_l(x, y)
+            });
+        }
+        if let Some(uv) = &layout.unit_view {
+            crate::hud_parity::draw_unit_view(&mut d, session, uv);
+        }
+        if let Some(r) = layout.transmission
+            && !session.nis_letterbox()
+        {
+            crate::hud_parity::draw_transmission(&mut d, session, r);
         }
     }
 
@@ -1547,6 +1471,24 @@ fn build_hud_geometry_impl(
             }
         }
     }
+    // Phase 100: map markers on the minimap.
+    {
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        crate::hud_parity::draw_minimap_markers(&mut d, session, layout.minimap, (map_w, map_h));
+    }
     // Camera focus reticle on minimap
     push_camera_reticle(camera, layout.minimap, (map_w, map_h), &mut fg_v, &mut fg_i, w, h);
 
@@ -1645,8 +1587,28 @@ fn build_hud_geometry_impl(
         crate::caster::draw_follow_label(&mut crate::caster::Canvas { v: &mut fg_v, i: &mut fg_i, w, h }, session);
     }
 
+    // 6a''. Phase 100 ping / marker wheel.
+    if session.ui.ping_wheel.is_some() && !session.menu.is_open() {
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        crate::hud_parity::draw_ping_wheel(&mut d, session);
+    }
+
     // 6b. Phase 23/37 tooltip and targeting-mode label at the cursor
     if !session.menu.is_open()
+        && session.ui.ping_wheel.is_none()
         && let Some(cur) = cursor_l
     {
         let mut hb = HudBufs {
@@ -1834,8 +1796,9 @@ fn build_hud_geometry_impl(
         let bar = (h * 0.11).round();
         push_rect(&mut fg_v, &mut fg_i, 0.0, 0.0, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
         push_rect(&mut fg_v, &mut fg_i, 0.0, h - bar, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
-        if !session.status_banner.is_empty() {
-            let t: String = session.status_banner.chars().take(110).collect();
+        let caption = session.ui.transmissions.subtitle().map(|t| t.caption()).unwrap_or_default();
+        if !caption.is_empty() {
+            let t: String = caption.chars().take(110).collect();
             draw_text(
                 &mut fg_v,
                 &mut fg_i,

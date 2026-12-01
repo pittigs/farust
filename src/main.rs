@@ -36,6 +36,7 @@ mod gpu_cull;
 mod gpu_particles;
 mod graphics_bench;
 mod hud;
+mod hud_parity;
 mod install_check;
 mod jobs;
 mod keymap;
@@ -966,7 +967,7 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
         return Err("usage: farust audio <list|info|export> [TARGET] [GAME_DIR] [--check] [--out DIR]".to_string());
     }
     let sub = args[2].as_str();
-    if matches!(sub, "render-mix" | "coverage" | "cues" | "play-cue") {
+    if matches!(sub, "render-mix" | "coverage" | "cues" | "play-cue" | "voices") {
         return cmd_audio_ext(args);
     }
     let has_target = !matches!(sub, "list") && args.get(3).is_some_and(|a| !a.starts_with("--"));
@@ -1086,7 +1087,7 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         other => {
-            Err(format!("unknown audio subcommand '{other}' (expected list|info|export|coverage|cues|render-mix)"))
+            Err(format!("unknown audio subcommand '{other}' (expected list|info|export|coverage|cues|voices|render-mix)"))
         }
     }
 }
@@ -1103,6 +1104,11 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
                 args.get(3).ok_or_else(|| "usage: farust audio play-cue <CUE> [GAME_DIR] [--mute]".to_string())?;
             let game_dir = positional_after(args, 4).unwrap_or_else(scd::default_game_dir);
             audio_play::play_cue_realtime(&game_dir, cue, has_flag(args, "--mute"))
+        }
+        // Phase 100: campaign transmission voice coverage.
+        "voices" => {
+            let game_dir = positional_after(args, 3).unwrap_or_else(scd::default_game_dir);
+            transmission::print_campaign_voices(&game_dir)
         }
         "cues" => {
             let game_dir = positional_after(args, 3).unwrap_or_else(scd::default_game_dir);

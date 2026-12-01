@@ -86,11 +86,8 @@ impl VoiceLibrary {
         self.lines.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
-    }
-
     /// Lines whose cue starts with `prefix` (e.g. `X02_`), sorted by cue.
+    #[cfg(test)]
     pub fn with_prefix(&self, prefix: &str) -> Vec<&VoiceLine> {
         let mut v: Vec<&VoiceLine> = self.lines.values().filter(|l| l.cue.starts_with(prefix)).collect();
         v.sort_by(|a, b| a.cue.cmp(&b.cue));
@@ -451,6 +448,98 @@ pub fn mission_voice_map(m: &crate::mission::Mission) -> HashMap<String, String>
         }
     }
     out
+}
+
+/// Phase 100: voice coverage of one campaign operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpVoiceReport {
+    pub op: String,
+    pub title: String,
+    /// `say` lines in the script / with a `voice` cue.
+    pub says: usize,
+    pub voiced_says: usize,
+    /// Distinct cues the script names (briefing, `say`, debrief).
+    pub cues: Vec<String>,
+    /// Cues without a playable sound in the install.
+    pub missing: Vec<String>,
+    /// Voiced `say` cues without FA subtitle text (the script caption is shown).
+    pub no_text: Vec<String>,
+    pub briefing: Option<String>,
+    pub debrief_win: Option<String>,
+    pub debrief_lose: Option<String>,
+}
+
+impl OpVoiceReport {
+    /// Every transmission voiced, every cue playable, briefing and both debriefs voiced.
+    pub fn complete(&self) -> bool {
+        self.says == self.voiced_says
+            && self.missing.is_empty()
+            && self.briefing.is_some()
+            && self.debrief_win.is_some()
+            && self.debrief_lose.is_some()
+    }
+}
+
+/// Phase 100: voice coverage of the built-in campaign against the install at `game_dir`
+/// (cue resolution through the XACT sound banks, subtitles through the strings tables).
+pub fn campaign_voice_report(game_dir: &Path) -> Vec<OpVoiceReport> {
+    let banks = crate::xact::CueLibrary::scan(&game_dir.join("sounds"));
+    let lib = voice_library(Some(game_dir));
+    crate::campaign::builtin_operations()
+        .into_iter()
+        .map(|op| {
+            let m = &op.mission;
+            let says = m.say_lines();
+            let cues = m.voice_cues();
+            let missing = cues.iter().filter(|c| !banks.cue(c).is_some_and(|d| !d.waves.is_empty())).cloned().collect();
+            let mut no_text: Vec<String> =
+                says.iter().filter_map(|(_, v)| *v).filter(|c| lib.get(c).is_none()).map(str::to_string).collect();
+            no_text.dedup();
+            OpVoiceReport {
+                op: op.id.clone(),
+                title: m.name.clone(),
+                says: says.len(),
+                voiced_says: says.iter().filter(|(_, v)| v.is_some()).count(),
+                cues,
+                missing,
+                no_text,
+                briefing: m.briefing.iter().find_map(|b| b.voice.clone()),
+                debrief_win: m.debrief_win_voice.clone(),
+                debrief_lose: m.debrief_lose_voice.clone(),
+            }
+        })
+        .collect()
+}
+
+/// `farust audio voices [GAME_DIR]`: prints the campaign voice coverage; errors when an
+/// operation is incomplete.
+pub fn print_campaign_voices(game_dir: &Path) -> Result<(), String> {
+    let rep = campaign_voice_report(game_dir);
+    let lib = voice_library(Some(game_dir));
+    println!("strings tables: {} ({} voiced lines)", lib.files.len(), lib.len());
+    let mut bad = 0;
+    for r in &rep {
+        println!(
+            "{:<9} {:<28} says {}/{} voiced, {} cues, {} missing, {} without FA text, briefing {}, debrief {} / {}",
+            r.op,
+            r.title,
+            r.voiced_says,
+            r.says,
+            r.cues.len(),
+            r.missing.len(),
+            r.no_text.len(),
+            r.briefing.as_deref().unwrap_or("-"),
+            r.debrief_win.as_deref().unwrap_or("-"),
+            r.debrief_lose.as_deref().unwrap_or("-"),
+        );
+        for c in &r.missing {
+            println!("    MISSING {c}");
+        }
+        if !r.complete() {
+            bad += 1;
+        }
+    }
+    if bad > 0 { Err(format!("{bad} operation(s) not fully voiced")) } else { Ok(()) }
 }
 
 #[cfg(test)]

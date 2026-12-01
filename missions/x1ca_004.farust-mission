@@ -14,12 +14,12 @@ map X1CA_004
 victory sandbox
 
 # --- Briefing & debriefing ---
-briefing "[Date]: 19-September-3847"
+briefing "[Date]: 19-September-3847" voice X04_B01
 briefing "[HQ]: Hades. Our long-range scans say the Seraphim are massing here, and whoever holds this rock can strike anywhere in Coalition space. You and Elite Commander Dostya are going in to find out how bad it is."
 briefing "[HQ]: You gate onto the central plateau. A Seraphim forward base sits on its western rim -- clear it first. Dostya is working the northern ridge on her own."
 briefing "[HQ]: Something is blinding our sensors west of the plateau. Once we see what is out there, we decide whether to stay or pull you out."
-debrief victory "[HQ]: Recall complete. Hades was a trap, Commander, and you walked out of it with your skin. Dostya did not. Make it count."
-debrief defeat "[HQ]: The plateau is lost. Hades belongs to the Seraphim now, and so does every gate route out of it."
+debrief victory "[HQ]: Recall complete. Hades was a trap, Commander, and you walked out of it with your skin. Dostya did not. Make it count." voice X04_Brackman_DB01_04024
+debrief defeat "[HQ]: The plateau is lost. Hades belongs to the Seraphim now, and so does every gate route out of it." voice X04_Brackman_DB01_04406
 
 # --- Phases (X1CA_004 M1Area / M2Area / DostyaDeath / M3Area) ---
 phase m1 "Hades: the forward base" area M1Area
@@ -641,44 +641,44 @@ start 4 XSB2101 x1 at 261.5,822.5
 # Phase m1 — the forward base on the plateau rim
 # ------------------------------------------------------------------------------
 during m1
-when at 0:00 do camera Cam_1_1 zoom 120; nis 0:10; camera Cam_1_2 zoom 120 over 0:03; camera Cam_1_4 zoom 110 over 0:04; camera Cam_1_6 zoom 90 over 0:03; say "[HQ]: You're on the plateau, Commander. That Seraphim base on the western rim is the only thing between you and a foothold. HQ out."
-when at 0:12 do say "[Dostya]: I am on the ridge to your north. My base is holding. Clear your rim and we will compare notes."
-when at 0:40 do say "[HQ]: Their factories are the target. Without them they cannot hold the rim. HQ out."
-when at 2:30 do say "[Seraphim]: [A long, low tone. Then silence.]"
+when at 0:00 do camera Cam_1_1 zoom 120; nis 0:10; camera Cam_1_2 zoom 120 over 0:03; camera Cam_1_4 zoom 110 over 0:04; camera Cam_1_6 zoom 90 over 0:03; say "[HQ]: You're on the plateau, Commander. That Seraphim base on the western rim is the only thing between you and a foothold. HQ out." voice X04_HQ_M01_03594
+when at 0:12 do say "[Dostya]: I am on the ridge to your north. My base is holding. Clear your rim and we will compare notes." voice X04_Dostya_M01_03595
+when at 0:40 do say "[HQ]: Their factories are the target. Without them they cannot hold the rim. HQ out." voice X04_HQ_M01_04876
+when at 2:30 do say "[Seraphim]: [A long, low tone. Then silence.]" voice X04_Oum-Eoshi_M03_04402
 when every 2:30 from 2:00 do spawn 2 XSL0201 x4 at 340.5,560.5 attack 469.5,618.5; spawn 2 XSL0103 x2 at 340.5,560.5 attack 469.5,618.5
 when every 3:00 from 4:00 do spawn 2 XSA0203 x2 at 300.5,560.5 attack 469.5,618.5
 when difficulty hard and every 2:30 from 3:15 do spawn 2 XSL0202 x3 at 340.5,560.5 attack 469.5,618.5
-when difficulty easy and at 1:00 do say "[Dostya]: Take these, Commander. I can spare them."; reinforce 0 URL0107 x6 at 520.5,520.5 move 470.5,600.5 in 0:30
+when difficulty easy and at 1:00 do say "[Dostya]: Take these, Commander. I can spare them." voice X04_Dostya_M01_04392; reinforce 0 URL0107 x6 at 520.5,520.5 move 470.5,600.5 in 0:30
 # Dostya's bricks harass the forward base
 when every 3:00 from 3:00 do spawn 1 URL0303 x4 at 486.5,525.5 attack 330.5,560.5
-when count 2 XSB0101 == 0 and count 2 XSB0102 == 0 and count 2 XSB0201 == 0 and count 2 XSB0202 == 0 and count 2 XSB0304 == 0 do objective m1_base complete; defeat 2; say "[HQ]: The rim is ours. Now we've got a problem: something west of you is jamming every sensor we own. HQ out."; phase m2
-when at 30:00 do say "[HQ]: Commander, that base is still producing. You have ten minutes before we abort the operation. HQ out."
-when at 40:00 do objective m1_base fail; say "[HQ]: Out of time. We are scrubbing Hades."; lose 0
+when count 2 XSB0101 == 0 and count 2 XSB0102 == 0 and count 2 XSB0201 == 0 and count 2 XSB0202 == 0 and count 2 XSB0304 == 0 do objective m1_base complete; defeat 2; say "[HQ]: The rim is ours. Now we've got a problem: something west of you is jamming every sensor we own. HQ out." voice X04_Dostya_M01_03737; phase m2
+when at 30:00 do say "[HQ]: Commander, that base is still producing. You have ten minutes before we abort the operation. HQ out." voice X04_Dostya_M01_03731
+when at 40:00 do objective m1_base fail; say "[HQ]: Out of time. We are scrubbing Hades." voice X04_Dostya_M01_03734; lose 0
 
 # ------------------------------------------------------------------------------
 # Phase m2 — the jammer in the western bases (map expands west)
 # ------------------------------------------------------------------------------
 during m2
-when at 0:00 do nis 0:08; camera Cam_2_1 zoom 120 over 0:03; camera Cam_2_2 zoom 120 over 0:03; camera Cam_2_3 zoom 100 over 0:02; say "[HQ]: There. Two Seraphim bases, and a captured Cybran jammer in the northern one hiding everything behind it. Take the jammer out and we can see what we are dealing with. HQ out."
-when at 0:15 do say "[Dostya]: That jammer is one of ours -- stolen from QAI's stock. Hex5 has been here. I do not like this."
-when at 0:30 do say "[HQ]: Percivals inbound to the rim. HQ out."; reinforce 0 XEL0305 x4 at 340.5,600.5 move 300.5,560.5 in 0:40
+when at 0:00 do nis 0:08; camera Cam_2_1 zoom 120 over 0:03; camera Cam_2_2 zoom 120 over 0:03; camera Cam_2_3 zoom 100 over 0:02; say "[HQ]: There. Two Seraphim bases, and a captured Cybran jammer in the northern one hiding everything behind it. Take the jammer out and we can see what we are dealing with. HQ out." voice X04_Dostya_M01_03736
+when at 0:15 do say "[Dostya]: That jammer is one of ours -- stolen from QAI's stock. Hex5 has been here. I do not like this." voice X04_Dostya_M02_03741
+when at 0:30 do say "[HQ]: Percivals inbound to the rim. HQ out." voice X04_HQ_M01_04877; reinforce 0 XEL0305 x4 at 340.5,600.5 move 300.5,560.5 in 0:40
 when every 2:00 from 1:00 do spawn 3 XSL0202 x3 at 210.5,520.5 attack 340.5,580.5; spawn 3 XSL0303 x1 at 210.5,520.5 attack 340.5,580.5
 when every 2:30 from 1:30 do spawn 3 XSA0203 x3 at 140.5,470.5 attack 340.5,580.5
 when difficulty hard and every 2:00 from 2:00 do spawn 3 XSL0303 x2 at 210.5,520.5 attack 340.5,580.5
 when every 3:00 from 2:00 do spawn 1 URA0203 x4 at 560.5,380.5 attack 190.5,520.5
-when count 3 XSB0301 == 0 and count 3 XSB0201 == 0 and count 3 XSB0302 == 0 and count 3 XSB0202 == 0 do objective m2_bases complete; say "[HQ]: Both western bases are down. HQ out."
-when count 3 XRC1101 == 0 do objective m2_jammer complete; say "[HQ]: Jammer's gone and ... Commander, the scans are lighting up. There are Seraphim bases all around the plateau. Dozens. HQ out."; phase m2b
-when at 30:00 do say "[HQ]: That jammer is still up. If we can't see by the 40-minute mark, we pull you out blind. HQ out."
-when at 40:00 do objective m2_jammer fail; say "[HQ]: We're aborting. Whatever is out there, we'll never know."; lose 0
+when count 3 XSB0301 == 0 and count 3 XSB0201 == 0 and count 3 XSB0302 == 0 and count 3 XSB0202 == 0 do objective m2_bases complete; say "[HQ]: Both western bases are down. HQ out." voice X04_HQ_M01_04394
+when count 3 XRC1101 == 0 do objective m2_jammer complete; say "[HQ]: Jammer's gone and ... Commander, the scans are lighting up. There are Seraphim bases all around the plateau. Dozens. HQ out." voice X04_HQ_M02_03745; phase m2b
+when at 30:00 do say "[HQ]: That jammer is still up. If we can't see by the 40-minute mark, we pull you out blind. HQ out." voice X04_Dostya_M02_03742
+when at 40:00 do objective m2_jammer fail; say "[HQ]: We're aborting. Whatever is out there, we'll never know." voice X04_Dostya_M02_03743; lose 0
 
 # ------------------------------------------------------------------------------
 # Phase m2b — the Seraphim fall on Dostya's base
 # ------------------------------------------------------------------------------
 during m2b
-when at 0:00 do nis 0:20; camera Cam_3_1 zoom 120 over 0:04; camera Cam_3_2 zoom 110 over 0:08; say "[Dostya]: They were waiting for the jammer to fall. Everything is coming at my ridge at once."; spawn 3 XSL0303 x7 at 638.5,335.5 attack 588.5,374.5; spawn 3 XSL0202 x9 at 638.5,335.5 attack 588.5,374.5; spawn 3 XSL0303 x6 at 534.5,333.5 attack 588.5,374.5; spawn 3 XSL0305 x6 at 534.5,333.5 attack 588.5,374.5; spawn 3 XSA0203 x10 at 600.5,229.5 attack 588.5,374.5
-when at 0:10 do say "[HQ]: Dostya, pull back to the plateau!"
-when at 0:20 do say "[Dostya]: No. If I run, they follow me straight to you. Hold them, Commander. I will buy you the time."
-when at 1:20 do say "[HQ]: ... We've lost Dostya's signal. Her base is gone."; defeat 1
+when at 0:00 do nis 0:20; camera Cam_3_1 zoom 120 over 0:04; camera Cam_3_2 zoom 110 over 0:08; say "[Dostya]: They were waiting for the jammer to fall. Everything is coming at my ridge at once." voice X04_Dostya_M02_02736; spawn 3 XSL0303 x7 at 638.5,335.5 attack 588.5,374.5; spawn 3 XSL0202 x9 at 638.5,335.5 attack 588.5,374.5; spawn 3 XSL0303 x6 at 534.5,333.5 attack 588.5,374.5; spawn 3 XSL0305 x6 at 534.5,333.5 attack 588.5,374.5; spawn 3 XSA0203 x10 at 600.5,229.5 attack 588.5,374.5
+when at 0:10 do say "[HQ]: Dostya, pull back to the plateau!" voice X04_HQ_M03_03750
+when at 0:20 do say "[Dostya]: No. If I run, they follow me straight to you. Hold them, Commander. I will buy you the time." voice X04_Dostya_M03_03749
+when at 1:20 do say "[HQ]: ... We've lost Dostya's signal. Her base is gone." voice X04_HQ_M03_03756; defeat 1
 when at 1:30 do phase m3
 
 # ------------------------------------------------------------------------------
@@ -686,28 +686,28 @@ when at 1:30 do phase m3
 # ------------------------------------------------------------------------------
 during m3
 
-when at 0:00 do nis 0:09; camera Cam_3_5 zoom 160 over 0:03; camera Cam_3_7 zoom 150 over 0:03; camera Cam_3_9 zoom 120 over 0:03; say "[HQ]: Commander, it will take us twenty minutes to bring a recall gate to bear on Hades. Hold the plateau until then. HQ out."; spawn 4 XSL0202 x6 at 506.5,504.5 attack 469.5,618.5; spawn 4 XSA0203 x4 at 784.5,756.5 attack 469.5,618.5
-when at 0:03 do say "[HQ]: We are dropping two recall pylons on the rim. The gate needs both of them to lock on -- a guard detachment comes with each. HQ out."; spawn 5 UEB0304 x1 at 558.5,518.5; spawn 5 UEB0304 x1 at 346.5,678.5; spawn 5 UEB4301 x1 at 566.5,526.5; spawn 5 UEB4301 x1 at 338.5,686.5; spawn 5 UEL0401 x1 at 548.5,532.5; spawn 5 UEL0401 x1 at 356.5,664.5; spawn 5 XEL0305 x4 at 550.5,526.5; spawn 5 XEL0305 x4 at 354.5,670.5; spawn 5 UEB2301 x1 at 568.5,510.5; spawn 5 UEB2301 x1 at 552.5,512.5; spawn 5 UEB2301 x1 at 336.5,672.5; spawn 5 UEB2301 x1 at 352.5,688.5
-when at 0:05 do say "[HQ]: Percivals and a Fatboy are gating onto the plateau. HQ out."; reinforce 0 XEL0305 x6 at 470.5,640.5 move 470.5,600.5 in 0:30; reinforce 0 UEL0401 x1 at 450.5,650.5 move 460.5,610.5 in 0:45
+when at 0:00 do nis 0:09; camera Cam_3_5 zoom 160 over 0:03; camera Cam_3_7 zoom 150 over 0:03; camera Cam_3_9 zoom 120 over 0:03; say "[HQ]: Commander, it will take us twenty minutes to bring a recall gate to bear on Hades. Hold the plateau until then. HQ out." voice X04_HQ_M03_03757; spawn 4 XSL0202 x6 at 506.5,504.5 attack 469.5,618.5; spawn 4 XSA0203 x4 at 784.5,756.5 attack 469.5,618.5
+when at 0:03 do say "[HQ]: We are dropping two recall pylons on the rim. The gate needs both of them to lock on -- a guard detachment comes with each. HQ out." voice X04_HQ_M03_04935; spawn 5 UEB0304 x1 at 558.5,518.5; spawn 5 UEB0304 x1 at 346.5,678.5; spawn 5 UEB4301 x1 at 566.5,526.5; spawn 5 UEB4301 x1 at 338.5,686.5; spawn 5 UEL0401 x1 at 548.5,532.5; spawn 5 UEL0401 x1 at 356.5,664.5; spawn 5 XEL0305 x4 at 550.5,526.5; spawn 5 XEL0305 x4 at 354.5,670.5; spawn 5 UEB2301 x1 at 568.5,510.5; spawn 5 UEB2301 x1 at 552.5,512.5; spawn 5 UEB2301 x1 at 336.5,672.5; spawn 5 UEB2301 x1 at 352.5,688.5
+when at 0:05 do say "[HQ]: Percivals and a Fatboy are gating onto the plateau. HQ out." voice X04_HQ_M03_03759; reinforce 0 XEL0305 x6 at 470.5,640.5 move 470.5,600.5 in 0:30; reinforce 0 UEL0401 x1 at 450.5,650.5 move 460.5,610.5 in 0:45
 when every 2:00 from 1:00 do spawn 4 XSL0303 x2 at 672.5,564.5 attack 469.5,618.5; spawn 4 XSL0202 x3 at 410.5,212.5 attack 469.5,618.5
 when every 2:30 from 1:30 do spawn 4 XSL0303 x2 at 300.5,806.5 attack 469.5,618.5; spawn 4 XSA0203 x3 at 480.5,876.5 attack 469.5,618.5
 when difficulty hard and every 2:00 from 2:00 do spawn 4 XSL0303 x3 at 730.5,255.5 attack 469.5,618.5; spawn 4 XSA0203 x2 at 140.5,336.5 attack 469.5,618.5
 # Experimental set pieces: single Ythothas walk onto the plateau, then the whole ring converges
-when at 5:00 do say "[HQ]: Experimental on the move from the east base! HQ out."; spawn 4 XSL0401 x1 at 691.5,575.5 attack 558.5,518.5
-when at 10:00 do say "[HQ]: Another experimental, coming down from the north base. HQ out."; spawn 4 XSL0401 x1 at 580.5,163.5 attack 558.5,518.5
-when difficulty hard and at 12:30 do say "[HQ]: Experimental from the southwest base!"; spawn 4 XSL0401 x1 at 292.5,832.5 attack 346.5,678.5
-when at 15:00 do say "[HQ]: Five minutes, Commander."
-when at 17:00 do say "[Seraphim]: [Every Seraphim transmitter on Hades speaks at once.]"; say "[HQ]: They're throwing everything at you. Hold on!"; spawn 4 XSL0401 x1 at 688.5,720.5 attack 558.5,518.5; spawn 4 XSL0401 x1 at 479.5,844.5 attack 346.5,678.5; spawn 4 XSL0401 x1 at 367.5,180.5 attack 558.5,518.5; spawn 4 XSA0203 x6 at 784.5,756.5 attack 469.5,618.5
+when at 5:00 do say "[HQ]: Experimental on the move from the east base! HQ out." voice X04_HQ_M03_03764; spawn 4 XSL0401 x1 at 691.5,575.5 attack 558.5,518.5
+when at 10:00 do say "[HQ]: Another experimental, coming down from the north base. HQ out." voice X04_HQ_M03_03765; spawn 4 XSL0401 x1 at 580.5,163.5 attack 558.5,518.5
+when difficulty hard and at 12:30 do say "[HQ]: Experimental from the southwest base!" voice X04_HQ_M01_04875; spawn 4 XSL0401 x1 at 292.5,832.5 attack 346.5,678.5
+when at 15:00 do say "[HQ]: Five minutes, Commander." voice X04_HQ_M03_03766
+when at 17:00 do say "[Seraphim]: [Every Seraphim transmitter on Hades speaks at once.]" voice X04_Oum-Eoshi_M03_03767; say "[HQ]: They're throwing everything at you. Hold on!" voice X04_Hall_M03_03761; spawn 4 XSL0401 x1 at 688.5,720.5 attack 558.5,518.5; spawn 4 XSL0401 x1 at 479.5,844.5 attack 346.5,678.5; spawn 4 XSL0401 x1 at 367.5,180.5 attack 558.5,518.5; spawn 4 XSA0203 x6 at 784.5,756.5 attack 469.5,618.5
 when difficulty hard and at 17:00 do spawn 4 XSL0401 x1 at 106.5,354.5 attack 346.5,678.5; spawn 4 XSL0401 x1 at 670.5,858.5 attack 558.5,518.5
-when at 19:00 do say "[HQ]: Recall gate charging. Sixty seconds. HQ out."
+when at 19:00 do say "[HQ]: Recall gate charging. Sixty seconds. HQ out." voice X04_HQ_M03_04938
 when at 20:00 and count 5 UEB0304 >= 2 do objective m3_pylons complete
-when at 20:00 do objective m3_hold complete; say "[HQ]: Recall gate is open. We're pulling you out, Commander."
-when at 0:10 and count 5 UEB0304 < 2 and objective m3_pylons active do objective m3_pylons fail; say "[HQ]: We've lost a pylon. Hang on, Commander -- we will bring you out the hard way."
-when count 4 XSB0301 == 0 and count 4 XSB0302 == 0 do objective m3_ring complete; say "[HQ]: Every factory in the ring is burning. They will not forget you, Commander. HQ out."
+when at 20:00 do objective m3_hold complete; say "[HQ]: Recall gate is open. We're pulling you out, Commander." voice X04_HQ_M03_03770
+when at 0:10 and count 5 UEB0304 < 2 and objective m3_pylons active do objective m3_pylons fail; say "[HQ]: We've lost a pylon. Hang on, Commander -- we will bring you out the hard way." voice X04_HQ_M03_04936
+when count 4 XSB0301 == 0 and count 4 XSB0302 == 0 do objective m3_ring complete; say "[HQ]: Every factory in the ring is burning. They will not forget you, Commander. HQ out." voice X04_HQ_M03_04920
 
 # ------------------------------------------------------------------------------
 # Victory & defeat (any phase)
 # ------------------------------------------------------------------------------
 during all
-when all primary complete do say "[HQ]: Recall complete. Welcome back, Commander."; win 0
-when dead commander 0 do say "[HQ]: Commander's signal is gone. Hades has claimed another one."; lose 0
+when all primary complete do say "[HQ]: Recall complete. Welcome back, Commander." voice X04_HQ_M03_05107; win 0
+when dead commander 0 do say "[HQ]: Commander's signal is gone. Hades has claimed another one." voice X04_Oum-Eoshi_M03_04404; lose 0

@@ -479,15 +479,6 @@ fn slot_rank(slot: &str) -> u8 {
     }
 }
 
-pub fn slot_label(slot: &str) -> &'static str {
-    match slot_rank(slot) {
-        0 => "LEFT ARM",
-        1 => "RIGHT ARM",
-        2 => "BACK",
-        _ => "OTHER",
-    }
-}
-
 pub fn localized_slot_label(slot: &str) -> String {
     match slot_rank(slot) {
         0 => crate::loc::tr("tt.slot_lch", "Left Arm"),

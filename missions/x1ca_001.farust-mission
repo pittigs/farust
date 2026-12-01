@@ -11,14 +11,14 @@ map X1CA_001
 victory sandbox
 
 # --- Briefing (X01_B01) & debriefing (X01_DB01) ---
-briefing "[Date]: 29-July-3847"
-briefing "[Hall]: I don't know how the hell this happened, but those bastards found us. They've made planetfall and are attacking Fort Clarke and the outlying civilian centers." voice X01_Hall_B01_01
-briefing "[Hall]: We have no other choice but to dig in and hold the line. General Fletcher is already on-planet and leading the defense of Fort Clarke. We want to open up a second front, which is why you're gating in south of his position." voice X01_Hall_B01_02
-briefing "[Hall]: This is your LZ. There are two Order bases at this location, and they are providing reinforcements for the Order's assault on Fort Clarke. You will destroy all Order structures and then push inland." voice X01_Hall_B01_03
-briefing "[Hall]: Continue north until you link up with Fletcher. Once the siege on Fort Clarke has been lifted, the two of you will directly assault and destroy the Seraphim commander." voice X01_Hall_B01_04
-briefing "[Hall]: Failure is not an option, Commander." voice X01_Hall_B01_05
-debrief victory "[Hall]: Our backs were against the wall, but you did it, Commander. Fort Clarke is safe, and we achieved an important victory against those damn aliens and their allies."
-debrief defeat "[Kael]: Attention all Order commanders: Fort Clarke has fallen, the remnants of the UEF command structure have been destroyed and the Coalition is no more."
+briefing "[Date]: 29-July-3847" voice X01_B01
+briefing "[Hall]: I don't know how the hell this happened, but those bastards found us. They've made planetfall and are attacking Fort Clarke and the outlying civilian centers."
+briefing "[Hall]: We have no other choice but to dig in and hold the line. General Fletcher is already on-planet and leading the defense of Fort Clarke. We want to open up a second front, which is why you're gating in south of his position."
+briefing "[Hall]: This is your LZ. There are two Order bases at this location, and they are providing reinforcements for the Order's assault on Fort Clarke. You will destroy all Order structures and then push inland."
+briefing "[Hall]: Continue north until you link up with Fletcher. Once the siege on Fort Clarke has been lifted, the two of you will directly assault and destroy the Seraphim commander."
+briefing "[Hall]: Failure is not an option, Commander."
+debrief victory "[Hall]: Our backs were against the wall, but you did it, Commander. Fort Clarke is safe, and we achieved an important victory against those damn aliens and their allies." voice X01_Hall_DB01_04018
+debrief defeat "[Kael]: Attention all Order commanders: Fort Clarke has fallen, the remnants of the UEF command structure have been destroyed and the Coalition is no more." voice X01_Kael_DB01_04259
 
 # --- Phases (X1CA_001 SetPlayableArea M1..M4) ---
 phase m1 "Black Day: the Order forward bases" area M1_Playable_Area
@@ -193,7 +193,7 @@ when at 0:45 do say "[Gari]: On this day, the Coalition will fall. No one will e
 # Order air & hover-tank raids against the LZ come from the m1 base managers above (they stop
 # once the respective base is defeated); hard adds a third raid group, easy sends Fletcher's
 # Titans to the LZ early
-when difficulty easy and at 1:00 do say "[Fletcher]: Sending you a few Titans, Colonel. ETA forty seconds."; reinforce 0 UEL0303 x4 at 20.5,990.5 move 95.5,930.5 in 0:40
+when difficulty easy and at 1:00 do say "[Fletcher]: Sending you a few Titans, Colonel. ETA forty seconds." voice X01_Fletcher_M01_03621; reinforce 0 UEL0303 x4 at 20.5,990.5 move 95.5,930.5 in 0:40
 
 when count 2 structures in area M1_South_Base_Area == 0 do say "[HQ]: Scratch one of the Order forward bases. HQ out." voice X01_HQ_M01_03624; defeat 2
 when count 3 structures in area M1_North_Base_Area == 0 do defeat 3
@@ -209,7 +209,7 @@ when count 2 UAS0203 == 0 do objective m1_subs complete; say "[HQ]: Good job. Wi
 # ------------------------------------------------------------------------------
 during m2
 when at 0:00 do nis 0:07; camera Cam_2_1 zoom 95 over 0:03; camera Cam_2_2 zoom 110 over 0:04; say "[Graham]: Commander, Order units are overwhelming Seabring's defenses! We need your help!" voice X01_Graham_M02_04003; say "[Hall]: Change in plans, Commander. Defend the civilians at Seabring and eradicate Gari's forces." voice X01_Hall_M02_04004
-when at 0:02 do say "[HQ]: Percival reinforcements are gating in at the north base in thirty seconds. HQ out."; reinforce 0 XEL0305 x5 at 250.5,635.5 attack 315.5,410.5 in 0:30
+when at 0:02 do say "[HQ]: Percival reinforcements are gating in at the north base in thirty seconds. HQ out." voice X01_HQ_M01_04850; reinforce 0 XEL0305 x5 at 250.5,635.5 attack 315.5,410.5 in 0:30
 # (the assault base's waves on Seabring come from the m2_assault base manager)
 when count 4 structures in area M2_OrderBase_Area == 0 do objective m2_seabring complete; defeat 4; say "[Graham]: The civilians are safe. I am forever in your debt, Commander." voice X01_Graham_M02_04236; phase m3
 
@@ -218,7 +218,7 @@ when count 4 structures in area M2_OrderBase_Area == 0 do objective m2_seabring 
 # ------------------------------------------------------------------------------
 during m3
 when at 0:00 do nis 0:06; camera Cam_3_2 zoom 120 over 0:03; camera Cam_3_4 zoom 110 over 0:03; say "[Hall]: That Order commander has caused us enough grief -- assault her position and take her out." voice X01_Hall_M02_04248; say "[HQ]: Gari is moving sniper bots and heavy assault forces to intercept you. Watch your flanks!" voice X01_HQ_M02_04246; spawn 5 XAL0305 x3 at 580.5,410.5 attack 315.5,410.5
-when at 0:05 do say "[HQ]: More Percivals inbound to Seabring, forty seconds out. HQ out."; reinforce 0 XEL0305 x6 at 300.5,405.5 attack 673.5,392.5 in 0:40
+when at 0:05 do say "[HQ]: More Percivals inbound to Seabring, forty seconds out. HQ out." voice X01_Hall_M02_04240; reinforce 0 XEL0305 x6 at 300.5,405.5 attack 673.5,392.5 in 0:40
 when dead commander 5 do objective m2_gari complete; defeat 5; say "[Gari]: The Seraphim will never be defeated!" voice X01_Gari_T01_04530; phase m4
 
 # ------------------------------------------------------------------------------
@@ -226,7 +226,7 @@ when dead commander 5 do objective m2_gari complete; defeat 5; say "[Gari]: The 
 # ------------------------------------------------------------------------------
 during m4
 when at 0:00 do nis 0:08; camera Cam_4_4 zoom 110 over 0:03; camera Cam_4_6 zoom 120 over 0:03; camera Cam_4_Final zoom 100 over 0:02; say "[HQ]: That sure was a pretty sight. Fort Clarke is to the northwest, and the Seraphim commander is to the northeast. HQ out." voice X01_HQ_M02_03675; say "[Fletcher]: That alien freak is due east of my location, and it's got an experimental stomping around! Assault from the south and I'll push in from the west!" voice X01_Fletcher_M03_04694; say "[HQ]: Fletcher, a Seraphim Ythotha experimental is approaching Fort Clarke! Intercept it!" voice X01_HQ_M03_03715; spawn 6 XSL0401 x1 at 820.5,120.5 attack 140.5,115.5; spawn 1 UEL0303 x8 at 195.5,110.5 attack 880.5,95.5; spawn 0 XEL0305 x8 at 660.5,360.5 attack 944.5,87.5
-when at 0:03 do say "[HQ]: A Fatboy is being gated to Gari's old base, ETA one minute. HQ out."; reinforce 0 UEL0401 x1 at 650.5,370.5 attack 944.5,87.5 in 1:00
+when at 0:03 do say "[HQ]: A Fatboy is being gated to Gari's old base, ETA one minute. HQ out." voice X01_HQ_M03_03683; reinforce 0 UEL0401 x1 at 650.5,370.5 attack 944.5,87.5 in 1:00
 when every 1:45 from 0:30 do spawn 1 UEL0303 x4 at 195.5,110.5 attack 944.5,87.5
 when every 2:00 from 1:00 do spawn 6 XSL0202 x3 at 860.5,110.5 attack 140.5,115.5
 when difficulty hard and every 2:30 from 1:30 do spawn 6 XSL0202 x3 at 860.5,110.5 attack 140.5,115.5
@@ -239,8 +239,8 @@ when objective m3_exp complete and objective m3_seraphim complete do objective m
 # ------------------------------------------------------------------------------
 during all
 # Phase 68: the LZ needs its own anti-air (two T1 AA turrets) before 12:00
-when count 0 UEB2104 >= 2 do objective m1_aa complete; say "[HQ]: Air defences at the LZ are up. HQ out."
-when at 12:00 and objective m1_aa active do objective m1_aa fail; say "[HQ]: The Order air wing caught the LZ without cover ... the Colonel is down. HQ out."; lose 0
+when count 0 UEB2104 >= 2 do objective m1_aa complete; say "[HQ]: Air defences at the LZ are up. HQ out." voice X01_HQ_M01_05103
+when at 12:00 and objective m1_aa active do objective m1_aa fail; say "[HQ]: The Order air wing caught the LZ without cover ... the Colonel is down. HQ out." voice X01_HQ_M01_04848; lose 0
 when all primary complete do say "[Hall]: All enemy forces have been defeated and Fort Clarke is safe. Well done, Commander. This is an important victory for us." voice X01_Hall_M03_04258; win 0
 when dead commander 0 do say "[Kael]: Fort Clarke has fallen and the Coalition is no more!" voice X01_Kael_DB01_04259; lose 0
 when count 1 UEC1101 in 192.0,378.0 r55 < 3 do objective m2_seabring fail; say "[Graham]: Oh no ... they've wiped out the entire town. All those civilians ... dead." voice X01_Graham_M02_03643; lose 0

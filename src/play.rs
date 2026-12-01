@@ -3269,6 +3269,11 @@ impl PlayApp {
                         }
                         hud::MatchMenu::Pause => hud::MatchMenu::None,
                     };
+                    self.session.ui_sound(if self.session.menu.is_open() {
+                        crate::ui_parity::UiSound::MenuOpen
+                    } else {
+                        crate::ui_parity::UiSound::MenuClose
+                    });
                     ui_changed = true;
                 }
             }
