@@ -420,8 +420,12 @@ pub enum Action {
     },
     /// Phase 67: letterboxed cinematic for `ticks` (render-side only).
     Nis(u64),
+    /// Phase 101: `camera hold m:ss` — the camera track rests on its last key for `ticks`
+    /// (render-side only, like every camera key).
+    CameraHold(u64),
     /// Phase 69: `order A TYPE|any|experimental attack|move|patrol P` — re-tasks the army's
-    /// existing mobile units of that type (commanders excluded), e.g. a scripted escort.
+    /// existing mobile units of that type (commanders only when named by type, Phase 101), e.g.
+    /// a scripted escort.
     Order {
         army: ArmyId,
         filter: UnitFilter,
@@ -827,6 +831,13 @@ fn parse_action(t: &[String]) -> Result<Action, String> {
         "defeat" => Ok(Action::Defeat(parse_army(w(1)?)?)),
         "win" => Ok(Action::Win(parse_army(w(1)?)?)),
         "lose" => Ok(Action::Lose(parse_army(w(1)?)?)),
+        // Phase 101: `camera hold m:ss` keeps the camera on the last key (a beat in a cinematic).
+        "camera" if w(1)? == "hold" => {
+            if t.len() != 3 {
+                return Err("camera hold: expected 'camera hold m:ss'".into());
+            }
+            Ok(Action::CameraHold(parse_time(w(2)?)?.max(1)))
+        }
         "camera" => {
             let at = parse_place(w(1)?)?;
             let (mut zoom, mut over) = (None, None);
@@ -1660,9 +1671,19 @@ pub fn run_headless_on(
             for a in w.armies() {
                 let (mobile, structs, value) = w.army_summary(a.id);
                 // Phase 69: the commander's position (where an ACU walks to its death).
-                let acu = w.commander_of(a.id).map_or(String::new(), |c| {
+                let mut acu = w.commander_of(a.id).map_or(String::new(), |c| {
                     format!("+acu@{},{}", c.pos.x / crate::sim::SCALE, c.pos.y / crate::sim::SCALE)
                 });
+                // Phase 101: where the army's mobile force is (mean position of its mobile units).
+                let (mut n, mut sx, mut sz) = (0i64, 0i64, 0i64);
+                for u in w.units().filter(|u| u.alive && u.army == a.id && !u.role.is_structure()) {
+                    n += 1;
+                    sx += u.pos.x / crate::sim::SCALE;
+                    sz += u.pos.y / crate::sim::SCALE;
+                }
+                if n > 0 {
+                    acu.push_str(&format!(" mob@{},{}", sx / n, sz / n));
+                }
                 line.push_str(&format!(
                     " | A{} m{:.0} e{:.0}/{:.0} u{mobile} s{structs} v{value}{acu}{}",
                     a.id,
@@ -2289,6 +2310,13 @@ impl MissionRuntime {
                 self.camera_track.push(CameraKey { start, ticks, at: at.as_pos(), zoom });
             }
             Action::Nis(ticks) => self.nis = Some((tick, tick + ticks)),
+            Action::CameraHold(ticks) => {
+                let last = self.camera_track.last().map(|k| (k.start + k.ticks, k.at, k.zoom));
+                let fallback = self.camera.map(|(_, at, zoom)| (tick, at, zoom));
+                if let Some((end, at, zoom)) = last.or(fallback) {
+                    self.camera_track.push(CameraKey { start: end.max(tick), ticks, at, zoom });
+                }
+            }
             Action::Phase(id) => {
                 if let Some(p) = self.mission.phases.iter().position(|ph| ph.id == id)
                     && self.phase != Some(p)
@@ -2339,7 +2367,8 @@ impl MissionRuntime {
                         u.alive
                             && u.army == army
                             && !u.role.is_structure()
-                            && u.role != Role::Commander
+                            // Phase 101: an explicit type may name a commander (Fletcher falls back).
+                            && (u.role != Role::Commander || matches!(filter, UnitFilter::Type(_)))
                             && match &filter {
                                 UnitFilter::Type(t) => u.type_id.eq_ignore_ascii_case(t),
                                 UnitFilter::Experimental => u.role == Role::Experimental || u.tier >= 4,

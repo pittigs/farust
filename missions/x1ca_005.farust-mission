@@ -533,6 +533,42 @@ start 4 URA0401 x1 at 698.5,220.0
 start 4 URL0402 x1 at 730.5,323.5
 
 # ==============================================================================
+# Base managers (Phase 101; Phase 71 machinery): Hex5's northern base, Hex5's southern fortress
+# and QAI's land base keep their layouts, rebuild what is destroyed and build their raids in their
+# own factories (wave size scales with difficulty and co-op players; they stop with the factories)
+# ==============================================================================
+wave m1_hex_raid URL0107 x4 URL0103 x2
+wave m1_hex_air URA0103 x3
+wave m1_hex_hard URL0202 x4
+wave m1_hex_guard URL0107 x4
+during m1
+base m1_hex5 army 2 area 742,474,860,598 engineers URL0208 x2 income 15 rebuild 0:45 build 200% guard m1_hex_guard
+base m1_hex5 waves m1_hex_raid every 2:30 from 2:00 attack 284.5,599.5
+base m1_hex5 waves m1_hex_air every 3:00 from 3:00 attack 284.5,599.5
+base m1_hex5 waves m1_hex_hard every 2:30 from 3:15 attack 284.5,599.5 difficulty hard
+wave m2_fortress_fletcher URL0303 x3
+wave m2_fortress_raid URL0202 x4
+wave m2_fortress_air URA0203 x2
+wave m2_fortress_hard URL0303 x3
+during m2
+base m2_fortress army 3 area 755,790,1005,1015 income 20 build 200%
+base m2_fortress waves m2_fortress_fletcher every 2:30 from 1:00 attack 801.5,505.5
+base m2_fortress waves m2_fortress_raid every 2:30 from 1:00 attack 284.5,599.5
+base m2_fortress waves m2_fortress_air every 3:00 from 2:00 attack 284.5,599.5
+base m2_fortress waves m2_fortress_air every 3:00 from 2:00 attack 801.5,505.5
+base m2_fortress waves m2_fortress_hard every 2:30 from 2:00 attack 284.5,599.5 difficulty hard
+wave m3_qai_heavy URL0303 x3
+wave m3_qai_raid URL0202 x4
+wave m3_qai_air URA0203 x4
+wave m3_qai_hard XRL0305 x3
+during m3
+base m3_qai_land army 4 area M3_QAI_Land_Base engineers URL0208 x2 income 20 rebuild 0:45 build 200%
+base m3_qai_land waves m3_qai_heavy,m3_qai_raid every 1:15 from 1:30 attack 300.5,600.5
+base m3_qai_land waves m3_qai_air every 3:00 from 2:00 attack 300.5,600.5
+base m3_qai_land waves m3_qai_hard every 2:30 from 2:00 attack 300.5,600.5 difficulty hard
+during all
+
+# ==============================================================================
 # Mission triggers
 # ==============================================================================
 
@@ -544,9 +580,7 @@ when at 0:00 do camera Cam_1_1 zoom 120; nis 0:10; camera Cam_1_2 zoom 120 over 
 when at 0:12 do say "[Fletcher]: I'm sitting in orbit with a fleet's worth of hardware and nowhere to put it. Make me a hole, Commander." voice X05_HQ_M01_03795
 when at 0:30 do say "[HQ]: Hex5 also runs three resource camps and a prison. We think one of the Loyalist commanders is in that prison. HQ out." voice X05_Rhiza_M01_03818
 when at 2:00 do say "[Hex5]: Oh, it's YOU. QAI said you'd come. QAI says a lot of things about you." voice X05_Hex5_M01_03789
-when every 2:30 from 2:00 do spawn 2 URL0107 x4 at 700.5,605.5 attack 284.5,599.5; spawn 2 URL0103 x2 at 700.5,605.5 attack 284.5,599.5
-when every 3:00 from 3:00 do spawn 2 URA0103 x3 at 682.5,592.5 attack 284.5,599.5
-when difficulty hard and every 2:30 from 3:15 do spawn 2 URL0202 x4 at 700.5,605.5 attack 284.5,599.5
+# (Hex5's raids on the player come from the m1_hex5 base manager)
 when difficulty easy and at 1:00 do say "[Fletcher]: Here's something to hold you over." voice X05_HQ_M01_04939; reinforce 0 UEL0202 x6 at 300.5,640.5 move 300.5,600.5 in 0:30
 when count 2 structures in area M1_ResourceBase1_Area == 0 and count 2 structures in area M1_ResourceBase2_Area == 0 and count 2 structures in area M1_ResourceBase3_Area == 0 do objective m1_fire complete; say "[HQ]: All three resource camps are down. Hex5 is running on fumes. HQ out." voice X05_HQ_M01_03814
 when count 2 structures in 567.5,679.5 r40 <= 1 do objective m1_prison complete; say "[HQ]: The prison guards are gone. The Loyalist commander is out and asking for orders -- she's yours. HQ out." voice X05_Amalia_M01_03822; spawn 0 UAL0301 x1 at 560.5,672.5
@@ -562,16 +596,22 @@ during m2
 when at 0:00 do nis 0:08; camera Cam_2_1 zoom 130 over 0:04; camera Cam_2_2 zoom 110 over 0:04; say "[HQ]: Fletcher is down. Hex5's fortress is in the southern mountains -- he's been building experimentals in there. Kill him. HQ out." voice X05_Brackman_M01_04438; spawn 1 UEL0001 x1 at 801.5,505.5; spawn 1 UEB1105 x1 at 813.5,516.5; spawn 1 UEB0302 x1 at 822.5,519.5; spawn 1 UEB1105 x1 at 811.5,522.5; spawn 1 UEB1105 x1 at 819.5,510.5; spawn 1 UEB1101 x1 at 784.5,514.5; spawn 1 UEB1101 x1 at 786.5,516.5; spawn 1 UEB1101 x1 at 784.5,508.5; spawn 1 UEB0302 x1 at 789.5,511.5; spawn 1 UEB1101 x1 at 786.5,522.5; spawn 1 UEB0301 x1 at 781.5,519.5; spawn 1 UEB1101 x1 at 792.5,516.5; spawn 1 UEB1101 x1 at 778.5,514.5; spawn 1 UEB0302 x1 at 814.5,511.5; spawn 1 UEB2204 x1 at 845.5,545.5; spawn 1 UEB2301 x1 at 815.5,490.5; spawn 1 UEB2301 x1 at 811.5,520.5; spawn 1 UEB2204 x1 at 811.5,506.5; spawn 1 UEB2301 x1 at 788.5,490.5; spawn 1 UEB2204 x1 at 758.5,483.5; spawn 1 UEB2301 x1 at 786.5,520.5; spawn 1 UEB2204 x1 at 792.5,506.5; spawn 1 UEB2204 x1 at 847.5,482.5; spawn 1 UEB2204 x1 at 758.5,545.5; spawn 1 UEB2204 x1 at 845.5,516.5; spawn 1 UEB2204 x1 at 784.5,568.5; spawn 1 UEB4201 x1 at 784.5,566.5; spawn 1 UEB2301 x1 at 784.5,570.5; spawn 1 UEB2204 x1 at 758.5,517.5; spawn 1 UEB2301 x1 at 819.5,570.5; spawn 1 UEB2204 x1 at 819.5,568.5; spawn 1 UEB2204 x1 at 798.5,508.5; spawn 1 UEB2301 x1 at 857.5,546.5; spawn 1 UEB2301 x1 at 740.5,551.5; spawn 1 UEB5202 x1 at 845.5,541.5; spawn 1 UEB2301 x1 at 746.5,487.5; spawn 1 UEB5202 x1 at 758.5,541.5; spawn 1 UEB2301 x1 at 857.5,486.5; spawn 1 UEB1201 x1 at 815.5,520.5; spawn 1 UEB1101 x1 at 817.5,516.5; spawn 1 UEB1101 x1 at 819.5,514.5; spawn 1 UEB1201 x1 at 823.5,512.5; spawn 1 UEB3104 x1 at 802.5,527.5; spawn 1 UEB4301 x1 at 845.5,498.5; spawn 1 UEB4301 x1 at 845.5,534.5; spawn 1 UEB4301 x1 at 758.5,535.5; spawn 1 UEB4301 x1 at 758.5,499.5; spawn 1 UEB4301 x1 at 780.5,506.5; spawn 1 UEB4301 x1 at 823.5,506.5
 when at 0:10 do say "[Fletcher]: Base is up. I'll be building Fatboys as fast as this rock lets me." voice X05_Fletcher_M02_04711
 when at 0:30 do say "[Hex5]: Fletcher! QAI has a special message for you. It's very, very large." voice X05_Hex5_M02_03825
-when every 2:30 from 1:00 do spawn 3 URL0303 x3 at 775.5,698.5 attack 801.5,505.5; spawn 3 URL0202 x4 at 464.5,703.5 attack 284.5,599.5
-when every 3:00 from 2:00 do spawn 3 URA0203 x2 at 919.5,822.5 attack 284.5,599.5; spawn 3 URA0203 x2 at 866.5,583.5 attack 801.5,505.5
-when difficulty hard and every 2:30 from 2:00 do spawn 3 URL0303 x3 at 464.5,703.5 attack 284.5,599.5
+# (the fortress's raids on Fletcher and the player come from the m2_fortress base manager)
 # Experimental set pieces: Hex5's Monkeylords walk north one at a time
 when at 6:00 do say "[HQ]: Monkeylord coming out of the mountains, heading for Fletcher! HQ out." voice X05_HQ_M02_04943; spawn 3 URL0402 x1 at 727.5,900.5 attack 801.5,505.5
 when difficulty hard and at 12:00 do say "[HQ]: Second Monkeylord, also going for Fletcher. HQ out." voice X05_Fletcher_M02_05111; spawn 3 URL0402 x1 at 621.5,926.5 attack 801.5,505.5
-when difficulty hard and at 9:00 do spawn 3 URA0401 x1 at 864.5,830.0 attack 284.5,599.5
+# Phase 101: the hard-only Soul Ripper goes for Fletcher's base like the Monkeylords (it used
+# to fly straight at the player's commander, 2 of 5 hard losses on hard difficulty)
+when difficulty hard and at 9:00 do spawn 3 URA0401 x1 at 864.5,830.0 attack 801.5,505.5
 when every 4:00 from 4:00 do spawn 1 UEL0303 x6 at 801.5,560.5 attack 884.5,908.5
 when at 8:00 do say "[Fletcher]: First Fatboy's rolling. Point me at something." voice X05_Fletcher_M02_04712; spawn 1 UEL0401 x1 at 806.5,560.5 attack 884.5,908.5
 when at 16:00 do spawn 1 UEL0401 x1 at 806.5,560.5 attack 884.5,908.5
+# Phase 101: Hex5 leaves his fortress to finish the Commander himself (sooner on easier difficulties) —
+# a short mid-mission cinematic shows him coming out of the southern gate. Inside the fortress the
+# AI's assaults stalled against the massed point defences for the full hour on most seeds.
+when difficulty easy and at 15:00 do nis 0:05; camera 905,880 zoom 110 over 0:02; camera hold 0:03; say "[Hex5]: On this day, we will destroy two of the Coalition's most beloved commanders." voice X05_Hex5_T01_04427; order 3 URL0001 attack 284.5,599.5
+when difficulty normal and at 20:00 do nis 0:05; camera 905,880 zoom 110 over 0:02; camera hold 0:03; say "[Hex5]: On this day, we will destroy two of the Coalition's most beloved commanders." voice X05_Hex5_T01_04427; order 3 URL0001 attack 284.5,599.5
+when difficulty hard and at 25:00 do nis 0:05; camera 905,880 zoom 110 over 0:02; camera hold 0:03; say "[Hex5]: On this day, we will destroy two of the Coalition's most beloved commanders." voice X05_Hex5_T01_04427; order 3 URL0001 attack 284.5,599.5
 when at 0:05 and dead commander 1 and objective m2_fletcher active do objective m2_fletcher fail; say "[HQ]: Fletcher's ACU is down! He made it to an escape pod. His base is on its own. HQ out." voice X05_Fletcher_M03_04715
 when dead commander 3 do objective m2_hex5 complete; objective m2_fletcher complete; defeat 3; say "[Hex5]: QAI ... QAI, help me--" voice X05_Hex5_T01_04436; say "[HQ]: Hex5 is dead. And Commander -- Brackman is on his way down. HQ out." voice X05_HQ_M02_03854; phase m3
 when at 50:00 do say "[HQ]: Hex5 is still breathing and QAI is moving its defences up. We have ten minutes, Commander. HQ out." voice X05_Fletcher_M02_03847
@@ -584,9 +624,7 @@ during m3
 when at 0:00 do nis 0:10; camera Cam_3_1 zoom 140 over 0:03; camera Cam_3_2 zoom 120 over 0:04; camera Cam_3_4 zoom 110 over 0:03; say "[QAI]: You cannot stop what is already finished." voice X05_QAI_M02_03855; spawn 5 XRL0403 x1 at 37.5,641.5 move 300.5,600.5
 when at 0:12 do say "[Brackman]: Hello, Commander! I'm coming in on the west side in my, ah, little walker. I'll wait at your base until you have cleared the way to the mainframe." voice X05_Brackman_M02_03843
 when at 0:30 do say "[HQ]: QAI's land base guards the approach to the mainframe. Its factories go first, then Brackman walks in. HQ out." voice X05_HQ_M03_03879; reinforce 0 XEL0305 x6 at 300.5,560.5 move 330.5,540.5 in 0:40
-when every 2:30 from 1:30 and objective m3_path active do spawn 4 URL0303 x3 at 652.5,297.5 attack 300.5,600.5; spawn 4 URL0202 x4 at 464.5,172.5 attack 300.5,600.5
-when every 3:00 from 2:00 and objective m3_path active do spawn 4 URA0203 x4 at 740.5,210.5 attack 300.5,600.5
-when difficulty hard and every 2:30 from 2:00 and objective m3_path active do spawn 4 XRL0305 x3 at 652.5,297.5 attack 300.5,600.5
+# (QAI's raids come from the m3_qai_land base manager and stop with its factories)
 # Experimental set pieces from QAI's experimental base
 when at 5:00 and objective m3_path active do say "[QAI]: I have built something for your doctor." voice X05_QAI_M03_04446; spawn 4 URL0402 x1 at 468.5,250.5 attack 300.5,600.5
 when at 10:00 and objective m3_path active do say "[HQ]: QAI is sending a Fatboy it stole from us! HQ out." voice X05_HQ_M03_04445; spawn 4 UEL0401 x1 at 457.0,243.0 attack 300.5,600.5
