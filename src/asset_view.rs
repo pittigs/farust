@@ -495,17 +495,17 @@ mod tests {
             .count()
     }
 
-    /// Re-importing the committed sources reproduces the committed engine files (SCM/SCA floats
-    /// within 1e-5 and WAV samples within 2 LSB: transcendental functions in slerp and the Ogg
-    /// decoder may differ by an ulp between platforms; everything else byte for byte).
-    #[test]
-    fn committed_sample_matches_a_fresh_import() {
-        let pkg = repo_package();
-        let src = pkg.join("src/bloom").join(SAMPLE_ID);
-        let fresh =
-            crate::asset_import::import_unit_dir(&src, SAMPLE_ID, "bloom", crate::asset_import::UnitClass::T1, "Gnat")
-                .unwrap_or_else(|e| panic!("import failed: {e}"));
-        assert!(fresh.files.len() >= 10, "{:?}", fresh.files.iter().map(|f| &f.0).collect::<Vec<_>>());
+    fn assert_committed_unit_matches_fresh_import(
+        pkg: &Path,
+        id: &str,
+        faction: &str,
+        class: crate::asset_import::UnitClass,
+        name: &str,
+    ) {
+        let src = pkg.join("src").join(faction).join(id);
+        let fresh = crate::asset_import::import_unit_dir(&src, id, faction, class, name)
+            .unwrap_or_else(|e| panic!("{id}: import failed: {e}"));
+        assert!(fresh.files.len() >= 10, "{id}: {:?}", fresh.files.iter().map(|f| &f.0).collect::<Vec<_>>());
         for (rel, bytes) in &fresh.files {
             let committed =
                 std::fs::read(pkg.join(rel)).unwrap_or_else(|e| panic!("{rel} not committed: {e} (re-run the import)"));
@@ -551,9 +551,44 @@ mod tests {
                 assert!(*bytes == committed, "{rel} differs from a fresh import (re-run `farust asset import`)");
             }
         }
-        // The sample meets the pipeline rules: no warnings at all.
-        assert!(fresh.warnings.is_empty(), "sample import warnings: {:#?}", fresh.warnings);
+        assert!(fresh.warnings.is_empty(), "{id} import warnings: {:#?}", fresh.warnings);
+    }
+
+    /// Re-importing the committed sources reproduces the committed engine files (SCM/SCA floats
+    /// within 1e-5 and WAV samples within 2 LSB: transcendental functions in slerp and the Ogg
+    /// decoder may differ by an ulp between platforms; everything else byte for byte).
+    #[test]
+    fn committed_sample_matches_a_fresh_import() {
+        let pkg = repo_package();
+        assert_committed_unit_matches_fresh_import(
+            &pkg,
+            SAMPLE_ID,
+            "bloom",
+            crate::asset_import::UnitClass::T1,
+            "Gnat",
+        );
         crate::content_pack::check_dir(&pkg).unwrap_or_else(|e| panic!("committed package fails `asset check`: {e}"));
+    }
+
+    /// Re-importing the committed Verdant Bloom core roster reproduces every committed engine
+    /// file with zero pipeline warnings.
+    #[test]
+    fn committed_bloom_core_roster_matches_a_fresh_import() {
+        use crate::asset_import::UnitClass;
+        let pkg = repo_package();
+        let roster = [
+            ("bloom_gardener", UnitClass::Acu, "The Gardener"),
+            ("bloom_seedling", UnitClass::T1, "Seedling"),
+            ("bloom_land_nursery", UnitClass::Acu, "Land Nursery"),
+            ("bloom_tap_root", UnitClass::T1, "Tap Root"),
+            ("bloom_sun_spire", UnitClass::T1, "Sun Spire"),
+            ("bloom_thornback", UnitClass::T1, "Thornback"),
+            ("bloom_puffball", UnitClass::T1, "Puffball"),
+            ("bloom_wasp", UnitClass::T1, "Wasp"),
+        ];
+        for (id, class, name) in roster {
+            assert_committed_unit_matches_fresh_import(&pkg, id, "bloom", class, name);
+        }
     }
 
     /// Phase 123 exit: the Blender-convention sample goes through the pipeline, installs from a

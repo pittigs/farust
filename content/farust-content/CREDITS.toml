@@ -20,3 +20,123 @@ year = 2026
 original = true          # made for farust from ART_STYLE §2.6; not traced or derived from any game's assets
 ai_assisted = true
 notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/bloom/bloom_gnat/author_bloom_gnat.py, a script written by Claude (Anthropic) for farust; no image, model or sound generator and no external asset was used."
+
+[[asset]]
+paths = ["factions/bloom/units/bloom_gardener.bp",
+         "factions/bloom/meshes/bloom_gardener_*.scm",
+         "factions/bloom/anims/bloom_gardener_*.sca",
+         "factions/bloom/textures/bloom_gardener_*.dds",
+         "factions/bloom/icons/bloom_gardener_*.png",
+         "factions/bloom/audio/*/bloom_gardener_*.wav"]
+title = "The Gardener (Verdant Bloom ACU): mesh, rig, idle/move/fire/build/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_gardener/author_bloom_gardener.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+
+[[asset]]
+paths = ["factions/bloom/units/bloom_seedling.bp",
+         "factions/bloom/meshes/bloom_seedling_*.scm",
+         "factions/bloom/anims/bloom_seedling_*.sca",
+         "factions/bloom/textures/bloom_seedling_*.dds",
+         "factions/bloom/icons/bloom_seedling_*.png",
+         "factions/bloom/audio/*/bloom_seedling_*.wav"]
+title = "Seedling (Verdant Bloom T1 engineer): mesh, rig, idle/move/build/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_seedling/author_bloom_seedling.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+
+[[asset]]
+paths = ["factions/bloom/units/bloom_land_nursery.bp",
+         "factions/bloom/meshes/bloom_land_nursery_*.scm",
+         "factions/bloom/anims/bloom_land_nursery_*.sca",
+         "factions/bloom/textures/bloom_land_nursery_*.dds",
+         "factions/bloom/icons/bloom_land_nursery_*.png",
+         "factions/bloom/audio/*/bloom_land_nursery_*.wav"]
+title = "Land Nursery (Verdant Bloom T1 land factory): mesh, rig, idle/build/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_land_nursery/author_bloom_land_nursery.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+
+[[asset]]
+paths = ["factions/bloom/units/bloom_tap_root.bp",
+         "factions/bloom/meshes/bloom_tap_root_*.scm",
+         "factions/bloom/anims/bloom_tap_root_*.sca",
+         "factions/bloom/textures/bloom_tap_root_*.dds",
+         "factions/bloom/icons/bloom_tap_root_*.png",
+         "factions/bloom/audio/*/bloom_tap_root_*.wav"]
+title = "Tap Root (Verdant Bloom T1 mass extractor): mesh, rig, idle/build/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_tap_root/author_bloom_tap_root.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+
+[[asset]]
+paths = ["factions/bloom/units/bloom_sun_spire.bp",
+         "factions/bloom/meshes/bloom_sun_spire_*.scm",
+         "factions/bloom/anims/bloom_sun_spire_*.sca",
+         "factions/bloom/textures/bloom_sun_spire_*.dds",
+         "factions/bloom/icons/bloom_sun_spire_*.png",
+         "factions/bloom/audio/*/bloom_sun_spire_*.wav"]
+title = "Sun Spire (Verdant Bloom T1 power generator): mesh, rig, idle/build/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_sun_spire/author_bloom_sun_spire.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+
+[[asset]]
+paths = ["factions/bloom/units/bloom_thornback.bp",
+         "factions/bloom/meshes/bloom_thornback_*.scm",
+         "factions/bloom/anims/bloom_thornback_*.sca",
+         "factions/bloom/textures/bloom_thornback_*.dds",
+         "factions/bloom/icons/bloom_thornback_*.png",
+         "factions/bloom/audio/*/bloom_thornback_*.wav"]
+title = "Thornback (Verdant Bloom T1 main battle tank): mesh, rig, idle/move/fire/mutate/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_thornback/author_bloom_thornback.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+
+[[asset]]
+paths = ["factions/bloom/units/bloom_puffball.bp",
+         "factions/bloom/meshes/bloom_puffball_*.scm",
+         "factions/bloom/anims/bloom_puffball_*.sca",
+         "factions/bloom/textures/bloom_puffball_*.dds",
+         "factions/bloom/icons/bloom_puffball_*.png",
+         "factions/bloom/audio/*/bloom_puffball_*.wav"]
+title = "Puffball (Verdant Bloom T1 mobile anti-air): mesh, rig, idle/move/fire/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_puffball/author_bloom_puffball.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+
+[[asset]]
+paths = ["factions/bloom/units/bloom_wasp.bp",
+         "factions/bloom/meshes/bloom_wasp_*.scm",
+         "factions/bloom/anims/bloom_wasp_*.sca",
+         "factions/bloom/textures/bloom_wasp_*.dds",
+         "factions/bloom/icons/bloom_wasp_*.png",
+         "factions/bloom/audio/*/bloom_wasp_*.wav"]
+title = "Wasp (Verdant Bloom T1 air interceptor): mesh, rig, idle/move/fire/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_wasp/author_bloom_wasp.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."

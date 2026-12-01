@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- bloom_gardener: Bloom ACU leaf shield with crown notch, commander star. CC-BY-SA-4.0 -->
+  <path d="M11.5,5 L13.5,2 L16,4.5 L18.5,2 L20.5,5 C24.5,8.2 26,11.5 26,15.5 C26,18.2 23.5,19.8 19.5,21.5 C18.2,23.5 17,25.5 16,26.2 C15,25.5 13.8,23.5 12.5,21.5 C8.5,19.8 6,18.2 6,15.5 C6,11.5 7.5,8.2 11.5,5 Z" fill="#FFFFFF" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M16,8.2 L17.8,13.8 L23.5,15.5 L17.8,17.2 L16,22.8 L14.2,17.2 L8.5,15.5 L14.2,13.8 Z" fill="#FFE060"/>
+  
+  <path d="M1,4 V1 H4" stroke="#FFE060" stroke-width="2" fill="none"/><path d="M28,1 H31 V4" stroke="#FFE060" stroke-width="2" fill="none"/><path d="M1,28 V31 H4" stroke="#FFE060" stroke-width="2" fill="none"/>
+</svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- bloom_land_nursery: Bloom structure frame (petal cup), factory glyph, T1 pip. CC-BY-SA-4.0 -->
+  <path d="M6.5,20.5 L6.5,13.5 C6.5,4.5 25.5,4.5 25.5,13.5 L25.5,19.5 L21,18.8 L16,21.5 L11,18.8 Z" fill="#E8EEF5" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M10.5,17 L10.5,13.6 L13.2,13.6 L13.2,11.2 L16,11.2 L16,13.6 L18.8,13.6 L18.8,8.8 L21.5,8.8 L21.5,17 Z" fill="#12161E"/>
+  <rect x="14.5" y="25.5" width="3" height="2" fill="#E8EEF5" stroke="#10141A" stroke-width="1"/>
+  
+</svg>
