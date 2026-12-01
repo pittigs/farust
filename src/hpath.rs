@@ -441,7 +441,14 @@ mod tests {
         let hier = find_path(&g, &h, &req);
         assert!(plain.found && hier.found);
         assert!(hier.cost <= plain.cost * 11 / 10, "{} vs {}", hier.cost, plain.cost);
-        assert!(hier.waypoints.iter().any(|w| w.0 / (4 * SCALE) == 20), "crosses the wall line in the gap");
+        // Waypoints are pruned to the corners: one stands by the gap (cells x 17..=23, z 9..=14).
+        assert!(
+            hier.waypoints
+                .iter()
+                .any(|w| (17..=23).contains(&(w.0 / (4 * SCALE))) && (9..=14).contains(&(w.1 / (4 * SCALE)))),
+            "routes through the gap: {:?}",
+            hier.waypoints
+        );
         // Unreachable goal: snapped, no full-map flood, still a path.
         let req = PathRequest { id: 2, start: (6 * SCALE, 6 * SCALE), goal: (150 * SCALE, 10 * SCALE) };
         let r = find_path(&g, &h, &req);

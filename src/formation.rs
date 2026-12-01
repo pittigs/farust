@@ -172,12 +172,13 @@ pub fn line_clear(grid: &PathGrid, a: (i64, i64), b: (i64, i64)) -> bool {
 
 impl Formation {
     /// A formation for members `(id, final slot)` heading to `dest` from `centroid`.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         army: ArmyId,
         layer: NavLayer,
         speed: i64,
         spacing: i64,
-        members: &[(UnitId, (i64, i64))],
+        members: &[(UnitId, (i64, i64), (i64, i64))],
         dest: (i64, i64),
         centroid: (i64, i64),
         fwd: (i64, i64),
@@ -185,17 +186,25 @@ impl Formation {
         let right = right_of(fwd);
         let proj: Vec<(i64, i64)> = members
             .iter()
-            .map(|&(_, s)| (dot((s.0 - dest.0, s.1 - dest.1), fwd), dot((s.0 - dest.0, s.1 - dest.1), right)))
+            .map(|&(_, s, _)| (dot((s.0 - dest.0, s.1 - dest.1), fwd), dot((s.0 - dest.0, s.1 - dest.1), right)))
             .collect();
         let front = proj.iter().map(|p| p.0).max().unwrap_or(0);
         let mut ms: Vec<Member> = members
             .iter()
             .zip(&proj)
-            .map(|(&(id, slot), &(f, l))| Member { id, slot, back: front - f, lateral: l })
+            .map(|(&(id, slot, _), &(f, l))| Member { id, slot, back: front - f, lateral: l })
             .collect();
         ms.sort_by_key(|m| m.id);
         let depth = ms.iter().map(|m| m.back).max().unwrap_or(0);
-        let anchor = add_scaled(centroid, fwd, front);
+        // Start the anchor far enough forward that no member begins ahead of its moving slot
+        // (nobody waits when an order is re-issued to a moving group; laggards catch up).
+        let lead = members
+            .iter()
+            .zip(&proj)
+            .map(|(&(_, _, p), &(f, _))| dot((p.0 - centroid.0, p.1 - centroid.1), fwd) + (front - f))
+            .max()
+            .unwrap_or(front);
+        let anchor = add_scaled(centroid, fwd, lead);
         Self {
             army,
             layer,
@@ -327,7 +336,7 @@ mod tests {
                 grid.set_blocked(20, z, true);
             }
         }
-        let members = [(1, (150_000, 34_000)), (2, (150_000, 50_000))];
+        let members = [(1, (150_000, 34_000), (20_000, 34_000)), (2, (150_000, 50_000), (20_000, 50_000))];
         let mut f =
             Formation::new(0, NavLayer::Land, 300, 3000, &members, (150_000, 42_000), (20_000, 42_000), (SCALE, 0));
         f.path = VecDeque::from([(82_000, 42_000), (150_000, 42_000)]);

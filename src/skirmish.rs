@@ -36,6 +36,8 @@ use crate::terrain::HeightField;
 mod abilities;
 #[cfg(test)]
 mod ability_tests;
+#[cfg(test)]
+mod movement_tests;
 mod state_dump;
 pub use abilities::{
     ActiveBuff, AuraSpec, BuffAffect, BuffDef, BuffMod, BuffRef, BuffStacks, MissileSpec, ShieldSpec, ShieldTiming,
@@ -4906,14 +4908,15 @@ impl Skirmish {
             } else {
                 formation::layout_slots(&info, dest, fwd, spacing)
             };
-            let mut slots = Vec::with_capacity(raw.len());
+            let mut slots: Vec<(UnitId, (i64, i64), (i64, i64))> = Vec::with_capacity(raw.len());
             for (id, (sx, sy)) in raw {
                 let p = self.clamp_cmd(sx, sy);
                 let p = self.reachable_goal(id, p);
                 let order =
                     if attack { UnitOrder::AttackMove { x: p.0, y: p.1 } } else { UnitOrder::Move { x: p.0, y: p.1 } };
                 self.push_order(id, order, queue);
-                slots.push((id, p));
+                let u = &self.units[&id];
+                slots.push((id, p, (u.pos.x, u.pos.y)));
             }
             if queue || k == 2 || slots.len() < 2 {
                 continue;
@@ -4932,10 +4935,12 @@ impl Skirmish {
             };
             let speed = members.iter().map(|id| self.units[id].speed).min().unwrap_or(1);
             let dest_c = formation::centroid(slots.iter().map(|s| s.1));
-            let f = Formation::new(army, layer, speed, spacing, &slots, dest_c, centre, fwd);
+            let mut f = Formation::new(army, layer, speed, spacing, &slots, dest_c, centre, fwd);
+            f.anchor = self.clamp_to_map(f.anchor.0, f.anchor.1);
+            f.trail[0].0 = f.anchor;
             let fid = self.next_formation;
             self.next_formation = self.next_formation.wrapping_add(1).max(1);
-            for &(id, _) in &slots {
+            for &(id, ..) in &slots {
                 if let Some(u) = self.units.get_mut(&id) {
                     u.formation = fid;
                 }
@@ -8094,6 +8099,9 @@ impl Skirmish {
             }
             let grid = Arc::clone(self.layer_grid(f.layer));
             let (max_x, max_y) = self.size;
+            // Once the anchor has arrived, members finish to their slots on their own
+            // (hierarchical A*, snapped if the slot was built over meanwhile).
+            let following = if f.done { Vec::new() } else { following };
             for i in following {
                 let m = &f.members[i];
                 let u = &self.units[&m.id];
@@ -8101,7 +8109,7 @@ impl Skirmish {
                 let (t, ahead) = f.member_target(m, pos, &grid);
                 let t = (t.0.clamp(0, max_x), t.1.clamp(0, max_y));
                 let d = isqrt(dist_sq(pos, t));
-                let cap = if f.done { u.speed } else { u.speed.min(f.speed + d / 10) };
+                let cap = u.speed.min(f.speed + d / 10);
                 out.insert(m.id, (if ahead { pos } else { t }, cap));
             }
             self.formations.insert(fid, f);
@@ -8137,7 +8145,7 @@ impl Skirmish {
                 .filter(|&c| c != u32::MAX)
                 .max()
                 .unwrap_or(0)
-                .saturating_add(40 * hpath::CLUSTER);
+                .saturating_add(20 * hpath::CLUSTER);
             let mask = coarse.corridor_mask(&hier, bound);
             let field = flowfield::FlowField::compute_masked(&grid, gcell, Some(&mask));
             self.group_fields.insert(key, Arc::new(field));

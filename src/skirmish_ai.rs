@@ -3703,14 +3703,17 @@ mod tests {
         // Alert ping: the army defends there.
         let alert = (60 * U, 60 * U);
         w.issue(0, Command::Ping { kind: 0, x: alert.0, y: alert.1 });
+        let a0: i128 = tanks.iter().filter_map(|t| w.unit(*t)).map(|u| d2(pos(u), alert)).sum();
         for _ in 0..300 {
             for c in ai.decide(&w) {
                 w.issue(1, c);
             }
             w.step();
         }
-        let near = tanks.iter().filter_map(|t| w.unit(*t)).filter(|u| d2(pos(u), alert) <= sq(40 * U)).count();
-        assert!(near >= 3, "army came to defend the alert ({near})");
+        // Phase 98: the army may be far out on its attack (formations keep pace now), so check
+        // that it turned round and closed in, like the attack ping above.
+        let a1: i128 = tanks.iter().filter_map(|t| w.unit(*t)).map(|u| d2(pos(u), alert)).sum();
+        assert!(a1 * 2 < a0, "army came to defend the alert ({a0} -> {a1})");
     }
 
     #[test]

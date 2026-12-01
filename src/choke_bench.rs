@@ -449,3 +449,168 @@ pub fn cmd_choke_bench(args: &[String]) -> Result<(), String> {
     }
     if r.passed() { Ok(()) } else { Err("choke-bench: exit criteria not met".into()) }
 }
+
+/// One `move-soak` game: hard AI on the first two spawns of a real map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoakGame {
+    pub map: String,
+    pub seed: u64,
+    pub ticks: u64,
+    pub winner: Option<u8>,
+    pub hash: u64,
+    pub hash_threads: Option<u64>,
+    /// Surface units that held the same `Move` order for 60 s without moving 2 m.
+    pub stuck_units: usize,
+    /// Samples (every 100 ticks) of surface units standing on a blocked cell of their layer.
+    pub blocked_samples: usize,
+    pub units_built: u64,
+}
+
+fn soak_once(
+    catalog: &Catalog,
+    map: &crate::skirmish::MapContext,
+    seed: u64,
+    max_ticks: u64,
+    threads: usize,
+) -> Result<SoakGame, String> {
+    use crate::skirmish_ai::{Difficulty, ScriptedAi};
+    use std::collections::BTreeMap;
+    let nf = catalog.factions.len().max(1);
+    let setups: Vec<ArmySetup> = map
+        .starts
+        .iter()
+        .take(2)
+        .enumerate()
+        .map(|(i, (name, start))| ArmySetup {
+            name: name.clone(),
+            faction: (seed as usize + i) % nf,
+            start: *start,
+            team: i as u8,
+        })
+        .collect();
+    let mut w = Skirmish::new(catalog.clone(), map.grid.clone(), map.size, map.mass_points.clone(), &setups, seed)?;
+    w.attach_map(map);
+    if threads > 1 {
+        w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
+    }
+    let mut ais: Vec<ScriptedAi> = (0..2).map(|i| ScriptedAi::with_difficulty(i as u8, Difficulty::Hard)).collect();
+    // unit → (order, position, tick the order/position was first seen)
+    let mut watch: BTreeMap<UnitId, ((i64, i64), (i64, i64), u64)> = BTreeMap::new();
+    let mut stuck = std::collections::BTreeSet::new();
+    let mut blocked = 0usize;
+    while w.tick() < max_ticks && w.result().is_none() {
+        for ai in &mut ais {
+            ai.think(&mut w);
+        }
+        w.step();
+        if threads > 1 || !w.tick().is_multiple_of(100) {
+            continue;
+        }
+        let t = w.tick();
+        let mut seen = BTreeMap::new();
+        for u in w.units().filter(|u| u.alive && u.speed > 0 && u.carried_by.is_none()) {
+            let Some(layer) = Skirmish::unit_layer(u) else { continue };
+            let g = w.layer_grid(layer);
+            let c = g.world_to_cell(u.pos.x, u.pos.y);
+            if g.is_blocked(c.0, c.1) {
+                blocked += 1;
+            }
+            let Some(UnitOrder::Move { x, y }) = u.orders.front() else { continue };
+            let p = (u.pos.x, u.pos.y);
+            let entry = match watch.get(&u.id) {
+                Some(&(o, q, since))
+                    if o == (*x, *y) && (q.0 - p.0).abs() < 2 * SCALE && (q.1 - p.1).abs() < 2 * SCALE =>
+                {
+                    (o, q, since)
+                }
+                _ => ((*x, *y), p, t),
+            };
+            if t - entry.2 >= 600 && stuck.insert(u.id) && std::env::var("SOAK_DEBUG").is_ok() {
+                eprintln!(
+                    "stuck t={t} id={} {} army={} pos=({}, {}) goal=({x}, {y}) dist={} form={} layer={layer:?} orders={}",
+                    u.id,
+                    u.type_id,
+                    u.army,
+                    p.0,
+                    p.1,
+                    crate::skirmish::isqrt(((p.0 - x) as i128).pow(2) + ((p.1 - y) as i128).pow(2)),
+                    u.formation,
+                    u.orders.len()
+                );
+            }
+            seen.insert(u.id, entry);
+        }
+        watch = seen;
+    }
+    let winner = match w.result() {
+        Some(crate::skirmish::GameResult::Victory(a)) => Some(a),
+        _ => None,
+    };
+    let units_built = w.armies().iter().map(|a| a.units_built as u64).sum();
+    Ok(SoakGame {
+        map: map.map_id.clone(),
+        seed,
+        ticks: w.tick(),
+        winner,
+        hash: w.state_hash(),
+        hash_threads: None,
+        stuck_units: stuck.len(),
+        blocked_samples: blocked,
+        units_built,
+    })
+}
+
+/// `farust move-soak [GAME_DIR] --maps A,B --seeds 1,2 [--max-ticks T] [--threads N]`: hard AI
+/// vs hard AI on real maps; reports stuck movers, units on blocked cells and 1t-vs-Nt hashes.
+pub fn cmd_move_soak(args: &[String]) -> Result<(), String> {
+    let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).map(String::as_str);
+    let game_dir = args
+        .get(2)
+        .filter(|a| !a.starts_with("--"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::scd::default_game_dir);
+    let maps: Vec<String> =
+        flag("--maps").unwrap_or("SCMP_009,SCMP_016,SCMP_013").split(',').map(|s| s.trim().to_string()).collect();
+    let seeds: Vec<u64> = flag("--seeds")
+        .unwrap_or("1")
+        .split(',')
+        .map(|s| s.trim().parse::<u64>().map_err(|_| format!("bad seed '{s}'")))
+        .collect::<Result<_, _>>()?;
+    let max_ticks = flag("--max-ticks").map_or(Ok(18_000), |v| v.parse::<u64>().map_err(|_| "bad --max-ticks"))?;
+    let threads = flag("--threads").map_or(Ok(4), |v| v.parse::<usize>().map_err(|_| "bad --threads"))?;
+    let catalog = Catalog::load(&game_dir)?;
+    let mut bad = 0;
+    for m in &maps {
+        let ctx = crate::skirmish::MapContext::load(&game_dir, m)?;
+        for &seed in &seeds {
+            let t0 = Instant::now();
+            let mut g = soak_once(&catalog, &ctx, seed, max_ticks, 1)?;
+            if threads > 1 {
+                g.hash_threads = Some(soak_once(&catalog, &ctx, seed, max_ticks, threads)?.hash);
+            }
+            let ok = g.stuck_units == 0 && g.blocked_samples == 0 && g.hash_threads.is_none_or(|h| h == g.hash);
+            if !ok {
+                bad += 1;
+            }
+            println!(
+                "{} seed {}: {} ticks, winner {:?}, built {}, stuck {}, blocked samples {}, hash {:016x} {} ({:.0} s) {}",
+                g.map,
+                g.seed,
+                g.ticks,
+                g.winner,
+                g.units_built,
+                g.stuck_units,
+                g.blocked_samples,
+                g.hash,
+                match g.hash_threads {
+                    Some(h) if h == g.hash => format!("== {threads}t"),
+                    Some(h) => format!("!= {threads}t {h:016x} DESYNC"),
+                    None => String::new(),
+                },
+                t0.elapsed().as_secs_f64(),
+                if ok { "ok" } else { "FAIL" }
+            );
+        }
+    }
+    if bad == 0 { Ok(()) } else { Err(format!("move-soak: {bad} game(s) failed")) }
+}
