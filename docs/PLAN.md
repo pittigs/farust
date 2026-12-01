@@ -3599,6 +3599,17 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
   wells". Killing nodes collapses fronts, so play is about protecting and pushing the net.
 - Roster: T1–T3 drones of every layer, nodes per tier, ACU, one experimental (a mobile
   field projector that can link two separated networks).
+- Art: core roster done in `content/farust-content/src/lattice/` (procedural stdlib-Python
+  scripts + shared `lattice_common.py`, imported with `--strict` zero warnings, packed and
+  verified via `farust asset check`, covered by `committed_lattice_roster_matches_a_fresh_import`):
+  `lattice_kernel` (ACU), `lattice_walker_node` (T1 mobile node), `lattice_node_pylon` (T1 static
+  node), `lattice_builder_swarm` (T1 engineer swarm), `lattice_prism_drone` (T1 land main tank),
+  `lattice_needle` (T1 air interceptor), `lattice_phase_gate` (T2 teleport gate), `lattice_well`
+  (T2 mass-from-energy structure), `lattice_core` (T1 energy structure).
+  Leftovers: remaining vertical-slice and full-roster units (Siphon, Factory Matrix, Seed, Flak
+  Drone, Ping + `lattice_core_cell`, T2/T3 units, naval, Conduit experimental), field edge /
+  tessellation decals, `:off` icon state atlas, build cards, gameplay blueprints and control-field
+  sim rules.
 - Exit: as 124; field rules covered by sim tests (drone outside field stops in 1 tick,
   gate transit deterministic on 1t/Nt).
 

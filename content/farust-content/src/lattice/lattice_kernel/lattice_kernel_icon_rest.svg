@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- lattice_kernel: Lattice ACU (The Kernel): hollow double diamond + crown notch + 4-point star. CC-BY-SA-4.0 -->
+  <path d="M14.2,3.4 L17.8,3.4 L26.6,12.2 L26.6,14.2 L17.8,23.0 L14.2,23.0 L5.4,14.2 L5.4,12.2 Z M16,7.0 L22.2,13.2 L16,19.4 L9.8,13.2 Z" fill-rule="evenodd" fill="#E8EEF5" stroke="#10141A" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M16,9.4 L19.8,13.2 L16,17.0 L12.2,13.2 Z" fill="#E8EEF5" stroke="#10141A" stroke-width="1.0" stroke-linejoin="round"/>
+  <path d="M11.5,5.2 L13.3,1.8 L16,4.2 L18.7,1.8 L20.5,5.2" fill="none" stroke="#10141A" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M16,10.5 L16.8,12.4 L18.7,13.2 L16.8,14.0 L16,15.9 L15.2,14.0 L13.3,13.2 L15.2,12.4 Z" fill="#12161E"/>
+  
+  
+</svg>
