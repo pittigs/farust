@@ -25,6 +25,10 @@
 //! - **Facade** ([`SteamApi`], [`global`]): what the menu and the match call; `None` in builds
 //!   without the feature or when Steam is not running.
 
+// Most of the SDK-facing API (metadata keys, the tunnel hub, the facade) is used by
+// `steam_client` only; default builds compile it for the tests and the menu stubs.
+#![cfg_attr(not(feature = "steam"), allow(dead_code))]
+
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -821,10 +825,6 @@ impl<B: SdrBackend> TunnelHub<B> {
         self.host_target = Some(SocketAddr::new(ip, lobby.port()));
     }
 
-    pub fn hosting(&self) -> Option<SocketAddr> {
-        self.host_target
-    }
-
     /// Opens a `127.0.0.1` listener whose connections are tunnelled to `peer`; the farust
     /// client connects there (lobby first, later rejoins).
     pub fn connect_to(&mut self, peer: u64) -> Result<SocketAddr, String> {
@@ -965,7 +965,6 @@ pub trait SteamApi: Send + Sync {
     fn set_presence(&self, p: Presence);
     fn poll_events(&self) -> Vec<SteamEvent>;
     fn link_stats(&self) -> Vec<LinkStats>;
-    fn current_lobby(&self) -> Option<u64>;
     /// Leaves the lobby, clears presence and shuts the Steam API down (before exit).
     fn shutdown(&self);
 }
@@ -984,22 +983,13 @@ pub fn init_note() -> Option<&'static str> {
 }
 
 /// Installs the process-wide Steam connection (first call wins).
-#[cfg_attr(not(feature = "steam"), allow(dead_code))]
 pub fn install(api: Box<dyn SteamApi>, note: String) {
     let _ = INIT_NOTE.set(note);
     let _ = GLOBAL.set(api);
 }
 
-#[cfg_attr(not(feature = "steam"), allow(dead_code))]
 pub fn set_init_note(note: String) {
     let _ = INIT_NOTE.set(note);
-}
-
-/// Sets rich presence when Steam is up (no-op otherwise).
-pub fn presence(p: Presence) {
-    if let Some(s) = global() {
-        s.set_presence(p);
-    }
 }
 
 /// Shuts Steam down cleanly before the process exits (no-op without Steam).
@@ -1367,9 +1357,16 @@ mod tests {
         c.read_exact(&mut back).unwrap();
         writer.join().unwrap();
         assert!(back == payload, "bytes changed in the tunnel");
-        let stats = hubs.stats.lock().unwrap().clone();
-        assert_eq!(stats.len(), 2);
-        assert!(stats.iter().all(|s| s.open && s.bytes_in >= payload.len() as u64));
+        // The stats snapshot is taken after each pump round; wait for the one after the read.
+        let t0 = Instant::now();
+        loop {
+            let stats = hubs.stats.lock().unwrap().clone();
+            if stats.len() == 2 && stats.iter().all(|s| s.open && s.bytes_in >= payload.len() as u64) {
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(5), "{stats:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         drop(c);
         echo.join().unwrap();
         // The local close travels through the tunnel and both ends go away.

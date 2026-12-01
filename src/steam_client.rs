@@ -171,7 +171,6 @@ enum Internal {
 struct Shared {
     events: Mutex<Vec<SteamEvent>>,
     stats: Mutex<Vec<LinkStats>>,
-    lobby: Mutex<Option<u64>>,
 }
 
 /// The process's [`SteamApi`]: commands to the service thread, events back.
@@ -234,9 +233,6 @@ impl SteamApi for SteamHandle {
     fn link_stats(&self) -> Vec<LinkStats> {
         self.shared.stats.lock().unwrap().clone()
     }
-    fn current_lobby(&self) -> Option<u64> {
-        *self.shared.lobby.lock().unwrap()
-    }
     fn shutdown(&self) {
         let Some(thread) = self.thread.lock().unwrap().take() else { return };
         let (tx, rx) = mpsc::channel();
@@ -267,7 +263,6 @@ impl Service {
 
     fn set_lobby(&mut self, l: Option<(u64, bool)>) {
         self.lobby = l;
-        *self.shared.lobby.lock().unwrap() = l.map(|(id, _)| id);
     }
 
     fn apply_presence(&mut self, p: Presence) {
