@@ -2885,7 +2885,11 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   sampler writes RSS / threads (`/proc/self/status`) and open files (`/proc/self/fd`) every
   minute to `soak-*.csv`; the verdict compares the median RSS of the first and last 30 minutes
   after a 30-minute warm-up (fails on > 5 % or any crash / failed check).
-- Soak (in progress): (8-hour run in progress since 18:16; at 1.5 h: 63 cycles, 0 crashes, RSS 1.1–1.2 GiB, 6 fds, 2 threads)
+- Soak (in progress): a first run (binary of `0bb6ce8`) was killed after 2 h 08 min when the
+  desktop session that launched it quit (systemd stopped its cgroup; not a crash): 92 cycles,
+  0 crashes, RSS median 1,219 → 1,208 MiB after the 30-minute warm-up (−0.9 %, peak 1,632 MiB),
+  6 open files and 2 threads between cycles. The 8-hour run was restarted from `dd1617f` as a
+  separate systemd user unit.
 - Sim untouched: rules 15, protocol 23, golden hashes unchanged (626 tests pass with
   `FA_PATH=/nonexistent`).
 - Leftovers: the soak's network workload is TCP only (UDP / relay rejoins are covered by the
