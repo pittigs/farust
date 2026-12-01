@@ -34,9 +34,10 @@ use crate::settings::RenderScale;
 pub const DYNRES_MIN: f32 = 0.5;
 /// Render scale step (dynamic resolution moves and quantises in these steps).
 pub const DYNRES_STEP: f32 = 0.05;
-/// GPU frame budget of dynamic resolution without a battery cap (50 fps: a 45 fps floor keeps
-/// ~10 % headroom for spikes).
-pub const DYNRES_TARGET_MS: f32 = 20.0;
+/// GPU frame budget of dynamic resolution without a battery cap (60 fps of GPU time: the
+/// frame also carries the encode / submit CPU time and, every few frames, a sim step, so a
+/// 45 fps floor needs this headroom).
+pub const DYNRES_TARGET_MS: f32 = 16.7;
 /// Worker threads in low-end mode.
 pub const LOW_END_THREADS: usize = 4;
 /// Largest material / terrain / decal texture side in low-end mode.
@@ -591,14 +592,6 @@ impl IgpuModel {
     }
 }
 
-/// Frame time with the sim's share added: the game steps the sim on the render thread at
-/// 10 Hz, so a frame of `render_ms` carries `sim_ms × 10 / fps` of sim work on average:
-/// `t = render / (1 − sim_ms / 100)`.
-pub fn with_sim_share(render_ms: f64, sim_ms_per_tick: f64) -> f64 {
-    let share = (sim_ms_per_tick * crate::sim::TICK_HZ as f64 / 1000.0).clamp(0.0, 0.95);
-    render_ms / (1.0 - share)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -691,6 +684,7 @@ mod tests {
     fn battery_cap_budget_and_wait() {
         assert_eq!(FrameGovernor::target_ms(None), DYNRES_TARGET_MS);
         assert!((FrameGovernor::target_ms(Some(30)) - 30.0).abs() < 1e-3);
+        assert!((FrameGovernor::target_ms(Some(45)) - 20.0).abs() < 1e-3);
         assert_eq!(FrameGovernor::target_ms(Some(60)), DYNRES_TARGET_MS);
         let t0 = Instant::now();
         assert_eq!(cap_wait(None, t0, 30), Duration::ZERO);
@@ -765,7 +759,5 @@ mod tests {
         assert_eq!(m, IgpuModel::IRIS_XE);
         assert_eq!(m.scale(2.0, 1.0), (3.2, 21.0));
         assert!(IgpuModel::parse("nope").is_none());
-        // 10 ms render + 5 ms sim per 10 Hz tick: 5 % of the time -> 10 / 0.95.
-        assert!((with_sim_share(10.0, 5.0) - 10.0 / 0.95).abs() < 1e-9);
     }
 }

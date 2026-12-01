@@ -69,6 +69,137 @@ pub fn spawn_battle(
     Ok(w)
 }
 
+/// Phase 94 (`bench-render --teams 2v2`): a 2v2 late game of `unit_count` units on `map`:
+/// four armies (one per stock faction) on start spots 1–4, paired into the two teams with the
+/// closest starts. Each army gets a base (factory / economy / defence structures cycled around
+/// its start, ~8 %), a land army (~72 %, the faction's tech 1–3 land units cycled) and an
+/// air wing (~20 %), the armies placed 80 % of the way from their start to the map centre and
+/// ordered to attack-move onto the enemy team's armies, so the centre of the map is one big
+/// battle while the bases stand.
+pub fn spawn_team_battle(
+    catalog: &Catalog,
+    map: &MapContext,
+    unit_count: usize,
+    pool: Option<Arc<jobs::WorkerPool>>,
+) -> Result<Skirmish, String> {
+    if map.starts.len() < 4 {
+        return Err(format!("--teams 2v2 needs a map with 4 start spots ({} has {})", map.map_name, map.starts.len()));
+    }
+    let starts: Vec<(i64, i64)> = map.starts.iter().take(4).map(|s| s.1).collect();
+    let d = |a: usize, b: usize| {
+        let (dx, dy) = ((starts[a].0 - starts[b].0) as f64, (starts[a].1 - starts[b].1) as f64);
+        dx.hypot(dy)
+    };
+    // The pairing of spots 0..3 with the closest team mates.
+    let pairings = [[0usize, 1, 2, 3], [0, 2, 1, 3], [0, 3, 1, 2]];
+    let pairing = pairings
+        .iter()
+        .min_by(|a, b| (d(a[0], a[1]) + d(a[2], a[3])).total_cmp(&(d(b[0], b[1]) + d(b[2], b[3]))))
+        .copied()
+        .unwrap_or(pairings[0]);
+    let factions = catalog.factions.len().max(1);
+    let setups: Vec<skirmish::ArmySetup> = pairing
+        .iter()
+        .enumerate()
+        .map(|(i, &spot)| skirmish::ArmySetup {
+            name: map.starts[spot].0.clone(),
+            faction: i % factions,
+            start: starts[spot],
+            team: (i / 2) as u8,
+        })
+        .collect();
+    let mut w = Skirmish::new(
+        catalog.clone(),
+        map.grid.clone(),
+        map.size,
+        map.mass_points.clone(),
+        &setups,
+        sim::DEFAULT_SEED,
+    )?;
+    w.attach_map(map);
+    w.set_worker_pool(pool);
+    let per = unit_count / 4;
+    let centre = (map.size.0 / 2, map.size.1 / 2);
+    let clampx = |v: i64| v.clamp(20 * SCALE, map.size.0 - 20 * SCALE);
+    let clampy = |v: i64| v.clamp(20 * SCALE, map.size.1 - 20 * SCALE);
+    let mut armies: Vec<(u8, Vec<skirmish::UnitId>, (i64, i64))> = Vec::new();
+    for army in 0..4u8 {
+        let f = w.faction(army).cloned().ok_or("army has no faction")?;
+        let start = w.armies()[army as usize].start;
+        let base_types: Vec<String> = [
+            &f.factory,
+            &f.air_factory,
+            &f.extractor,
+            &f.generator,
+            &f.point_defense,
+            &f.anti_air,
+            &f.radar,
+            &f.shield,
+            &f.mass_storage,
+            &f.t2_pgen,
+            &f.t3_mex,
+            &f.tac_defense,
+        ]
+        .into_iter()
+        .filter(|t| !t.is_empty() && catalog.types.contains_key(t.as_str()))
+        .cloned()
+        .collect();
+        let land: Vec<String> = f
+            .land_units
+            .iter()
+            .take(3)
+            .chain(f.t2_land_units.iter().take(3))
+            .chain(f.t3_land_units.iter().take(2))
+            .filter(|t| catalog.types.contains_key(t.as_str()))
+            .cloned()
+            .collect();
+        let air: Vec<String> =
+            f.air_units.iter().filter(|t| catalog.types.contains_key(t.as_str())).take(4).cloned().collect();
+        if land.is_empty() {
+            return Err(format!("army {army} has no land units"));
+        }
+        let n_base = if base_types.is_empty() { 0 } else { per * 8 / 100 };
+        let n_air = if air.is_empty() { 0 } else { per / 5 };
+        let n_land = per - n_base - n_air;
+        // Base: a ring of structures around the start, 14 m apart.
+        let cols = (n_base as f64).sqrt().ceil().max(1.0) as i64;
+        for i in 0..n_base as i64 {
+            let ty = &base_types[i as usize % base_types.len()];
+            let (ox, oy) = (((i % cols) - cols / 2) * 14 * SCALE, ((i / cols) - cols / 2) * 14 * SCALE);
+            w.spawn_unit(army, ty, (clampx(start.0 + ox), clampy(start.1 + oy)));
+        }
+        // Army block 80 % of the way to the centre (the battle is joined within ~30 s).
+        let at = (start.0 + (centre.0 - start.0) * 4 / 5, start.1 + (centre.1 - start.1) * 4 / 5);
+        let cols = ((n_land + n_air) as f64).sqrt().ceil().max(1.0) as i64;
+        let mut ids = Vec::with_capacity(n_land + n_air);
+        for i in 0..(n_land + n_air) as i64 {
+            let ty = if (i as usize) < n_land { &land[i as usize % land.len()] } else { &air[i as usize % air.len()] };
+            let (ox, oy) = (((i % cols) - cols / 2) * 3 * SCALE, ((i / cols) - cols / 2) * 3 * SCALE);
+            if let Some(id) = w.spawn_unit(army, ty, (clampx(at.0 + ox), clampy(at.1 + oy))) {
+                ids.push(id);
+            }
+        }
+        armies.push((army, ids, at));
+    }
+    w.rebuild_spatial();
+    for (army, ids, _) in &armies {
+        let team = army / 2;
+        let foes: Vec<(i64, i64)> = armies.iter().filter(|a| a.0 / 2 != team).map(|a| a.2).collect();
+        let goal = (foes.iter().map(|p| p.0).sum::<i64>() / 2, foes.iter().map(|p| p.1).sum::<i64>() / 2);
+        for chunk in ids.chunks((ids.len() / 16).max(1)) {
+            w.issue(*army, skirmish::Command::AttackMove { units: chunk.to_vec(), x: goal.0, y: goal.1, queue: false });
+        }
+    }
+    Ok(w)
+}
+
+/// Peak resident set size of this process in MiB (`VmHWM`, Linux only).
+fn peak_rss_mib() -> Option<f64> {
+    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb: f64 = s.lines().find(|l| l.starts_with("VmHWM:"))?.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb / 1024.0)
+}
+
 /// Phase 77 (`bench-render --showcase ID,ID,..`): one row of each listed unit type for army 0
 /// (alternating with army 1 per row) near army 0's start, 10 m apart, idle — for LOD close-ups.
 fn spawn_showcase(catalog: &Catalog, map: &MapContext, types: &[String]) -> Result<(Skirmish, (f32, f32)), String> {
@@ -198,6 +329,18 @@ struct RenderBenchRow {
     particles_gpu_ms: Vec<f64>,
     particles_delta: crate::vfx::PoolStats,
     particles_end: crate::vfx::PoolStats,
+    /// Phase 94: whole-frame GPU span (query 10 → 5), the render scale and budget scale of
+    /// every timed frame, sim step times, and the emulated (`--emulate`) CPU / GPU / frame
+    /// times: serial = CPU + GPU, pipelined = max(CPU, GPU).
+    gpu_span_ms: Vec<f64>,
+    alive_start: usize,
+    render_scale: Vec<f64>,
+    fx_scale: Vec<f64>,
+    sim_ms: Vec<f64>,
+    emu_cpu_ms: Vec<f64>,
+    emu_gpu_ms: Vec<f64>,
+    emu_serial_ms: Vec<f64>,
+    emu_pipelined_ms: Vec<f64>,
 }
 
 fn pct(v: &[f64]) -> (f64, f64, f64) {
@@ -209,7 +352,42 @@ fn pct(v: &[f64]) -> (f64, f64, f64) {
 /// [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json]
 /// [--showcase ID,ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D]
 /// [--particles gpu|cpu] [--sim-every N]`
+///
+/// Phase 94: `--profile min|low|medium|high|ultra` renders with that graphics preset (on top of
+/// the default settings, this thread only); `--emulate igpu|680m` scales the measured CPU / GPU
+/// times to an integrated-GPU laptop ([`crate::low_end::IgpuModel`]) and drives dynamic
+/// resolution and the effect budgets with the emulated times; `--teams 2v2` spawns the 2v2
+/// late-game scenario ([`spawn_team_battle`]).
 pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
+    let preset = match crate::flag_str(args, "--profile") {
+        Some(p) => Some(
+            crate::first_run::GraphicsPreset::parse(p)
+                .ok_or_else(|| format!("--profile must be min, low, medium, high or ultra, got {p}"))?,
+        ),
+        None => None,
+    };
+    let scale = match crate::flag_str(args, "--render-scale") {
+        Some(v) => Some(
+            crate::settings::RenderScale::parse(v)
+                .ok_or_else(|| format!("--render-scale must be auto or 50..100, got {v}"))?,
+        ),
+        None => None,
+    };
+    if preset.is_some() || scale.is_some() {
+        let mut s = crate::settings::Settings::default();
+        if let Some(p) = preset {
+            p.apply(&mut s);
+        }
+        if let Some(r) = scale {
+            s.render_scale = r;
+        }
+        crate::low_end::set_fx_scale(1.0);
+        return crate::settings::with_thread_override(s, || bench_render(args, preset));
+    }
+    bench_render(args, None)
+}
+
+fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPreset>) -> Result<(), String> {
     let map_arg = args.get(2).filter(|a| !a.starts_with("--"));
     let map_name = map_arg.map(String::as_str).unwrap_or("SCMP_001").to_string();
     let game_dir =
@@ -231,7 +409,12 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let sim_each_frame = !args.iter().any(|a| a == "--no-sim");
     // Phase 78: `--sim-every N` steps the sim before every Nth frame only (N = 6 is the game's
     // 10 Hz sim at 60 fps; the default 1 is six times the game's event rate).
-    let sim_every = crate::flag_usize(args, "--sim-every").unwrap_or(1).clamp(1, 1000);
+    // Phase 94: fractional (`4.5` = the 10 Hz sim at 45 fps).
+    let sim_every = crate::flag_str(args, "--sim-every")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(1.0)
+        .clamp(1.0, 1000.0);
     let json = args.iter().any(|a| a == "--json");
     let snapshot = crate::flag_str(args, "--snapshot").map(PathBuf::from);
     // Phase 74: `--cull gpu` (default when the adapter supports it) or `--cull cpu`.
@@ -284,8 +467,21 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     let sweep_out = crate::flag_str(args, "--sweep-out").map(PathBuf::from);
     let cam_pitch = crate::flag_str(args, "--camera-pitch").and_then(|s| s.parse::<f32>().ok());
     let cam_yaw = crate::flag_str(args, "--camera-yaw").and_then(|s| s.parse::<f32>().ok());
+    let emulate = match crate::flag_str(args, "--emulate") {
+        Some(v) => Some(
+            crate::low_end::IgpuModel::parse(v)
+                .ok_or_else(|| format!("--emulate must be igpu (iris-xe) or 680m, got {v}"))?,
+        ),
+        None => None,
+    };
+    let teams = match crate::flag_str(args, "--teams") {
+        None => false,
+        Some("2v2") => true,
+        Some(v) => return Err(format!("--teams supports 2v2, got {v}")),
+    };
 
     let t_load = Instant::now();
+    crate::low_end::reset_texture_bytes();
     let catalog = Catalog::load(&game_dir)?;
     let map = MapContext::load(&game_dir, &map_name)?;
     let meshes = UnitMeshCache::load(Some(&game_dir), &catalog);
@@ -296,6 +492,21 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
             shadows.key(),
             water.key(),
             t_load.elapsed().as_secs_f64() * 1000.0
+        );
+        let le = crate::low_end::RenderProfile::current();
+        println!(
+            "  profile: {} render_scale={} low_end={} worker threads={}{}",
+            profile.map_or("(settings)", |p| p.key()),
+            match le.render_scale {
+                crate::settings::RenderScale::Auto => "auto".to_string(),
+                crate::settings::RenderScale::Percent(p) => format!("{p}%"),
+            },
+            le.low_end,
+            jobs::default_thread_count(),
+            emulate.map_or(String::new(), |m| format!(
+                ", emulating {} (GPU x{}, CPU x{})",
+                m.name, m.gpu_factor, m.cpu_factor
+            )),
         );
     }
 
@@ -332,7 +543,9 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
     profiler::set_enabled(true);
     let mut rows = Vec::new();
     for (ci, &n) in counts.iter().enumerate() {
-        let (mut world, show_at) = if showcase.is_empty() {
+        let (mut world, show_at) = if teams {
+            (spawn_team_battle(&catalog, &map, n, Some(Arc::clone(&pool)))?, None)
+        } else if showcase.is_empty() {
             (spawn_battle(&catalog, &map, n, Some(Arc::clone(&pool)))?, None)
         } else {
             let (w, at) = spawn_showcase(&catalog, &map, &showcase)?;
@@ -408,9 +621,15 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
         profiler::reset();
         let warm = 3usize;
         for f in 0..frames + warm {
-            if sim_each_frame && f % sim_every == 0 {
+            let mut sim_this_frame = 0.0;
+            if sim_each_frame && (f == 0 || (f as f64 / sim_every).floor() > ((f - 1) as f64 / sim_every).floor()) {
                 let _p = profiler::scope("bench.sim_step");
+                let ts = Instant::now();
                 session.world.step();
+                sim_this_frame = ts.elapsed().as_secs_f64() * 1000.0;
+                if f >= warm {
+                    row.sim_ms.push(sim_this_frame);
+                }
             }
             let t0 = Instant::now();
             play::upload_frame_resources(
@@ -440,8 +659,32 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
                 device.poll(wgpu::Maintain::Wait);
             }
             let t3 = Instant::now();
+            if f == warm {
+                row.alive_start = session.world.units().count();
+            }
             let gpu = resources.poll_gpu_timer();
             profiler::end_frame(Some((t3 - t0).as_secs_f64() * 1000.0));
+            // Phase 94: the low-end governor sees the (emulated) times, as the game would.
+            let prep_ms = (t1 - t0).as_secs_f64() * 1000.0;
+            let submit_ms = (t2 - t1).as_secs_f64() * 1000.0;
+            let cpu_ms = prep_ms + submit_ms;
+            let span = resources.last_gpu_frame_ms();
+            let (ecpu, egpu) = emulate.map_or((cpu_ms, span), |m| m.scale(cpu_ms, span));
+            if f >= warm {
+                let cf = emulate.map_or(1.0, |m| f64::from(m.cpu_factor));
+                row.gpu_span_ms.push(span);
+                row.render_scale.push(f64::from(resources.render_scale()));
+                row.fx_scale.push(f64::from(crate::low_end::fx_scale()));
+                row.emu_cpu_ms.push(ecpu);
+                row.emu_gpu_ms.push(egpu);
+                // Serial: everything one after the other (pessimistic bound).
+                row.emu_serial_ms.push(ecpu + egpu + sim_this_frame * cf);
+                // Game loop (play.rs): the frame is prepared before the swapchain image is
+                // acquired, while the GPU still renders the previous frame (frame latency 1);
+                // encode / submit follow the acquire; the sim step runs before the frame.
+                row.emu_pipelined_ms.push((prep_ms * cf).max(egpu) + submit_ms * cf + sim_this_frame * cf);
+            }
+            resources.low_end_frame(&device, ecpu, egpu);
             let fx = resources.particle_stats();
             if f + 1 == warm {
                 fx_start = fx;
@@ -481,6 +724,7 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
         }
         if !json {
             print_row(&row);
+            print_low_end(&row, emulate, sim_each_frame);
             println!("  spans (avg ms/frame):\n{}", indent(&profiler::report_table(None), "    "));
         }
         if let Some(path) = snapshot.as_ref().filter(|_| ci == counts.len() - 1) {
@@ -509,10 +753,16 @@ pub fn cmd_bench_render(args: &[String]) -> Result<(), String> {
             let (c50, c95, c99) = pct(&r.prep_ms);
             let (g50, g95, g99) = pct(&r.gpu_ms);
             out.push_str(&format!(
-                "{}{{\"units\":{},\"alive\":{},\"cpu_prep_ms\":[{c50:.3},{c95:.3},{c99:.3}],\"gpu_ms\":[{g50:.3},{g95:.3},{g99:.3}],\"shadow_gpu_ms_p50\":{:.3},\"shadow_cascades\":{},\"frame_ms\":[{p50:.3},{p95:.3},{p99:.3}],\"submit_ms_p50\":{:.3},\"draw_calls\":{},\"instances\":{},\"triangles\":{},\"unit_instances\":{},\"gpu_timed\":{},\"cull\":\"{}\",\"gpu_visible\":{},\"particles\":\"{}\",\"effect_density\":{density},\"particles_live\":[{:.0},{:.0}],\"particles_spawned_per_frame\":{:.1},\"particles_dropped\":{}}}",
+                "{}{{\"units\":{},\"alive\":{},\"render_scale_p50\":{:.2},\"fx_scale_p50\":{:.2},\"gpu_span_ms_p50\":{:.3},\"emu_frame_ms\":[{:.3},{:.3}],\"emu_fps_p50\":{:.1},\"cpu_prep_ms\":[{c50:.3},{c95:.3},{c99:.3}],\"gpu_ms\":[{g50:.3},{g95:.3},{g99:.3}],\"shadow_gpu_ms_p50\":{:.3},\"shadow_cascades\":{},\"frame_ms\":[{p50:.3},{p95:.3},{p99:.3}],\"submit_ms_p50\":{:.3},\"draw_calls\":{},\"instances\":{},\"triangles\":{},\"unit_instances\":{},\"gpu_timed\":{},\"cull\":\"{}\",\"gpu_visible\":{},\"particles\":\"{}\",\"effect_density\":{density},\"particles_live\":[{:.0},{:.0}],\"particles_spawned_per_frame\":{:.1},\"particles_dropped\":{}}}",
                 if i > 0 { "," } else { "" },
                 r.units,
                 r.alive,
+                profiler::percentile(&r.render_scale, 50.0),
+                profiler::percentile(&r.fx_scale, 50.0),
+                profiler::percentile(&r.gpu_span_ms, 50.0),
+                profiler::percentile(&r.emu_pipelined_ms, 50.0),
+                profiler::percentile(&r.emu_pipelined_ms, 95.0),
+                1000.0 / profiler::percentile(&r.emu_pipelined_ms, 50.0).max(1e-3),
                 profiler::percentile(&r.shadow_gpu_ms, 50.0),
                 r.stats.shadow_cascades,
                 profiler::percentile(&r.submit_ms, 50.0),
@@ -641,6 +891,57 @@ fn run_zoom_sweep(
     Ok(())
 }
 
+/// Phase 94: render scale, budgets, sim share, emulated frame times and memory.
+fn print_low_end(r: &RenderBenchRow, emulate: Option<crate::low_end::IgpuModel>, sim: bool) {
+    let p = |v: &[f64], q: f64| profiler::percentile(v, q);
+    let min = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
+    println!("  units alive: {} at the first timed frame, {} at the end", r.alive_start, r.alive);
+    println!(
+        "  render scale p50 {:.2} (min {:.2}, max {:.2}); effect budget scale p50 {:.2} (min {:.2}); GPU frame span p50 {:.3} / p95 {:.3} ms",
+        p(&r.render_scale, 50.0),
+        min(&r.render_scale),
+        max(&r.render_scale),
+        p(&r.fx_scale, 50.0),
+        min(&r.fx_scale),
+        p(&r.gpu_span_ms, 50.0),
+        p(&r.gpu_span_ms, 95.0),
+    );
+    let (tex, tex_full) = crate::low_end::texture_bytes();
+    println!(
+        "  capped textures: {:.0} MiB uploaded ({:.0} MiB before the cap); peak RSS {}",
+        tex as f64 / 1048576.0,
+        tex_full as f64 / 1048576.0,
+        peak_rss_mib().map_or("n/a".to_string(), |m| format!("{m:.0} MiB"))
+    );
+    let sim_tick = if sim && !r.sim_ms.is_empty() { r.sim_ms.iter().sum::<f64>() / r.sim_ms.len() as f64 } else { 0.0 };
+    if sim {
+        println!("  sim step mean {sim_tick:.2} ms (p95 {:.2})", p(&r.sim_ms, 95.0));
+    }
+    let mean = |v: &[f64]| if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
+    let fps = |ms: f64| 1000.0 / ms.max(1e-6);
+    let name = emulate.map_or("measured", |m| m.name);
+    let sim_e = sim_tick * emulate.map_or(1.0, |m| f64::from(m.cpu_factor));
+    println!(
+        "  {name}: CPU (prep + submit) p50 {:.2} ms, GPU p50 {:.2} / p95 {:.2} ms, sim {:.2} ms per step",
+        p(&r.emu_cpu_ms, 50.0),
+        p(&r.emu_gpu_ms, 50.0),
+        p(&r.emu_gpu_ms, 95.0),
+        sim_e
+    );
+    for (label, v) in [("game loop", &r.emu_pipelined_ms), ("serial", &r.emu_serial_ms)] {
+        println!(
+            "  {name} frame, {label}: mean {:.2} ms = {:.1} fps, p50 {:.2} ms = {:.1} fps, p95 {:.2} ms = {:.1} fps",
+            mean(v),
+            fps(mean(v)),
+            p(v, 50.0),
+            fps(p(v, 50.0)),
+            p(v, 95.0),
+            fps(p(v, 95.0))
+        );
+    }
+}
+
 fn print_row(r: &RenderBenchRow) {
     let (c50, c95, c99) = pct(&r.prep_ms);
     let (g50, g95, g99) = pct(&r.gpu_ms);
@@ -720,8 +1021,12 @@ fn indent(s: &str, pre: &str) -> String {
 
 /// First positional (non-flag, non-flag-value) argument from `start` (the game dir).
 fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
-    const VALUED: [&str; 22] = [
+    const VALUED: [&str; 26] = [
         "--sim-every",
+        "--profile",
+        "--render-scale",
+        "--emulate",
+        "--teams",
         "--effect-density",
         "--particles",
         "--sweep",
