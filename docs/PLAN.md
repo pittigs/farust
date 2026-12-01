@@ -2804,7 +2804,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 - Exit: 2v2 on a 20 km map with 1,500 units holds ≥ 45 fps at 1080p on an iGPU-class
   bench config (`bench-render --profile min`), image still readable at strategic zoom.
 
-### Phase 95 — Stability soak & hardening (in progress: 8 h soak running)
+### Phase 95 — Stability soak & hardening (done)
 - 8-hour soak (AI 4v4 loops, reconnects, seek-heavy replays) watching memory/handles;
   structured fuzzing of every network decoder and the rendezvous protocol
   (`fuzz-net`), save/replay corruption recovery, OOM-safe asset loading.
@@ -2885,11 +2885,16 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   sampler writes RSS / threads (`/proc/self/status`) and open files (`/proc/self/fd`) every
   minute to `soak-*.csv`; the verdict compares the median RSS of the first and last 30 minutes
   after a 30-minute warm-up (fails on > 5 % or any crash / failed check).
-- Soak (in progress): a first run (binary of `0bb6ce8`) was killed after 2 h 08 min when the
-  desktop session that launched it quit (systemd stopped its cgroup; not a crash): 92 cycles,
-  0 crashes, RSS median 1,219 → 1,208 MiB after the 30-minute warm-up (−0.9 %, peak 1,632 MiB),
-  6 open files and 2 threads between cycles. The 8-hour run was restarted from `dd1617f` as a
-  separate systemd user unit.
+- Soak (`farust soak --hours 8`, binary of `dd1617f`, 2026-12-01 12:31–20:31, sharing the
+  machine with AI evaluations): **8.01 h, 367 cycles, 0 crashes** — 367 AI 4v4 matches
+  (3,303,000 ticks), 367 saves written / read / reloaded to their hash, 9,175 replay seeks
+  (checkpoint and final hashes verified), 367 loopback 4-player matches each with a forced
+  disconnect and rejoin (all peers on the host's hash). RSS median of the first / last 30
+  minutes after the 30-minute warm-up: 1,216 → 1,229 MiB, **drift +1.05 %** (451 samples,
+  peak 1,702 MiB while a 4096-wide map is loaded); open files 6 → 6, threads 2 → 2 between
+  workloads. No leak to fix. An earlier run was killed after 2 h 08 min when the desktop
+  session that launched it quit (systemd stopped its cgroup; 92 cycles, 0 crashes, −0.9 %), so
+  the soak now runs in its own systemd user unit.
 - Sim untouched: rules 15, protocol 23, golden hashes unchanged (626 tests pass with
   `FA_PATH=/nonexistent`).
 - Leftovers: the soak's network workload is TCP only (UDP / relay rejoins are covered by the
