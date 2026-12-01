@@ -3727,10 +3727,12 @@ mod tests {
         assert_eq!(rep.hash, 0x35db_8f2b_d7a6_faf2, "Phase 4 synthetic sim");
         // Phase 79: the frozen hard52 keeps the pre-tuning pin; the self-play tuned `hard`
         // (data/ai/hard.profile) re-baselined the AI match hash deliberately.
+        // Phase 98 (rules 18): both re-pinned deliberately — group moves are formations now
+        // (hard52 was 0x7f12_b2d3_2c96_8cc9, hard 0x5476_d7ca_cdbf_3aab).
         let w = play(4242, [Difficulty::Hard52, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x7f12_b2d3_2c96_8cc9, "hard52 match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0x0a80_697c_58e9_cb92, "hard52 match on the test catalog: {:016x}", w.state_hash());
         let w = play(4242, [Difficulty::Hard, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x5476_d7ca_cdbf_3aab, "AI match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0x19fd_8586_e0d8_c8dd, "AI match on the test catalog: {:016x}", w.state_hash());
         let atan: Vec<i64> = [(1, 0), (0, 1), (-7, 3), (12345, -6789), (-1, -1)]
             .iter()
             .map(|&(y, x)| crate::combat::atan2_mrad(y, x))
@@ -3937,14 +3939,17 @@ mod tests {
         // Alert ping: the army defends there.
         let alert = (60 * U, 60 * U);
         w.issue(0, Command::Ping { kind: 0, x: alert.0, y: alert.1 });
+        let a0: i128 = tanks.iter().filter_map(|t| w.unit(*t)).map(|u| d2(pos(u), alert)).sum();
         for _ in 0..300 {
             for c in ai.decide(&w) {
                 w.issue(1, c);
             }
             w.step();
         }
-        let near = tanks.iter().filter_map(|t| w.unit(*t)).filter(|u| d2(pos(u), alert) <= sq(40 * U)).count();
-        assert!(near >= 3, "army came to defend the alert ({near})");
+        // Phase 98: the army may be far out on its attack (formations keep pace now), so check
+        // that it turned round and closed in, like the attack ping above.
+        let a1: i128 = tanks.iter().filter_map(|t| w.unit(*t)).map(|u| d2(pos(u), alert)).sum();
+        assert!(a1 * 2 < a0, "army came to defend the alert ({a0} -> {a1})");
     }
 
     #[test]

@@ -133,6 +133,8 @@ cargo run --release -- desync-bisect --demo        # two logs differing by one c
 cargo run --release -- sim-profile                 # ticks/s + per-system ms/tick (synthetic battle)
 scripts/perf-gate.sh                               # CI gate: head vs merge-base, fails on > 10 % ticks/s loss
 scripts/perf-gate.sh --self-test                   # proves the gate (injected 25 % slowdown fails)
+cargo run --release -- choke-bench                 # Phase 98: 200 mixed units through a 12 m choke vs ideal stream
+cargo run --release -- move-soak --maps SCMP_009 --seeds 1,2   # AI games: stuck movers, blocked cells, 1t == 4t
 ```
 
 ## Steps 11–16 — done: animation, combined arms, RTS controls, audio, multiplayer & lobby, scale

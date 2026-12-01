@@ -11,8 +11,8 @@ use crate::sim::SCALE;
 #[allow(dead_code)]
 pub const MAX_FLOW_FIELDS: usize = 64;
 
-/// One flow-field request for [`FlowFieldCache::prefetch`]: domain, its grid and the goal cell.
-pub type FlowRequest = (NavDomain, Arc<PathGrid>, (u32, u32));
+/// One flow-field request for [`FlowFieldCache::prefetch`]: layer, its grid and the goal cell.
+pub type FlowRequest = (NavLayer, Arc<PathGrid>, (u32, u32));
 
 /// A grid + goal cell to compute on a worker.
 type FlowJob = (Arc<PathGrid>, (u32, u32));
@@ -47,6 +47,37 @@ impl NavDomain {
             "RULEUMT_Amphibious" | "RULEUMT_AmphibiousFloating" | "RULEUMT_Hover" => Self::Amphibious,
             _ => Self::Land,
         }
+    }
+}
+
+/// Phase 98: the pathing grid a surface unit moves on. Hover units share the amphibious
+/// [`NavDomain`] (targeting, transports, factories) but path over the water *surface*: water
+/// cells are open for them whatever the seabed slope, while amphibious walkers keep the
+/// seabed slope limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum NavLayer {
+    Land = 0,
+    Naval = 1,
+    Amphibious = 2,
+    Hover = 3,
+}
+
+impl NavLayer {
+    pub const ALL: [NavLayer; 4] = [NavLayer::Land, NavLayer::Naval, NavLayer::Amphibious, NavLayer::Hover];
+
+    /// Layer of a surface unit (`Air` maps to the amphibious grid, as before).
+    pub fn of(domain: NavDomain, hover: bool) -> Self {
+        match domain {
+            NavDomain::Land => NavLayer::Land,
+            NavDomain::Naval => NavLayer::Naval,
+            NavDomain::Amphibious if hover => NavLayer::Hover,
+            NavDomain::Amphibious | NavDomain::Air => NavLayer::Amphibious,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        self as usize
     }
 }
 
@@ -137,6 +168,12 @@ impl FlowField {
     /// (falling back to the nearest passable cell within BFS radius 6 if blocked).
     #[allow(dead_code)]
     pub fn compute(grid: &PathGrid, goal_cell: (u32, u32)) -> Self {
+        Self::compute_masked(grid, goal_cell, None)
+    }
+
+    /// Phase 98: like [`Self::compute`] but integrates only over cells whose `mask` entry is
+    /// true (the coarse corridor of a hierarchical group field); other cells stay unreachable.
+    pub fn compute_masked(grid: &PathGrid, goal_cell: (u32, u32), mask: Option<&[bool]>) -> Self {
         let _p = crate::profiler::scope("flowfield.compute");
         let width = grid.width.max(1);
         let height = grid.height.max(1);
@@ -156,12 +193,14 @@ impl FlowField {
         for cz in 0..height {
             for cx in 0..width {
                 let idx = (cz * width + cx) as usize;
-                if grid.is_blocked(cx, cz) {
+                if grid.is_blocked(cx, cz) || mask.is_some_and(|mk| !mk[idx]) {
                     continue;
                 }
                 let mut m = 0u8;
                 for (k, &(dx, dz, _)) in DIRS.iter().enumerate() {
-                    if step_is_valid(grid, cx, cz, dx, dz).is_some() {
+                    if let Some((nx, nz)) = step_is_valid(grid, cx, cz, dx, dz)
+                        && mask.is_none_or(|mk| mk[(nz * width + nx) as usize])
+                    {
                         m |= 1 << k;
                     }
                 }
@@ -285,7 +324,7 @@ impl FlowField {
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct FlowFieldCache {
-    entries: BTreeMap<(NavDomain, u32, u32), (u64, Arc<FlowField>)>,
+    entries: BTreeMap<(NavLayer, u32, u32), (u64, Arc<FlowField>)>,
 }
 
 impl Default for FlowFieldCache {
@@ -311,6 +350,11 @@ impl FlowFieldCache {
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// The cached field of `(layer, goal cell)`, if any (diagnostics; does not touch the LRU).
+    pub fn peek(&self, layer: NavLayer, cell: (u32, u32)) -> Option<Arc<FlowField>> {
+        self.entries.get(&(layer, cell.0, cell.1)).map(|(_, f)| Arc::clone(f))
     }
 
     /// Clears all cached flow fields.
@@ -342,13 +386,7 @@ impl FlowFieldCache {
     /// Looks up `(domain, goal_cell)` or computes and caches a new [`FlowField`],
     /// deterministically evicting the entry with smallest `(last_used_tick, key)` if full.
     #[allow(dead_code)]
-    pub fn get_or_compute(
-        &mut self,
-        domain: NavDomain,
-        grid: &PathGrid,
-        goal: (i64, i64),
-        tick: u64,
-    ) -> Arc<FlowField> {
+    pub fn get_or_compute(&mut self, domain: NavLayer, grid: &PathGrid, goal: (i64, i64), tick: u64) -> Arc<FlowField> {
         let goal_cell = grid.world_to_cell(goal.0, goal.1);
         let key = (domain, goal_cell.0, goal_cell.1);
 
@@ -371,7 +409,7 @@ impl FlowFieldCache {
     /// lazily because a field depends only on its grid and goal cell.
     pub fn prefetch(&mut self, wanted: &[FlowRequest], tick: u64, pool: Option<&crate::jobs::WorkerPool>) {
         let _p = crate::profiler::scope("flowfield.prefetch");
-        let mut missing: Vec<((NavDomain, u32, u32), FlowJob)> = Vec::new();
+        let mut missing: Vec<((NavLayer, u32, u32), FlowJob)> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for (domain, grid, cell) in wanted {
             let key = (*domain, cell.0, cell.1);
@@ -401,6 +439,31 @@ impl FlowFieldCache {
         }
         self.evict_to(cap);
     }
+}
+
+/// Phase 98: the hover grid of a map: land cells as on the land grid (slope limit), every
+/// water cell open (hover units ride the flat surface, the seabed slope does not matter).
+pub fn build_hover_grid(scmap: &ScMap, step: u32, max_slope_milli: i64) -> PathGrid {
+    let land = PathGrid::from_scmap(scmap, step, max_slope_milli, false);
+    if !scmap.water.has_water {
+        return land;
+    }
+    let step = step.max(1);
+    let mut g = land.clone();
+    let height_scale_micro = (scmap.height_scale as f64 * 1_000_000.0).round() as i64;
+    let water_milli = (scmap.water.elevation as f64 * (SCALE as f64)).round() as i64;
+    let hm_stride = (scmap.heightmap_width + 1) as usize;
+    for cz in 0..g.height {
+        for cx in 0..g.width {
+            let hx = cx.saturating_mul(step).min(scmap.heightmap_width) as usize;
+            let hz = cz.saturating_mul(step).min(scmap.heightmap_height) as usize;
+            let sample = scmap.heightmap.get(hz * hm_stride + hx).copied().unwrap_or(0) as i64;
+            if (sample * height_scale_micro) / SCALE < water_milli {
+                g.set_blocked(cx, cz, false);
+            }
+        }
+    }
+    g
 }
 
 /// Builds `(land_grid, naval_grid, amphib_grid)` from a parsed [`ScMap`].
@@ -488,7 +551,7 @@ mod tests {
         for i in 0..75u32 {
             let gx = ((i % 16) as i64) * SCALE;
             let gz = ((i / 16) as i64) * SCALE;
-            cache.get_or_compute(NavDomain::Land, &grid, (gx, gz), i as u64);
+            cache.get_or_compute(NavLayer::Land, &grid, (gx, gz), i as u64);
         }
         assert_eq!(cache.len(), 75.min(FlowFieldCache::capacity_for(&grid)));
         assert!(!cache.is_empty());

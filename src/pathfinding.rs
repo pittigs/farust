@@ -149,6 +149,12 @@ fn octile_h(ax: u32, az: u32, bx: u32, bz: u32) -> u64 {
 }
 
 pub fn find_path(grid: &PathGrid, req: &PathRequest) -> PathResult {
+    find_path_masked(grid, req, None)
+}
+
+/// Phase 98: A* that only expands cells whose `mask` entry is true (row-major, `None` = all):
+/// the fine stage of hierarchical A* runs inside the coarse route's corridor.
+pub fn find_path_masked(grid: &PathGrid, req: &PathRequest, mask: Option<&[bool]>) -> PathResult {
     let _p = crate::profiler::scope("astar.find_path");
     let start_cell = grid.world_to_cell(req.start.0, req.start.1);
     let goal_cell = grid.world_to_cell(req.goal.0, req.goal.1);
@@ -267,7 +273,7 @@ pub fn find_path(grid: &PathGrid, req: &PathRequest) -> PathResult {
 
             let n_idx = nuz * grid.width + nux;
             let n_usize = n_idx as usize;
-            if closed[n_usize] != 0 {
+            if closed[n_usize] != 0 || mask.is_some_and(|m| !m[n_usize]) {
                 continue;
             }
 
@@ -288,7 +294,9 @@ pub fn solve_paths_batch(grid: &PathGrid, requests: &[PathRequest], threads: usi
     par_map_ordered(requests, threads, |_, req| find_path(grid, req))
 }
 
-/// Solves a batch of A* path requests on a persistent [`WorkerPool`].
+/// Solves a batch of A* path requests on a persistent [`WorkerPool`] (the sim uses the
+/// hierarchical solver since Phase 98; kept for benchmarks and tests).
+#[allow(dead_code)]
 pub fn solve_paths_batch_pool(
     grid: &Arc<PathGrid>,
     requests: Arc<Vec<PathRequest>>,

@@ -19,10 +19,12 @@ use std::sync::Arc;
 use crate::blueprint::{self, Value};
 use crate::combat;
 use crate::economy::ConstructionProject;
-use crate::flowfield::{self, FlowFieldCache, NavDomain};
+use crate::flowfield::{self, FlowFieldCache, NavDomain, NavLayer};
+use crate::formation::{self, Formation};
+use crate::hpath::{self, NavHierarchy};
 use crate::jobs::WorkerPool;
 use crate::mods;
-use crate::pathfinding::{self, PathGrid, PathRequest};
+use crate::pathfinding::{PathGrid, PathRequest};
 use crate::roster;
 use crate::scd;
 use crate::scenario;
@@ -34,6 +36,8 @@ use crate::terrain::HeightField;
 mod abilities;
 #[cfg(test)]
 mod ability_tests;
+#[cfg(test)]
+mod movement_tests;
 mod state_dump;
 pub use abilities::{
     ActiveBuff, AuraSpec, BuffAffect, BuffDef, BuffMod, BuffRef, BuffStacks, MissileSpec, ShieldSpec, ShieldTiming,
@@ -676,7 +680,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      charge / reload, beam and DoT pulses), weapons fire every `reset` ticks (was
 ///      `reset + 1`), torpedoes / depth charges only hit naval / submarine targets,
 ///      `TargetRestrict*` AIR honoured, `Defense` / `Death` weapons never fire at units.
-pub const RULES_VERSION: u32 = 17;
+/// 18 = Phase 98 pathing & formations II: hierarchical A* (clusters / regions / portals) with
+///      unreachable goals snapped to the nearest reachable cell, FA-style formations for group
+///      moves (speed matching, role-ordered rotated slots, trail-following, attack-move pause),
+///      hover units path over the water surface, separation never pushes into blocked cells
+///      and lets idle units yield / head-on movers sidestep, factory roll-offs spread around
+///      the rally point.
+pub const RULES_VERSION: u32 = 18;
 
 /// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
 /// operations that already declare 8 armies).
@@ -3121,6 +3131,13 @@ pub struct Unit {
     /// Phase 89: the running recharge refills the shield (collapse) rather than keeping its
     /// health (energy stall).
     pub shield_refill: bool,
+    /// Phase 98: formation this unit marches in (0 = none; see [`crate::formation`]).
+    pub formation: u32,
+    /// Phase 98: the end of the current path is the nearest reachable stand-in for an
+    /// unreachable `path_goal`.
+    path_snap: Option<(i64, i64)>,
+    /// Phase 98: (factory) units rolled off so far — spreads them around the rally point.
+    rolloff_n: u32,
 }
 
 impl Unit {
@@ -3182,6 +3199,9 @@ struct UnitSpatialSnap {
     /// Phase 18: cloaked, and the armies whose omni reveals it.
     cloaked: bool,
     omni_mask: u16,
+    /// Phase 98: moved last tick, and that tick's displacement (crowd yielding / sidestep).
+    moving: bool,
+    vel: (i64, i64),
 }
 
 impl UnitSpatialSnap {
@@ -3514,6 +3534,15 @@ pub struct Skirmish {
     base_grid: Arc<PathGrid>,
     base_amphib: Arc<PathGrid>,
     base_naval: Arc<PathGrid>,
+    /// Phase 98: hover grid (water surface open) and its terrain-only base.
+    hover_grid: Arc<PathGrid>,
+    base_hover: Arc<PathGrid>,
+    /// Phase 98: region graphs of the four layer grids (indexed by [`NavLayer`]), built lazily
+    /// after every grid change.
+    hier: [Option<Arc<NavHierarchy>>; 4],
+    /// Phase 98: live formations by id, and the next id.
+    formations: BTreeMap<u32, Formation>,
+    next_formation: u32,
     /// Phase 28/29: live structures (walls and, since Phase 29, every structure) per
     /// land-grid cell (row-major, `base_grid` layout).
     wall_cells: Vec<u16>,
@@ -3536,6 +3565,8 @@ pub struct Skirmish {
     /// Phase 53: recent map pings `(tick, army, kind, position)`, oldest first (≤ 32).
     pings: VecDeque<(u64, ArmyId, u8, (i64, i64))>,
     flow_cache: FlowFieldCache,
+    /// Phase 98: corridor flow fields of formations `(formation, layer)` (derived, unhashed).
+    group_fields: BTreeMap<(u32, NavLayer), Arc<flowfield::FlowField>>,
     spatial: Arc<SpatialGrid>,
     spatial_snap: Arc<Vec<UnitSpatialSnap>>,
     pool: Option<Arc<WorkerPool>>,
@@ -3631,6 +3662,11 @@ impl Skirmish {
             amphib_grid: Arc::clone(&grid_arc),
             base_grid: Arc::clone(&grid_arc),
             base_amphib: Arc::clone(&grid_arc),
+            hover_grid: Arc::clone(&grid_arc),
+            base_hover: Arc::clone(&grid_arc),
+            hier: [None, None, None, None],
+            formations: BTreeMap::new(),
+            next_formation: 1,
             base_naval: grid_arc,
             terrain: Arc::new(HeightField::flat()),
             props: BTreeMap::new(),
@@ -3641,6 +3677,7 @@ impl Skirmish {
             mission_eco: Vec::new(),
             pings: VecDeque::new(),
             flow_cache: FlowFieldCache::new(),
+            group_fields: BTreeMap::new(),
             spatial,
             spatial_snap: Arc::new(Vec::new()),
             pool: None,
@@ -3722,6 +3759,10 @@ impl Skirmish {
         self.amphib_grid = Arc::new(amphib_grid);
         self.base_amphib = Arc::clone(&self.amphib_grid);
         self.base_naval = Arc::clone(&self.naval_grid);
+        self.hover_grid = Arc::clone(&self.amphib_grid);
+        self.base_hover = Arc::clone(&self.amphib_grid);
+        self.hier = [None, None, None, None];
+        self.group_fields.clear();
         self.hydro_claims = vec![None; hydro_points.len()];
         self.hydro_points = hydro_points;
         self.flow_cache.clear();
@@ -3731,6 +3772,98 @@ impl Skirmish {
             self.walls_dirty = true;
             self.sync_walls();
         }
+    }
+
+    /// Phase 98: sets the hover grid (defaults to the amphibious grid; maps derive it from
+    /// the `.scmap` in [`Self::attach_map`]).
+    pub fn set_hover_grid(&mut self, hover: PathGrid) {
+        self.base_hover = Arc::new(hover);
+        self.hover_grid = Arc::clone(&self.base_hover);
+        self.hier = [None, None, None, None];
+        self.group_fields.clear();
+        self.flow_cache.clear();
+        if self.wall_cells.iter().any(|&c| c > 0) {
+            self.wall_cells.iter_mut().for_each(|c| *c = 0);
+            self.walls_dirty = true;
+            self.sync_walls();
+        }
+    }
+
+    /// Phase 98: the grid of a pathing layer.
+    pub fn layer_grid(&self, layer: NavLayer) -> &Arc<PathGrid> {
+        match layer {
+            NavLayer::Land => &self.grid,
+            NavLayer::Naval => &self.naval_grid,
+            NavLayer::Amphibious => &self.amphib_grid,
+            NavLayer::Hover => &self.hover_grid,
+        }
+    }
+
+    /// Phase 98: the pathing layer of a unit (`None` for aircraft).
+    pub fn unit_layer(u: &Unit) -> Option<NavLayer> {
+        (u.domain != NavDomain::Air).then(|| NavLayer::of(u.domain, u.motion.motion_kind == MotionKind::Hover))
+    }
+
+    /// Phase 98: diagnostic text for `move-soak --verbose`: path state plus the unit's layer
+    /// grid around it (`#` blocked, `u` unit, `g` path goal).
+    pub fn path_debug(&self, id: UnitId) -> String {
+        let Some(u) = self.units.get(&id) else { return String::new() };
+        let mut out = format!(
+            "path={:?} path_goal={:?} path_snap={:?} cur_speed={} heading={}",
+            u.path, u.path_goal, u.path_snap, u.cur_speed, u.heading_mrad
+        );
+        if let Some(layer) = Self::unit_layer(u) {
+            let g = self.layer_grid(layer);
+            let (cx, cz) = g.world_to_cell(u.pos.x, u.pos.y);
+            let gc = u.path_goal.map(|p| g.world_to_cell(p.0, p.1));
+            if let Some(goal) = u.path_goal {
+                let fresh = NavHierarchy::build(g);
+                let cached = self.hier[layer.index()].as_ref().map(|h| **h == fresh);
+                let r = hpath::find_path(g, &fresh, &PathRequest { id: 0, start: (u.pos.x, u.pos.y), goal });
+                let pr = crate::pathfinding::find_path(g, &PathRequest { id: 0, start: (u.pos.x, u.pos.y), goal });
+                out.push_str(&format!(
+                    " | fresh hier == cached: {cached:?}; comp u={} g={}; hpath found={} {:?}; astar found={}",
+                    fresh.component_at((cx, cz)),
+                    gc.map_or(0, |c| fresh.component_at(c)),
+                    r.found,
+                    r.waypoints,
+                    pr.found
+                ));
+            }
+            let ff = gc.and_then(|c| self.flow_cache.peek(layer, c));
+            if let Some(f) = &ff {
+                let i = (cz * f.width + cx) as usize;
+                out.push_str(&format!(" field: cost={} dir={:?} goal_cell={:?}", f.cost[i], f.dir[i], f.goal_cell));
+            }
+            for dz in -4i64..=4 {
+                out.push_str("\n      ");
+                for dx in -4i64..=4 {
+                    let (x, z) = (cx as i64 + dx, cz as i64 + dz);
+                    let c = if x < 0 || z < 0 {
+                        ' '
+                    } else if (dx, dz) == (0, 0) {
+                        'u'
+                    } else if gc == Some((x as u32, z as u32)) {
+                        'g'
+                    } else if g.is_blocked(x as u32, z as u32) {
+                        '#'
+                    } else {
+                        '.'
+                    };
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+
+    /// Phase 98: the region graph of a layer (built on first use after a grid change).
+    pub fn hierarchy(&mut self, layer: NavLayer) -> Arc<NavHierarchy> {
+        let i = layer.index();
+        if self.hier[i].is_none() {
+            self.hier[i] = Some(Arc::new(NavHierarchy::build(self.layer_grid(layer))));
+        }
+        Arc::clone(self.hier[i].as_ref().unwrap())
     }
 
     /// Phase 29: terrain heights used for line-of-fire and projectile collisions.
@@ -3746,6 +3879,10 @@ impl Skirmish {
     /// common tail of every map-based world construction).
     pub fn attach_map(&mut self, map: &MapContext) {
         self.set_domain_grids(map.naval_grid.clone(), map.amphib_grid.clone(), map.hydro_points.clone());
+        let hover = flowfield::build_hover_grid(&map.scmap, GRID_STEP, GRID_MAX_SLOPE_MILLI);
+        if hover.width == self.amphib_grid.width && hover.height == self.amphib_grid.height {
+            self.set_hover_grid(hover);
+        }
         self.set_terrain(HeightField::from_scmap(&map.scmap));
         self.set_props(map.props.clone());
     }
@@ -4111,6 +4248,16 @@ impl Skirmish {
         } else {
             Arc::clone(&self.base_naval)
         };
+        self.hover_grid = if same_dims(&self.base_hover) {
+            Arc::new(Self::stamp_walls(&self.base_hover, &self.wall_cells))
+        } else {
+            Arc::clone(&self.base_hover)
+        };
+        self.hier = [None, None, None, None];
+        self.group_fields.clear();
+        for f in self.formations.values_mut() {
+            f.path_dirty = true;
+        }
         self.flow_cache.clear();
         let Some((bx0, bz0, bx1, bz1)) = bb else {
             return; // only unblocking: existing paths stay valid
@@ -4923,6 +5070,169 @@ impl Skirmish {
         (x + rx, y + ry)
     }
 
+    /// Phase 98: the `k`-th rally slot around `centre`: the centre, then rings of 6, 12, 18, …
+    /// slots 3 m apart (cycling after 61 units).
+    pub fn rally_spread_slot(centre: (i64, i64), k: u32) -> (i64, i64) {
+        let mut k = (k % 61) as i64;
+        if k == 0 {
+            return centre;
+        }
+        let mut ring = 1i64;
+        while k > 6 * ring {
+            k -= 6 * ring;
+            ring += 1;
+        }
+        let angle = (k - 1) * combat::TWO_PI_MRAD / (6 * ring) + ring * 260;
+        let (c, sn) = Self::cos_sin_mrad(angle);
+        let r = ring * FORMATION_SPACING;
+        (centre.0 + c * r / SCALE, centre.1 + sn * r / SCALE)
+    }
+
+    /// Phase 98: formation rank of a unit — direct-fire units in front, long-ranged ones
+    /// (artillery, missiles) behind them, weaponless support at the back.
+    fn formation_rank(u: &Unit) -> u8 {
+        if u.weapons.is_empty() {
+            2
+        } else if u.max_range > 28 * SCALE {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// Phase 98: `goal` if unit `id` can reach it on its layer, else the centre of the nearest
+    /// reachable cell (a land unit sent into the sea stops on the shore, a ship sent inland at
+    /// the coast, a hover unit to an unreachable plateau at its foot). Aircraft: unchanged.
+    fn reachable_goal(&mut self, id: UnitId, goal: (i64, i64)) -> (i64, i64) {
+        self.reachable_goal_avoiding(id, goal, &mut BTreeSet::new())
+    }
+
+    /// [`Self::reachable_goal`] that never hands out a stand-in cell twice (`taken` collects
+    /// the stand-ins of one command).
+    fn reachable_goal_avoiding(
+        &mut self,
+        id: UnitId,
+        goal: (i64, i64),
+        taken: &mut BTreeSet<(u32, u32)>,
+    ) -> (i64, i64) {
+        let Some((layer, pos)) = self.units.get(&id).and_then(|u| Self::unit_layer(u).map(|l| (l, (u.pos.x, u.pos.y))))
+        else {
+            return goal;
+        };
+        let hier = self.hierarchy(layer);
+        let grid = self.layer_grid(layer);
+        let Some(from) = hier.nearest_open(grid.world_to_cell(pos.0, pos.1), 3) else {
+            return goal;
+        };
+        let gcell = grid.world_to_cell(goal.0, goal.1);
+        match hier.nearest_reachable_avoiding(from, gcell, taken) {
+            Some(c) if c != gcell => {
+                taken.insert(c);
+                grid.cell_to_world(c.0, c.1)
+            }
+            _ => goal,
+        }
+    }
+
+    /// Phase 98: group `Move` / `AttackMove` / `FormationMove`. Air, naval and other surface
+    /// units each get a slot block around the destination (rows across the travel direction,
+    /// ranked by [`Self::formation_rank`]; `FormationMove` keeps its explicit line), slots are
+    /// made reachable, and non-queued groups of two or more surface units march as one
+    /// [`Formation`] at their slowest member's speed.
+    fn group_move(
+        &mut self,
+        army: ArmyId,
+        units: &[UnitId],
+        dest: (i64, i64),
+        attack: bool,
+        shape: Option<(i64, i64)>,
+        queue: bool,
+    ) -> bool {
+        let ids = self.owned_mobiles(army, units);
+        if ids.is_empty() {
+            return false;
+        }
+        let shaped: BTreeMap<UnitId, (i64, i64)> = match shape {
+            Some((facing, spacing)) => ids
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| (id, Self::rotated_formation_slot(i, ids.len(), dest.0, dest.1, facing, spacing)))
+                .collect(),
+            None => BTreeMap::new(),
+        };
+        // 0 = surface (land / amphibious / hover), 1 = naval, 2 = air.
+        let mut classes: [Vec<UnitId>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for &id in &ids {
+            let k = match self.units[&id].domain {
+                NavDomain::Air => 2,
+                NavDomain::Naval => 1,
+                _ => 0,
+            };
+            classes[k].push(id);
+        }
+        for (k, members) in classes.iter().enumerate() {
+            if members.is_empty() {
+                continue;
+            }
+            let info: Vec<(UnitId, (i64, i64), u8)> = members
+                .iter()
+                .map(|id| {
+                    let u = &self.units[id];
+                    (u.id, (u.pos.x, u.pos.y), Self::formation_rank(u))
+                })
+                .collect();
+            let centre = formation::centroid(info.iter().map(|i| i.1));
+            let fwd = formation::unit_dir(centre, dest, (0, SCALE));
+            let max_r = members.iter().map(|id| self.units[id].radius).max().unwrap_or(0);
+            let spacing = shape.map_or((2 * max_r + SCALE).max(FORMATION_SPACING), |(_, sp)| sp.max(2 * SCALE));
+            let raw: Vec<(UnitId, (i64, i64))> = if shape.is_some() {
+                members.iter().map(|id| (*id, shaped[id])).collect()
+            } else {
+                formation::layout_slots(&info, dest, fwd, spacing)
+            };
+            let mut slots: Vec<formation::MemberStart> = Vec::with_capacity(raw.len());
+            let mut taken = BTreeSet::new();
+            for (id, (sx, sy)) in raw {
+                let p = self.clamp_cmd(sx, sy);
+                let p = self.reachable_goal_avoiding(id, p, &mut taken);
+                let order =
+                    if attack { UnitOrder::AttackMove { x: p.0, y: p.1 } } else { UnitOrder::Move { x: p.0, y: p.1 } };
+                self.push_order(id, order, queue);
+                let u = &self.units[&id];
+                slots.push((id, p, (u.pos.x, u.pos.y)));
+            }
+            if queue || k == 2 || slots.len() < 2 {
+                continue;
+            }
+            let layer = if k == 1 {
+                NavLayer::Naval
+            } else {
+                let layers: Vec<NavLayer> = members.iter().filter_map(|id| Self::unit_layer(&self.units[id])).collect();
+                if layers.contains(&NavLayer::Land) {
+                    NavLayer::Land
+                } else if layers.contains(&NavLayer::Amphibious) {
+                    NavLayer::Amphibious
+                } else {
+                    NavLayer::Hover
+                }
+            };
+            let speed = members.iter().map(|id| self.units[id].speed).min().unwrap_or(1);
+            let dest_c = formation::centroid(slots.iter().map(|s| s.1));
+            let mut f = Formation::new(army, layer, speed, spacing, &slots, dest_c, centre, fwd);
+            f.anchor = self.clamp_to_map(f.anchor.0, f.anchor.1);
+            f.trail[0].0 = f.anchor;
+            let fid = self.next_formation;
+            self.next_formation = self.next_formation.wrapping_add(1).max(1);
+            for &(id, ..) in &slots {
+                if let Some(u) = self.units.get_mut(&id) {
+                    u.formation = fid;
+                }
+            }
+            self.formations.insert(fid, f);
+        }
+        true
+    }
+
     fn clamp_to_map(&self, x: i64, y: i64) -> (i64, i64) {
         (x.clamp(0, self.size.0), y.clamp(0, self.size.1))
     }
@@ -4937,6 +5247,8 @@ impl Skirmish {
                 u.orders.clear();
                 u.path.clear();
                 u.path_goal = None;
+                u.path_snap = None;
+                u.formation = 0;
                 u.air_breakoff_ticks = 0;
             }
             u.orders.push_back(order);
@@ -5029,42 +5341,18 @@ impl Skirmish {
 
     fn apply_command(&mut self, army: ArmyId, cmd: Command) -> bool {
         match cmd {
-            Command::Move { units, x, y, queue } => {
-                let ids = self.owned_mobiles(army, &units);
-                let n = ids.len();
-                for (i, id) in ids.iter().enumerate() {
-                    let (sx, sy) = Self::formation_slot(i, n, x, y);
-                    let (sx, sy) = self.clamp_cmd(sx, sy);
-                    self.push_order(*id, UnitOrder::Move { x: sx, y: sy }, queue);
-                }
-                n > 0
-            }
+            Command::Move { units, x, y, queue } => self.group_move(army, &units, (x, y), false, None, queue),
             Command::FormationMove { units, x, y, facing_mrad, spacing, queue } => {
-                let ids = self.owned_mobiles(army, &units);
-                let n = ids.len();
-                for (i, id) in ids.iter().enumerate() {
-                    let (sx, sy) = Self::rotated_formation_slot(i, n, x, y, facing_mrad, spacing);
-                    let (sx, sy) = self.clamp_cmd(sx, sy);
-                    self.push_order(*id, UnitOrder::Move { x: sx, y: sy }, queue);
-                }
-                n > 0
+                self.group_move(army, &units, (x, y), false, Some((facing_mrad, spacing)), queue)
             }
-            Command::AttackMove { units, x, y, queue } => {
-                let ids = self.owned_mobiles(army, &units);
-                let n = ids.len();
-                for (i, id) in ids.iter().enumerate() {
-                    let (sx, sy) = Self::formation_slot(i, n, x, y);
-                    let (sx, sy) = self.clamp_cmd(sx, sy);
-                    self.push_order(*id, UnitOrder::AttackMove { x: sx, y: sy }, queue);
-                }
-                n > 0
-            }
+            Command::AttackMove { units, x, y, queue } => self.group_move(army, &units, (x, y), true, None, queue),
             Command::Patrol { units, x, y, queue } => {
                 let ids = self.owned_mobiles(army, &units);
                 let n = ids.len();
                 for (i, id) in ids.iter().enumerate() {
                     let (sx, sy) = Self::formation_slot(i, n, x, y);
                     let (sx, sy) = self.clamp_cmd(sx, sy);
+                    let (sx, sy) = self.reachable_goal(*id, (sx, sy));
                     self.push_order(*id, UnitOrder::Patrol { x: sx, y: sy }, queue);
                 }
                 n > 0
@@ -5676,6 +5964,9 @@ impl Skirmish {
                 shield_regen: t.shield_regen_per_tick,
                 intercept_cd: 0,
                 still_ticks: 0,
+                formation: 0,
+                path_snap: None,
+                rolloff_n: 0,
                 omni_mask: 0,
                 height: t.size[1].max(SCALE / 4),
                 vel: (0, 0),
@@ -5853,6 +6144,8 @@ impl Skirmish {
                 max_range: u.max_range,
                 cloaked: u.cloaked,
                 omni_mask: u.omni_mask,
+                moving: u.moving,
+                vel: u.vel,
             });
         }
         let spatial = Arc::make_mut(&mut self.spatial);
@@ -6854,14 +7147,20 @@ impl Skirmish {
                             nu.pos = Vec2 { x: free.0, y: free.1 };
                         }
                         self.armies[army as usize].units_built += 1;
-                        let rally = self.units[&id].rally;
+                        // Phase 98: roll-offs spread over a ring of slots around the rally
+                        // point (default: 8 m past the exit) so they never block the exit.
+                        let (rally, k) = {
+                            let f = self.units.get_mut(&id).unwrap();
+                            f.rolloff_n = f.rolloff_n.wrapping_add(1);
+                            (f.rally, f.rolloff_n - 1)
+                        };
+                        let centre = rally.unwrap_or((exit.0, (exit.1 + 8 * SCALE).min(self.size.1)));
+                        let spot = Self::rally_spread_slot(centre, k);
+                        let spot = self.clamp_to_map(spot.0, spot.1);
+                        let spot = self.walkable_near(nid, spot);
+                        let spot = self.reachable_goal(nid, spot);
                         let u = self.units.get_mut(&nid).unwrap();
-                        match rally {
-                            Some((rx, ry)) => u.orders.push_back(UnitOrder::Move { x: rx, y: ry }),
-                            None => u
-                                .orders
-                                .push_back(UnitOrder::Move { x: exit.0, y: (exit.1 + 4 * SCALE).min(self.size.1) }),
-                        }
+                        u.orders.push_back(UnitOrder::Move { x: spot.0, y: spot.1 });
                     }
                 } else {
                     if self.tick.is_multiple_of(4) {
@@ -7156,16 +7455,61 @@ impl Skirmish {
         }
     }
 
-    fn advance_along_path(&mut self, id: UnitId, goal: (i64, i64)) -> bool {
+    /// Phase 98: unit `id` is within a step of `goal` but a friendly unit already stands on it:
+    /// close enough (two units can never share one point, they would jostle forever).
+    fn goal_taken(&self, id: UnitId, goal: (i64, i64)) -> bool {
+        let Some(u) = self.units.get(&id) else { return false };
+        let reach = u.radius + SCALE;
+        if dist_sq((u.pos.x, u.pos.y), goal) > (reach as i128) * (reach as i128) {
+            return false;
+        }
+        let mut taken = false;
+        self.spatial.for_each_in_radius(goal.0, goal.1, 2 * SCALE, |i| {
+            let o = &self.spatial_snap[i as usize];
+            if o.id != id
+                && o.army == u.army
+                && !o.is_struct
+                && o.domain == u.domain
+                && dist_sq((o.x, o.y), goal) <= (o.radius as i128) * (o.radius as i128)
+            {
+                taken = true;
+            }
+        });
+        taken
+    }
+
+    /// Phase 98: `to`, unless that steps from an open cell of `g` onto a blocked one: then the
+    /// x-only or z-only part of the step if that stays open, else `from`.
+    fn guard_step(g: &PathGrid, from: (i64, i64), to: (i64, i64)) -> (i64, i64) {
+        let open = |p: (i64, i64)| {
+            let c = g.world_to_cell(p.0, p.1);
+            !g.is_blocked(c.0, c.1)
+        };
+        if open(to) || !open(from) {
+            to
+        } else if open((to.0, from.1)) {
+            (to.0, from.1)
+        } else if open((from.0, to.1)) {
+            (from.0, to.1)
+        } else {
+            from
+        }
+    }
+
+    /// Moves unit `id` along its path towards `goal` at up to `cap` (Phase 98: formation
+    /// speed matching); true once it stands on `goal`.
+    fn advance_along_path(&mut self, id: UnitId, goal: (i64, i64), cap: i64) -> bool {
+        let grid = Self::unit_layer(&self.units[&id]).map(|l| Arc::clone(self.layer_grid(l)));
         let u = self.units.get_mut(&id).unwrap();
         u.moving = true;
         if (u.pos.x, u.pos.y) == goal {
             u.path.clear();
             u.path_goal = None;
             u.moving = false;
+            u.cur_speed = (u.cur_speed - u.motion.brake_per_tick.max(1)).max(0);
             return true;
         }
-        let max_speed = u.speed;
+        let max_speed = u.speed.min(cap);
         if max_speed <= 0 {
             return false;
         }
@@ -7222,6 +7566,17 @@ impl Skirmish {
             };
             let before = u.pos;
             Self::approach(&mut u.pos, wp, budget);
+            // Phase 98: never step from an open cell onto a blocked one (corner clipping of
+            // off-centre legs); slide along the edge on the free axis instead.
+            if let Some(g) = &grid {
+                let p = Self::guard_step(g, (before.x, before.y), (u.pos.x, u.pos.y));
+                if p != (u.pos.x, u.pos.y) {
+                    // The plan runs into a blocked cell (built over, or a stale leg): re-plan.
+                    u.path_goal = None;
+                    u.pos = Vec2 { x: p.0, y: p.1 };
+                    break;
+                }
+            }
             let moved = isqrt(dist_sq((before.x, before.y), (u.pos.x, u.pos.y)));
             budget -= moved.max(1);
             if (u.pos.x, u.pos.y) == wp {
@@ -8002,16 +8357,139 @@ impl Skirmish {
         }
     }
 
+    /// Phase 98: advances every formation one tick and returns the formation followers'
+    /// per-tick targets `(id → (target, speed cap))` (see [`crate::formation`]). Members that
+    /// left (new order, order finished, died, boarded) are dropped; empty formations dissolve.
+    fn step_formations(&mut self, intents: &[(UnitId, NavDomain, MoveIntent)]) -> BTreeMap<UnitId, ((i64, i64), i64)> {
+        let _p = crate::profiler::scope("move.formations");
+        let mut out = BTreeMap::new();
+        if self.formations.is_empty() {
+            return out;
+        }
+        let intent_of = |id: UnitId| -> Option<MoveIntent> {
+            intents.binary_search_by_key(&id, |g| g.0).ok().map(|i| intents[i].2)
+        };
+        let fids: Vec<u32> = self.formations.keys().copied().collect();
+        for fid in fids {
+            let mut f = self.formations.remove(&fid).unwrap();
+            let mut dropped = Vec::new();
+            f.members.retain(|m| {
+                let ok = self.units.get(&m.id).is_some_and(|u| {
+                    u.alive
+                        && u.formation == fid
+                        && u.carried_by.is_none()
+                        && matches!(u.orders.front(),
+                            Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y }) if (*x, *y) == m.slot)
+                });
+                if !ok {
+                    dropped.push(m.id);
+                }
+                ok
+            });
+            for id in dropped {
+                if let Some(u) = self.units.get_mut(&id)
+                    && u.formation == fid
+                {
+                    u.formation = 0;
+                }
+            }
+            if f.members.is_empty() {
+                self.group_fields.retain(|(gid, _), _| *gid != fid);
+                continue;
+            }
+            let mut engaged = 0usize;
+            let mut following = Vec::with_capacity(f.members.len());
+            for (i, m) in f.members.iter().enumerate() {
+                match intent_of(m.id) {
+                    Some(MoveIntent::Waypoint { goal }) if goal == m.slot => following.push(i),
+                    _ => engaged += 1,
+                }
+            }
+            if f.path_dirty {
+                let hier = self.hierarchy(f.layer);
+                let grid = self.layer_grid(f.layer);
+                let res = hpath::find_path(
+                    grid,
+                    &hier,
+                    &PathRequest { id: fid as u64, start: f.anchor, goal: f.anchor_goal },
+                );
+                self.paths_solved += 1;
+                f.path = if res.found { res.waypoints.into_iter().collect() } else { VecDeque::new() };
+                f.path_dirty = false;
+                f.done = false;
+            }
+            if !f.done && engaged * 3 < f.members.len() {
+                f.advance_anchor(f.speed);
+            }
+            let grid = Arc::clone(self.layer_grid(f.layer));
+            let (max_x, max_y) = self.size;
+            // Once the anchor has arrived, members finish to their slots on their own
+            // (hierarchical A*, snapped if the slot was built over meanwhile).
+            let following = if f.done { Vec::new() } else { following };
+            for i in following {
+                let m = &f.members[i];
+                let u = &self.units[&m.id];
+                let pos = (u.pos.x, u.pos.y);
+                let (t, ahead) = f.member_target(m, pos, &grid);
+                let t = (t.0.clamp(0, max_x), t.1.clamp(0, max_y));
+                let d = isqrt(dist_sq(pos, t));
+                let cap = u.speed.min(f.speed + d / 10);
+                out.insert(m.id, (if ahead { pos } else { t }, cap));
+            }
+            self.formations.insert(fid, f);
+        }
+        out
+    }
+
+    /// Phase 98: next waypoint for a formation member that has no straight line to its slot
+    /// target: the group's hierarchical flow field towards the formation's goal — integrated
+    /// only over the coarse corridor of regions between the members and the goal — shared by
+    /// every member on that layer and cached for the formation's lifetime.
+    fn formation_detour(&mut self, fid: u32, layer: NavLayer, pos: (i64, i64)) -> Option<(i64, i64)> {
+        let key = (fid, layer);
+        if !self.group_fields.contains_key(&key) {
+            let f = self.formations.get(&fid)?;
+            let goal = f.anchor_goal;
+            let members: Vec<(i64, i64)> = f
+                .members
+                .iter()
+                .filter_map(|m| self.units.get(&m.id))
+                .filter(|u| Self::unit_layer(u) == Some(layer))
+                .map(|u| (u.pos.x, u.pos.y))
+                .collect();
+            let hier = self.hierarchy(layer);
+            let grid = Arc::clone(self.layer_grid(layer));
+            let gcell = hier.nearest_open(grid.world_to_cell(goal.0, goal.1), 2 * hpath::CLUSTER)?;
+            let region = hier.region_at(gcell)?;
+            let coarse = hpath::RegionField::compute(&hier, region);
+            let bound = members
+                .iter()
+                .filter_map(|p| hier.region_at(grid.world_to_cell(p.0, p.1)))
+                .map(|r| coarse.cost[r as usize])
+                .filter(|&c| c != u32::MAX)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(20 * hpath::CLUSTER);
+            let mask = coarse.corridor_mask(&hier, bound);
+            let field = flowfield::FlowField::compute_masked(&grid, gcell, Some(&mask));
+            self.group_fields.insert(key, Arc::new(field));
+        }
+        let ff = &self.group_fields[&key];
+        let (cx, cz) = ff.world_to_cell(pos.0, pos.1);
+        if ff.cost[(cz * ff.width + cx) as usize] == u32::MAX {
+            return None;
+        }
+        Some(ff.next_waypoint(pos, ff.cell_to_world(ff.goal_cell.0, ff.goal_cell.1)))
+    }
+
     fn step_movement(&mut self) {
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for u in self.units.values_mut() {
             u.moving = false;
         }
 
-        // Pass 1: Collect movement targets grouped by (domain, goal_cell) + small-group A* requests.
+        // Pass 1: movement intents (ascending id).
         let mut active_goals: Vec<(UnitId, NavDomain, MoveIntent)> = Vec::with_capacity(ids.len());
-        let mut group_counts: BTreeMap<(NavDomain, u32, u32), usize> = BTreeMap::new();
-
         let pre_acquired = self.prefetch_attack_move_targets();
         let _pg = crate::profiler::scope("move.goals");
         for &id in &ids {
@@ -8026,33 +8504,38 @@ impl Skirmish {
                 if self.is_wall_cell(g) {
                     intent.set_goal(self.walkable_near(id, g));
                 }
-                let g = intent.goal();
-                let gcell = self.domain_grid(domain).world_to_cell(g.0, g.1);
-                *group_counts.entry((domain, gcell.0, gcell.1)).or_insert(0) += 1;
             }
             active_goals.push((id, domain, intent));
         }
-
-        // Pass 2: Flow-field routing for large groups (>= 6 units sharing goal cell),
-        // parallel WorkerPool A* per domain for small groups (< 6), direct flight for Air.
         drop(_pg);
+
+        // Phase 98: formations move their anchors and hand out this tick's member targets.
+        let follow = self.step_formations(&active_goals);
+
+        // Pass 2: routing. Formation followers: straight to the moving slot when the grid
+        // line is clear, else the group's corridor flow field. Others: flow field for large
+        // groups (>= 6 units sharing a goal cell), hierarchical A* (batched per layer on the
+        // worker pool) for the rest, direct flight for aircraft.
         let _pf = crate::profiler::scope("move.route");
-        let mut astar_by_domain: [Vec<AstarJob>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut group_counts: BTreeMap<(NavLayer, u32, u32), usize> = BTreeMap::new();
+        for &(id, domain, intent) in &active_goals {
+            if domain == NavDomain::Air || follow.contains_key(&id) {
+                continue;
+            }
+            let Some(layer) = Self::unit_layer(&self.units[&id]) else { continue };
+            let g = intent.goal();
+            let gcell = self.layer_grid(layer).world_to_cell(g.0, g.1);
+            *group_counts.entry((layer, gcell.0, gcell.1)).or_insert(0) += 1;
+        }
+        let mut astar_by_layer: [Vec<AstarJob>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         let cur_tick = self.tick;
 
-        // Flow fields depend only on (domain grid, goal cell): compute this tick's missing
+        // Flow fields depend only on (layer grid, goal cell): compute this tick's missing
         // ones up front (in parallel when a pool is attached); the loop below then only hits.
         let wanted: Vec<flowfield::FlowRequest> = group_counts
             .iter()
             .filter(|&(_, &n)| n >= 6)
-            .map(|(&(domain, gx, gy), _)| {
-                let g = match domain {
-                    NavDomain::Land => Arc::clone(&self.grid),
-                    NavDomain::Naval => Arc::clone(&self.naval_grid),
-                    NavDomain::Amphibious | NavDomain::Air => Arc::clone(&self.amphib_grid),
-                };
-                (domain, g, (gx, gy))
-            })
+            .map(|(&(layer, gx, gy), _)| (layer, Arc::clone(self.layer_grid(layer)), (gx, gy)))
             .collect();
         if !wanted.is_empty() {
             self.flow_cache.prefetch(&wanted, cur_tick, self.pool.as_deref());
@@ -8062,72 +8545,92 @@ impl Skirmish {
             if domain == NavDomain::Air {
                 continue;
             }
+            let Some(layer) = Self::unit_layer(&self.units[&id]) else { continue };
+            let pos = (self.units[&id].pos.x, self.units[&id].pos.y);
+            if let Some(&(target, _)) = follow.get(&id) {
+                let fid = self.units[&id].formation;
+                let mut path = VecDeque::with_capacity(2);
+                let g = Arc::clone(self.layer_grid(layer));
+                let cell = g.world_to_cell(pos.0, pos.1);
+                if g.is_blocked(cell.0, cell.1) {
+                    // Pushed or spawned onto a blocked cell: back to the nearest open one.
+                    if let Some(c) = self.hierarchy(layer).nearest_open(cell, 4) {
+                        path.push_back(g.cell_to_world(c.0, c.1));
+                    }
+                } else if !formation::line_clear(&g, pos, target)
+                    && let Some(wp) = self.formation_detour(fid, layer, pos)
+                {
+                    path.push_back(wp);
+                }
+                path.push_back(target);
+                let u = self.units.get_mut(&id).unwrap();
+                u.path = path;
+                u.path_goal = None;
+                u.path_snap = None;
+                continue;
+            }
             let goal = intent.goal();
-            let dgrid = self.domain_grid(domain);
-            let gcell = dgrid.world_to_cell(goal.0, goal.1);
-            let count = group_counts.get(&(domain, gcell.0, gcell.1)).copied().unwrap_or(0);
+            let grid = Arc::clone(self.layer_grid(layer));
+            let gcell = grid.world_to_cell(goal.0, goal.1);
+            let count = group_counts.get(&(layer, gcell.0, gcell.1)).copied().unwrap_or(0);
             if count >= 6 {
-                let grid_clone = match domain {
-                    NavDomain::Land => Arc::clone(&self.grid),
-                    NavDomain::Naval => Arc::clone(&self.naval_grid),
-                    NavDomain::Amphibious | NavDomain::Air => Arc::clone(&self.amphib_grid),
-                };
-                let ff = self.flow_cache.get_or_compute(domain, &grid_clone, goal, cur_tick);
-                let pos = (self.units[&id].pos.x, self.units[&id].pos.y);
-                let wp = ff.next_waypoint(pos, goal);
-                if let Some(u) = self.units.get_mut(&id) {
+                let ff = self.flow_cache.get_or_compute(layer, &grid, goal, cur_tick);
+                let (cx, cz) = ff.world_to_cell(pos.0, pos.1);
+                // Off the field (blocked cell, other island): fall back to hierarchical A*.
+                if ff.cost[(cz * ff.width + cx) as usize] != u32::MAX {
+                    let wp = ff.next_waypoint(pos, goal);
+                    let u = self.units.get_mut(&id).unwrap();
                     u.path.clear();
                     u.path.push_back(wp);
                     if wp != goal {
                         u.path.push_back(goal);
                     }
-                    u.path_goal = Some(goal);
+                    // Not an A* plan: when the group thins out below the flow-field size the
+                    // unit must re-plan instead of keeping this one-step path.
+                    u.path_goal = None;
+                    u.path_snap = None;
+                    continue;
                 }
-            } else {
-                let u = &self.units[&id];
-                let stale = u.path_goal.is_none_or(|g| dist_sq(g, goal) > (4 * SCALE as i128) * (4 * SCALE as i128));
-                if stale {
-                    let dom_idx = match domain {
-                        NavDomain::Land => 0,
-                        NavDomain::Naval => 1,
-                        NavDomain::Amphibious | NavDomain::Air => 2,
-                    };
-                    astar_by_domain[dom_idx].push((
-                        id,
-                        PathRequest { id: id as u64, start: (u.pos.x, u.pos.y), goal },
-                        goal,
-                    ));
-                }
+            }
+            let u = &self.units[&id];
+            let stale = u.path_goal.is_none_or(|g| dist_sq(g, goal) > (4 * SCALE as i128) * (4 * SCALE as i128));
+            if stale {
+                astar_by_layer[layer.index()].push((id, PathRequest { id: id as u64, start: pos, goal }, goal));
             }
         }
 
-        for (dom_idx, batch) in astar_by_domain.into_iter().enumerate() {
+        for (li, batch) in astar_by_layer.into_iter().enumerate() {
             if batch.is_empty() {
                 continue;
             }
-            let dgrid = match dom_idx {
-                0 => &self.grid,
-                1 => &self.naval_grid,
-                _ => &self.amphib_grid,
-            };
+            let layer = NavLayer::ALL[li];
+            let hier = self.hierarchy(layer);
+            let dgrid = Arc::clone(self.layer_grid(layer));
             let reqs: Vec<PathRequest> = batch.iter().map(|(_, r, _)| r.clone()).collect();
             let results = if reqs.len() >= 4
                 && let Some(ref pool) = self.pool
                 && pool.threads() > 1
             {
-                pathfinding::solve_paths_batch_pool(dgrid, Arc::new(reqs), pool)
+                let (g, h) = (Arc::clone(&dgrid), Arc::clone(&hier));
+                pool.par_map_ordered_arc(
+                    Arc::new(reqs),
+                    Arc::new(move |_: usize, r: &PathRequest| hpath::find_path(&g, &h, r)),
+                )
             } else {
-                reqs.iter().map(|req| pathfinding::find_path(dgrid, req)).collect()
+                reqs.iter().map(|req| hpath::find_path(&dgrid, &hier, req)).collect()
             };
             self.paths_solved += results.len() as u64;
             for ((uid, _, goal), res) in batch.into_iter().zip(results) {
-                let mut path: VecDeque<(i64, i64)> =
-                    if res.found { res.waypoints.into_iter().collect() } else { VecDeque::new() };
-                path.pop_back();
-                path.push_back(goal);
+                let (path, snap) = if res.found {
+                    let last = res.waypoints.last().copied().unwrap_or(goal);
+                    (res.waypoints.into_iter().collect(), (last != goal).then_some(last))
+                } else {
+                    (VecDeque::from([goal]), None)
+                };
                 if let Some(u) = self.units.get_mut(&uid) {
                     u.path = path;
                     u.path_goal = Some(goal);
+                    u.path_snap = snap;
                 }
             }
         }
@@ -8145,11 +8648,25 @@ impl Skirmish {
                 active_idx += 1;
                 if domain == NavDomain::Air {
                     self.advance_air(id, intent);
-                } else if self.advance_along_path(id, intent.goal())
+                    continue;
+                }
+                let (goal, cap, may_finish) = match follow.get(&id) {
+                    // A follower finishes its order only on its exact slot.
+                    Some(&(t, cap)) => (t, cap, t == intent.goal()),
+                    None => {
+                        let u = &self.units[&id];
+                        let snapped = u.path_snap.filter(|_| u.path_goal == Some(intent.goal()));
+                        (snapped.unwrap_or(intent.goal()), u.speed, true)
+                    }
+                };
+                let arrived = self.advance_along_path(id, goal, cap) || (may_finish && self.goal_taken(id, goal));
+                if arrived
+                    && may_finish
                     && let Some(u) = self.units.get_mut(&id)
                     && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
                 {
                     u.orders.pop_front();
+                    u.path_snap = None;
                 }
                 continue;
             }
@@ -8236,9 +8753,26 @@ impl Skirmish {
                         push_x += sign * (SCALE / 4);
                     } else {
                         let d = isqrt(d2).max(1);
-                        let push = (min_sep - d) / 4;
+                        let mut push = (min_sep - d) / 4;
+                        // Phase 98: a standing unit yields to a moving one (it steps aside
+                        // twice as far, the mover keeps half its share).
+                        if !u.moving && o.moving {
+                            push *= 2;
+                        } else if u.moving && !o.moving {
+                            push /= 2;
+                        }
                         push_x += ((dx as i128) * (push as i128) / (d as i128)) as i64;
                         push_y += ((dy as i128) * (push as i128) / (d as i128)) as i64;
+                        // Phase 98: head-on movers both sidestep to their right.
+                        let (uv, ov) = (u.vel, o.vel);
+                        let opposing = (uv.0 as i128) * (ov.0 as i128) + (uv.1 as i128) * (ov.1 as i128) < 0;
+                        let ahead = (uv.0 as i128) * (-dx as i128) + (uv.1 as i128) * (-dy as i128) > 0;
+                        if u.moving && o.moving && opposing && ahead {
+                            let vl = isqrt((uv.0 as i128) * (uv.0 as i128) + (uv.1 as i128) * (uv.1 as i128)).max(1);
+                            let side = push.max(SCALE / 20) / 2;
+                            push_x += ((-uv.1 as i128) * (side as i128) / (vl as i128)) as i64;
+                            push_y += ((uv.0 as i128) * (side as i128) / (vl as i128)) as i64;
+                        }
                     }
                 }
             });
@@ -8273,9 +8807,30 @@ impl Skirmish {
             }
             let Some(u) = self.units.get(&id) else { continue };
             let np = ((u.pos.x + dx).clamp(0, max_x), (u.pos.y + dy).clamp(0, max_y));
-            // Phase 28: crowd pushes never shove ground units into a wall cell.
-            if u.domain != NavDomain::Air && self.is_wall_cell(np) && !self.is_wall_cell((u.pos.x, u.pos.y)) {
-                continue;
+            // Phase 28/98: crowd pushes never shove surface units into a wall or onto a cell
+            // their layer cannot path on (cliffs, water for land units, land for ships).
+            if let Some(layer) = Self::unit_layer(u) {
+                let g = self.layer_grid(layer);
+                let (nc, oc) = (g.world_to_cell(np.0, np.1), g.world_to_cell(u.pos.x, u.pos.y));
+                if nc != oc && g.is_blocked(nc.0, nc.1) && !g.is_blocked(oc.0, oc.1) {
+                    // Slide along the blocked edge on the free axis instead.
+                    let ax = g.world_to_cell(np.0, u.pos.y);
+                    let az = g.world_to_cell(u.pos.x, np.1);
+                    let p = if !g.is_blocked(ax.0, ax.1) {
+                        (np.0, u.pos.y)
+                    } else if !g.is_blocked(az.0, az.1) {
+                        (u.pos.x, np.1)
+                    } else {
+                        continue;
+                    };
+                    let u = self.units.get_mut(&id).unwrap();
+                    u.pos.x = p.0;
+                    u.pos.y = p.1;
+                    continue;
+                }
+                if self.is_wall_cell(np) && !self.is_wall_cell((u.pos.x, u.pos.y)) {
+                    continue;
+                }
             }
             let u = self.units.get_mut(&id).unwrap();
             u.pos.x = np.0;
@@ -8377,11 +8932,14 @@ impl Skirmish {
 
     /// Nearest unblocked cell centre (spiral search, 4 rings) for dropping unit `id` at `p`.
     fn walkable_near(&self, id: UnitId, p: (i64, i64)) -> (i64, i64) {
-        let domain = self.units.get(&id).map(|u| u.domain).unwrap_or(NavDomain::Land);
-        if domain == NavDomain::Air {
-            return p;
-        }
-        let grid = self.domain_grid(domain);
+        let layer = match self.units.get(&id) {
+            Some(u) => match Self::unit_layer(u) {
+                Some(l) => l,
+                None => return p,
+            },
+            None => NavLayer::Land,
+        };
+        let grid = self.layer_grid(layer);
         let (cx, cy) = grid.world_to_cell(p.0, p.1);
         if !grid.is_blocked(cx, cy) {
             return p;
@@ -9731,6 +10289,16 @@ impl Skirmish {
                 }
                 m(&mut h, &u.teleport_progress.to_le_bytes());
                 m(&mut h, &u.silo_progress.to_le_bytes());
+            }
+        }
+        // Phase 98: formation anchors (mixed only while formations exist).
+        if !self.formations.is_empty() {
+            m(&mut h, b"P98F");
+            for (fid, f) in &self.formations {
+                m(&mut h, &fid.to_le_bytes());
+                for v in [f.anchor.0, f.anchor.1, f.travelled, f.members.len() as i64, i64::from(f.done)] {
+                    m(&mut h, &v.to_le_bytes());
+                }
             }
         }
         if self.options != GameOptions::default() {
