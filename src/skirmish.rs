@@ -3624,6 +3624,59 @@ impl Skirmish {
         (u.domain != NavDomain::Air).then(|| NavLayer::of(u.domain, u.motion.motion_kind == MotionKind::Hover))
     }
 
+    /// Phase 98: diagnostic text for `move-soak --verbose`: path state plus the unit's layer
+    /// grid around it (`#` blocked, `u` unit, `g` path goal).
+    pub fn path_debug(&self, id: UnitId) -> String {
+        let Some(u) = self.units.get(&id) else { return String::new() };
+        let mut out = format!(
+            "path={:?} path_goal={:?} path_snap={:?} cur_speed={} heading={}",
+            u.path, u.path_goal, u.path_snap, u.cur_speed, u.heading_mrad
+        );
+        if let Some(layer) = Self::unit_layer(u) {
+            let g = self.layer_grid(layer);
+            let (cx, cz) = g.world_to_cell(u.pos.x, u.pos.y);
+            let gc = u.path_goal.map(|p| g.world_to_cell(p.0, p.1));
+            if let Some(goal) = u.path_goal {
+                let fresh = NavHierarchy::build(g);
+                let cached = self.hier[layer.index()].as_ref().map(|h| **h == fresh);
+                let r = hpath::find_path(g, &fresh, &PathRequest { id: 0, start: (u.pos.x, u.pos.y), goal });
+                let pr = crate::pathfinding::find_path(g, &PathRequest { id: 0, start: (u.pos.x, u.pos.y), goal });
+                out.push_str(&format!(
+                    " | fresh hier == cached: {cached:?}; comp u={} g={}; hpath found={} {:?}; astar found={}",
+                    fresh.component_at((cx, cz)),
+                    gc.map_or(0, |c| fresh.component_at(c)),
+                    r.found,
+                    r.waypoints,
+                    pr.found
+                ));
+            }
+            let ff = gc.and_then(|c| self.flow_cache.peek(layer, c));
+            if let Some(f) = &ff {
+                let i = (cz * f.width + cx) as usize;
+                out.push_str(&format!(" field: cost={} dir={:?} goal_cell={:?}", f.cost[i], f.dir[i], f.goal_cell));
+            }
+            for dz in -4i64..=4 {
+                out.push_str("\n      ");
+                for dx in -4i64..=4 {
+                    let (x, z) = (cx as i64 + dx, cz as i64 + dz);
+                    let c = if x < 0 || z < 0 {
+                        ' '
+                    } else if (dx, dz) == (0, 0) {
+                        'u'
+                    } else if gc == Some((x as u32, z as u32)) {
+                        'g'
+                    } else if g.is_blocked(x as u32, z as u32) {
+                        '#'
+                    } else {
+                        '.'
+                    };
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+
     /// Phase 98: the region graph of a layer (built on first use after a grid change).
     pub fn hierarchy(&mut self, layer: NavLayer) -> Arc<NavHierarchy> {
         let i = layer.index();
@@ -7251,7 +7304,12 @@ impl Skirmish {
             // off-centre legs); slide along the edge on the free axis instead.
             if let Some(g) = &grid {
                 let p = Self::guard_step(g, (before.x, before.y), (u.pos.x, u.pos.y));
-                u.pos = Vec2 { x: p.0, y: p.1 };
+                if p != (u.pos.x, u.pos.y) {
+                    // The plan runs into a blocked cell (built over, or a stale leg): re-plan.
+                    u.path_goal = None;
+                    u.pos = Vec2 { x: p.0, y: p.1 };
+                    break;
+                }
             }
             let moved = isqrt(dist_sq((before.x, before.y), (u.pos.x, u.pos.y)));
             budget -= moved.max(1);
@@ -8261,7 +8319,9 @@ impl Skirmish {
                     if wp != goal {
                         u.path.push_back(goal);
                     }
-                    u.path_goal = Some(goal);
+                    // Not an A* plan: when the group thins out below the flow-field size the
+                    // unit must re-plan instead of keeping this one-step path.
+                    u.path_goal = None;
                     u.path_snap = None;
                     continue;
                 }

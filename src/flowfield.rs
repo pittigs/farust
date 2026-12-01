@@ -352,6 +352,11 @@ impl FlowFieldCache {
         self.entries.is_empty()
     }
 
+    /// The cached field of `(layer, goal cell)`, if any (diagnostics; does not touch the LRU).
+    pub fn peek(&self, layer: NavLayer, cell: (u32, u32)) -> Option<Arc<FlowField>> {
+        self.entries.get(&(layer, cell.0, cell.1)).map(|(_, f)| Arc::clone(f))
+    }
+
     /// Clears all cached flow fields.
     #[allow(dead_code)]
     pub fn clear(&mut self) {

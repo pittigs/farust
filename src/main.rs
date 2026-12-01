@@ -199,9 +199,9 @@ fn print_usage() {
     eprintln!("  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]");
     eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
     eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
-    eprintln!("  farust move-soak [GAME_DIR] [--maps M1,M2] [--seeds S1,S2] [--max-ticks T] [--threads N]");
+    eprintln!("  farust move-soak [GAME_DIR] [--maps M1,M2] [--seeds S1,S2] [--max-ticks T] [--threads N] [--verbose]");
     eprintln!(
-        "  farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] [--attack-move] [--tanks-only] [--json]"
+        "  farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] [--attack-move] [--tanks-only] [--verbose] [--json]"
     );
     eprintln!(
         "  farust sim-profile [--units N] [--ticks T] [--runs R] [--seed S] [--json] [--out FILE] [--inject-slowdown SPAN=PCT]"

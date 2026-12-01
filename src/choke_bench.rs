@@ -56,6 +56,8 @@ pub struct ChokeConfig {
     pub attack_move: bool,
     /// Only tanks (no speed spread: the choke, not the slowest unit, sets the pace).
     pub tanks_only: bool,
+    /// Print every unit-tick spent on a blocked cell (stderr).
+    pub verbose: bool,
 }
 
 impl Default for ChokeConfig {
@@ -68,6 +70,7 @@ impl Default for ChokeConfig {
             threads: 4,
             attack_move: false,
             tanks_only: false,
+            verbose: false,
         }
     }
 }
@@ -290,7 +293,7 @@ fn run_once(cfg: &ChokeConfig, threads: usize) -> Result<RunOut, String> {
                 .filter(|u| {
                     let (cx, cz) = cell_of((u.pos.x, u.pos.y));
                     let b = g.is_blocked(cx, cz);
-                    if b && std::env::var("CHOKE_DEBUG").is_ok() {
+                    if b && cfg.verbose {
                         eprintln!(
                             "t={} id={} {} pos=({}, {}) cell=({cx},{cz}) form={} orders={:?}",
                             w.tick(),
@@ -424,7 +427,7 @@ pub fn report_json(cfg: &ChokeConfig, r: &ChokeReport) -> String {
 }
 
 const USAGE: &str = "usage: farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] \
-                     [--attack-move] [--tanks-only] [--json]";
+                     [--attack-move] [--tanks-only] [--verbose] [--json]";
 
 pub fn cmd_choke_bench(args: &[String]) -> Result<(), String> {
     let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1));
@@ -440,6 +443,7 @@ pub fn cmd_choke_bench(args: &[String]) -> Result<(), String> {
         threads: num("--threads")?.map_or(d.threads, |v| v as usize).clamp(1, 64),
         attack_move: args.iter().any(|a| a == "--attack-move"),
         tanks_only: args.iter().any(|a| a == "--tanks-only"),
+        verbose: args.iter().any(|a| a == "--verbose"),
     };
     let r = run_choke(&cfg)?;
     if args.iter().any(|a| a == "--json") {
@@ -472,6 +476,7 @@ fn soak_once(
     seed: u64,
     max_ticks: u64,
     threads: usize,
+    verbose: bool,
 ) -> Result<SoakGame, String> {
     use crate::skirmish_ai::{Difficulty, ScriptedAi};
     use std::collections::BTreeMap;
@@ -525,7 +530,7 @@ fn soak_once(
                 }
                 _ => ((*x, *y), p, t),
             };
-            if t - entry.2 >= 600 && stuck.insert(u.id) && std::env::var("SOAK_DEBUG").is_ok() {
+            if t - entry.2 >= 600 && stuck.insert(u.id) && verbose {
                 eprintln!(
                     "stuck t={t} id={} {} army={} pos=({}, {}) goal=({x}, {y}) dist={} form={} layer={layer:?} orders={}",
                     u.id,
@@ -537,6 +542,7 @@ fn soak_once(
                     u.formation,
                     u.orders.len()
                 );
+                eprintln!("      {}", w.path_debug(u.id));
             }
             seen.insert(u.id, entry);
         }
@@ -560,7 +566,7 @@ fn soak_once(
     })
 }
 
-/// `farust move-soak [GAME_DIR] --maps A,B --seeds 1,2 [--max-ticks T] [--threads N]`: hard AI
+/// `farust move-soak [GAME_DIR] --maps A,B --seeds 1,2 [--max-ticks T] [--threads N] [--verbose]`: hard AI
 /// vs hard AI on real maps; reports stuck movers, units on blocked cells and 1t-vs-Nt hashes.
 pub fn cmd_move_soak(args: &[String]) -> Result<(), String> {
     let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).map(String::as_str);
@@ -578,15 +584,16 @@ pub fn cmd_move_soak(args: &[String]) -> Result<(), String> {
         .collect::<Result<_, _>>()?;
     let max_ticks = flag("--max-ticks").map_or(Ok(18_000), |v| v.parse::<u64>().map_err(|_| "bad --max-ticks"))?;
     let threads = flag("--threads").map_or(Ok(4), |v| v.parse::<usize>().map_err(|_| "bad --threads"))?;
+    let verbose = args.iter().any(|a| a == "--verbose");
     let catalog = Catalog::load(&game_dir)?;
     let mut bad = 0;
     for m in &maps {
         let ctx = crate::skirmish::MapContext::load(&game_dir, m)?;
         for &seed in &seeds {
             let t0 = Instant::now();
-            let mut g = soak_once(&catalog, &ctx, seed, max_ticks, 1)?;
+            let mut g = soak_once(&catalog, &ctx, seed, max_ticks, 1, verbose)?;
             if threads > 1 {
-                g.hash_threads = Some(soak_once(&catalog, &ctx, seed, max_ticks, threads)?.hash);
+                g.hash_threads = Some(soak_once(&catalog, &ctx, seed, max_ticks, threads, false)?.hash);
             }
             let ok = g.stuck_units == 0 && g.blocked_samples == 0 && g.hash_threads.is_none_or(|h| h == g.hash);
             if !ok {
