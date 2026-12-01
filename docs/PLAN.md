@@ -3770,7 +3770,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   the multiplayer lobby has no own random-map row (generate in SKIRMISH, then host it); islands
   maps lint with the expected "amphibious units only" warnings.
 
-### Phase 103 — Game modes (planned)
+### Phase 103 — Game modes (in progress — claimed by the "Continue Phased Work Plan" session)
 - Survival waves, king of the hill, assassination/supremacy/annihilation variants,
   unit caps and share conditions as lobby options, all as data-driven mission rules.
 - Exit: each mode plays a full AI match headless with the expected win condition and
