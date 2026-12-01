@@ -3371,12 +3371,112 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   cue, so the spoken words can differ from the farust caption (the subtitle follows the
   voice); the 3×5 HUD font still renders some new texts when no TrueType atlas is loaded.
 
-### Phase 101 — Campaign polish (planned)
-- Briefing screens with map previews, mid-mission cinematics via the camera script,
+### Phase 101 — Campaign polish (done)
+- Planned: briefing screens with map previews, mid-mission cinematics via the camera script,
   Gari/Seraphim/ops 3–6 base managers (71 leftovers), op 1 hard-difficulty fix,
-  difficulty-balanced co-op scaling, per-op medals.
-- Exit: all six ops won by hard AI 5/5 seeds on every difficulty in the campaign suite,
-  normal AI ≥ 3/5 on easy; no op won by a co-op easy pair on hard.
+  difficulty-balanced co-op scaling, per-op medals. Exit: all six ops won by hard AI 5/5 seeds
+  on every difficulty in the campaign suite, normal AI ≥ 3/5 on easy; no op won by a co-op easy
+  pair on hard.
+- **Baseline after Phase 97** (rules v17 roughly doubled many weapons' DPS; seeds
+  64087/1/7/99/1234): hard AI 30/30 on easy, 29/30 on normal (Op 5 4/5), 27/30 on hard (Op 1
+  4/5 — the commander killed by the m1 gunship raids at 5:42, Op 5 3/5 — a hard-only Soul
+  Ripper flew at the player's commander); normal AI on easy 18/30 (Op 4 1/5, Op 5 0/5, Op 6
+  3/5); co-op easy pair on hard 1/30 (Op 2).
+- **Base managers (Phase 71 leftovers, mission data only)**: Op 1 Gari's main base (m3, sniper
+  / heavy-assault raids at the player, guard platoon, 2 engineers) and the Seraphim main base
+  (m4, the raids on Fort Clarke now come from its factories); Op 3 the naval base's air wing
+  (m1), the northern commander's main base and the western air base (m3) — hovercraft raids stay
+  scripted, the islands have no land factories, the bomber yard is left alone (its engineers are
+  the objective); Op 4 the forward base (m1, 2 engineers, rebuild 1:00), the western bases (m2)
+  and the six ring bases around the plateau (m3); Op 5 Hex5's northern base (m1, 2 engineers),
+  Hex5's fortress (m2, waves only — rebuilding made it impregnable for the AI) and QAI's land
+  base (m3); Op 6 the coastal base (m1), Fletcher's, Vedetta's and the Seraphim forward base
+  (m2) and the Arch stronghold (m3, until 30:00). Every raid that came from an `every … spawn`
+  in front of a base now comes out of that base's factories (same templates and cadence, scaled
+  by difficulty and co-op players, and it stops when the factories are gone). Base managers now
+  leave an idle scripted unit they do not build to its script (a hard-only Ythotha dropped into Op 6's
+  coastal base was adopted as a wave unit and sent at the player's commander).
+- **Op 1 hard fix** (documented in the script): the Ythotha and the Seraphim raids attack-moved
+  onto Fletcher's own position, so Fletcher (a lose condition) fought the experimental in person
+  while the player was still crossing the map. As in FA he now falls back behind the fort's guns
+  (`order 1 UEL0001 move …`; `order` may name a commander by type) and the Ythotha marches on the
+  fort's eastern gun line — losing Fort Clarke itself still fails the operation. Rules v17 also
+  made the m1 Order gunships about twice as deadly (4/10 hard seeds lost the commander at the LZ
+  around 5:00): the raids carry two gunships instead of three, the first raids leave 0:40–0:45
+  later and the hard-only third group starts at 4:30 (every 2:30). Hard, 10 seeds: 10/10.
+- **Other tuning (all in mission data, each commented in its script)**: Op 5 — the hard-only
+  Soul Ripper goes for Fletcher's base like the Monkeylords; Hex5 leaves his fortress to come for
+  the player himself (easy 15:00, normal 20:00, hard 25:00 into m2; a short mid-mission
+  cinematic shows him at the gate) — the AI's assaults stalled against the massed point defences
+  for the full hour, and when it did raze the fortress Hex5 had walked to Fletcher's dead base
+  where the AI had no vision. Op 6 — Fletcher leaves his base to go after Rhiza (easy 12:00,
+  normal 18:00, hard 24:00, also with a cinematic), easy is spared his gunship raids, his Fatboy
+  and the second Ythotha, and gets ten more minutes at the Arch. Op 4 — easy is spared the
+  second Ythotha and two of the three final ones (the normal AI's commander kept walking into
+  them). `par` times (Swift medal) on all six.
+- **Co-op scaling by difficulty** (`base_manager::coop_scale`): each partner beyond the first
+  player adds 40 % (easy), 60 % (normal) or 80 % (hard) to enemy script `spawn`s (armies hostile
+  to the players; the players' own spawns, reinforcements and allies are unchanged), base-manager
+  wave sizes and base income / build-rate bonus (`difficulty_scale(d, players)`).
+- **Medals** (`campaign::Medal`, saved per operation): a service star for the best difficulty
+  won (bronze / silver / gold), **Swift** for a victory within the operation's `par m:ss` (new DSL
+  line; 30:00 / 25:00 / 45:00 / 45:00 / 65:00 / 55:00) and **Thorough** for a victory with every
+  secondary objective complete (all phases, revealed or not). `progress.ini` gains `medals =
+  swift,thorough` (written only when earned; old files load unchanged); medals are never taken
+  away. Operation select: three medal slots per row and a medals block with what earns each;
+  briefing: the medals on offer at the chosen difficulty; debrief: the medals of the attempt,
+  NEW for first-time ones.
+- **Briefing**: the map preview (FA's scmap preview, heightmap fallback) keeps the opening
+  playable area and numbered objective markers and now adds intel — enemy base-manager areas
+  active at the start (red, "ENEMY BASE") and the player's gate-in point (LZ); the voiced briefing
+  is Phase 100's.
+- **Cinematics**: DSL `camera hold m:ss` rests the camera track on its last key (render-side
+  `CameraKey`, never hashed; a test checks the hash is identical with and without a hold); holds
+  added to Op 1's m4 opening and the new Op 5 / Op 6 mid-mission cinematics. While a NIS runs the
+  HUD is hidden (FA style: only the letterbox, the subtitle and the skip hint; Esc / Space skips
+  as before; input lock unchanged); offscreen snapshots taken during a NIS frame the camera track
+  and show the line being said.
+- **Transmission log viewer** (Phase 100 waiver, docs/UI-PARITY.md row 48 now done, 57 done / 5
+  waived): `Alt+L` (`transmission_log`, rebindable, labelled in 11 languages) opens a window with
+  every line said so far, newest first — mission time, speaker in faction colour, FA's words
+  (`TransmissionQueue::history`, last 64) — on top of every panel; the wheel scrolls, Esc /
+  `Alt+L` closes.
+- Tuning tools: `farust mission --suite campaign … [--threads N] [--ops ID,ID]`; `--trace` shows
+  each army's mobile-force centroid (`mob@x,z`) and the hostile units within 90 m of the human
+  commander with its HP (found the Op 6 Fatboy and the Op 5 Soul Ripper).
+- **Exit met** — `farust mission --suite campaign --seeds 64087,1,7,99,1234 --threads 12`, final
+  binary (rules v18):
+
+  | human army / mission difficulty | Op 1 | Op 2 | Op 3 | Op 4 | Op 5 | Op 6 | total |
+  |---|---|---|---|---|---|---|---|
+  | hard AI / easy | 5/5 (22:23–32:29) | 5/5 (23:33–24:35) | 5/5 (37:31–46:37) | 5/5 (38:10–40:44) | 5/5 (51:23–57:14) | 5/5 (44:37–61:47) | 30/30 |
+  | hard AI / normal | 5/5 (29:34–36:31) | 5/5 (22:58–25:43) | 5/5 (33:22–36:56) | 5/5 (38:27–42:53) | 5/5 (57:10–63:23) | 5/5 (49:00–58:31) | 30/30 |
+  | hard AI / hard | 5/5 (29:16–34:02) | 5/5 (22:13–27:17) | 5/5 (37:25–47:16) | 5/5 (39:39–43:43) | 5/5 (65:49–67:47) | 5/5 (52:24–57:12) | 30/30 |
+  | normal AI / easy | 5/5 (35:38–45:04) | 5/5 (32:19–36:14) | 5/5 (46:36–56:17) | 5/5 (41:49–45:03) | 5/5 (50:07–64:32) | 3/5 (62:40–74:47) | 28/30 |
+  | co-op pair of easy AIs / hard | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/30 |
+
+  Wins in (min–max time). Before Phase 101 the same runs gave 30 / 29 / 27, 18 and 1. Ten-seed
+  spot checks (seeds 2–6 added): hard AI on hard Op 1 10/10, Op 3 10/10, Op 4 10/10, Op 5 10/10,
+  Op 6 10/10; normal AI on easy Op 3 10/10, Op 4 10/10, Op 6 7/10. Recorded hard replays verify:
+  X1CA_001 `c5998b745ec38ebb` (19685 ticks), X1CA_005 `d6e4c7a6d406a4c6` (40678 ticks).
+- Tests: `phase101_medals_are_earned_saved_and_kept`, `phase101_camera_hold_par_and_commander_orders`,
+  `phase101_coop_scaling_by_difficulty`, `phase101_base_manager_garrisons_scripted_units_it_does_not_build`,
+  `phase101_transmission_log_lists_lines_newest_first_and_scrolls`, the UI-parity checklist
+  test; the Phase 100 voice test covers the new lines (all 6 ops fully voiced, `farust audio
+  voices`). `FA_PATH=/nonexistent cargo test --release` 700/700 (two parallel runs), clippy
+  clean. Snapshots checked by eye: briefing (intel + medal slots), debrief (Gold Star +
+  Thorough, NEW), operation select with medals, Op 1's opening cinematic (letterbox, subtitle,
+  no HUD), transmission log over a busy HUD.
+- **Rules v18** (`RULES_VERSION` 17 → 18): co-op enemy spawn / base scaling, the base-manager
+  garrison rule and commander `order`s change how co-op and campaign replays play back; skirmish
+  goldens unchanged (`sim-run --ticks 10000` `35db8f2bd7a6faf2`). Note for the merger: Phase 98
+  (pathfinding) may also bump `RULES_VERSION` — reconcile to one bump (19) with both notes.
+  Campaign hashes change (expected).
+- Leftovers: Op 6 on easy for the normal AI is 3/5 on the exit seeds (7/10 on ten) — the two
+  losers reach the Arch but never target its supports (an AI targeting limit, not mission
+  timing); hovercraft raids in Op 3 and Op 6's Ahwassa / Ythotha set pieces stay scripted; base
+  managers still do not use transports, naval factories or experimentals; Swift par times are
+  hand-set (no par per difficulty); the co-op partner still starts with an ACU only.
 
 ### Arc S — Replayable single-player (102–105)
 
