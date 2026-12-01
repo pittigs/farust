@@ -153,8 +153,8 @@ impl MatchRecorder {
 
     /// Replay of the match up to the current state of `world` (generic `replay.rs` codec).
     pub fn to_replay(&self, map_id: &str, world: &Skirmish) -> Replay {
-        let mut rec = ReplayRecorder::new(map_id, world.seed(), setups_of(world));
-        rec.set_mission(world.mission_source());
+        // Phase 103: options, mission and game mode as the world runs them.
+        let mut rec = ReplayRecorder::for_world(map_id, world);
         let now = world.tick();
         for (tick, army, cmd) in self.commands.iter().filter(|c| c.0 < now) {
             rec.record(*tick, *army, cmd);

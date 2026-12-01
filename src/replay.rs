@@ -8,7 +8,9 @@
 //! victory condition and unit cap after the army table), v4 (Phase 24: + enabled mod
 //! identities after the options). All four are readable; v1-v3 mean "no mods".
 //! v5 (Phase 29) adds the sim rules version, v6 (Phase 48) the mission script, v7 (Phase 96)
-//! the recording build's identity (legacy playback, see [`crate::legacy`]).
+//! the recording build's identity (legacy playback, see [`crate::legacy`]), v8 (Phase 103)
+//! the share condition after the unit cap, the game mode source after the build, and up to
+//! 16 armies.
 
 use std::fs;
 use std::path::Path;
@@ -29,7 +31,9 @@ pub const REPLAY_VERSION_V5: u32 = 5;
 /// Phase 48: header carries the mission script text, if any (v6).
 pub const REPLAY_VERSION_V6: u32 = 6;
 /// Phase 96: header carries the recording build's identity (v7; empty for older files).
-pub const REPLAY_VERSION: u32 = 7;
+pub const REPLAY_VERSION_V7: u32 = 7;
+/// Phase 103: share condition + game mode source, up to 16 armies (v8).
+pub const REPLAY_VERSION: u32 = 8;
 pub const CHECKPOINT_INTERVAL: u64 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +51,8 @@ pub struct ReplayHeader {
     pub mission: Option<String>,
     /// Phase 96: build that recorded it ([`crate::crash::build_id`]; empty before header v7).
     pub build: String,
+    /// Phase 103: game mode source with rules (KOTH / survival / mod modes), if any.
+    pub mode: Option<String>,
 }
 
 impl ReplayHeader {
@@ -75,6 +81,7 @@ impl ReplayHeader {
         world.attach_map(map);
         world.set_options(self.options);
         self.apply_mission(&mut world, map)?;
+        crate::game_mode::install_source(self.mode.as_deref(), &mut world, Some(map))?;
         Ok(world)
     }
 
@@ -136,6 +143,7 @@ impl ReplayRecorder {
                 rules: RULES_VERSION,
                 mission: None,
                 build: crate::crash::build_id(),
+                mode: None,
             },
             commands: Vec::new(),
             checkpoints: Vec::new(),
@@ -155,6 +163,20 @@ impl ReplayRecorder {
     /// Phase 18: record the game options the world was created with.
     pub fn set_options(&mut self, options: GameOptions) {
         self.header.options = options;
+    }
+
+    /// Phase 103: record the game mode source the world runs.
+    pub fn set_mode(&mut self, mode: Option<String>) {
+        self.header.mode = mode;
+    }
+
+    /// Phase 103: a recorder for `world` at tick 0 — its armies, options, mission and mode.
+    pub fn for_world(map_id: &str, world: &Skirmish) -> Self {
+        let mut rec = Self::new(map_id, world.seed(), crate::savegame::setups_of(world));
+        rec.set_options(world.options());
+        rec.set_mission(world.mission_source());
+        rec.set_mode(world.mode_source());
+        rec
     }
 
     pub fn record(&mut self, tick: u64, army: ArmyId, command: &Command) {
@@ -588,6 +610,7 @@ impl Replay {
         }
         out.push(self.header.options.victory.code());
         out.extend_from_slice(&self.header.options.unit_cap.to_le_bytes());
+        out.push(self.header.options.share.code());
         crate::mods::encode_identities(&mut out, &self.header.mods);
         out.extend_from_slice(&self.header.rules.to_le_bytes());
         match &self.header.mission {
@@ -598,6 +621,13 @@ impl Replay {
             None => out.push(0),
         }
         write_str(&mut out, &self.header.build);
+        match &self.header.mode {
+            Some(src) => {
+                out.push(1);
+                write_str(&mut out, src);
+            }
+            None => out.push(0),
+        }
         out.extend_from_slice(&(self.commands.len() as u32).to_le_bytes());
         for c in &self.commands {
             out.extend_from_slice(&c.tick.to_le_bytes());
@@ -626,7 +656,8 @@ impl Replay {
         let map_id = read_str(data, &mut pos)?;
         let seed = read_u64(data, &mut pos)?;
         let n_armies = read_u32(data, &mut pos)? as usize;
-        if !(2..=8).contains(&n_armies) {
+        let max_armies = if ver >= REPLAY_VERSION { crate::skirmish::MAX_ARMIES } else { 8 };
+        if !(2..=max_armies).contains(&n_armies) {
             return Err(format!("invalid replay army count {n_armies}"));
         }
         let mut setups = Vec::with_capacity(n_armies);
@@ -642,7 +673,14 @@ impl Replay {
             let code = read_u8(data, &mut pos)?;
             let victory =
                 VictoryCondition::from_code(code).ok_or_else(|| format!("unknown victory condition {code}"))?;
-            GameOptions { victory, unit_cap: read_u32(data, &mut pos)? }
+            let unit_cap = read_u32(data, &mut pos)?;
+            let share = if ver >= REPLAY_VERSION {
+                let c = read_u8(data, &mut pos)?;
+                crate::skirmish::ShareCondition::from_code(c).ok_or_else(|| format!("unknown share condition {c}"))?
+            } else {
+                crate::skirmish::ShareCondition::default()
+            };
+            GameOptions { victory, unit_cap, share }
         } else {
             GameOptions::default()
         };
@@ -653,7 +691,9 @@ impl Replay {
         } else {
             None
         };
-        let build = if ver >= REPLAY_VERSION { read_str(data, &mut pos)? } else { String::new() };
+        let build = if ver >= REPLAY_VERSION_V7 { read_str(data, &mut pos)? } else { String::new() };
+        let mode =
+            if ver >= REPLAY_VERSION && read_u8(data, &mut pos)? != 0 { Some(read_str(data, &mut pos)?) } else { None };
         let n_cmds = read_u32(data, &mut pos)? as usize;
         let mut commands = Vec::with_capacity(n_cmds.min(100_000));
         for _ in 0..n_cmds {
@@ -672,7 +712,7 @@ impl Replay {
         let final_tick = read_u64(data, &mut pos)?;
         let final_hash = read_u64(data, &mut pos)?;
         Ok(Replay {
-            header: ReplayHeader { map_id, seed, setups, options, mods, rules, mission, build },
+            header: ReplayHeader { map_id, seed, setups, options, mods, rules, mission, build, mode },
             commands,
             checkpoints,
             final_tick,

@@ -885,7 +885,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--knobs" => knobs = Some(value(args, &mut i, a)?.into()),
             "--trace" => trace = value(args, &mut i, a)?.parse().map_err(|_| "invalid --trace")?,
             "--race" => race = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --race")?),
-            "--victory" | "--unit-cap" => i += 1,
+            "--victory" | "--unit-cap" | "--share" | "--mode" => i += 1,
             f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for ai-tune")),
             p => {
                 if eval && names.len() < 2 {

@@ -1,0 +1,4 @@
+# Phase 103 built-in game mode (farust mode schema, see src/game_mode.rs).
+mode assassination "Assassination"
+describe "An army is defeated when its Commander dies (Forged Alliance default)."
+victory assassination

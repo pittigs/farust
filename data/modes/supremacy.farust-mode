@@ -1,0 +1,4 @@
+# Phase 103 built-in game mode.
+mode supremacy "Supremacy"
+describe "An army is defeated when all of its structures and engineers (Commander included) are destroyed."
+victory supremacy

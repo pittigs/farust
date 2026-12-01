@@ -183,6 +183,14 @@ pub struct NetLobbyState {
     pub map_pool: Vec<PoolMap>,
     /// Phase 88, host only (not on the wire): the host's map folder, streamed by map sync.
     pub map_dir: Option<std::path::PathBuf>,
+    /// Phase 103: game options the host picked (victory condition, unit cap, share condition).
+    pub options: crate::skirmish::GameOptions,
+    /// Phase 103: the game mode's id and display name (`assassination` by default).
+    pub mode_id: String,
+    pub mode_name: String,
+    /// Phase 103, host only (not on the wire): the source of a mode with rules (KOTH /
+    /// survival), sent to every peer in the handshake.
+    pub mode_source: Option<String>,
 }
 
 /// Phase 70: what a co-op lobby plays — the host picks the operation and difficulty, the
@@ -226,6 +234,10 @@ impl NetLobbyState {
             map_bytes: 0,
             map_pool: Vec::new(),
             map_dir: None,
+            options: crate::skirmish::GameOptions::default(),
+            mode_id: "assassination".into(),
+            mode_name: "Assassination".into(),
+            mode_source: None,
         };
         s.resize_slots(spots);
         s.slots[0] = NetSlot { kind: NetSlotKind::Peer(HOST_ID), faction: host_faction % 4, team: 0 };
@@ -255,6 +267,15 @@ impl NetLobbyState {
             .iter()
             .position(|s| s.kind == NetSlotKind::Open)
             .or_else(|| self.slots.iter().position(|s| s.kind == NetSlotKind::Ai))
+    }
+
+    /// Phase 103: plays `mode` (its victory condition; a rules mode's source goes into the
+    /// handshake). Unit cap and share condition stay as chosen.
+    pub fn set_mode(&mut self, mode: &crate::game_mode::GameMode) {
+        mode.apply_options(&mut self.options);
+        self.mode_id = mode.id.clone();
+        self.mode_name = mode.name.clone();
+        self.mode_source = mode.rules_source();
     }
 
     /// Switches maps; returns peers that no longer fit (they should be dropped).
@@ -548,6 +569,8 @@ impl NetLobbyState {
                 // Phase 88: peers without this exact map receive it during the handshake.
                 map_hash: self.map_hash,
                 map_dir: self.map_dir.clone(),
+                options: self.options,
+                game_mode: self.mode_source.clone(),
             },
             peers,
         ))
@@ -597,7 +620,7 @@ pub enum LobbyMsg {
     },
 }
 
-fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
+pub(crate) fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
     write_str(out, &s.map_id);
     write_str(out, &s.map_name);
     out.extend_from_slice(&s.seed.to_le_bytes());
@@ -663,9 +686,15 @@ fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
         write_str(out, &m.name);
         out.push(m.armies);
     }
+    // Protocol v26 (Phase 103): game options and mode.
+    out.push(s.options.victory.code());
+    out.extend_from_slice(&s.options.unit_cap.to_le_bytes());
+    out.push(s.options.share.code());
+    write_str(out, &s.mode_id);
+    write_str(out, &s.mode_name);
 }
 
-fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
+pub(crate) fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
     let map_id = read_str(d, pos)?;
     let map_name = read_str(d, pos)?;
     let seed = read_u64(d, pos)?;
@@ -741,7 +770,18 @@ fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
     for _ in 0..np {
         map_pool.push(PoolMap { id: read_str(d, pos)?, name: read_str(d, pos)?, armies: read_u8(d, pos)? });
     }
+    let vc = read_u8(d, pos)?;
+    let victory = crate::skirmish::VictoryCondition::from_code(vc).ok_or_else(|| format!("bad victory {vc}"))?;
+    let unit_cap = read_u32(d, pos)?;
+    let sc = read_u8(d, pos)?;
+    let share = crate::skirmish::ShareCondition::from_code(sc).ok_or_else(|| format!("bad share condition {sc}"))?;
+    let mode_id = read_str(d, pos)?;
+    let mode_name = read_str(d, pos)?;
     Ok(NetLobbyState {
+        options: crate::skirmish::GameOptions { victory, unit_cap, share },
+        mode_id,
+        mode_name,
+        mode_source: None,
         map_id,
         map_name,
         seed,
@@ -936,9 +976,23 @@ impl std::fmt::Debug for NetHostLaunch {
 }
 
 impl NetHostLaunch {
-    /// Sends every peer its handshake and returns the host handshake + lockstep transport.
+    /// Sends every peer its handshake and returns the host handshake + lockstep transport
+    /// (no game mode applied; the menu uses [`Self::into_transport_on`]).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn into_transport(self, starts: &[(String, (i64, i64))]) -> Result<(Handshake, LockstepHost), String> {
         let (hs, armies) = self.state.build_handshake(starts)?;
+        self.into_transport_with(hs, armies)
+    }
+
+    /// Phase 103: [`Self::into_transport`] on `map` with the lobby's game mode applied to the
+    /// armies (survival allies the players and appends its wave army after the AI slots).
+    pub fn into_transport_on(
+        self,
+        map: &crate::skirmish::MapContext,
+        catalog: &crate::skirmish::Catalog,
+    ) -> Result<(Handshake, LockstepHost), String> {
+        let (mut hs, armies) = self.state.build_handshake(&map.starts)?;
+        crate::game_mode::prepare_handshake(&mut hs, catalog, map)?;
         self.into_transport_with(hs, armies)
     }
 

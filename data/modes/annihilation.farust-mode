@@ -1,0 +1,4 @@
+# Phase 103 built-in game mode.
+mode annihilation "Annihilation"
+describe "An army is defeated only when every one of its units is destroyed."
+victory annihilation

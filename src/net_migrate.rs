@@ -1008,6 +1008,8 @@ mod tests {
             factions: Vec::new(),
             map_hash: 0,
             map_dir: None,
+            options: crate::skirmish::GameOptions::default(),
+            game_mode: None,
         }
     }
 

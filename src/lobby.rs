@@ -13,7 +13,7 @@ use crate::dds_decode::{RgbaImage, decode_dds_rgba8, resize_rgba_bilinear};
 use crate::play::{PlaySession, UnitMeshCache};
 use crate::scenario;
 use crate::scmap::ScMap;
-use crate::skirmish::{ArmyId, ArmySetup, Catalog, MapContext, Skirmish};
+use crate::skirmish::{ArmyId, ArmySetup, Catalog, MapContext};
 use crate::ui_kit::{Align, Canvas, Frame, Rect, WState, body, bold, theme, title};
 
 /// The FA factions in lobby order (the persisted default-faction setting indexes these).
@@ -718,7 +718,12 @@ pub fn faction_label(i: usize) -> String {
 // ---------------------------------------------------------------------------
 
 /// Builds the world, session and meshes for a lobby launch.
-pub fn build_match(game_dir: &Path, launch: &LobbyLaunch) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
+pub fn build_match(
+    game_dir: &Path,
+    launch: &LobbyLaunch,
+    options: crate::skirmish::GameOptions,
+    mode: Option<&crate::game_mode::GameMode>,
+) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let catalog = Catalog::load(game_dir)?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let map = MapContext::load(game_dir, &launch.map_id)?;
@@ -733,8 +738,8 @@ pub fn build_match(game_dir: &Path, launch: &LobbyLaunch) -> Result<(PlaySession
             Ok(ArmySetup { name, faction, start, team })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let mut world = Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &setups, launch.seed)?;
-    world.attach_map(&map);
+    // Phase 103: options and game mode (which may ally the armies and add a wave army).
+    let world = crate::game_mode::build_world(catalog, &map, setups, launch.seed, options, mode)?;
     let session = PlaySession::new(world, launch.human.unwrap_or(0), launch.human.is_none(), 1);
     Ok((session, map, meshes))
 }

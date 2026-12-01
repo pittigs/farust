@@ -132,6 +132,57 @@ impl VictoryCondition {
     }
 }
 
+/// Phase 103 share condition (FA lobby option `Share`): what happens to a defeated army's
+/// units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum ShareCondition {
+    /// They are destroyed with the army (the pre-Phase-103 rule).
+    #[default]
+    Destroy,
+    /// FA "Full Share": they transfer to the strongest surviving ally (most units, then the
+    /// lowest army id); destroyed when no ally is left.
+    FullShare,
+    /// FA "Share Until Death": destroyed, and every unit the army gave to allies dies too.
+    UntilDeath,
+    /// They are given to the army that defeated it (the killer of its last unit / Commander);
+    /// destroyed when that is unknown or already defeated.
+    ToKiller,
+}
+
+impl ShareCondition {
+    pub const ALL: [ShareCondition; 4] =
+        [ShareCondition::Destroy, ShareCondition::FullShare, ShareCondition::UntilDeath, ShareCondition::ToKiller];
+    pub fn code(self) -> u8 {
+        match self {
+            ShareCondition::Destroy => 0,
+            ShareCondition::FullShare => 1,
+            ShareCondition::UntilDeath => 2,
+            ShareCondition::ToKiller => 3,
+        }
+    }
+    pub fn from_code(c: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.code() == c)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ShareCondition::Destroy => "destroy",
+            ShareCondition::FullShare => "full-share",
+            ShareCondition::UntilDeath => "until-death",
+            ShareCondition::ToKiller => "to-killer",
+        }
+    }
+    /// Parses a CLI / lobby name (case-insensitive; FA keys `FullShare` / `ShareUntilDeath`).
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim().to_ascii_lowercase().replace('_', "-");
+        match s.as_str() {
+            "fullshare" | "full" => Some(ShareCondition::FullShare),
+            "shareuntildeath" | "share-until-death" => Some(ShareCondition::UntilDeath),
+            "killer" => Some(ShareCondition::ToKiller),
+            _ => Self::ALL.into_iter().find(|v| v.label() == s),
+        }
+    }
+}
+
 /// Phase 18 game options. Stored in the replay header; `Default` reproduces the
 /// pre-Phase-18 rules exactly (assassination, FA unit cap 1000).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,11 +190,13 @@ pub struct GameOptions {
     pub victory: VictoryCondition,
     /// Max live units (+ started constructions) per army; `0` = unlimited.
     pub unit_cap: u32,
+    /// Phase 103: what happens to a defeated army's units.
+    pub share: ShareCondition,
 }
 
 impl Default for GameOptions {
     fn default() -> Self {
-        Self { victory: VictoryCondition::Assassination, unit_cap: DEFAULT_UNIT_CAP }
+        Self { victory: VictoryCondition::Assassination, unit_cap: DEFAULT_UNIT_CAP, share: ShareCondition::Destroy }
     }
 }
 
@@ -686,7 +739,11 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      hover units path over the water surface, separation never pushes into blocked cells
 ///      and lets idle units yield / head-on movers sidestep, factory roll-offs spread around
 ///      the rally point.
-pub const RULES_VERSION: u32 = 18;
+/// 19 = Phase 103 game modes: data-driven mode rules stepped after the mission (king of the
+///      hill scoring, survival waves; scripted wave armies skip the supremacy / annihilation
+///      check) and share conditions on defeat (full share, share until death, to the killer).
+///      Default options without a mode simulate exactly as rules 18.
+pub const RULES_VERSION: u32 = 19;
 
 /// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
 /// operations that already declare 8 armies).
@@ -3067,6 +3124,8 @@ pub struct Unit {
     // ----- Phase 18 -----
     /// Air transport carrying this unit (removed from the spatial grid while set).
     pub carried_by: Option<UnitId>,
+    /// Phase 103: the army that gave this unit away (first donor; share until death).
+    pub given_by: Option<ArmyId>,
     /// Passengers of an air transport, in boarding order.
     pub cargo: Vec<UnitId>,
     /// Factory repeat-build: completed units are re-queued.
@@ -3595,6 +3654,8 @@ pub struct Skirmish {
     result: Option<GameResult>,
     /// Phase 18 game options (victory condition, unit cap).
     options: GameOptions,
+    /// Phase 103: rules of the game mode (`None` = plain skirmish / victory-only mode).
+    mode: Option<Box<crate::game_mode::ModeRuntime>>,
 }
 
 /// Phase 38: rolling window of the observer APM readout (one minute).
@@ -3672,6 +3733,7 @@ impl Skirmish {
             props: BTreeMap::new(),
             props_gone: Vec::new(),
             mission: None,
+            mode: None,
             playable: None,
             scripting: false,
             mission_eco: Vec::new(),
@@ -3740,7 +3802,15 @@ impl Skirmish {
 
     /// Convenience: set up armies on `map` at the given start-spot indices.
     pub fn on_map(catalog: Catalog, map: &MapContext, armies: &[(usize, usize)], seed: u64) -> Result<Self, String> {
-        let setups = armies
+        let setups = Self::on_map_setups(map, armies)?;
+        let mut w = Self::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &setups, seed)?;
+        w.attach_map(map);
+        Ok(w)
+    }
+
+    /// The army setups [`Skirmish::on_map`] uses: `(start spot, faction)` per army, team = index.
+    pub fn on_map_setups(map: &MapContext, armies: &[(usize, usize)]) -> Result<Vec<ArmySetup>, String> {
+        armies
             .iter()
             .enumerate()
             .map(|(i, &(spot, faction))| {
@@ -3748,10 +3818,7 @@ impl Skirmish {
                     map.starts.get(spot).cloned().ok_or_else(|| format!("start spot {} out of range", spot + 1))?;
                 Ok(ArmySetup { name, faction, start, team: i as u8 })
             })
-            .collect::<Result<Vec<_>, String>>()?;
-        let mut w = Self::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &setups, seed)?;
-        w.attach_map(map);
-        Ok(w)
+            .collect()
     }
 
     pub fn set_domain_grids(&mut self, naval_grid: PathGrid, amphib_grid: PathGrid, hydro_points: Vec<(i64, i64)>) {
@@ -3902,6 +3969,26 @@ impl Skirmish {
 
     pub fn mission(&self) -> Option<&crate::mission::MissionRuntime> {
         self.mission.as_deref()
+    }
+
+    /// Phase 103: runs the game mode's rules in this world from now on.
+    pub fn set_mode(&mut self, mode: crate::game_mode::ModeRuntime) {
+        self.mode = Some(Box::new(mode));
+    }
+
+    /// Phase 103: the game mode's rules and state (`None` without a rules mode).
+    pub fn mode(&self) -> Option<&crate::game_mode::ModeRuntime> {
+        self.mode.as_deref()
+    }
+
+    /// Phase 103: the mode source (stored in replay headers / handshakes).
+    pub fn mode_source(&self) -> Option<String> {
+        self.mode.as_ref().map(|m| m.mode.source.clone())
+    }
+
+    /// Phase 103: whether `army` is driven by the mode (survival wave army: no AI).
+    pub fn is_scripted_army(&self, army: ArmyId) -> bool {
+        self.mode.as_ref().is_some_and(|m| m.is_scripted(army))
     }
 
     /// Phase 67: sets the mission playable area (`None` = whole map), clamped to the map.
@@ -5275,6 +5362,13 @@ impl Skirmish {
         if to == from || !self.army(to).is_some_and(|a| !a.defeated) || !self.are_allies(from, to) {
             return 0;
         }
+        self.transfer_units(from, ids, to, false)
+    }
+
+    /// Moves `ids` (owned by `from`) to `to` with their cargo and drones. `on_defeat`
+    /// (Phase 103 share conditions): any army, no unit cap, and the units do not count as
+    /// given (share until death).
+    fn transfer_units(&mut self, from: ArmyId, ids: &[UnitId], to: ArmyId, on_defeat: bool) -> usize {
         let mut ids: Vec<UnitId> = ids
             .iter()
             .copied()
@@ -5292,7 +5386,7 @@ impl Skirmish {
         ids.dedup();
         let mut moved = 0;
         for id in ids {
-            if self.at_unit_cap(to) {
+            if !on_defeat && self.at_unit_cap(to) {
                 break;
             }
             // The unit with everything it carries and its pod drones.
@@ -5317,6 +5411,9 @@ impl Skirmish {
                     continue;
                 }
                 u.army = to;
+                if !on_defeat && u.given_by.is_none() {
+                    u.given_by = Some(from);
+                }
                 if u.carried_by.is_none() {
                     u.orders.clear();
                     u.path.clear();
@@ -5949,6 +6046,7 @@ impl Skirmish {
                 last_hit_by: None,
                 last_hit_by_unit: None,
                 carried_by: None,
+                given_by: None,
                 cargo: Vec::new(),
                 repeat_queue: false,
                 enh: EnhancementState {
@@ -6292,6 +6390,18 @@ impl Skirmish {
                 self.result = Some(r);
             }
             self.mission = Some(m);
+        }
+        if self.result.is_none()
+            && let Some(mut md) = self.mode.take()
+        {
+            let _p = scope("sim.mode");
+            self.scripting = true;
+            md.step(self);
+            self.scripting = false;
+            if let Some(r) = md.outcome {
+                self.result = Some(r);
+            }
+            self.mode = Some(md);
         }
         {
             let _p = scope("sim.spatial");
@@ -10015,6 +10125,8 @@ impl Skirmish {
         }
         let mut dead_commanders = Vec::new();
         let mut death_fx: Vec<DeathFx> = Vec::new();
+        // Phase 103: the enemy that last killed one of each army's units this tick (share to killer).
+        let mut killed_by: Vec<Option<ArmyId>> = vec![None; self.armies.len()];
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for id in &ids {
             let (army, killer, killer_unit, role, pos, type_id, died, naval) = {
@@ -10048,6 +10160,9 @@ impl Skirmish {
                 self.armies[army as usize].units_lost += 1;
                 if let Some(k) = killer {
                     self.armies[k as usize].kills += 1;
+                    if !self.are_allies(k, army) {
+                        killed_by[army as usize] = Some(k);
+                    }
                 }
                 if let Some(ku_id) = killer_unit
                     && let Some(ku) = self.units.get_mut(&ku_id)
@@ -10108,7 +10223,8 @@ impl Skirmish {
         if matches!(victory, VictoryCondition::Supremacy | VictoryCondition::Annihilation) {
             for ai in 0..self.armies.len() {
                 let army = ai as ArmyId;
-                if self.armies[ai].defeated {
+                // Phase 103: a mode's scripted army (survival waves) has no base to lose.
+                if self.armies[ai].defeated || self.is_scripted_army(army) {
                     continue;
                 }
                 let holds_on = self.units.values().any(|u| {
@@ -10122,13 +10238,59 @@ impl Skirmish {
                 }
             }
         }
+        let share = self.options.share;
+        if share != ShareCondition::Destroy {
+            dead_commanders.sort_unstable();
+            dead_commanders.dedup();
+        }
+        let dying = dead_commanders.clone();
         for army in dead_commanders {
+            // Phase 103 share conditions (the default destroys everything, as before).
+            match share {
+                ShareCondition::Destroy | ShareCondition::UntilDeath => {}
+                ShareCondition::FullShare | ShareCondition::ToKiller => {
+                    let to = if share == ShareCondition::FullShare {
+                        let team = self.armies[army as usize].team;
+                        let mut counts: BTreeMap<ArmyId, u32> = BTreeMap::new();
+                        for a in self
+                            .armies
+                            .iter()
+                            .filter(|a| a.id != army && a.team == team && !a.defeated && !dying.contains(&a.id))
+                        {
+                            counts.insert(a.id, 0);
+                        }
+                        for u in self.units.values().filter(|u| u.alive) {
+                            if let Some(c) = counts.get_mut(&u.army) {
+                                *c += 1;
+                            }
+                        }
+                        counts.iter().max_by_key(|(id, c)| (**c, std::cmp::Reverse(**id))).map(|(id, _)| *id)
+                    } else {
+                        killed_by[army as usize]
+                            .filter(|k| self.army(*k).is_some_and(|a| !a.defeated) && !dying.contains(k))
+                    };
+                    if let Some(to) = to {
+                        let ids: Vec<UnitId> =
+                            self.units.values().filter(|u| u.alive && u.army == army).map(|u| u.id).collect();
+                        self.transfer_units(army, &ids, to, true);
+                    }
+                }
+            }
             self.armies[army as usize].defeated = true;
             for u in self.units.values_mut() {
                 if u.army == army && u.alive {
                     u.alive = false;
                     u.hp = 0;
                     self.armies[army as usize].units_lost += 1;
+                }
+            }
+            if share == ShareCondition::UntilDeath {
+                for u in self.units.values_mut() {
+                    if u.given_by == Some(army) && u.alive {
+                        u.alive = false;
+                        u.hp = 0;
+                        self.armies[u.army as usize].units_lost += 1;
+                    }
                 }
             }
         }
@@ -10305,6 +10467,14 @@ impl Skirmish {
             m(&mut h, b"P18O");
             m(&mut h, &[self.options.victory.code()]);
             m(&mut h, &self.options.unit_cap.to_le_bytes());
+            if self.options.share != ShareCondition::default() {
+                m(&mut h, b"P103S");
+                m(&mut h, &[self.options.share.code()]);
+            }
+        }
+        if let Some(md) = &self.mode {
+            m(&mut h, b"P103M");
+            m(&mut h, &md.digest().to_le_bytes());
         }
         for (wid, w) in &self.wrecks {
             m(&mut h, &wid.to_le_bytes());

@@ -29,7 +29,7 @@ use crate::savegame;
 use crate::settings::{
     self, FACTION_KEYS, RESOLUTIONS, Settings, ShadowQuality, UiTheme, WaterQuality, validate_host_addr, validate_name,
 };
-use crate::skirmish::{Catalog, GameOptions, MapContext, VictoryCondition};
+use crate::skirmish::{Catalog, GameOptions, MapContext};
 use crate::skirmish_ai::{Difficulty, ScriptedAi};
 use crate::ui_kit::{
     Align, Canvas, ClassicPalette, Fonts, Frame, ImageStore, Rect, WState, WindowGpu, body, bold, render_png, theme,
@@ -39,6 +39,93 @@ use crate::vault::{self, Bookmark, VaultEntry, VaultIndex, VaultQuery};
 pub use first_run_screens::FirstRunStep;
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
+
+/// Phase 103: display name of a unit cap (`0` = unlimited).
+pub(crate) fn unit_cap_label(cap: u32) -> String {
+    if cap == 0 { crate::loc::tr("ui.unlimited", "Unlimited") } else { cap.to_string() }
+}
+
+/// Phase 103: display name of a share condition.
+pub(crate) fn share_label(s: crate::skirmish::ShareCondition) -> String {
+    use crate::skirmish::ShareCondition as S;
+    match s {
+        S::Destroy => crate::loc::tr("share.destroy", "Destroy"),
+        S::FullShare => crate::loc::tr("share.full", "Full Share"),
+        S::UntilDeath => crate::loc::tr("share.until_death", "Until Death"),
+        S::ToKiller => crate::loc::tr("share.killer", "To Victor"),
+    }
+}
+
+/// Phase 103: tooltip of a share condition.
+pub(crate) fn share_tooltip(s: crate::skirmish::ShareCondition) -> String {
+    use crate::skirmish::ShareCondition as S;
+    match s {
+        S::Destroy => crate::loc::tr("tt.share.destroy", "A defeated player's units are destroyed."),
+        S::FullShare => crate::loc::tr(
+            "tt.share.full",
+            "A defeated player's units are transferred to the strongest surviving ally.",
+        ),
+        S::UntilDeath => crate::loc::tr(
+            "tt.share.until_death",
+            "A defeated player's units are destroyed, including every unit they gave to allies.",
+        ),
+        S::ToKiller => {
+            crate::loc::tr("tt.share.killer", "A defeated player's units are given to the player who defeated them.")
+        }
+    }
+}
+
+/// Phase 103: the multiplayer lobby's option row (mode, unit cap, share) right of the
+/// `SLOTS & PLAYERS` label.
+fn mp_option_rects(c: Rect, left_w: f32) -> [(Rect, Action); 3] {
+    let x0 = c.x + 160.0;
+    let total = (left_w - 172.0).max(150.0);
+    let w = (total - 12.0) / 3.0;
+    let y = c.y + 82.0;
+    [
+        (Rect::new(x0, y, w, 24.0), Action::MpHostCycleMode),
+        (Rect::new(x0 + w + 6.0, y, w, 24.0), Action::MpHostCycleUnitCap),
+        (Rect::new(x0 + 2.0 * (w + 6.0), y, w, 24.0), Action::MpHostCycleShare),
+    ]
+}
+
+/// Phase 103: a lobby mode's display name (localized for built-in ids).
+fn mode_label(id: &str, name: &str) -> String {
+    crate::loc::tr(&format!("mode.{id}.name"), name)
+}
+
+/// Phase 103: a mode's tooltip by id (`modes` = what this peer knows).
+fn mode_tooltip(modes: &[crate::game_mode::GameMode], id: &str) -> String {
+    match modes.iter().find(|m| m.id == id) {
+        Some(m) => m.tooltip(),
+        None => crate::loc::tr(&format!("mode.{id}.desc"), ""),
+    }
+}
+
+/// Phase 103: a word-wrapped tooltip panel under (or above) `anchor`.
+pub(crate) fn draw_tooltip_box(c: &mut Canvas, anchor: Rect, text: &str) {
+    let st = body(13.0);
+    let w = (anchor.w + 106.0).clamp(220.0, 380.0).min(c.w - 16.0);
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(l) if c.measure(st, &format!("{l} {word}")) <= w - 16.0 => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    let h = lines.len() as f32 * 17.0 + 12.0;
+    let x = (anchor.right() - w).clamp(8.0, (c.w - w - 8.0).max(8.0));
+    let y = if anchor.bottom() + 4.0 + h <= c.h - 8.0 { anchor.bottom() + 4.0 } else { (anchor.y - 4.0 - h).max(8.0) };
+    let r = Rect::new(x, y, w, h);
+    c.rect(r, [0.02, 0.04, 0.06, 0.96]);
+    c.panel(r);
+    for (i, l) in lines.iter().enumerate() {
+        c.text(r.x + 8.0, r.y + 6.0 + i as f32 * 17.0, st, l, theme::TEXT);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Public entry types
@@ -157,7 +244,7 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         && let Ok(launch) = lob.launch()
     {
         let (mut session, map, meshes) =
-            build_skirmish_from_menu(game_dir, &launch, state.ai_difficulty, state.game_options)?;
+            build_skirmish_from_menu(game_dir, &launch, state.ai_difficulty, state.game_options, &state.game_mode)?;
         let (w, h) = opts.size.unwrap_or(state.settings.resolution);
         session.muted = state.settings.master_volume == 0;
         return crate::play::run_play_window(Some(game_dir), session, map, meshes, w, h);
@@ -253,8 +340,11 @@ enum Action {
     // Skirmish extras
     Skirmish(LobbyAction),
     CycleAiDiff,
-    CycleVictory,
+    /// Phase 103: game mode (victory variants, king of the hill, survival, mod modes).
+    CycleMode,
     CycleUnitCap,
+    /// Phase 103: share condition.
+    CycleShare,
     // Multiplayer Hub
     Focus(FocusField),
     ToggleMpUseCode,
@@ -267,6 +357,10 @@ enum Action {
     MpHostNextMap,
     MpHostPrevMap,
     MpHostSeedRandom,
+    /// Phase 103: host game options (mode, unit cap, share condition).
+    MpHostCycleMode,
+    MpHostCycleUnitCap,
+    MpHostCycleShare,
     MpHostMoveSlot(usize),
     MpHostCycleKind(usize),
     MpHostCycleFaction(usize),
@@ -366,6 +460,9 @@ struct MenuState {
     lobby: Option<LobbyState>,
     ai_difficulty: Difficulty,
     game_options: GameOptions,
+    /// Phase 103: the skirmish game mode and every mode offered (built-in, mods, user).
+    game_mode: crate::game_mode::GameMode,
+    modes: Vec<crate::game_mode::GameMode>,
     vault_dir: PathBuf,
     vault_index: VaultIndex,
     replays: Vec<ReplayItem>,
@@ -455,6 +552,8 @@ impl MenuState {
             lobby,
             ai_difficulty: Difficulty::Normal,
             game_options: GameOptions::default(),
+            game_mode: crate::game_mode::builtin_modes().remove(0),
+            modes: crate::game_mode::all_modes().0,
             vault_dir,
             vault_index: VaultIndex::default(),
             replays: Vec::new(),
@@ -1272,12 +1371,36 @@ impl MenuState {
         let mut cy = lobby::info_options_top(info_y, size);
         let cw = (info_w - 110.0).max(90.0);
         if info_w >= 210.0 && cy + 90.0 <= seed_y - 4.0 {
-            for act in [Action::CycleAiDiff, Action::CycleVictory, Action::CycleUnitCap] {
+            // Phase 103: AI / mode / unit cap always; the share condition when it fits, else
+            // beside the unit cap.
+            for act in [Action::CycleAiDiff, Action::CycleMode, Action::CycleUnitCap] {
                 out.push((Rect::new(info_x + 106.0, cy, cw, 26.0), act));
                 cy += 30.0;
             }
+            if cy + 26.0 <= seed_y - 4.0 {
+                out.push((Rect::new(info_x + 106.0, cy, cw, 26.0), Action::CycleShare));
+            } else if cw >= 200.0 {
+                let half = (cw - 6.0) * 0.5;
+                if let Some((r, _)) = out.iter_mut().find(|(_, a)| matches!(a, Action::CycleUnitCap)) {
+                    r.w = half;
+                }
+                out.push((Rect::new(info_x + 106.0 + half + 6.0, cy - 30.0, half, 26.0), Action::CycleShare));
+            }
         }
         out
+    }
+
+    /// Phase 103: tooltip of a skirmish option cycler.
+    fn skirmish_tooltip(&self, act: &Action) -> Option<String> {
+        match act {
+            Action::CycleMode => Some(self.game_mode.tooltip()),
+            Action::CycleUnitCap => Some(crate::loc::tr(
+                "tt.unit_cap",
+                "Most units (and started constructions) each army may have at once.",
+            )),
+            Action::CycleShare => Some(share_tooltip(self.game_options.share)),
+            _ => None,
+        }
     }
 
     fn draw_skirmish(&self, c: &mut Canvas) {
@@ -1306,22 +1429,52 @@ impl MenuState {
                     c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), "AI LEVEL", theme::DIM, Align::Left);
                     c.cycler(r, self.ai_difficulty.name(), st);
                 }
-                Action::CycleVictory => {
-                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), "VICTORY", theme::DIM, Align::Left);
-                    c.cycler(r, self.game_options.victory.label(), st);
+                Action::CycleMode => {
+                    let lbl = crate::loc::tr("ui.mode", "MODE");
+                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                    c.cycler(r, &self.game_mode.label(), st);
                 }
                 Action::CycleUnitCap => {
-                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), "UNIT CAP", theme::DIM, Align::Left);
-                    let lbl = if self.game_options.unit_cap == 0 {
-                        "Unlimited".to_string()
+                    let lbl = crate::loc::tr("ui.unit_cap", "UNIT CAP");
+                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                    c.cycler(r, &unit_cap_label(self.game_options.unit_cap), st);
+                }
+                Action::CycleShare => {
+                    let lbl = crate::loc::tr("ui.share", "SHARE");
+                    if r.x > self.skirmish_label_x(c.w, c.h) + 120.0 {
+                        // Beside the unit cap: the label goes into the cycler.
+                        c.cycler(r, &format!("{lbl}: {}", share_label(self.game_options.share)), st);
                     } else {
-                        self.game_options.unit_cap.to_string()
-                    };
-                    c.cycler(r, &lbl, st);
+                        c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                        c.cycler(r, &share_label(self.game_options.share), st);
+                    }
                 }
                 _ => {}
             }
         }
+        // Phase 103: hover tooltips for the option cyclers.
+        for (r, act) in self.skirmish_widgets(c.w, c.h) {
+            if c.is_hover(r)
+                && let Some(tip) = self.skirmish_tooltip(&act)
+            {
+                draw_tooltip_box(c, r, &tip);
+            }
+        }
+    }
+
+    /// Phase 103: a client's tooltip for the lobby's game options.
+    fn mp_options_tooltip(&self, ls: &crate::net_lobby::NetLobbyState) -> String {
+        let mode = mode_tooltip(&self.modes, &ls.mode_id);
+        format!("{} {}", mode, share_tooltip(ls.options.share)).trim().to_string()
+    }
+
+    /// Left edge of the option cyclers' labels on the skirmish screen.
+    fn skirmish_label_x(&self, w: f32, h: f32) -> f32 {
+        self.skirmish_widgets(w, h)
+            .iter()
+            .find(|(_, a)| matches!(a, Action::CycleAiDiff))
+            .map(|(r, _)| r.x - 106.0)
+            .unwrap_or(0.0)
     }
 
     // ---- Multiplayer Hub -----------------------------------------------------
@@ -1465,6 +1618,9 @@ impl MenuState {
                     out.push((Rect::new(c.x + 12.0, c.y + 44.0, mw - 120.0, 28.0), Action::MpHostNextMap));
                 }
                 out.push((Rect::new(c.x + 12.0 + mw - 112.0, c.y + 44.0, 112.0, 28.0), Action::MpHostSeedRandom));
+                if st.coop.is_none() {
+                    out.extend(mp_option_rects(c, left_w));
+                }
                 let _ = Action::MpHostPrevMap;
                 for i in 0..st.slots.len() {
                     let y = c.y + 116.0 + i as f32 * 32.0;
@@ -1689,6 +1845,21 @@ impl MenuState {
                     c.cycler(r, &lbl, st);
                 }
                 Action::MpHostSeedRandom => c.button(r, "NEW SEED", st),
+                Action::MpHostCycleMode => {
+                    if let Some(ls) = lobby_state {
+                        c.cycler(r, &mode_label(&ls.mode_id, &ls.mode_name), st);
+                    }
+                }
+                Action::MpHostCycleUnitCap => {
+                    if let Some(ls) = lobby_state {
+                        c.cycler(r, &format!("CAP {}", unit_cap_label(ls.options.unit_cap)), st);
+                    }
+                }
+                Action::MpHostCycleShare => {
+                    if let Some(ls) = lobby_state {
+                        c.cycler(r, &share_label(ls.options.share), st);
+                    }
+                }
                 Action::MpHostCycleKind(i) => {
                     if let Some(ls) = lobby_state {
                         let lbl = match ls.slots[i].kind {
@@ -1747,6 +1918,39 @@ impl MenuState {
             }
         }
         self.draw_room_extras(c);
+        // Phase 103: game options — the host's cyclers (above), every client sees them as text.
+        if let Some(ls) = lobby_state.filter(|ls| ls.coop.is_none()) {
+            let rects = mp_option_rects(cnt, left_w);
+            if !is_host {
+                let line = format!(
+                    "{} | {} {} | {}",
+                    mode_label(&ls.mode_id, &ls.mode_name),
+                    crate::loc::tr("ui.unit_cap", "UNIT CAP"),
+                    unit_cap_label(ls.options.unit_cap),
+                    share_label(ls.options.share)
+                );
+                let span = Rect::new(rects[0].0.x, rects[0].0.y, rects[2].0.right() - rects[0].0.x, rects[0].0.h);
+                let fit = c.fonts.fit(body(13.0), &line, span.w);
+                c.text_in(span, body(13.0), &fit, theme::ACCENT, Align::Left);
+                if c.is_hover(span) {
+                    draw_tooltip_box(c, span, &self.mp_options_tooltip(ls));
+                }
+            } else {
+                for (r, act) in rects {
+                    if c.is_hover(r) {
+                        let tip = match act {
+                            Action::MpHostCycleMode => mode_tooltip(&self.modes, &ls.mode_id),
+                            Action::MpHostCycleUnitCap => crate::loc::tr(
+                                "tt.unit_cap",
+                                "Most units (and started constructions) each army may have at once.",
+                            ),
+                            _ => share_tooltip(ls.options.share),
+                        };
+                        draw_tooltip_box(c, r, &tip);
+                    }
+                }
+            }
+        }
 
         let bar_msg = match lobby_state {
             Some(ls) if is_host => match ls.start_check() {
@@ -2458,9 +2662,23 @@ impl MenuState {
                 self.ai_difficulty = Difficulty::ALL[(i + 1) % Difficulty::ALL.len()];
                 self.set_status(format!("AI {}: {}", self.ai_difficulty.name(), self.ai_difficulty.describe()), false);
             }
-            Action::CycleVictory => {
-                let i = VictoryCondition::ALL.iter().position(|v| *v == self.game_options.victory).unwrap_or(0);
-                self.game_options.victory = VictoryCondition::ALL[(i + 1) % VictoryCondition::ALL.len()];
+            Action::CycleMode => {
+                if self.modes.is_empty() {
+                    self.modes = crate::game_mode::builtin_modes();
+                }
+                let i = self.modes.iter().position(|m| m.id == self.game_mode.id).map_or(0, |i| i + 1);
+                self.game_mode = self.modes[i % self.modes.len()].clone();
+                self.game_mode.apply_options(&mut self.game_options);
+                self.set_status(format!("{}: {}", self.game_mode.label(), self.game_mode.tooltip()), false);
+            }
+            Action::CycleShare => {
+                let all = crate::skirmish::ShareCondition::ALL;
+                let i = all.iter().position(|v| *v == self.game_options.share).unwrap_or(0);
+                self.game_options.share = all[(i + 1) % all.len()];
+                self.set_status(
+                    format!("{}: {}", share_label(self.game_options.share), share_tooltip(self.game_options.share)),
+                    false,
+                );
             }
             Action::CycleUnitCap => {
                 let i = UNIT_CAPS.iter().position(|c| *c == self.game_options.unit_cap).unwrap_or(0);
@@ -2528,6 +2746,38 @@ impl MenuState {
                 if let MpSession::Host(ref mut host) = self.mp_session {
                     host.edit(|s| {
                         s.cycle_faction(i);
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleMode => {
+                if self.modes.is_empty() {
+                    self.modes = crate::game_mode::builtin_modes();
+                }
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    let i = self.modes.iter().position(|m| m.id == host.state.mode_id).map_or(0, |i| i + 1);
+                    let next = self.modes[i % self.modes.len()].clone();
+                    host.edit(|s| {
+                        s.set_mode(&next);
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleUnitCap => {
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        let i = UNIT_CAPS.iter().position(|c| *c == s.options.unit_cap).unwrap_or(0);
+                        s.options.unit_cap = UNIT_CAPS[(i + 1) % UNIT_CAPS.len()];
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleShare => {
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        let all = crate::skirmish::ShareCondition::ALL;
+                        let i = all.iter().position(|v| *v == s.options.share).unwrap_or(0);
+                        s.options.share = all[(i + 1) % all.len()];
                         Vec::new()
                     });
                 }
@@ -3231,6 +3481,7 @@ impl ShellApp {
                     &launch,
                     self.state.ai_difficulty,
                     self.state.game_options,
+                    &self.state.game_mode,
                 ) {
                     Ok((mut sess, map, meshes)) => {
                         sess.muted = self.state.settings.master_volume == 0;
@@ -3950,7 +4201,7 @@ pub fn cmd_first_run(args: &[String]) -> Result<(), String> {
     if ticks > 0 {
         let t0 = Instant::now();
         let (mut session, _map, _meshes) =
-            build_skirmish_from_menu(&st.game_dir, &launch, st.ai_difficulty, st.game_options)?;
+            build_skirmish_from_menu(&st.game_dir, &launch, st.ai_difficulty, st.game_options, &st.game_mode)?;
         println!("[play] match built in {:.1}s", t0.elapsed().as_secs_f32());
         while session.world.tick() < ticks {
             for ai in &mut session.ais {
@@ -3977,9 +4228,10 @@ fn build_skirmish_from_menu(
     launch: &crate::lobby::LobbyLaunch,
     ai_diff: Difficulty,
     game_options: GameOptions,
+    mode: &crate::game_mode::GameMode,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let (mut session, map, meshes) = lobby::build_match(game_dir, launch)?;
-    session.world.set_options(game_options);
+    // Phase 103: the mode may ally the players and add its wave army before the world exists.
+    let (mut session, map, meshes) = lobby::build_match(game_dir, launch, game_options, Some(mode))?;
     session.ais = session
         .world
         .armies()
@@ -4060,7 +4312,7 @@ fn start_net_host_match(
             let seed = launch.state.seed;
             launch.into_coop_transport(crate::net::coop_handshake(&l.source, &catalog, &map, seed, 0)?)?
         }
-        None => launch.into_transport(&map.starts)?,
+        None => launch.into_transport_on(&map, &catalog)?,
     };
     // Phase 64: the lobby listener / invite code keep accepting rejoins during the match.
     host.enable_rejoin(None, &hs, std::time::Duration::from_secs(20))?;
@@ -4100,6 +4352,7 @@ fn start_net_client_match(
 mod tests {
     use super::*;
     use crate::replay::ReplayHeader;
+    use crate::skirmish::VictoryCondition;
     use crate::ui_kit::hit_test;
 
     fn sample_vault_entry(name: &str, map_id: &str) -> VaultEntry {
@@ -4252,7 +4505,7 @@ mod tests {
         let d0 = st.ai_difficulty;
         st.click(1280.0, 800.0, dx, dy);
         assert_ne!(st.ai_difficulty, d0);
-        let (wx, wy) = sws.iter().find(|(_, a)| matches!(a, Action::CycleVictory)).unwrap().0.center();
+        let (wx, wy) = sws.iter().find(|(_, a)| matches!(a, Action::CycleMode)).unwrap().0.center();
         let v0 = st.game_options.victory;
         st.click(1280.0, 800.0, wx, wy);
         assert_ne!(st.game_options.victory, v0);
@@ -4265,6 +4518,7 @@ mod tests {
             rules: crate::skirmish::RULES_VERSION,
             mission: None,
             build: String::new(),
+            mode: None,
         };
     }
 
@@ -4999,7 +5253,8 @@ mod tests {
                 armies: vec![(0, "uef".into(), 1), (1, "cybran".into(), 2)],
                 human: Some(0),
             };
-            let _ = build_skirmish_from_menu(dir, &launch, Difficulty::Easy, GameOptions::default()).err();
+            let mode = crate::game_mode::builtin_modes().remove(0);
+            let _ = build_skirmish_from_menu(dir, &launch, Difficulty::Easy, GameOptions::default(), &mode).err();
             assert!(build_tutorial_from_menu(dir).is_err(), "{code}: tutorial built from broken data");
         }
     }

@@ -1344,7 +1344,11 @@ mod tests {
             ArmySetup { name: "Bob".into(), faction: 2, start: (200 * SCALE, 200 * SCALE), team: 1 },
         ];
         let mut rec = ReplayRecorder::new(map_id, seed, setups);
-        rec.set_options(GameOptions { victory: VictoryCondition::Assassination, unit_cap: 500 });
+        rec.set_options(GameOptions {
+            victory: VictoryCondition::Assassination,
+            unit_cap: 500,
+            ..GameOptions::default()
+        });
         rec.set_mission(mission.map(str::to_string));
         let mut r = rec.finish(1200, 0x1234_5678_9abc_def0);
         r.header.rules = rules;

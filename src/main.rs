@@ -31,6 +31,7 @@ mod first_run;
 mod flowfield;
 mod formation;
 mod fuzz;
+mod game_mode;
 mod gamepad;
 mod gltf;
 mod gpu_ctx;
@@ -164,6 +165,9 @@ fn print_usage() {
         "  farust mapgen-check [GAME_DIR] [--seeds 1-100] [--sizes 5,10,20] [--threads N] [--max-ticks T] [--out DIR] [--no-ai] [--no-desync-check] [--tolerance PCT] [--json FILE]  (Phase 102 exit harness)"
     );
     eprintln!(
+        "  farust modes | farust mode-lint <FILE.farust-mode|ID> [GAME_DIR] [--map ID]   (Phase 103: game modes)"
+    );
+    eprintln!(
         "  farust mission-lint <FILE> [GAME_DIR] [--map DIR|ID] [--run TICKS] [--human-ai D] [--trace MIN]   (Phase 88: mission validation, unreachable objectives)"
     );
     eprintln!(
@@ -228,7 +232,7 @@ fn print_usage() {
     );
     eprintln!("  farust fuzz-parsers [GAME_DIR] [--iters N] [--seed S] [--no-real]");
     eprintln!(
-        "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]"
+        "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]"
     );
     eprintln!(
         "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]"
@@ -259,7 +263,7 @@ fn print_usage() {
     eprintln!("  farust replay upload <FILE> [--rendezvous HOST:PORT] [--vault DIR]");
     eprintln!("  farust replay download <CODE> [--rendezvous HOST:PORT] [--vault DIR] [--out FILE] [GAME_DIR]");
     eprintln!(
-        "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS]] [--play] [--mute] [--size WxH] [--headless-ticks N]"
+        "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS]] [--play] [--mute] [--size WxH] [--headless-ticks N]"
     );
     eprintln!(
         "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--play] [--mute] [--size WxH] [--headless-ticks N]"
@@ -499,6 +503,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "mapgen" => mapgen::cmd_mapgen(args),
         "mapgen-check" => mapgen_check::cmd_mapgen_check(args),
         "mission-lint" => pack_lint::cmd_mission_lint(args),
+        "mode-lint" => game_mode::cmd_mode_lint(args),
+        "modes" => game_mode::cmd_modes(args),
         "map-editor" => map_author::cmd_map_editor(args),
         "meshes" => cmd_meshes(args),
         "mesh" => cmd_mesh(args),
@@ -1482,6 +1488,8 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--factions"
             || a == "--ai"
             || a == "--victory"
+            || a == "--mode"
+            || a == "--share"
             || a == "--unit-cap"
             || a == "--max-ticks"
             || a == "--speed"
@@ -1613,6 +1621,14 @@ fn parse_skirmish_setup(
 
 fn parse_game_options(args: &[String]) -> Result<skirmish::GameOptions, String> {
     let mut opts = skirmish::GameOptions::default();
+    // Phase 103: a game mode sets the victory condition (an explicit --victory overrides it).
+    if let Some(m) = flag_str(args, "--mode") {
+        game_mode::find_mode(m)?.apply_options(&mut opts);
+    }
+    if let Some(s) = flag_str(args, "--share") {
+        opts.share = skirmish::ShareCondition::parse(s)
+            .ok_or_else(|| format!("unknown share condition '{s}' (destroy, full-share, until-death, to-killer)"))?;
+    }
     if let Some(v) = flag_str(args, "--victory") {
         opts.victory = skirmish::VictoryCondition::parse(v).ok_or_else(|| {
             format!("unknown victory condition '{v}' (assassination, supremacy, annihilation, sandbox)")
@@ -1622,6 +1638,14 @@ fn parse_game_options(args: &[String]) -> Result<skirmish::GameOptions, String> 
         opts.unit_cap = cap_s.parse::<u32>().map_err(|_| format!("invalid --unit-cap '{cap_s}'"))?;
     }
     Ok(opts)
+}
+
+/// Phase 103: `--mode ID|FILE` — the game mode when it has rules (hill / waves).
+fn parse_game_mode(args: &[String]) -> Result<Option<game_mode::GameMode>, String> {
+    match flag_str(args, "--mode") {
+        Some(m) => Ok(Some(game_mode::find_mode(m)?).filter(|m| m.has_rules())),
+        None => Ok(None),
+    }
 }
 
 /// Phase 53: `--personality rush,turtle` (per army, cycled; default balanced).
@@ -1656,19 +1680,11 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
     let map = skirmish::MapContext::load(&game_dir, map_name)?;
     let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
     let diffs = parse_ai_diffs(args, setup.len())?;
-    let mut world = skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?.with_options(options);
+    let mode = parse_game_mode(args)?;
+    let setups = skirmish::Skirmish::on_map_setups(&map, &setup)?;
+    let mut world = game_mode::build_world(catalog, &map, setups, seed, options, mode.as_ref())?;
     let record_out = flag_str(args, "--record").map(PathBuf::from);
-    let mut recorder = record_out.as_ref().map(|_| {
-        let setups: Vec<skirmish::ArmySetup> = world
-            .armies()
-            .iter()
-            .map(|a| skirmish::ArmySetup { name: a.name.clone(), faction: a.faction, start: a.start, team: a.team })
-            .collect();
-        let mut rec = replay::ReplayRecorder::new(&map.map_id, seed, setups);
-        rec.set_mission(world.mission_source());
-        rec.set_options(options);
-        rec
-    });
+    let mut recorder = record_out.as_ref().map(|_| replay::ReplayRecorder::for_world(&map.map_id, &world));
     let pers = parse_personalities(args, setup.len())?;
     let mut ais: Vec<skirmish_ai::ScriptedAi> = (0..setup.len())
         .map(|i| skirmish_ai::ScriptedAi::with_personality(i as skirmish::ArmyId, diffs[i], pers[i]))
@@ -1839,6 +1855,10 @@ fn print_skirmish_status(world: &skirmish::Skirmish) {
                 .unwrap_or_else(|| "dead".into())
         ));
     }
+    // Phase 103: hill score / wave progress.
+    if let Some(m) = world.mode() {
+        line.push_str(&format!(" | {}", m.status_line(world)));
+    }
     println!("{line}");
 }
 
@@ -1904,7 +1924,9 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
         let diffs = parse_ai_diffs(args, setup.len())?;
         let pers = parse_personalities(args, setup.len())?;
-        let world = skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?.with_options(options);
+        let mode = parse_game_mode(args)?;
+        let setups = skirmish::Skirmish::on_map_setups(&map, &setup)?;
+        let world = game_mode::build_world(catalog, &map, setups, seed, options, mode.as_ref())?;
         let mut sess = play::PlaySession::new(world, 0, spectate, speed);
         for ai in &mut sess.ais {
             let d = diffs.get(ai.army as usize).copied().unwrap_or_default();
@@ -2480,7 +2502,7 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
             team: i as u8,
         })
         .collect();
-    let hs = net::Handshake {
+    let mut hs = net::Handshake {
         map_id: map.map_id.clone(),
         seed,
         setups,
@@ -2496,10 +2518,15 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         factions: Vec::new(),
         map_hash: 0,
         map_dir: None,
-    }
-    .with_factions(&catalog)
-    // Phase 88: clients without this exact map receive it during the handshake.
-    .with_map_files(&scenario::find_map(&game_dir, map_name)?)?;
+        // Phase 103: `--mode` / `--victory` / `--unit-cap` / `--share` travel in the handshake.
+        options: parse_game_options(args)?,
+        game_mode: parse_game_mode(args)?.map(|m| m.source),
+    };
+    game_mode::prepare_handshake(&mut hs, &catalog, &map)?;
+    let hs = hs
+        .with_factions(&catalog)
+        // Phase 88: clients without this exact map receive it during the handshake.
+        .with_map_files(&scenario::find_map(&game_dir, map_name)?)?;
     let opts = HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai };
     host_handshake(args, opts, &game_dir, catalog, map, hs)
 }
@@ -3190,7 +3217,7 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
                 let v = args.get(i).ok_or("--threads needs value")?;
                 threads = v.parse::<usize>().map_err(|_| format!("invalid --threads '{v}'"))?.max(1);
             }
-            "--victory" | "--unit-cap" => {
+            "--victory" | "--unit-cap" | "--share" | "--mode" => {
                 i += 1;
             }
             "--out" => {
@@ -3219,6 +3246,9 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
 
     let game_dir = game_dir.unwrap_or_else(scd::default_game_dir);
     let options = parse_game_options(args)?;
+    if parse_game_mode(args)?.is_some() {
+        return Err("ai-arena plays victory-only modes; use `farust skirmish --mode` for hill / survival".into());
+    }
     let catalog = skirmish::Catalog::load(&game_dir)?;
 
     let faction_parts: Vec<&str> = factions_arg.split(',').map(str::trim).collect();

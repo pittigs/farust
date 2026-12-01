@@ -3770,11 +3770,98 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   the multiplayer lobby has no own random-map row (generate in SKIRMISH, then host it); islands
   maps lint with the expected "amphibious units only" warnings.
 
-### Phase 103 — Game modes (in progress — claimed by the "Continue Phased Work Plan" session)
+### Phase 103 — Game modes (done)
 - Survival waves, king of the hill, assassination/supremacy/annihilation variants,
   unit caps and share conditions as lobby options, all as data-driven mission rules.
 - Exit: each mode plays a full AI match headless with the expected win condition and
   a verifying replay.
+- **Mode files** (`src/game_mode.rs`, `*.farust-mode`, line-based like missions, `#` comments):
+  `mode ID "NAME"`, `describe "TOOLTIP"`, `victory assassination|supremacy|annihilation|sandbox`;
+  king of the hill: `hill center|X,Z|MARKER radius R`, `hill_points P` (per second), `hill_target N`,
+  `time_limit m:ss`; survival: `players allied`, `wave_army "NAME" faction KEY`, `spawn edges` (or
+  `spawn X,Z|MARKER` lines), `per_player`, `wave m:ss TOKEN xN …` (tokens `tank scout artillery t2 t3
+  interceptor bomber gunship experimental` resolve against the wave army's faction with fallback
+  to a lower tier, or a literal blueprint id), `survive waves` and/or `survive m:ss`. Every bad line
+  is reported with its number; whole-file rules (a hill needs a target or a limit, waves need a
+  wave army and a survive rule, not hill + waves). Six built-ins compiled in from `data/modes/`
+  (assassination — the default — supremacy, annihilation, koth, survival, sandbox); mods ship more in
+  `modes/*.farust-mode` (Phase 88 packs, load order) and users in `<data>/farust/modes/`; an id
+  already taken is skipped with a warning. `farust modes` lists them, `farust mode-lint FILE|ID
+  [GAME_DIR] [--map ID]` checks syntax, the wave faction and every token against the catalog
+  (fallbacks are warnings), markers / hill / spawns on the map.
+- **Sim** (`RULES_VERSION` 18 → **19**): victory-only modes are just `GameOptions::victory` (nothing
+  installed). A rules mode installs a `ModeRuntime` (boxed in `Skirmish::mode`, stepped after the
+  mission each tick with script orders unrestricted; its digest — scores, holder, wave index,
+  spawned count, outcome — is mixed into the state hash only when present). KOTH: every second the
+  live non-air, non-structure, uncarried units inside the hill radius are counted per team; one
+  team alone scores `hill_points`; first to the target wins, at the time limit the best score wins
+  (tie = draw); assassination etc. still apply. Survival: the mode's setup step (once, when the
+  match is created — handshakes and replays store the result) puts every player on team 0 and
+  appends the wave army (its own team, start = first spawn point); install removes its Commander.
+  `spawn edges` = corners / edge midpoints inset 1/14, ≥ 35 % of the short side from every player
+  start (else the farthest), snapped to land reachable from army 0. Waves spawn in formation at
+  rotating spawn points and attack-move at the nearest player unit; idle wave units re-target every
+  5 s. Players win when every wave has spawned and died (or at the survive time); they lose when
+  all are defeated (the normal result: the wave army's team is the last standing). Scripted armies
+  skip the supremacy / annihilation check and get no AI decisions.
+- **Share conditions** (`GameOptions::share`, FA lobby option): `destroy` (default, the old rule),
+  `full-share` (units go to the strongest surviving ally — most units, then lowest id),
+  `until-death` (destroyed, and every unit the army gave to allies via `GiveUnits` dies too —
+  units remember their first donor), `to-killer` (given to the enemy that killed its Commander /
+  last unit that tick; destroyed when unknown). Transfers on defeat ignore the unit cap and keep
+  cargo / drones with their carrier. Mixed into the hash only when not `destroy`, so default games
+  hash exactly as before: `sim-run --ticks 10000` stays `35db8f2bd7a6faf2`, golden AI hashes
+  unchanged (no re-pin).
+- **Wire / replays**: `PROTOCOL_VERSION` 25 → **26** — the lockstep handshake carries the options
+  (victory, unit cap, share) and the rules-mode source (multiplayer used to always play default
+  options), the lobby state carries options + mode id / name (the source stays host-side until the
+  handshake). `farust host --mode M --victory V --unit-cap N --share S`. Replay **v8** (v7 on the
+  branch; Phase 96 took v7 for the build id, so the merge made this v8): share condition after the
+  unit cap, mode source after the build id, up to 16 armies (v1–v7 still read); rules 18 added to
+  the legacy build table (`src/legacy.rs`);
+  `ReplayRecorder::for_world` records options / mission / mode — the play auto-recorder and the
+  net desync dump used to drop the options.
+- **AI** (small, mode-gated): scripted armies are never focus enemies or enemy starts; KOTH armies
+  gather on the hill (so they contest it); in supremacy / annihilation and survival the target
+  choice also hunts — visible enemy units, and (supremacy / annihilation) every mass point the team
+  does not hold, swept points skipped for 5 min — which fixes armies bouncing forever on a razed
+  start while outlying extractors kept the loser alive. Survival armies have no base to attack and
+  defend / clear waves.
+- **Lobby / menu**: skirmish screen MODE cycler (all modes; sets the victory condition), UNIT CAP,
+  SHARE (own row, or beside the cap on small screens) with word-wrapped hover tooltips; the
+  multiplayer room has a host row MODE / CAP / SHARE (clients see the line + tooltip); CLI
+  `skirmish` / `play` `--mode` / `--share` (`ai-arena` takes victory-only modes). HUD: hill score /
+  holder / time or wave n/N, hostiles, next wave, hold timer under the clock; victory banner for every
+  teammate of the winner. New loc keys (`ui.mode`, `ui.unit_cap`, `ui.share`, `ui.unlimited`,
+  `share.*`, `tt.share.*`, `tt.unit_cap`, `mode.<id>.name/desc`, `mode.hud.*`) in all 11 tables
+  (machine-translated, marked).
+- **Exit met** (synthetic 512 × 512 map + the synthetic FA-like catalog, no game data; hard AIs;
+  every run records a replay, round-trips the v7 codec, re-simulates without AI to the same final
+  tick + hash with checkpoints, and replays on a 4-thread pool to the same result / tick / hash):
+  `phase103_exit_assassination` (army 1 wins at tick 8 993, the loser's Commander dead),
+  `…_supremacy` (army 1 at 14 905, nothing of the loser left), `…_annihilation` (army 1 at 14 905),
+  `…_king_of_the_hill` (2v2 on four corners, full share: team 1 wins by the hill 300 : 55 at tick
+  12 160 with the other team alive), `…_survival` (two allied AIs vs 10 per-player waves: all 80
+  wave units destroyed, players win at 10 763), `phase103_survival_overruns_an_idle_player` (a
+  data-only mod-style mode: 24 + 20 units overrun an idle Commander → the wave army wins). With FA
+  data (`phase103_exit_modes_on_fa_data`, SCMP_013, uef + aeon, seed 7): KOTH won by the hill
+  300 : 10 at tick 7 870, survival won by the players with every wave destroyed at 10 241; both
+  replays verify and 1t == 4t. CLI on SCMP_013 survival hard + hard, seeds 1–4 × two faction pairs:
+  players win 7 / 8.
+- Tests: built-in parse + lint, every-error-by-line, mod / user discovery with duplicates and broken
+  files, survival setups (allied, wave army, no Commander, token resolution, spawns away from bases),
+  all four share conditions with real combat, handshake + lobby state codecs and
+  `world_from_handshake`, default options / victory-only modes hash exactly like before.
+  `FA_PATH=/nonexistent cargo test --release` 724/724 (two runs in parallel), clippy
+  `-D warnings` and fmt clean; FA-data run of `phase103_exit_modes_on_fa_data` passes.
+- Leftovers: KOTH has one hill (no rotating / multiple hills) and the AI only gathers there (no
+  dedicated hold-vs-raid logic); survival waves are a fixed schedule (no endless mode, no
+  difficulty scaling beyond `per_player`), land spawns only check land reachability from army 0
+  and air waves spawn at the same points; `to-killer` without a known killer destroys; FA's "full
+  share" picks the highest-*rated* ally, farust the one with most units; ai-arena / mapgen-check /
+  ranked do not take rules modes; a client's tooltip for a mod mode it lacks shows only the name
+  (mode sources travel at START, not in the lobby); HUD glyph font draws CJK mode text only with an
+  installed FA table.
 
 ### Phase 104 — Challenges & achievements (planned)
 - Hand-made challenge scenarios (defend X minutes, eco race, micro tests) with

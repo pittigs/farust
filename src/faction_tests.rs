@@ -235,7 +235,7 @@ fn synthetic_faction_roots(d: &FactionDef, out: &mut BTreeMap<String, Value>) {
     }
 }
 
-fn synthetic_fa_roots() -> BTreeMap<String, Value> {
+pub(crate) fn synthetic_fa_roots() -> BTreeMap<String, Value> {
     let mut roots = BTreeMap::new();
     for d in builtin() {
         synthetic_faction_roots(d, &mut roots);

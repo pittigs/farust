@@ -1088,4 +1088,4 @@ pub fn decode_wire(data: &[u8], pos: &mut usize) -> Result<Vec<FactionWire>, Str
 
 #[cfg(test)]
 #[path = "faction_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -36,7 +36,7 @@ use crate::pathfinding::PathGrid;
 use crate::sim::SCALE;
 use crate::skirmish::{
     ArmyId, Command, Faction, OVERCHARGE_ENERGY_COST, OVERCHARGE_RANGE, Role, Skirmish, Unit, UnitId, UnitOrder,
-    UnitType, isqrt,
+    UnitType, VictoryCondition, isqrt,
 };
 
 /// One world unit in milli-units.
@@ -931,6 +931,10 @@ impl ScriptedAi {
     /// Commands for this tick (empty on non-decision ticks).
     pub fn decide(&mut self, w: &Skirmish) -> Vec<Command> {
         let _p = crate::profiler::scope("ai.decide");
+        // Phase 103: a game mode's scripted army (survival waves) is driven by the mode only.
+        if w.is_scripted_army(self.army) {
+            return Vec::new();
+        }
         match &mut self.brain {
             Brain::Legacy(l) => l.decide(w),
             Brain::Smart(s) => s.decide(w),
@@ -1098,6 +1102,13 @@ fn eco_value(w: &Skirmish, u: &Unit) -> i32 {
 
 /// Deterministic focus enemy shared by a whole team: the alive enemy army whose start is
 /// closest (summed) to the team's alive starts, ties by lower army id.
+/// Phase 103: the enemy must be hunted down rather than beheaded (supremacy / annihilation,
+/// or a survival mode's waves).
+fn hunting(w: &Skirmish) -> bool {
+    matches!(w.options().victory, VictoryCondition::Supremacy | VictoryCondition::Annihilation)
+        || w.mode().is_some_and(|m| m.wave_army.is_some())
+}
+
 fn focus_enemy(w: &Skirmish, me: ArmyId) -> Option<(ArmyId, (i64, i64))> {
     let team = w.army(me)?.team;
     let mates: Vec<(i64, i64)> = w.armies().iter().filter(|a| a.team == team && !a.defeated).map(|a| a.start).collect();
@@ -1106,7 +1117,9 @@ fn focus_enemy(w: &Skirmish, me: ArmyId) -> Option<(ArmyId, (i64, i64))> {
     // (orders toward one outside are clamped to the border, where the army would idle).
     let inside = w.armies().iter().any(|a| !a.defeated && a.team != team && w.in_playable(a.start.0, a.start.1));
     for a in w.armies() {
-        if a.defeated || a.team == team || (inside && !w.in_playable(a.start.0, a.start.1)) {
+        // Phase 103: a mode's scripted army (survival waves) has no base to attack.
+        if a.defeated || a.team == team || (inside && !w.in_playable(a.start.0, a.start.1)) || w.is_scripted_army(a.id)
+        {
             continue;
         }
         let s: i64 = mates.iter().map(|&m| dist(m, a.start)).sum();
@@ -1619,7 +1632,7 @@ impl Smart {
         let mut enemy_starts = Vec::new();
         let mut ally_starts = Vec::new();
         for x in w.armies() {
-            if x.defeated || x.id == me {
+            if x.defeated || x.id == me || w.is_scripted_army(x.id) {
                 continue;
             }
             if w.are_allies(me, x.id) {
@@ -1629,12 +1642,19 @@ impl Smart {
             }
         }
         let focus = focus_enemy(w, me);
-        let gather = match focus {
-            Some((_, fs)) => {
+        // Phase 103 king of the hill: the army gathers on (and so contests) the hill.
+        let hill = w
+            .mode()
+            .and_then(|m| m.hill())
+            .map(|(x, z, _)| (x, z))
+            .filter(|g| self.land.as_ref().is_none_or(|r| r.near(*g, 1)));
+        let gather = match (hill, focus) {
+            (Some(g), _) => g,
+            (None, Some((_, fs))) => {
                 let g = clamp_map(w, toward(start, fs, GATHER_DIST));
                 if self.land.as_ref().is_none_or(|r| r.near(g, 1)) { g } else { start }
             }
-            None => start,
+            (None, None) => start,
         };
         let mut v = View {
             w,
@@ -3029,8 +3049,15 @@ impl Smart {
         power: i64,
         cleared: Option<(i64, i64)>,
     ) -> Option<((i64, i64), i64)> {
-        let (focus_id, focus_start) = v.focus?;
-        if !v.p.threat_targets {
+        // Phase 103: in modes won by hunting the enemy down (supremacy / annihilation, survival
+        // waves) the army also goes after what is left once the bases are gone.
+        let hunt = hunting(v.w);
+        let (focus_id, focus_start) = match v.focus {
+            Some(f) => f,
+            None if hunt => (ArmyId::MAX, v.start),
+            None => return None,
+        };
+        if !v.p.threat_targets && v.focus.is_some() {
             let t = self.enemy_acu.get(&focus_id).map(|x| x.0).unwrap_or(focus_start);
             return Some((t, 0));
         }
@@ -3049,10 +3076,28 @@ impl Smart {
             }
         }
         for &(a, s) in &v.enemy_starts {
-            if campaign(v.w) && cleared.is_some_and(|cl| d2(s, cl) <= sq(35 * U)) {
+            if (campaign(v.w) || hunt) && cleared.is_some_and(|cl| d2(s, cl) <= sq(35 * U)) {
                 continue;
             }
             cands.push((s, if a == focus_id { 400 } else { 150 }));
+        }
+        if hunt {
+            for k in v.contacts.iter().filter(|k| !k.air) {
+                cands.push((k.pos, if k.structure { 120 } else { 80 }));
+            }
+            // Outlying extractors keep a supremacy / annihilation army alive: sweep the mass
+            // points our team does not hold.
+            if matches!(v.w.options().victory, VictoryCondition::Supremacy | VictoryCondition::Annihilation) {
+                for (i, &m) in v.w.mass_points().iter().enumerate() {
+                    let ours =
+                        v.w.mass_claim(i)
+                            .and_then(|id| v.w.unit(id))
+                            .is_some_and(|u| v.w.are_allies(self.army, u.army));
+                    if !ours {
+                        cands.push((m, 40));
+                    }
+                }
+            }
         }
         // Phase 68: targets outside a mission's playable area would be clamped to its border.
         if cands.iter().any(|(pt, _)| v.w.in_playable(pt.0, pt.1)) {
@@ -3336,6 +3381,10 @@ impl Smart {
                         self.unreachable.push((t, tick + 2 * STALL_TICKS));
                         self.progress = None;
                     }
+                }
+                if arrived && !enemies_left && hunting(v.w) {
+                    // Phase 103: swept and empty — look elsewhere for a while.
+                    self.unreachable.push((t, tick + 3_000));
                 }
                 if stalled || (arrived && !enemies_left) {
                     match self.choose_target(v, c, power, Some(t)) {

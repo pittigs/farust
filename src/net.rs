@@ -106,7 +106,10 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// v25 (Phase 122): the handshake ends with a faction table naming every non-FA faction an
 /// army plays (wire id, stable key, content hash); FA factions keep ids 0..4 and are not
 /// listed. Lobby slot faction indices cover mod factions after the FA four.
-pub const PROTOCOL_VERSION: u32 = 25;
+/// v26 (Phase 103): the handshake carries the game options (victory condition, unit cap,
+/// share condition) and the game mode source; the lobby state carries the options and the
+/// mode id / name. Sim rules v19.
+pub const PROTOCOL_VERSION: u32 = 26;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -173,6 +176,11 @@ pub struct Handshake {
     /// Phase 88, not on the wire: this peer's folder of the map — the host's source for map
     /// sync, the client's local copy (found or downloaded) after the handshake.
     pub map_dir: Option<PathBuf>,
+    /// Phase 103: host-authoritative game options (victory, unit cap, share condition).
+    pub options: crate::skirmish::GameOptions,
+    /// Phase 103: game mode source with rules (KOTH / survival / mod modes); `setups` already
+    /// include its wave army.
+    pub game_mode: Option<String>,
 }
 
 impl Handshake {
@@ -361,7 +369,7 @@ fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-fn encode_handshake(h: &Handshake) -> Vec<u8> {
+pub(crate) fn encode_handshake(h: &Handshake) -> Vec<u8> {
     let mut out = Vec::with_capacity(160);
     out.push(MSG_HANDSHAKE);
     out.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
@@ -398,10 +406,21 @@ fn encode_handshake(h: &Handshake) -> Vec<u8> {
     out.extend_from_slice(&h.map_hash.to_le_bytes());
     // Protocol v25 (Phase 122): non-FA faction table.
     crate::faction::encode_wire(&mut out, &h.factions);
+    // Protocol v26 (Phase 103): game options and mode.
+    out.push(h.options.victory.code());
+    out.extend_from_slice(&h.options.unit_cap.to_le_bytes());
+    out.push(h.options.share.code());
+    match &h.game_mode {
+        Some(src) => {
+            out.push(1);
+            write_str(&mut out, src);
+        }
+        None => out.push(0),
+    }
     out
 }
 
-fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
+pub(crate) fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     let mut pos = 0;
     if read_u8(data, &mut pos)? != MSG_HANDSHAKE {
         return Err("expected handshake message".to_string());
@@ -445,6 +464,18 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     }
     let map_hash = read_u64(data, &mut pos)?;
     let factions = crate::faction::decode_wire(data, &mut pos)?;
+    let vc = read_u8(data, &mut pos)?;
+    let victory =
+        crate::skirmish::VictoryCondition::from_code(vc).ok_or_else(|| format!("unknown victory condition {vc}"))?;
+    let unit_cap = read_u32(data, &mut pos)?;
+    let sc = read_u8(data, &mut pos)?;
+    let share =
+        crate::skirmish::ShareCondition::from_code(sc).ok_or_else(|| format!("unknown share condition {sc}"))?;
+    let options = crate::skirmish::GameOptions { victory, unit_cap, share };
+    let game_mode = match read_u8(data, &mut pos)? {
+        0 => None,
+        _ => Some(read_str(data, &mut pos)?),
+    };
     if player_count < 2 || player_count > setups.len() {
         return Err(format!("handshake player_count {player_count} invalid for {} armies", setups.len()));
     }
@@ -452,6 +483,8 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
         factions,
         map_hash,
         map_dir: None,
+        options,
+        game_mode,
         observers: 0,
         join_turn,
         map_id,
@@ -2755,7 +2788,7 @@ pub fn write_desync_dump(
     let base = core.dump_dir.clone().unwrap_or_else(|| crate::savegame::data_dir("desyncs"));
     let dir = unique_dir(&base, &format!("{}-army{}", crate::savegame::utc_stamp(), core.local_army));
     std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
-    let mut rec = crate::replay::ReplayRecorder::new(&core.map_id, world.seed(), crate::savegame::setups_of(world));
+    let mut rec = crate::replay::ReplayRecorder::for_world(&core.map_id, world);
     for (tick, army, cmd) in core.recorded.iter().filter(|c| c.0 < world.tick()) {
         rec.record(*tick, *army, cmd);
     }
@@ -3427,6 +3460,10 @@ pub fn world_from_handshake(
     // triggers) exactly like a single-player mission world.
     if let Some(m) = handshake_mission(hs)? {
         crate::mission::install_world(&m, &mut world, map)?;
+    } else {
+        // Phase 103: skirmish options and game mode (the setups already hold its wave army).
+        world.set_options(hs.options);
+        crate::game_mode::install_source(hs.game_mode.as_deref(), &mut world, Some(map))?;
     }
     Ok(world)
 }
@@ -3482,6 +3519,8 @@ pub fn coop_handshake(
         factions: Vec::new(),
         map_hash: 0,
         map_dir: None,
+        options: crate::skirmish::GameOptions::default(),
+        game_mode: None,
     })
 }
 
@@ -3527,6 +3566,8 @@ pub(crate) mod tests {
             factions: Vec::new(),
             map_hash: 0,
             map_dir: None,
+            options: crate::skirmish::GameOptions::default(),
+            game_mode: None,
         }
     }
 
