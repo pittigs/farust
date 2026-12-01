@@ -3773,6 +3773,12 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 
 ### Arc S — Replayable single-player (102–105)
 
+- **After the merge with Phases 98 (formations) and 103 (game modes), rules v20** — the exit no
+  longer holds; suite on the merged build (`--seeds 64087,1,7,99,1234`): hard AI easy 25/30,
+  normal 23/30, hard 25/30 (Op 3 Red Flag 0/5 on hard, 1–2/5 on easier), normal AI on easy 14/30
+  (Ops 1, 3, 6 0/5), co-op easy pair on hard 1/30 (Op 4 seed 1234 won at 65:28). The mission
+  tuning predates formations; a retune on the merged tree is follow-up work (Phase 101b).
+
 ### Phase 102 — Random map generator (done)
 - Seeded generator (terrain, water, mass/hydro, props, symmetric spawns for 2–8
   players) writing real `.scmap` + scenario files; generated maps sync via seed only.
