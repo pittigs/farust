@@ -1684,7 +1684,8 @@ impl PlaySession {
 
 /// Snapshot hook (`FARUST_SNAPSHOT_SELECT=acu|engineer|factory|enhance|card`): selects one
 /// unit class, and for `factory` / `enhance` starts a short queue / enhancement on the
-/// (throw-away) session clone so the panels show progress.
+/// (throw-away) session clone so the panels show progress. Phase 101: `tlog` opens the
+/// transmission log viewer with a few lines of Operation Black Day.
 pub fn snapshot_select(s: &mut PlaySession, what: &str) -> bool {
     // Phase 100: several modes at once (`grid,talk,econ`).
     if what.contains(',') {
@@ -1811,6 +1812,8 @@ fn snapshot_select_parity(s: &mut PlaySession, what: &str) -> bool {
         // Phase 101: the transmission log viewer with a few lines of Operation Black Day.
         "tlog" => {
             let lib = crate::transmission::voice_library(None);
+            s.ui.transmissions.clear();
+            s.ui.transmissions.log.clear();
             let lines = [
                 (
                     0,

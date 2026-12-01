@@ -426,7 +426,11 @@ pub fn transmission_log_rect(w: f32, h: f32) -> [f32; 4] {
 pub fn draw_transmission_log(d: &mut Draw, session: &PlaySession) {
     let Some(offset) = session.ui.transmission_log else { return };
     let r = transmission_log_rect(d.w, d.h);
-    d.panel(r);
+    // Opaque and in the foreground layer: the log sits on top of every other panel.
+    // (twice: the HUD's own panel opacity would let the panels below show through)
+    d.fg(r, [0.03, 0.05, 0.08, 1.0]);
+    d.fg(r, [0.03, 0.05, 0.08, 1.0]);
+    d.outline(r, 1.4, d.title_col());
     let title = d.title_col();
     d.text(r[0] + 12.0, r[1] + 8.0, 14.0, true, "TRANSMISSION LOG", r[2] - 24.0, title);
     let lines = session.ui.transmissions.history();

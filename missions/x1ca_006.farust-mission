@@ -12,6 +12,8 @@
 mission "Operation: Overlord"
 map X1CA_006
 victory sandbox
+# Phase 101: winning within the par time earns the operation's Swift medal
+par 55:00
 
 # --- Briefing & debriefing ---
 briefing "[Date]: 03-October-3847" voice X06_B01
@@ -702,15 +704,19 @@ when at 1:00 do say "[Rhiza]: My fleet sails south with you, Commander." voice X
 # (the stronghold's raids come from the m3_arch base manager until 30:00)
 when at 4:00 do say "[HQ]: Seraphim sub-commander coming through the Arch! HQ out." voice X06_Thel-Uuthow_M03_03998; spawn 6 XSL0301 x1 at 424.6,854.6 attack 452.5,754.5
 when at 6:00 do say "[HQ]: The Arch is rifting in an experimental!" voice X06_HQ_M03_03987; spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
-when at 13:00 do say "[HQ]: Another Ythotha through the Arch!" voice X06_HQ_M03_04000; spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
+# Phase 101: easy fields one Ythotha (normal AI lost 2 of 5 seeds to the Arch deadline)
+when difficulty >= normal and at 13:00 do say "[HQ]: Another Ythotha through the Arch!" voice X06_HQ_M03_04000; spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
 when difficulty hard and every 5:00 from 9:30 until 30:00 do spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
 when at 9:00 do say "[HQ]: Experimental bomber coming off the Arch -- it's heading for Rhiza's base!" voice X06_HQ_M03_03975; say "[Rhiza]: Let it come. My sky is full of guns." voice X06_Rhiza_M03_03976; spawn 6 XSA0402 x1 at 424.5,855.5 attack 116.5,107.5
 when difficulty hard and at 16:00 do say "[HQ]: Second experimental bomber, heading north!" voice X06_Rhiza_M02_04474; spawn 6 XSA0402 x1 at 424.5,855.5 attack 116.5,107.5
 when at 8:00 do say "[Rhiza]: Gunships of the Princess, Commander. Make them count." voice X06_Rhiza_M01_04468; spawn 1 UAA0203 x8 at 300.5,400.5 attack 424.5,855.5
 when count 6 XSC1901 == 0 do objective m3_arch complete; say "[HQ]: The Arch is down! Repeat, the Arch is down!" voice X06_Hall_M03_04503
 when dead commander 6 do objective m3_tau complete; say "[HQ]: The Seraphim commander is dead. HQ out." voice X06_HQ_M03_04002
-when at 65:00 do say "[Seraphim]: It is nearly time." voice X06_Seth-iavow_M03_04500; say "[HQ]: The Arch is about to fully open. Five minutes!" voice X06_Hall_M03_03989
-when at 70:00 and objective m3_arch active do objective m3_arch fail; say "[HQ]: The Arch is open. God help us." voice X06_Rhiza_M02_05599; lose 0
+when difficulty >= normal and at 65:00 do say "[Seraphim]: It is nearly time." voice X06_Seth-iavow_M03_04500; say "[HQ]: The Arch is about to fully open. Five minutes!" voice X06_Hall_M03_03989
+when difficulty >= normal and at 70:00 and objective m3_arch active do objective m3_arch fail; say "[HQ]: The Arch is open. God help us." voice X06_Rhiza_M02_05599; lose 0
+# Phase 101: easy gives the Arch ten more minutes
+when difficulty easy and at 75:00 do say "[Seraphim]: It is nearly time." voice X06_Seth-iavow_M03_04500; say "[HQ]: The Arch is about to fully open. Five minutes!" voice X06_Hall_M03_03989
+when difficulty easy and at 80:00 and objective m3_arch active do objective m3_arch fail; say "[HQ]: The Arch is open. God help us." voice X06_Rhiza_M02_05599; lose 0
 
 # ------------------------------------------------------------------------------
 # Victory & defeat (any phase)

@@ -12,6 +12,8 @@
 mission "Operation: Meltdown"
 map X1CA_004
 victory sandbox
+# Phase 101: winning within the par time earns the operation's Swift medal
+par 45:00
 
 # --- Briefing & debriefing ---
 briefing "[Date]: 19-September-3847" voice X04_B01

@@ -2547,9 +2547,29 @@ pub fn render_skirmish_snapshot(
         return Err("render dimensions must be non-zero".to_string());
     }
     let aspect = width as f32 / height as f32;
+    let scripted_camera = camera_override.is_none();
     let mut camera =
         camera_override.unwrap_or_else(|| initial_army_camera(&session.world, &map.scmap, session.human_army, aspect));
     camera.set_aspect(width, height);
+    // Phase 101: a snapshot taken during a scripted cinematic frames the camera track (eased
+    // between the previous key and the current one), like the live camera.
+    if scripted_camera
+        && let Some(rt) = session.world.mission()
+        && rt.nis_active(session.world.tick())
+        && let Some((i, f)) = crate::mission::camera_track_at(&rt.camera_track, session.world.tick())
+    {
+        let k = rt.camera_track[i];
+        let to = (k.at.0 as f32 / 1000.0, k.at.1 as f32 / 1000.0);
+        let (from, from_d) = match i.checked_sub(1).map(|j| rt.camera_track[j]) {
+            Some(p) => ((p.at.0 as f32 / 1000.0, p.at.1 as f32 / 1000.0), p.zoom.map_or(camera.distance, |z| z as f32)),
+            None => ((camera.target[0], camera.target[2]), camera.distance),
+        };
+        let (x, z) = (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+        camera.target = [x, sample_terrain_y(&map.scmap, x, z), z];
+        if let Some(zm) = k.zoom {
+            camera.distance = from_d + (zm as f32 - from_d) * f;
+        }
+    }
     // Test hook: `FARUST_SNAPSHOT_SELECT=1` pre-selects the human army so selection overlays
     // (range rings, stats card) appear in offscreen snapshots. Phase 23: `=acu`, `=engineer`,
     // `=factory` (with a queue) or `=enhance` (ACU mid-enhancement) select one unit class for
@@ -2558,6 +2578,20 @@ pub fn render_skirmish_snapshot(
     if let Some(dir) = game_dir {
         crate::loc::init(dir);
     }
+    // Phase 101: mission snapshots show the line being said (the cinematic subtitle).
+    let talking;
+    let session = if session.world.mission().is_some_and(|rt| !rt.log.is_empty())
+        && session.ui.transmissions.subtitle().is_none()
+    {
+        let mut s = session.clone();
+        s.pump_transmissions();
+        s.ui.transmissions.update(0.5, None);
+        s.ui.transmissions.update(0.5, None);
+        talking = s;
+        &talking
+    } else {
+        session
+    };
     let preselected;
     let session = if let Ok(sel) = std::env::var("FARUST_SNAPSHOT_SELECT") {
         let mut s = session.clone();

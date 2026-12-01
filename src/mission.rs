@@ -1690,7 +1690,8 @@ pub fn run_headless_on(
                 {
                     let mut near: BTreeMap<String, u32> = BTreeMap::new();
                     for u in w.units().filter(|u| u.alive && u.army != a.id && !w.are_allies(u.army, a.id)) {
-                        let (dx, dz) = ((u.pos.x - c.pos.x) / crate::sim::SCALE, (u.pos.y - c.pos.y) / crate::sim::SCALE);
+                        let (dx, dz) =
+                            ((u.pos.x - c.pos.x) / crate::sim::SCALE, (u.pos.y - c.pos.y) / crate::sim::SCALE);
                         if dx * dx + dz * dz <= 90 * 90 {
                             *near.entry(u.type_id.clone()).or_default() += 1;
                         }
@@ -3140,6 +3141,117 @@ when at 10:00 do win 0
             .filter(|id| matches!(w.unit(**id).and_then(|u| u.orders.front()), Some(UnitOrder::AttackMove { .. })))
             .count();
         assert!(defending >= 1, "the garrison reacts to the intruder");
+    }
+
+    /// Phase 101: `camera hold`, `par`, `order` of a commander by type.
+    #[test]
+    fn phase101_camera_hold_par_and_commander_orders() {
+        let src = r#"
+mission "Hold"
+map TEST_MAP
+victory sandbox
+par 12:30
+army 0 faction red team 0 human at 40,40
+army 1 faction blue team 1 ai none at 200,200 no_acu
+when at 0:00 do nis 0:06; camera 80,80 zoom 90 over 0:02; camera hold 0:02; camera 20,20 over 0:01
+when at 0:01 do order 0 RC move 60,60
+"#;
+        let m = Mission::parse(src).unwrap();
+        assert_eq!(m.par, Some(750 * TICK_HZ));
+        assert!(m.triggers[0].actions.contains(&Action::CameraHold(20)));
+        for bad in ["camera hold", "camera hold 0:02 0:03", "camera hold soon"] {
+            let e = Mission::parse(&format!("map X\narmy 0\narmy 1\nwhen at 0:01 do {bad}")).unwrap_err();
+            assert!(e.contains("camera hold") || e.contains("time"), "{bad}: {e}");
+        }
+        let mut w = base_test_world(src);
+        let h0 = {
+            let mut c = base_test_world(src.replace("camera hold 0:02; ", "").as_str());
+            c.run(30);
+            c.state_hash()
+        };
+        w.run(30);
+        let rt = w.mission().unwrap();
+        assert_eq!(
+            rt.camera_track,
+            vec![
+                CameraKey { start: 1, ticks: 20, at: (80_000, 80_000), zoom: Some(90) },
+                CameraKey { start: 21, ticks: 20, at: (80_000, 80_000), zoom: Some(90) },
+                CameraKey { start: 41, ticks: 10, at: (20_000, 20_000), zoom: None },
+            ],
+            "the hold rests on the previous key and delays the next one"
+        );
+        assert_eq!(camera_track_at(&rt.camera_track, 31), Some((1, 0.5)));
+        assert_eq!(w.state_hash(), h0, "camera keys are render-side: a hold never changes the hash");
+        let acu = w.commander_of(0).unwrap();
+        assert!(
+            matches!(acu.orders.front(), Some(UnitOrder::Move { x, y }) if *x == 60 * SCALE && *y == 60 * SCALE)
+                || (acu.pos.x, acu.pos.y) != (40 * SCALE, 40 * SCALE),
+            "a commander named by type takes the scripted order: {:?}",
+            acu.orders
+        );
+        // `order 0 any` still leaves commanders alone.
+        let any = base_test_world(&src.replace("order 0 RC", "order 0 any"));
+        let mut any = any;
+        any.run(30);
+        assert!(any.commander_of(0).unwrap().orders.is_empty());
+    }
+
+    /// Phase 101: co-op scaling — each partner adds 40 / 60 / 80 % (easy / normal / hard) to
+    /// enemy spawns, base waves and base income; single player and allied spawns are unchanged.
+    #[test]
+    fn phase101_coop_scaling_by_difficulty() {
+        use crate::base_manager::{coop_scale, difficulty_scale};
+        assert_eq!(coop_scale(1, MissionDifficulty::Hard), 100);
+        assert_eq!(
+            [MissionDifficulty::Easy, MissionDifficulty::Normal, MissionDifficulty::Hard].map(|d| coop_scale(2, d)),
+            [140, 160, 180]
+        );
+        assert_eq!(coop_scale(4, MissionDifficulty::Normal), 280);
+        assert_eq!(difficulty_scale(MissionDifficulty::Normal, 1), (100, 100, 100));
+        assert_eq!(difficulty_scale(MissionDifficulty::Hard, 2), (225, 270, 50));
+        assert_eq!(difficulty_scale(MissionDifficulty::Easy, 3), (135, 90, 150));
+        let src = r#"
+mission "Scale"
+map TEST_MAP
+victory sandbox
+army 0 faction red team 0 human at 40,40
+army 1 faction blue team 1 ai none at 200,200 no_acu
+when at 0:01 do spawn 1 BT x4 at 210,210; spawn 0 RT x4 at 50,50
+when at 10:00 do win 0
+"#;
+        let count = |src: &str, army: ArmyId, ty: &str| {
+            let mut w = base_test_world(src);
+            w.run(15);
+            w.units().filter(|u| u.alive && u.army == army && u.type_id == ty).count()
+        };
+        assert_eq!(count(src, 1, "BT"), 4, "single player: as scripted");
+        let coop = |n: usize, d: &str| format!("{}\ndifficulty {d}\n", source_with_coop(src, n, &[]));
+        // With a partner the enemy is army 2 (partners are inserted after the human army).
+        assert_eq!(count(&coop(2, "easy"), 2, "BT"), 6, "4 x 140 %");
+        assert_eq!(count(&coop(2, "hard"), 2, "BT"), 7, "4 x 180 %");
+        assert_eq!(count(&coop(3, "hard"), 3, "BT"), 10, "4 x 260 %");
+        assert_eq!(count(&coop(2, "hard"), 0, "RT"), 4, "the players' own spawns do not scale");
+        // Base waves and income scale too.
+        let base_src = format!("{}\ndifficulty hard\n", source_with_coop(BASE_TEST_MISSION, 2, &[]));
+        let mut w = base_test_world(&base_src);
+        w.run(20);
+        let eco = w.mission_eco()[2];
+        let mut solo = base_test_world(&format!("{BASE_TEST_MISSION}\ndifficulty hard\n"));
+        solo.run(20);
+        assert!(eco[0] > solo.mission_eco()[1][0], "co-op income {} > solo {}", eco[0], solo.mission_eco()[1][0]);
+    }
+
+    /// Phase 101: a unit a base does not build (a scripted guard dropped into it) garrisons the
+    /// base instead of leaving with its next wave.
+    #[test]
+    fn phase101_base_manager_garrisons_scripted_units_it_does_not_build() {
+        let src = format!("{BASE_TEST_MISSION}\nwhen at 0:02 do spawn 1 BT2 x1 at 205,205\n");
+        let mut w = base_test_world(&src);
+        w.run(60);
+        let rt = w.mission().unwrap();
+        let bt2 = w.units().find(|u| u.army == 1 && u.type_id == "BT2").expect("spawned guard").id;
+        assert!(rt.bases[0].garrison.contains(&bt2), "garrisoned");
+        assert!(!rt.bases[0].pool.contains(&bt2), "not part of a wave");
     }
 
     #[test]

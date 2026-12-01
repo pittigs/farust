@@ -9,6 +9,8 @@
 mission "Operation: Black Day"
 map X1CA_001
 victory sandbox
+# Phase 101: winning within the par time earns the operation's Swift medal
+par 30:00
 
 # --- Briefing (X01_B01) & debriefing (X01_DB01) ---
 briefing "[Date]: 29-July-3847" voice X01_B01

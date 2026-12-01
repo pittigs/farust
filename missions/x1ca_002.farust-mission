@@ -10,6 +10,8 @@
 mission "Operation: Dawn"
 map X1CA_002
 victory sandbox
+# Phase 101: winning within the par time earns the operation's Swift medal
+par 25:00
 
 # --- Briefing & debriefing ---
 briefing "[Date]: 14-August-3847" voice X02_B01

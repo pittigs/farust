@@ -11,6 +11,8 @@
 mission "Operation: Mind Games"
 map X1CA_005
 victory sandbox
+# Phase 101: winning within the par time earns the operation's Swift medal
+par 65:00
 
 # --- Briefing & debriefing ---
 briefing "[Date]: 26-September-3847" voice X05_B01
