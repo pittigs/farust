@@ -10,6 +10,10 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v18 — current (protocol v25, replay header v7, settings schema 13)
 
+- Phase 86: optional Steam support (`--features steam`, off by default): Steam lobbies
+  (friends-only / public, filtered by farust metadata), friend invites, rich presence and
+  the Steam Datagram Relay; uses the shared test App ID 480 ("Spacewar") until farust has
+  its own (Options → Network → Steam App ID, settings schema 14). See `docs/STEAM.md`.
 - Phase 96: opt-in update check (off by default; one plain GET to GitHub a day), this
   PATCH NOTES screen, replays record the build that made them, and legacy playback of
   replays of older sim rules through archived builds (`farust legacy`).

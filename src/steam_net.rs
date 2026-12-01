@@ -1536,7 +1536,7 @@ mod tests {
         let hubs = hubs.unwrap();
         let stats = hubs.last_open.lock().unwrap().clone();
         assert!(
-            stats.iter().any(|s| s.rtt_ms.is_some_and(|r| r >= 0.0 && r < 1000.0)),
+            stats.iter().any(|s| s.rtt_ms.is_some_and(|r| (0.0..1000.0).contains(&r))),
             "tunnel latency measured: {stats:?}"
         );
         assert!(hubs.errors.lock().unwrap().is_empty(), "{:?}", hubs.errors.lock().unwrap());

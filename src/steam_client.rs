@@ -384,7 +384,7 @@ impl Service {
                         SteamFriend { id: f.id().raw(), name: f.name(), lobby: lobby.map(|l| l.0), status },
                     ));
                 }
-                out.sort_by(|a, b| (!a.0, a.1.name.to_lowercase()).cmp(&(!b.0, b.1.name.to_lowercase())));
+                out.sort_by_key(|(farust, f)| (!*farust, f.name.to_lowercase()));
                 out.truncate(40);
                 self.event(SteamEvent::Friends(out.into_iter().map(|(_, f)| f).collect()));
             }

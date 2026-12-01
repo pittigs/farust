@@ -3710,7 +3710,8 @@ impl ApplicationHandler for ShellApp {
 
         self.sync_menu_voice();
         let mp_dirty = self.poll_mp(event_loop);
-        let steam_dirty = self.state.poll_steam(false);
+        // `poll_mp` may just have entered a match (session handed over): keep the Steam lobby.
+        let steam_dirty = self.state.poll_steam(matches!(self.active, ActiveMode::Match(_)));
         let profile_dirty = self.state.poll_profile();
         let browser_dirty = self.state.poll_browser();
         let mod_browser_dirty = self.state.poll_mod_browser();
