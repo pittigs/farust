@@ -20,3 +20,138 @@ year = 2026
 original = true          # made for farust from ART_STYLE §2.6; not traced or derived from any game's assets
 ai_assisted = true
 notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/bloom/bloom_gnat/author_bloom_gnat.py, a script written by Claude (Anthropic) for farust; no image, model or sound generator and no external asset was used."
+
+[[asset]]
+paths = ["factions/rustborn/units/rustborn_foreman.bp",
+         "factions/rustborn/meshes/rustborn_foreman_*.scm",
+         "factions/rustborn/anims/rustborn_foreman_*.sca",
+         "factions/rustborn/textures/rustborn_foreman_*.dds",
+         "factions/rustborn/icons/rustborn_foreman_*.png",
+         "factions/rustborn/audio/*/rustborn_foreman_*.wav"]
+title = "The Foreman (Rustborn ACU): mesh, rig, idle/move/fire/build/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_foreman/author_rustborn_foreman.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+
+[[asset]]
+paths = ["factions/rustborn/units/rustborn_picker.bp",
+         "factions/rustborn/meshes/rustborn_picker_*.scm",
+         "factions/rustborn/anims/rustborn_picker_*.sca",
+         "factions/rustborn/textures/rustborn_picker_*.dds",
+         "factions/rustborn/icons/rustborn_picker_*.png",
+         "factions/rustborn/audio/*/rustborn_picker_*.wav"]
+title = "Picker (Rustborn T1 engineer/salvager): mesh, rig, idle/move/build/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_picker/author_rustborn_picker.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+
+[[asset]]
+paths = ["factions/rustborn/units/rustborn_land_crawler_t1.bp",
+         "factions/rustborn/meshes/rustborn_land_crawler_t1_*.scm",
+         "factions/rustborn/anims/rustborn_land_crawler_t1_*.sca",
+         "factions/rustborn/textures/rustborn_land_crawler_t1_*.dds",
+         "factions/rustborn/icons/rustborn_land_crawler_t1_*.png",
+         "factions/rustborn/audio/*/rustborn_land_crawler_t1_*.wav"]
+title = "Land Crawler T1 (Rustborn mobile factory): mesh, rig, idle/move/build/deploy/swap_hardpoint/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_land_crawler_t1/author_rustborn_land_crawler_t1.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+
+[[asset]]
+paths = ["factions/rustborn/units/rustborn_hauler.bp",
+         "factions/rustborn/meshes/rustborn_hauler_*.scm",
+         "factions/rustborn/anims/rustborn_hauler_*.sca",
+         "factions/rustborn/textures/rustborn_hauler_*.dds",
+         "factions/rustborn/icons/rustborn_hauler_*.png",
+         "factions/rustborn/audio/*/rustborn_hauler_*.wav"]
+title = "Hauler (Rustborn T1 salvage logistics truck): mesh, rig, idle/move/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_hauler/author_rustborn_hauler.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+
+[[asset]]
+paths = ["factions/rustborn/units/rustborn_refinery_crawler.bp",
+         "factions/rustborn/meshes/rustborn_refinery_crawler_*.scm",
+         "factions/rustborn/anims/rustborn_refinery_crawler_*.sca",
+         "factions/rustborn/textures/rustborn_refinery_crawler_*.dds",
+         "factions/rustborn/icons/rustborn_refinery_crawler_*.png",
+         "factions/rustborn/audio/*/rustborn_refinery_crawler_*.wav"]
+title = "Refinery Crawler (Rustborn T2 mobile refinery): mesh, rig, idle/move/deploy/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_refinery_crawler/author_rustborn_refinery_crawler.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+
+[[asset]]
+paths = ["factions/rustborn/units/rustborn_generator.bp",
+         "factions/rustborn/meshes/rustborn_generator_*.scm",
+         "factions/rustborn/anims/rustborn_generator_*.sca",
+         "factions/rustborn/textures/rustborn_generator_*.dds",
+         "factions/rustborn/icons/rustborn_generator_*.png",
+         "factions/rustborn/audio/*/rustborn_generator_*.wav"]
+title = "Generator T1 (Rustborn T1 diesel power generator): mesh, rig, idle/build/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_generator/author_rustborn_generator.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+
+[[asset]]
+paths = ["factions/rustborn/units/rustborn_clanker.bp",
+         "factions/rustborn/meshes/rustborn_clanker_*.scm",
+         "factions/rustborn/anims/rustborn_clanker_*.sca",
+         "factions/rustborn/textures/rustborn_clanker_*.dds",
+         "factions/rustborn/icons/rustborn_clanker_*.png",
+         "factions/rustborn/audio/*/rustborn_clanker_*.wav"]
+title = "Clanker (Rustborn T1 main tank): mesh, rig, idle/move/fire/swap_hardpoint/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_clanker/author_rustborn_clanker.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+
+[[asset]]
+paths = ["factions/rustborn/units/rustborn_hopper.bp",
+         "factions/rustborn/meshes/rustborn_hopper_*.scm",
+         "factions/rustborn/anims/rustborn_hopper_*.sca",
+         "factions/rustborn/textures/rustborn_hopper_*.dds",
+         "factions/rustborn/icons/rustborn_hopper_*.png",
+         "factions/rustborn/audio/*/rustborn_hopper_*.wav"]
+title = "Hopper (Rustborn T1 hover/jump-jet raider): mesh, rig, idle/move/fire/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_hopper/author_rustborn_hopper.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+
+[[asset]]
+paths = ["factions/rustborn/units/rustborn_tripod.bp",
+         "factions/rustborn/meshes/rustborn_tripod_*.scm",
+         "factions/rustborn/anims/rustborn_tripod_*.sca",
+         "factions/rustborn/textures/rustborn_tripod_*.dds",
+         "factions/rustborn/icons/rustborn_tripod_*.png",
+         "factions/rustborn/audio/*/rustborn_tripod_*.wav"]
+title = "Tripod (Rustborn T1 deployable PD turret): mesh, rig, idle/move/deploy/fire/death clips, textures, icon, sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
+ai_assisted = true
+notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_tripod/author_rustborn_tripod.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
