@@ -913,6 +913,30 @@ impl ScriptedAi {
         }
     }
 
+    /// Phase 101b (mission tuning trace): the land army's phase and target.
+    pub fn army_status(&self, w: &Skirmish) -> String {
+        match &self.brain {
+            Brain::Smart(s) => format!(
+                "{:?} {:?} tech_push {} starts {:?} target {:?} unreachable {:?}",
+                s.phase,
+                s.personality,
+                s.personality.apply(s.profile()).tech_push,
+                w.armies()
+                    .iter()
+                    .filter(|a| !a.defeated && !w.are_allies(self.army, a.id))
+                    .map(|a| (
+                        a.id,
+                        s.land.as_ref().map(|r| (r.near(a.start, 2), r.near_world(a.start, ISLAND_REACH))),
+                        s.amph.as_ref().map(|r| r.near_world(a.start, ISLAND_REACH))
+                    ))
+                    .collect::<Vec<_>>(),
+                s.target.map(|t| (t.0 / U, t.1 / U)),
+                s.unreachable.iter().map(|(t, until)| (t.0 / U, t.1 / U, *until)).collect::<Vec<_>>()
+            ),
+            Brain::Legacy(_) => String::new(),
+        }
+    }
+
     /// Phase 80 operation counts: `[fleet sorties, bomber runs, gunship raids, drops landed]`.
     pub fn ops(&self) -> [u32; 4] {
         match &self.brain {
@@ -1890,8 +1914,11 @@ impl Smart {
     }
 
     /// Phase 52 map awareness: no enemy base is reachable by land (island maps; hard only).
+    /// Phase 101b: in campaign missions for every profile — the Phase 79 tuned hard profile
+    /// turned `tech_push` off, which silently disabled the Phase 68 island army (land units no
+    /// longer wade through the sea since Phase 98, so they piled up on the shore to the cap).
     fn island(&self, v: &View) -> bool {
-        v.p.tech_push
+        (v.p.tech_push || campaign(v.w))
             && !v.enemy_starts.is_empty()
             && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near(*s, 2)))
     }
