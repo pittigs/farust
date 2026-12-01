@@ -3183,7 +3183,9 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     if opts.snapshot.is_none() {
         steam_net::init_for_menu();
     }
-    menu::run(&game_dir, opts)
+    let result = menu::run(&game_dir, opts);
+    steam_net::shutdown();
+    result
 }
 
 fn cmd_ai_arena(args: &[String]) -> Result<(), String> {

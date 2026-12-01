@@ -156,6 +156,8 @@ enum Cmd {
     Presence(Presence),
     /// `farust steam-smoke`: a tunnel to `peer` without a lobby.
     Tunnel(u64, Sender<Result<SocketAddr, String>>),
+    /// Leave, clear presence, close every socket and drop the client (`SteamAPI_Shutdown`).
+    Shutdown(Sender<()>),
 }
 
 enum Internal {
@@ -177,6 +179,7 @@ pub struct SteamHandle {
     tx: Sender<Cmd>,
     shared: Arc<Shared>,
     user: SteamUser,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl SteamHandle {
@@ -233,6 +236,13 @@ impl SteamApi for SteamHandle {
     }
     fn current_lobby(&self) -> Option<u64> {
         *self.shared.lobby.lock().unwrap()
+    }
+    fn shutdown(&self) {
+        let Some(thread) = self.thread.lock().unwrap().take() else { return };
+        let (tx, rx) = mpsc::channel();
+        if self.tx.send(Cmd::Shutdown(tx)).is_ok() && rx.recv_timeout(Duration::from_secs(3)).is_ok() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -407,6 +417,8 @@ impl Service {
             Cmd::Tunnel(peer, reply) => {
                 let _ = reply.send(self.hub.connect_to(peer));
             }
+            // Handled in `run`.
+            Cmd::Shutdown(_) => {}
         }
     }
 
@@ -482,6 +494,18 @@ impl Service {
             self.client.run_callbacks();
             loop {
                 match rx.try_recv() {
+                    Ok(Cmd::Shutdown(done)) => {
+                        self.leave();
+                        self.client.friends().clear_rich_presence();
+                        // Let Steam flush the leave / close messages before the API goes away.
+                        for _ in 0..20 {
+                            self.client.run_callbacks();
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        drop(self);
+                        let _ = done.send(());
+                        return;
+                    }
                     Ok(c) => self.handle(c),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
@@ -560,17 +584,18 @@ fn spawn(client: Client, user: SteamUser) -> (SteamHandle, String) {
         itx,
         shared: shared.clone(),
     };
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("steam".into())
         .spawn(move || {
-            let _keep = (lobby_cb, rp_cb);
+            let keep = (lobby_cb, rp_cb);
             let mut s = service;
             s.apply_presence(Presence::Menu);
             s.run(rx, irx);
+            drop(keep);
         })
         .expect("spawn the Steam service thread");
     let note = format!("signed in as {} ({}); {}", user.name, user.steam_id, app_id_note(user.app_id));
-    (SteamHandle { tx, shared, user }, note)
+    (SteamHandle { tx, shared, user, thread: Mutex::new(Some(thread)) }, note)
 }
 
 // ---------------------------------------------------------------------------
@@ -662,18 +687,26 @@ pub fn cmd_steam(args: &[String]) -> Result<(), String> {
     );
     if let Ok(lobby) = lobby {
         if public {
-            h.request_lobby_list();
-            let found = wait_for(&h, 20, |e| match e {
-                SteamEvent::LobbyList(l) => Some(l.clone()),
-                _ => None,
-            })
-            .and_then(|l| {
-                let n = l.len();
-                l.into_iter()
-                    .find(|i| i.lobby == lobby)
-                    .map(|i| format!("{n} farust lobbies, ours: {}", i.label()))
-                    .ok_or_else(|| format!("{n} farust lobbies listed, ours missing"))
-            });
+            // Steam's lobby search index takes a moment to see a new lobby's metadata.
+            let mut found = Err("not asked".to_string());
+            for attempt in 1..=6 {
+                std::thread::sleep(Duration::from_secs(2));
+                h.request_lobby_list();
+                found = wait_for(&h, 20, |e| match e {
+                    SteamEvent::LobbyList(l) => Some(l.clone()),
+                    _ => None,
+                })
+                .and_then(|l| {
+                    let n = l.len();
+                    l.into_iter()
+                        .find(|i| i.lobby == lobby)
+                        .map(|i| format!("{n} farust lobbies, ours: {} (attempt {attempt})", i.label()))
+                        .ok_or_else(|| format!("{n} farust lobbies listed, ours missing after {attempt} attempts"))
+                });
+                if found.is_ok() {
+                    break;
+                }
+            }
             step("filtered lobby list", found);
         } else {
             println!("  [skip] filtered lobby list: friends-only lobbies are not listed (use --public)");
@@ -709,7 +742,7 @@ pub fn cmd_steam(args: &[String]) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
-    h.leave_lobby();
-    std::thread::sleep(Duration::from_millis(500));
+    h.shutdown();
+    println!("steam: shut down cleanly");
     if failed > 0 { Err(format!("{failed} smoke step(s) failed")) } else { Ok(()) }
 }

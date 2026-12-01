@@ -966,6 +966,8 @@ pub trait SteamApi: Send + Sync {
     fn poll_events(&self) -> Vec<SteamEvent>;
     fn link_stats(&self) -> Vec<LinkStats>;
     fn current_lobby(&self) -> Option<u64>;
+    /// Leaves the lobby, clears presence and shuts the Steam API down (before exit).
+    fn shutdown(&self);
 }
 
 static GLOBAL: OnceLock<Box<dyn SteamApi>> = OnceLock::new();
@@ -997,6 +999,13 @@ pub fn set_init_note(note: String) {
 pub fn presence(p: Presence) {
     if let Some(s) = global() {
         s.set_presence(p);
+    }
+}
+
+/// Shuts Steam down cleanly before the process exits (no-op without Steam).
+pub fn shutdown() {
+    if let Some(s) = global() {
+        s.shutdown();
     }
 }
 
