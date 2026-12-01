@@ -2517,6 +2517,34 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
             format!("{} {}/{}", crate::loc::tr("tt.page", "Page"), layout.card.model.page + 1, layout.card.model.pages),
             crate::loc::tr("tt.page_hint", "Click to cycle command card page"),
         ],
+        // Phase 100: selection grid cell and enhancement queue entry.
+        HudAction::SelGroup(i) => match session.selection_grid_groups().get(i as usize) {
+            Some(g) => {
+                let fb = cat.get(&g.type_id).map(|t| t.name.as_str()).unwrap_or(&g.type_id);
+                vec![
+                    format!("{} x {}", g.units.len(), crate::loc::unit_display_name(&g.type_id, fb)),
+                    crate::loc::tr("tt.sel_group_hint", "Click: only these  Shift: deselect  Ctrl: one unit"),
+                    format!(
+                        "{}: {}",
+                        crate::loc::tr("tt.sel_cycle", "Cycle sub-groups"),
+                        keymap.label(crate::keymap::Action::CycleSubgroup).unwrap_or_default()
+                    ),
+                ]
+            }
+            None => Vec::new(),
+        },
+        HudAction::EnhQueueItem(k) => {
+            let Some((unit, _)) = session.enhancement_panel() else { return Vec::new() };
+            let q = session.ui.enh_queue.queued(unit);
+            let Some(name) = q.get(k as usize) else { return Vec::new() };
+            let type_id = session.world.unit(unit).map(|u| u.type_id.clone()).unwrap_or_default();
+            let disp = cat
+                .get(&type_id)
+                .and_then(|t| t.ext.enhancement(name))
+                .map(|s| crate::loc::enhancement_name(&type_id, &s.name, &s.display))
+                .unwrap_or_else(|| name.clone());
+            vec![format!("{}. {disp}", k + 1), crate::loc::tr("tt.enh_queue_hint", "Queued enhancement - click to cancel")]
+        }
         _ => Vec::new(),
     }
 }
