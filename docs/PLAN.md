@@ -3086,12 +3086,117 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 - Exit: ≥ 95 % of T1–T3 land/air/naval units within 5 % of reference DPS/TTK in the
   harness; remaining ones documented with a reason.
 
-### Phase 98 — Pathfinding & formations II (planned)
+### Phase 98 — Pathfinding & formations II (done)
 - Hierarchical flow fields for large groups, FA-style formation movement (speed
   matching, attack-move formations), better congestion at chokes and factory exits,
   naval/hover/amphibious layer transitions.
 - Exit: 200 mixed units cross a choke map in ≤ 1.2× the time of an ideal stream with no
   stuck units after 5 min; sim ticks/s at 10k units within 10 % of before.
+- **Hierarchy** (`src/hpath.rs`): every layer grid is cut into 8 × 8-cell clusters (32 m);
+  passable cells of a cluster are flood-filled into *regions* (8-connected, same no-corner-cut
+  rule as A* / flow fields); regions in neighbouring clusters are linked where a legal move
+  crosses the border (the portals), edge cost = octile distance of the region centroids;
+  union-find gives connected components. Built lazily per layer after any grid change (walls /
+  structures, `set_domain_grids`, hover grid), O(cells), deterministic. Uses:
+  - O(1) reachability; `nearest_reachable(_avoiding)` snaps an unreachable goal to the closest
+    cell of the start's component (rings around the goal, then the nearest region centre);
+  - **hierarchical A\*** (`hpath::find_path`): blocked start → nearest open cell; unreachable goal
+    → snapped (the unit stops there and the order completes; `Unit::path_snap`); short paths
+    (≤ 16 cells) plain A*, long ones coarse A* over regions then fine A* restricted to the
+    corridor (route regions + neighbour ring, `pathfinding::find_path_masked`), plain A* as
+    fallback; an off-centre first leg that would clip a blocked corner goes via the cell centre.
+    The sim's per-layer A* batches (worker pool, `1t == Nt`) all go through it;
+  - **coarse flow field per destination** (`RegionField`, Dijkstra over regions) shared by a
+    formation; the formation's fine field is integrated only over the corridor of regions whose
+    coarse cost ≤ the farthest member's + 2 clusters (`FlowField::compute_masked`), cached per
+    `(formation, layer)` — the "refine locally" half (test: a short hop integrates < 2 000 of
+    4 096 cells and never the far side of the map).
+- **Formations** (`src/formation.rs`, driven from `Skirmish::step_formations`): a non-queued
+  group `Move` / `AttackMove` / `FormationMove` of ≥ 2 surface units becomes a `Formation`
+  (naval units their own; aircraft keep plain slots).
+  - Slots: rows across the travel direction (centroid → target), i.e. the block is rotated to
+    face where it goes; rank 0 = direct-fire, 1 = range > 28 m (artillery, missiles), 2 = no
+    weapons, front to back; inside a row members keep their left-to-right order (no crossing);
+    spacing `max(3 m, 2 × largest radius + 1 m)`; `FormationMove` keeps its explicit line. Slots
+    are made reachable per unit (distinct stand-in cells when several are snapped) and stay the
+    units' ordinary `Move`/`AttackMove { x, y }` orders — UI, queues and AI see nothing new.
+  - Anchor: invisible front-centre leader on the hierarchical A* path of the most restrictive
+    member layer (land > amphibious > hover), at the **slowest member's speed**; it starts far
+    enough forward that no member begins ahead of its slot (re-issued orders never stall a
+    moving group) and **pauses while ≥ 1/3 of the members fight** (attack-move in formation).
+  - Members head for the anchor's **trail** point `back` metres behind it, shifted `lateral`
+    across the trail direction; where that point is blocked or out of line of sight of the trail
+    the offset halves down to 0 — the block funnels into a column at a choke and fans out after
+    it. Speed cap `min(own, formation + lag / 10)`; members ahead of their moving slot wait.
+    Straight line to the slot target when the grid line is clear, else the corridor field. Once
+    the anchor arrives, members finish to their exact slots with hierarchical A*; membership
+    ends with the order (new order, arrival, death, boarding) and empty formations dissolve.
+  - Formation anchors are mixed into the state hash (`P98F`, only while formations exist);
+    `formation`, `path_snap`, `rolloff_n` are in the state dump.
+- **Congestion**: separation never pushes a surface unit from an open cell onto a blocked cell of
+  its layer (slides along the edge on the free axis), standing units yield to movers (×2 push,
+  movers ×½), head-on movers both sidestep right; movement itself never steps from an open onto
+  a blocked cell (slide, else stop and re-plan); a unit within `radius + 1 m` of a goal another
+  friendly unit already stands on counts as arrived. Flow-field steering no longer marks the
+  path as planned (a group shrinking below 6 used to keep a stale one-step leg into a structure).
+  **Factory exits**: roll-offs go to slot `k` of rings of 6/12/18… slots (3 m) around the rally
+  point (default 8 m past the exit), made walkable and reachable.
+- **Layers** (`flowfield::NavLayer`): Land / Naval / Amphibious / Hover. Hover units keep the
+  amphibious domain (targeting, transports) but path on a **hover grid**: land cells as on the
+  land grid, every water cell open whatever the seabed slope (`flowfield::build_hover_grid`,
+  stamped with structures like the others); amphibious walkers keep the seabed slope limit.
+  Shoreline transitions: goals snap per layer (a tank sent into a lake stops on the shore, a
+  ship sent inland at the coast); a unit on a blocked cell (unloaded, pushed, built over) walks
+  back to the nearest open cell first.
+- **Exit harness** `farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M]
+  [--threads N] [--attack-move] [--tanks-only] [--verbose] [--json]` (`src/choke_bench.rs`, no
+  game data): 384 × 256 m map, a 16 m-thick cliff line with one gap (default 12 m), 200 units
+  (55 % tanks 3.0 m/s r 0.45, 20 % artillery 2.6 m/s, 20 % hover 3.4 m/s, 5 % heavy 1.8 m/s
+  r 1.0) in a block west of it, one group `Move` 260 m east. *Ideal stream* = per unit the
+  shortest grid path start → slot at the formation speed (slowest member), with the choke as a
+  queue: units pass in order of path distance to it, at most `lanes × v / pitch` per tick
+  (`pitch = 2 × mean radius + 0.5 m`, the separation spacing; `lanes = ⌊width / pitch⌋`), plus
+  10 ticks of acceleration. *Free flow* = same without queue at each unit's own speed. Stuck =
+  still holding the move order after 5 min; also counted: units on blocked cells (end and every
+  tick), deep overlaps (centres closer than half the radii sum), 1 thread vs `--threads` hash.
+- **Exit met**:
+  - choke-bench (default, 12 m choke): **1 591 ticks vs ideal 1 634 → 0.974×**, 200/200 arrived,
+    0 stuck, 0 unit-ticks on blocked cells, `1t == 4t`. Attack-move 0.974×; seeds 7 / 11:
+    0.979× / 0.988×; 8 m choke 0.933×; 200 tanks only 0.995× (12 m) and 0.769× (4 m: the soft
+    separation lets units compress below the ideal's pitch; deep overlaps ≤ 2 pair-ticks).
+    Before (rules 16) the same map gave 1 600 ticks (0.991×) — no speed matching, so the fast
+    units arrived early and the heavies alone set the time; units clipped cliff edges.
+  - 10k units (`sim-profile --units 5000 --ticks 300`, 1 thread, base `f4c7802` and head
+    interleaved, 5 rounds each on a shared 20-core box at load ≈ 20): median **25.7 → 24.7
+    ticks/s (−3.9 %)**, comparable workload (kills 4 475 → 4 573). Per tick: A* 88.3 calls /
+    3.67 ms → 24.8 / 0.12 ms, flow fields 1.81 → 1.31 ms, new `move.formations` 2.9 ms,
+    separation 2.54 → 2.33 ms; region-graph builds ≈ 0.
+  - Real FA maps, `farust move-soak` (hard AI vs hard AI, 30 min cap, stuck = same `Move` order
+    for 60 s without moving 2 m, plus surface units on blocked cells every 10 s, re-run on a
+    4-thread pool): **60/60 games clean** on 12 maps (SCMP_001/003/007/009/013/016/017/019/023/025, X1MP_002/014) × seeds 1–5: 0 stuck movers, 0 units on blocked cells, all `1t == 4t`; 43 decisive, 17 at the cap, median 13334 ticks, 57900 units built in total. (Earlier iterations of this phase found 8 failing games — stale one-step legs into new structures, several units snapped onto one stand-in cell, a formation's last member with a blocked line to its slot — all fixed above.)
+  - `ai-arena` on SCMP_007/009/016/017/025, X1MP_002 (4 seeds, 4 matchups, 144 games): same
+    standings order as before; 143/144 decisive (base 144/144).
+- `RULES_VERSION` 16 → **17** (Phase 97 may also bump to 17; whoever merges second takes 18).
+  Golden hashes re-pinned deliberately (AI behaviour follows movement): test-catalog hard52
+  match `0x7f12_b2d3_2c96_8cc9` → `0x0a80_697c_58e9_cb92`, hard match `0x5476_d7ca_cdbf_3aab` →
+  `0x19fd_8586_e0d8_c8dd`; Phase 4 `sim-run --ticks 10000` stays `35db8f2bd7a6faf2`. No wire
+  change (`PROTOCOL_VERSION` unchanged). Test adjustments: `allied_ai_answers_pings_within_30_
+  seconds` now checks that the army closes in on the alert (it may be far out on its attack —
+  formations keep pace), and the host-migration sensitivity check drops the host 40 turns later
+  instead of 10 (with formations a drop anywhere in the first ~20 turns converges).
+- Tests: hpath (regions / components / snapping, hierarchical path through a gap, corridor),
+  formation geometry (rank order, choke collapse, line of sight), and `skirmish/movement_tests.rs`:
+  speed matching + shape + dissolve, slot ranking and facing, attack-move pause, choke with 60
+  units on 1t vs 3t, lake shore snapping, hover over a steep seabed vs amphibious detour,
+  separation never into cliffs, factory roll-off spread, unreachable attack target, corridor
+  detour field. `cargo test --release` 678/678 (`FA_PATH=/nonexistent`), clippy and fmt clean.
+- Leftovers: separation stays soft (units may compress to ~½ spacing; real FA collision is
+  harder); formations are one block per command (no FA formation presets such as attack /
+  growth / guard, no wheeling of the block mid-route — rows rotate along the trail only);
+  aircraft are not in formations; hover / amphibious transitions are grid-level only (no
+  altitude / submerge change in the sim); stuck detection is a harness metric, the sim has no
+  "give up" rule beyond close-enough arrival; hierarchy rebuilds the whole layer on a change
+  (cheap at FA map sizes; incremental per-cluster rebuild left for later).
 
 ### Phase 99 — Map script compatibility subset (planned)
 - Run the common subset of custom-map `_script.lua` (ScenarioFramework / ScenarioUtils
