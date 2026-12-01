@@ -3238,7 +3238,10 @@ impl LivingBattlefield {
         f.streaks.clear();
         f.beams.clear();
         f.trails.clear();
-        f.vfx.set_density(crate::vfx::effect_density());
+        // Phase 94: the low-end budget governor thins requests and shrinks the class budgets.
+        let fx_scale = crate::low_end::fx_scale();
+        f.vfx.set_density(crate::vfx::effect_density() * fx_scale);
+        f.vfx.set_budget_scale(fx_scale);
         f.builder_origins.clear();
 
         let scale = crate::sim::SCALE as f32;

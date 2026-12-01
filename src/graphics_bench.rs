@@ -28,19 +28,22 @@ pub const TIER_MAX_FRAMES: usize = 400;
 const WARMUP_FRAMES: usize = 5;
 
 /// The 90th-percentile frame time (ms) a tier may take and still be picked: ULTRA needs
-/// headroom over 60 fps (90 fps), HIGH holds 60 fps, MEDIUM 40 fps; LOW is the floor.
+/// headroom over 60 fps (90 fps), HIGH holds 60 fps, MEDIUM 40 fps, LOW 30 fps (Phase 94);
+/// MINIMUM (dynamic resolution) is the floor.
 pub fn budget_ms(p: GraphicsPreset) -> f64 {
     match p {
+        GraphicsPreset::Min => f64::INFINITY,
         GraphicsPreset::Ultra => 1000.0 / 90.0,
         GraphicsPreset::High => 1000.0 / 60.0,
         GraphicsPreset::Medium => 1000.0 / 40.0,
-        GraphicsPreset::Low => f64::INFINITY,
+        GraphicsPreset::Low => 1000.0 / 30.0,
     }
 }
 
 /// Relative GPU cost of a tier (HIGH = 1), used to estimate tiers that were not measured.
 pub fn relative_cost(p: GraphicsPreset) -> f64 {
     match p {
+        GraphicsPreset::Min => 0.3,
         GraphicsPreset::Low => 0.45,
         GraphicsPreset::Medium => 0.65,
         GraphicsPreset::High => 1.0,
@@ -63,14 +66,18 @@ pub fn estimate_ms(measured: &[(GraphicsPreset, f64)], p: GraphicsPreset) -> Opt
 }
 
 /// The preset for measured `(tier, p90 frame ms)` pairs: the highest tier whose (measured or
-/// estimated) frame time fits its [`budget_ms`]; LOW when nothing fits or nothing was measured.
+/// estimated) frame time fits its [`budget_ms`]; MINIMUM when not even LOW fits, LOW when
+/// nothing was measured.
 pub fn preset_for_timings(measured: &[(GraphicsPreset, f64)]) -> GraphicsPreset {
-    for p in [GraphicsPreset::Ultra, GraphicsPreset::High, GraphicsPreset::Medium] {
+    if estimate_ms(measured, GraphicsPreset::Low).is_none() {
+        return GraphicsPreset::Low;
+    }
+    for p in [GraphicsPreset::Ultra, GraphicsPreset::High, GraphicsPreset::Medium, GraphicsPreset::Low] {
         if estimate_ms(measured, p).is_some_and(|ms| ms <= budget_ms(p)) {
             return p;
         }
     }
-    GraphicsPreset::Low
+    GraphicsPreset::Min
 }
 
 /// The next tier worth measuring: HIGH first; then ULTRA when HIGH fit its budget, else
@@ -388,8 +395,10 @@ mod tests {
         assert_eq!(preset_for_timings(&[(High, 9.0)]), High);
         // HIGH too slow, MEDIUM fits 40 fps.
         assert_eq!(preset_for_timings(&[(High, 22.0), (Medium, 15.0)]), Medium);
-        // Both too slow: LOW.
+        // Both too slow: LOW (estimated 27.7 ms fits 30 fps).
         assert_eq!(preset_for_timings(&[(High, 60.0), (Medium, 40.0)]), Low);
+        // Phase 94: not even LOW holds 30 fps: MINIMUM.
+        assert_eq!(preset_for_timings(&[(High, 100.0), (Medium, 60.0)]), GraphicsPreset::Min);
         // HIGH alone, slow: MEDIUM estimated at 0.65x.
         assert_eq!(preset_for_timings(&[(High, 30.0)]), Medium);
         assert_eq!(preset_for_timings(&[(High, 45.0)]), Low);

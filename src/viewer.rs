@@ -128,7 +128,12 @@ fn make_post_uniforms(lighting: &ScMapLighting, bloom_enabled: bool, gamma: f32,
 /// used by `Off` read it, so `Off` keeps its old value `[1, 0, 0, 0]` (PCF returns fully lit);
 /// the cascaded shaders read their own [`crate::shadows::CsmUniform`].
 fn shadow_uniform_params(quality: ShadowQuality) -> [f32; 4] {
-    match crate::shadows::CascadeConfig::for_quality(quality) {
+    shadow_uniform_params_for(crate::shadows::CascadeConfig::for_quality(quality))
+}
+
+/// Phase 94: [`shadow_uniform_params`] of an explicit cascade layout.
+fn shadow_uniform_params_for(cfg: Option<crate::shadows::CascadeConfig>) -> [f32; 4] {
+    match cfg {
         Some(cfg) => [1.0 / cfg.tile as f32, 1.0, 0.0, 0.0],
         None => [1.0, 0.0, 0.0, 0.0],
     }
@@ -1811,6 +1816,17 @@ pub(crate) struct GpuSceneResources {
     draw_stats: std::cell::Cell<DrawStats>,
     /// Optional render-pass timestamp queries (needs `Features::TIMESTAMP_QUERY`).
     gpu_timer: Option<GpuTimer>,
+    /// Phase 94: low-end profile, window size, current 3D render scale and its controller,
+    /// frame counter of the half-rate passes, whether the cached shadow atlas / reflection
+    /// image can be reused, and cascades fitted on a frame that skipped the shadow pass.
+    low_end: crate::low_end::RenderProfile,
+    out_size: (u32, u32),
+    render_scale: f32,
+    governor: crate::low_end::FrameGovernor,
+    frame_no: u64,
+    shadow_valid: bool,
+    refl_valid: bool,
+    pending_cascades: Option<crate::shadows::ShadowCascades>,
 }
 
 /// Phase 76: what the water path is (re)built from: the map's water data, its water ramp and
@@ -1866,6 +1882,9 @@ pub(crate) struct GpuTimer {
     last_ms: std::cell::Cell<Option<(f64, f64)>>,
     /// Phase 76: reflection pass GPU time of the last timed frame (part of `last_ms.1`).
     last_refl_ms: std::cell::Cell<f64>,
+    /// Phase 94: GPU time from the start of the frame's first pass (query 10, culling
+    /// included) to the end of the post / HUD pass (query 5).
+    last_span_ms: std::cell::Cell<f64>,
 }
 
 impl GpuTimer {
@@ -1876,17 +1895,17 @@ impl GpuTimer {
         let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("gpu_timer_qs"),
             ty: wgpu::QueryType::Timestamp,
-            count: 10,
+            count: 11,
         });
         let resolve_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu_timer_resolve"),
-            size: 80,
+            size: 96,
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu_timer_readback"),
-            size: 80,
+            size: 96,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1902,6 +1921,7 @@ impl GpuTimer {
             last_particles_ms: std::cell::Cell::new(0.0),
             last_ms: std::cell::Cell::new(None),
             last_refl_ms: std::cell::Cell::new(0.0),
+            last_span_ms: std::cell::Cell::new(0.0),
         })
     }
 
@@ -2058,6 +2078,24 @@ fn upload_cubemap(
     })
 }
 
+/// Phase 94: `img` box-filtered down to the low-end texture cap (material, terrain and decal
+/// textures only; HUD atlases stay full size).
+fn capped_rgba(img: &RgbaImage) -> std::borrow::Cow<'_, RgbaImage> {
+    let max = crate::low_end::RenderProfile::current().max_texture();
+    match crate::low_end::limit_pixels(&img.pixels, img.width, img.height, 4, max) {
+        Some((pixels, width, height)) => std::borrow::Cow::Owned(RgbaImage { width, height, pixels }),
+        None => std::borrow::Cow::Borrowed(img),
+    }
+}
+
+fn capped_spec_glow(sg: &SpecGlowMap) -> std::borrow::Cow<'_, SpecGlowMap> {
+    let max = crate::low_end::RenderProfile::current().max_texture();
+    match crate::low_end::limit_pixels(&sg.pixels, sg.width, sg.height, 2, max) {
+        Some((pixels, width, height)) => std::borrow::Cow::Owned(SpecGlowMap { width, height, pixels }),
+        None => std::borrow::Cow::Borrowed(sg),
+    }
+}
+
 fn create_rgba_bind_group(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -2091,8 +2129,8 @@ fn create_material_bind_group(
     default_spec_glow_view: &wgpu::TextureView,
     label: &str,
 ) -> wgpu::BindGroup {
-    let view = upload_texture_2d(device, queue, img, wgpu::TextureFormat::Rgba8UnormSrgb, label);
-    let owned_sg = spec_glow.map(|sg| upload_spec_glow_2d(device, queue, sg, label));
+    let view = upload_texture_2d(device, queue, &capped_rgba(img), wgpu::TextureFormat::Rgba8UnormSrgb, label);
+    let owned_sg = spec_glow.map(|sg| upload_spec_glow_2d(device, queue, &capped_spec_glow(sg), label));
     let sg_view = owned_sg.as_ref().unwrap_or(default_spec_glow_view);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
@@ -2727,8 +2765,17 @@ fn terrain_shadow_chunks(
 }
 
 /// Shadow target size of a quality (`(1, 1)` placeholder when off).
+#[cfg(test)]
 fn shadow_target_size(quality: ShadowQuality) -> (u32, u32) {
     crate::shadows::CascadeConfig::for_quality(quality).map_or((1, 1), |c| c.atlas_size())
+}
+
+/// Phase 94: the cascade layout of `quality` under a low-end profile (smaller tiles).
+fn cascade_cfg(quality: ShadowQuality, p: &crate::low_end::RenderProfile) -> Option<crate::shadows::CascadeConfig> {
+    crate::shadows::CascadeConfig::for_quality(quality).map(|mut c| {
+        c.tile = p.shadow_tile(c.tile);
+        c
+    })
 }
 
 pub(crate) fn gpu_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
@@ -3217,6 +3264,11 @@ impl GpuSceneResources {
         camera: &OrbitCamera,
         shadow_quality: ShadowQuality,
     ) -> Self {
+        // Phase 94: the 3D targets are created at the profile's render scale.
+        let low_end = crate::low_end::RenderProfile::current();
+        let out_size = (width.max(1), height.max(1));
+        let render_scale = crate::low_end::quantize_scale(low_end.initial_scale());
+        let (width, height) = crate::low_end::scaled_size(out_size, render_scale);
         let lighting = scene.terrain_splat.as_ref().map(|t| t.lighting.clone()).unwrap_or_default();
         let map_size = scene.terrain_splat.as_ref().map(|t| t.map_size).unwrap_or([1024.0, 1024.0]);
         let water_levels = scene
@@ -3225,7 +3277,7 @@ impl GpuSceneResources {
             .map(|t| [t.water_elevation, t.water_deep, t.water_abyss])
             .unwrap_or([-1000.0, -1000.0, -1000.0]);
         let start_time = Instant::now();
-        let shadow_params = shadow_uniform_params(shadow_quality);
+        let shadow_params = shadow_uniform_params_for(cascade_cfg(shadow_quality, &low_end));
         let (bloom_enabled, req_aa, gamma) = crate::settings::render_post();
         let active_aa = resolve_aa_mode(req_aa, msaa4_supported);
         let sample_count = active_aa.sample_count();
@@ -3405,8 +3457,12 @@ impl GpuSceneResources {
                 },
             ],
         });
-        let (shadow_view, shadow_bind_group) =
-            create_shadow_target(device, &shadow_bgl, shadow_target_size(shadow_quality), &csm_buf);
+        let (shadow_view, shadow_bind_group) = create_shadow_target(
+            device,
+            &shadow_bgl,
+            cascade_cfg(shadow_quality, &low_end).map_or((1, 1), |c| c.atlas_size()),
+            &csm_buf,
+        );
         let shadow_bounds = crate::shadows::ShadowBounds::from_points(
             scene
                 .vertices
@@ -4194,8 +4250,15 @@ impl GpuSceneResources {
                 contents: bytemuck::cast_slice(&db.indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            let bg =
-                create_rgba_bind_group(device, queue, &bind_group_layout, &uniform_buf, &sampler_clamp, img, &db.label);
+            let bg = create_rgba_bind_group(
+                device,
+                queue,
+                &bind_group_layout,
+                &uniform_buf,
+                &sampler_clamp,
+                &capped_rgba(img),
+                &db.label,
+            );
             decal_batches.push((vb, ib, db.indices.len() as u32, bg));
         }
 
@@ -4285,7 +4348,7 @@ impl GpuSceneResources {
             shadow_bind_group,
             shadow_bgl,
             shadow_quality,
-            csm_cfg: crate::shadows::CascadeConfig::for_quality(shadow_quality),
+            csm_cfg: cascade_cfg(shadow_quality, &low_end),
             csm_buf,
             shadow_bounds,
             cascades: crate::shadows::ShadowCascades::EMPTY,
@@ -4353,6 +4416,14 @@ impl GpuSceneResources {
             queue: queue.clone(),
             draw_stats: std::cell::Cell::new(DrawStats::default()),
             gpu_timer: None,
+            governor: crate::low_end::FrameGovernor::new(&low_end),
+            low_end,
+            out_size,
+            render_scale,
+            frame_no: 0,
+            shadow_valid: false,
+            refl_valid: false,
+            pending_cascades: None,
         };
         resources.set_water_quality(device, crate::settings::water_quality());
         // Snapshot paths encode right after construction: fit the cascades for `camera` now.
@@ -4576,11 +4647,78 @@ impl GpuSceneResources {
 
     /// Fits this frame's cascades to `camera` and uploads them (nothing when shadows are off).
     fn refresh_cascades(&mut self, queue: &wgpu::Queue, camera: &OrbitCamera) {
+        if self.csm_cfg.is_some() {
+            let c = self.fit_cascades(camera);
+            // Phase 94: with half-rate shadows the receivers keep the matrices the cached atlas
+            // was rendered with; the new fit is applied by the next frame that renders it.
+            if self.low_end.half_rate() && self.shadow_valid {
+                self.pending_cascades = Some(c);
+            } else {
+                self.apply_cascades(queue, c);
+            }
+        }
+    }
+
+    fn apply_cascades(&mut self, queue: &wgpu::Queue, c: crate::shadows::ShadowCascades) {
         if let Some(cfg) = self.csm_cfg {
-            self.cascades = self.fit_cascades(camera);
+            self.cascades = c;
             let u = crate::shadows::CsmUniform::new(&self.cascades, &cfg);
             queue.write_buffer(&self.csm_buf, 0, bytemuck::bytes_of(&u));
             self.casters.write(queue, &self.cascades);
+        }
+    }
+
+    /// Phase 94: which of the cached passes this frame renders: `(shadows, reflection)`.
+    /// Without half-rate updates both, every frame; else shadows on even and the reflection on
+    /// odd frames, and either one at once when its cached image is not valid.
+    pub(crate) fn half_rate_due(&self) -> (bool, bool) {
+        if !self.low_end.half_rate() {
+            return (true, true);
+        }
+        let even = self.frame_no.is_multiple_of(2);
+        (even || !self.shadow_valid, !even || !self.refl_valid)
+    }
+
+    /// Phase 94: the low-end profile the renderer was built with.
+    #[allow(dead_code)] // bench output
+    pub(crate) fn low_end_profile(&self) -> crate::low_end::RenderProfile {
+        self.low_end
+    }
+
+    /// Phase 94: current 3D render scale (1 = native).
+    #[allow(dead_code)] // bench output
+    pub(crate) fn render_scale(&self) -> f32 {
+        self.render_scale
+    }
+
+    /// Phase 94: render scale / budget scale of every frame the governor saw.
+    #[allow(dead_code)] // bench output
+    pub(crate) fn governor_history(&self) -> &[(f32, f32)] {
+        &self.governor.history
+    }
+
+    /// Phase 94: sets the 3D render scale (quantised; the HDR / depth / bloom targets are
+    /// rebuilt at the new size, the HUD stays at the window size). Returns whether it changed.
+    pub(crate) fn set_render_scale(&mut self, device: &wgpu::Device, scale: f32) -> bool {
+        let scale = crate::low_end::quantize_scale(scale);
+        if (scale - self.render_scale).abs() < 1e-4 {
+            return false;
+        }
+        self.render_scale = scale;
+        let (w, h) = crate::low_end::scaled_size(self.out_size, scale);
+        self.rebuild_targets(device, w, h);
+        true
+    }
+
+    /// Phase 94: feeds one frame's CPU and GPU time (ms) to the low-end governor (dynamic
+    /// resolution, particle / decal budgets). No-op for the stock profile.
+    pub(crate) fn low_end_frame(&mut self, device: &wgpu::Device, cpu_ms: f64, gpu_ms: f64) {
+        if !self.governor.active() {
+            return;
+        }
+        let target = crate::low_end::FrameGovernor::target_ms(crate::low_end::battery_cap_now(&self.low_end));
+        if let Some(s) = self.governor.frame(cpu_ms as f32, gpu_ms as f32, target) {
+            self.set_render_scale(device, s);
         }
     }
 
@@ -4639,10 +4777,10 @@ impl GpuSceneResources {
         let t = self.gpu_timer.as_ref()?;
         use std::sync::atomic::Ordering;
         if t.state.load(Ordering::Acquire) == 3 {
-            let ts: [u64; 10] = {
+            let ts: [u64; 11] = {
                 let data = t.readback.slice(..).get_mapped_range();
-                let mut ts = [0u64; 10];
-                for (i, &c) in data.as_chunks::<8>().0.iter().take(10).enumerate() {
+                let mut ts = [0u64; 11];
+                for (i, &c) in data.as_chunks::<8>().0.iter().take(11).enumerate() {
                     ts[i] = u64::from_le_bytes(c);
                 }
                 ts
@@ -4657,6 +4795,7 @@ impl GpuSceneResources {
             t.last_refl_ms.set(refl);
             let particles = if t.particles_written.get() { ms(ts[8], ts[9]) } else { 0.0 };
             t.last_particles_ms.set(particles);
+            t.last_span_ms.set(ms(ts[10], ts[5]));
             crate::profiler::record_ms("gpu.particles_compute", particles);
             crate::profiler::record_ms("gpu.reflection_pass", refl);
             crate::profiler::record_ms("gpu.shadow_pass", shadow);
@@ -4678,6 +4817,12 @@ impl GpuSceneResources {
     #[allow(dead_code)] // bench output
     pub(crate) fn last_particles_gpu_ms(&self) -> f64 {
         self.gpu_timer.as_ref().map_or(0.0, |t| t.last_particles_ms.get())
+    }
+
+    /// Phase 94: whole-frame GPU time of the last timed frame (first pass start to the end of
+    /// the post / HUD pass; 0 without a timer).
+    pub(crate) fn last_gpu_frame_ms(&self) -> f64 {
+        self.gpu_timer.as_ref().map_or(0.0, |t| t.last_span_ms.get())
     }
 
     /// Phase 76: water reflection pass GPU time of the last timed frame (0 without one).
@@ -5175,13 +5320,17 @@ impl GpuSceneResources {
             return false;
         }
         let was_enabled = self.shadow_quality.enabled();
-        let (view, bg) = create_shadow_target(device, &self.shadow_bgl, shadow_target_size(quality), &self.csm_buf);
+        let cfg = cascade_cfg(quality, &self.low_end);
+        let (view, bg) =
+            create_shadow_target(device, &self.shadow_bgl, cfg.map_or((1, 1), |c| c.atlas_size()), &self.csm_buf);
         self.shadow_view = view;
         self.shadow_bind_group = bg;
         self.shadow_quality = quality;
-        self.csm_cfg = crate::shadows::CascadeConfig::for_quality(quality);
-        self.shadow_params = shadow_uniform_params(quality);
+        self.csm_cfg = cfg;
+        self.shadow_params = shadow_uniform_params_for(cfg);
         self.cascades = crate::shadows::ShadowCascades::EMPTY;
+        self.shadow_valid = false;
+        self.pending_cascades = None;
         if quality.enabled() != was_enabled {
             let (terrain_src, inst_src, decal_src) = scene_variant_sources(quality.enabled());
             let module = |label: &str, src| {
@@ -5207,7 +5356,12 @@ impl GpuSceneResources {
         self.water_quality = quality;
         self.water2 = None;
         self.water_visible = false;
-        if let (Some(cfg), Some(src)) = (crate::water::WaterConfig::for_quality(quality), self.water_src.as_ref()) {
+        let cfg = crate::water::WaterConfig::for_quality(quality).map(|mut c| {
+            c.reflection_scale = self.low_end.reflection_scale(c.reflection_scale);
+            c
+        });
+        self.refl_valid = false;
+        if let (Some(cfg), Some(src)) = (cfg, self.water_src.as_ref()) {
             let (terrain_src, inst_src, _) = scene_variant_sources(self.shadow_quality.enabled());
             let ctx = self.water_ctx(device, &terrain_src, &inst_src);
             let shared = crate::water::WaterShared {
@@ -5340,11 +5494,17 @@ impl GpuSceneResources {
 
     /// Resizes the internal HDR, depth, bloom mip chain, and optional FXAA targets.
     pub(crate) fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
+        self.out_size = (width.max(1), height.max(1));
+        let (w, h) = crate::low_end::scaled_size(self.out_size, self.render_scale);
+        self.rebuild_targets(device, w, h);
+    }
+
+    /// Rebuilds the 3D targets at `w`×`h` (no-op when unchanged).
+    fn rebuild_targets(&mut self, device: &wgpu::Device, w: u32, h: u32) {
         if self.post.width == w && self.post.height == h {
             return;
         }
+        self.refl_valid = false;
         self.post = create_post_targets(
             device,
             w,
@@ -5610,10 +5770,39 @@ impl GpuSceneResources {
     }
 
     pub(crate) fn encode_draw(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        clear_color: [f64; 4],
+    ) {
+        // Phase 94: half-rate shadow / reflection passes.
+        let (shadow_due, refl_due) = self.half_rate_due();
+        if shadow_due && let Some(c) = self.pending_cascades.take() {
+            let queue = self.queue.clone();
+            self.apply_cascades(&queue, c);
+        }
+        self.frame_no += 1;
+        let shadow_runs = shadow_due && self.csm_cfg.is_some() && self.cascades.count > 0;
+        if shadow_runs {
+            self.shadow_valid = true;
+        }
+        let refl_runs = refl_due && self.water2.is_some() && self.water_visible && self.water_draw.is_some();
+        if refl_runs {
+            self.refl_valid = true;
+        } else if !self.water_visible {
+            // Out of view: the next time water shows, render its reflection at once.
+            self.refl_valid = false;
+        }
+        self.encode_frame(encoder, target_view, clear_color, shadow_runs, refl_runs);
+    }
+
+    fn encode_frame(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target_view: &wgpu::TextureView,
         clear_color: [f64; 4],
+        shadow_runs: bool,
+        refl_runs: bool,
     ) {
         let mut st = DrawStats::default();
         let timer = self.gpu_timer.as_ref().filter(|t| t.idle());
@@ -5631,6 +5820,15 @@ impl GpuSceneResources {
             t.shadow_written.set(false);
             t.refl_written.set(false);
             t.particles_written.set(false);
+            // Phase 94: frame-start timestamp (query 10) in an empty pass before everything.
+            drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("gpu_timer_frame_start"),
+                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                    query_set: &t.query_set,
+                    beginning_of_pass_write_index: Some(10),
+                    end_of_pass_write_index: None,
+                }),
+            }));
         }
         let gpu_cull = self.unit_cull.as_ref().filter(|_| self.unit_cull_active);
         if let Some(c) = gpu_cull {
@@ -5654,7 +5852,7 @@ impl GpuSceneResources {
 
         // Pass 1 (Phase 75): cascaded shadow atlas — terrain, props and units per cascade tile,
         // skipped when shadows are off (or nothing visible lies inside the scene bounds).
-        if let Some(cfg) = self.csm_cfg.filter(|_| self.cascades.count > 0) {
+        if let Some(cfg) = self.csm_cfg.filter(|_| self.cascades.count > 0 && shadow_runs) {
             self.encode_shadow_pass(encoder, &cfg, gpu_cull, shadow_ts, &mut st);
             if let Some(t) = timer {
                 t.shadow_written.set(true);
@@ -5663,7 +5861,7 @@ impl GpuSceneResources {
 
         // Pass 1b (Phase 76): water reflection, only while water is in view.
         let water = self.water2.as_ref().filter(|_| self.water_visible && self.water_draw.is_some());
-        if let Some(w) = water {
+        if let Some(w) = water.filter(|_| refl_runs) {
             let refl_ts = timer.map(|t| wgpu::RenderPassTimestampWrites {
                 query_set: &t.query_set,
                 beginning_of_pass_write_index: Some(6),
@@ -6217,6 +6415,8 @@ impl GpuSceneResources {
                 encoder.resolve_query_set(&t.query_set, 8..10, &t.resolve_buf, 0);
                 encoder.copy_buffer_to_buffer(&t.resolve_buf, 0, &t.readback, 64, 16);
             }
+            encoder.resolve_query_set(&t.query_set, 10..11, &t.resolve_buf, 0);
+            encoder.copy_buffer_to_buffer(&t.resolve_buf, 0, &t.readback, 80, 8);
             t.state.store(1, std::sync::atomic::Ordering::Release);
         }
         self.draw_stats.set(st);
@@ -6249,17 +6449,18 @@ fn upload_terrain_bind_group(
     });
     let tm0_view = upload_texture_2d(device, queue, &ts.tm0, wgpu::TextureFormat::Rgba8Unorm, "tm0");
     let tm1_view = upload_texture_2d(device, queue, &ts.tm1, wgpu::TextureFormat::Rgba8Unorm, "tm1");
+    let cap = |v: &[RgbaImage]| v.iter().map(|i| capped_rgba(i).into_owned()).collect::<Vec<_>>();
     let alb_view = upload_texture_2d_array(
         device,
         queue,
-        &ts.strata_albedo,
+        &cap(&ts.strata_albedo),
         wgpu::TextureFormat::Rgba8UnormSrgb,
         "strata_albedo_array",
     );
     let norm_view = upload_texture_2d_array(
         device,
         queue,
-        &ts.strata_normal,
+        &cap(&ts.strata_normal),
         wgpu::TextureFormat::Rgba8Unorm,
         "strata_normal_array",
     );
@@ -6558,7 +6759,7 @@ pub fn render_scene_to_png(scene: &LoadedScene, width: u32, height: u32, out_pat
     let mut camera = scene.initial_camera.clone();
     camera.set_aspect(width, height);
 
-    let resources = GpuSceneResources::new(&device, &queue, scene, format, width, height, msaa4_ok, &camera);
+    let mut resources = GpuSceneResources::new(&device, &queue, scene, format, width, height, msaa4_ok, &camera);
 
     let (resolve_tex, resolve_view) = create_attachment(
         &device,

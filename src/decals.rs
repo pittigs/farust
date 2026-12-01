@@ -34,6 +34,12 @@ pub const TEXTURES: [&str; KINDS] = [
 /// Distance (map units) a land unit travels between two tread marks.
 const TREAD_SPACING: f32 = 2.5;
 
+/// Phase 94: live marks of `kind` allowed now ([`BUDGET`] × the low-end budget scale).
+pub fn budget(kind: usize) -> usize {
+    let s = crate::low_end::fx_scale();
+    if s >= 1.0 { BUDGET[kind] } else { ((BUDGET[kind] as f32 * s) as usize).max(16) }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mark {
     pub x: f32,
@@ -57,8 +63,9 @@ pub struct DecalTracker {
 
 impl DecalTracker {
     fn push(&mut self, kind: usize, m: Mark) {
+        let cap = budget(kind);
         let q = &mut self.marks[kind];
-        if q.len() >= BUDGET[kind] {
+        while q.len() >= cap {
             q.pop_front();
         }
         q.push_back(m);
@@ -142,7 +149,7 @@ impl DecalTracker {
         let foot: Vec<Mark> = w
             .units()
             .filter(|u| u.alive && u.role.is_structure() && u.role != crate::skirmish::Role::Wall)
-            .take(BUDGET[FOOTPRINT])
+            .take(budget(FOOTPRINT))
             .map(|u| Mark {
                 x: u.pos.x as f32 / s,
                 z: u.pos.y as f32 / s,

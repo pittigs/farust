@@ -21,12 +21,13 @@
 //! | 9 | 90 | ui_scale, gamepad, pad_*, `pad.<button>` | |
 //! | 10 | 92 | game_dir, first_run_done | a missing `first_run_done` → `true` |
 //! | 11 | 93 | schema, voice/ambient/ui volume, effect_density, lod_detail, perf_overlay, scroll/zoom speed, force_relay, record_replays, crash_reports, maps_dir, mods_dir | `music_volume=80` → `100`; LOW / MEDIUM preset graphics gain the preset's effect density and detail |
+//! | 12 | 94 | render_scale, low_end, battery_fps_cap | |
 //!
 //! Unknown keys are not dropped here: [`crate::settings::Settings::parse`] keeps them verbatim
 //! (and reports them), so a file from a newer version survives a save by this one.
 
 /// The current settings format.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// One settings format: the keys its options screen introduced.
 #[derive(Debug, Clone, Copy)]
@@ -37,7 +38,7 @@ pub struct Format {
     pub added: &'static [&'static str],
 }
 
-pub const FORMATS: [Format; 11] = [
+pub const FORMATS: [Format; 12] = [
     Format {
         schema: 1,
         phase: "20",
@@ -89,6 +90,7 @@ pub const FORMATS: [Format; 11] = [
             "mods_dir",
         ],
     },
+    Format { schema: 12, phase: "94", added: &["render_scale", "low_end", "battery_fps_cap"] },
 ];
 
 /// One `key=value` line of the file.
@@ -368,6 +370,22 @@ mod tests {
                     assert!(s.record_replays && s.crash_reports && !s.force_relay);
                 }),
             ),
+            (
+                "v11_phase93.ini",
+                11,
+                Box::new(|s: &Settings| {
+                    // The Phase 93 MEDIUM preset stays MEDIUM; the Phase 94 keys get defaults.
+                    assert_eq!(
+                        crate::first_run::GraphicsPreset::matching(s),
+                        Some(crate::first_run::GraphicsPreset::Medium)
+                    );
+                    assert_eq!((s.music_volume, s.voice_volume, s.zoom_speed), (70, 90, 80));
+                    assert!(s.perf_overlay && !s.crash_reports);
+                    assert_eq!(s.render_scale, crate::settings::RenderScale::Percent(100));
+                    assert!(!s.low_end);
+                    assert_eq!(s.battery_fps_cap, crate::settings::BATTERY_CAP_DEFAULT);
+                }),
+            ),
         ]
     }
 
@@ -377,7 +395,8 @@ mod tests {
         for (file, schema, check) in fixtures() {
             let text = fixture(file);
             let m = migrate(&text);
-            assert!(!m.explicit, "{file}");
+            // Since Phase 93 (schema 11) files say their schema.
+            assert_eq!(m.explicit, schema >= 11, "{file}");
             assert_eq!(m.from, schema, "{file}: detected format");
             seen.insert(schema);
             let (s, warnings) = Settings::parse(&text);

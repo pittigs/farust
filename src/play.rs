@@ -4473,6 +4473,8 @@ impl ApplicationHandler for PlayApp {
                 self.run_key_action(action, shift);
             }
             WindowEvent::RedrawRequested => {
+                // Phase 94: battery frame cap (no-op on mains / cap off).
+                crate::low_end::pace_frame();
                 // Phase 23: OS cursor follows the targeting mode.
                 use crate::command_card::OrderKind as OK;
                 use winit::window::CursorIcon as CI;
@@ -4575,12 +4577,17 @@ impl ApplicationHandler for PlayApp {
                 let mut encoder = st
                     .device
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("play_win_encoder") });
+                let t_encode = Instant::now();
                 {
                     let _p = crate::profiler::scope("render.encode_submit");
                     st.resources.encode_draw(&mut encoder, &resolve_view, st.clear_color);
                     st.queue.submit(Some(encoder.finish()));
                     st.resources.gpu_timer_after_submit();
                 }
+                // Phase 94: dynamic resolution / effect budgets follow the frame time.
+                let cpu_ms = prep_ms + t_encode.elapsed().as_secs_f64() * 1000.0;
+                let gpu_frame_ms = st.resources.last_gpu_frame_ms().max(gpu_ms);
+                st.resources.low_end_frame(&st.device, cpu_ms, gpu_frame_ms);
                 {
                     let _p = crate::profiler::scope("render.present");
                     frame.present();
