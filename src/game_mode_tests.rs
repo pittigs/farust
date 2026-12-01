@@ -153,7 +153,7 @@ fn builtin_modes_parse_with_rules_only_where_expected() {
         (s.waves.len(), s.allied, s.per_player, s.survive_waves, s.survive_ticks),
         (10, true, true, true, 15_000)
     );
-    assert_eq!(s.waves[1].groups, vec![("tank".to_string(), 3)]);
+    assert_eq!(s.waves[1].groups, vec![("tank".to_string(), 2)]);
     assert_eq!(find_mode("king-of-the-hill").unwrap().id, "koth");
     assert_eq!(find_mode("demoralization").unwrap().id, "assassination");
     assert!(find_mode("bogus").unwrap_err().contains("koth"));
@@ -244,7 +244,7 @@ fn survival_setups_ally_players_and_add_a_scripted_wave_army() {
     assert!(w.commander_of(2).is_none(), "the wave army has no Commander");
     let rt = w.mode().unwrap();
     assert_eq!(rt.waves.len(), 10);
-    assert_eq!(rt.waves[1].1, vec![("URL0107".to_string(), 6)], "tank x3 per player, cybran tank");
+    assert_eq!(rt.waves[1].1, vec![("URL0107".to_string(), 4)], "tank x2 per player, cybran tank");
     // Spawns keep away from both corner bases.
     assert!(rt.spawns.len() >= 4);
     for p in &rt.spawns {
@@ -440,7 +440,7 @@ fn phase103_exit_survival() {
     let Some(GameResult::Victory(win)) = r.result else { panic!("no result in {} ticks", r.tick) };
     assert!(win < 2, "the players survive (winner {win})");
     assert_eq!(rt.next_wave, 10, "every wave came");
-    assert!(rt.spawned >= 100);
+    assert!(rt.spawned >= 60, "{}", rt.spawned);
     assert!(!r.world.units().any(|u| u.army == 2), "every wave unit destroyed");
     verify_run(&mode, &r, &armies, &[0, 1], ShareCondition::FullShare, 16_000);
 }

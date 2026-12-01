@@ -13,14 +13,14 @@ wave_army "Wave Forces" faction cybran
 spawn edges
 per_player
 wave 2:00 scout x2
-wave 3:30 tank x3
-wave 5:00 tank x4 scout x2
-wave 6:30 tank x5 artillery x1
-wave 8:00 tank x6 artillery x2
-wave 9:30 t2 x3 tank x4
-wave 11:00 t2 x5 artillery x3
-wave 12:30 t2 x6 tank x6 gunship x2
-wave 14:00 t3 x3 t2 x6
-wave 16:00 t3 x5 t2 x6 bomber x3
+wave 3:30 tank x2
+wave 5:00 tank x3 scout x1
+wave 6:30 tank x3 artillery x1
+wave 8:00 t2 x1 tank x3
+wave 9:30 t2 x2 tank x2 artillery x1
+wave 11:00 t2 x3 gunship x1
+wave 12:30 t2 x3 artillery x2
+wave 14:00 t3 x1 t2 x3
+wave 16:00 t3 x2 t2 x3 bomber x1
 survive waves
 survive 25:00

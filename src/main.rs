@@ -1843,6 +1843,10 @@ fn print_skirmish_status(world: &skirmish::Skirmish) {
                 .unwrap_or_else(|| "dead".into())
         ));
     }
+    // Phase 103: hill score / wave progress.
+    if let Some(m) = world.mode() {
+        line.push_str(&format!(" | {}", m.status_line(world)));
+    }
     println!("{line}");
 }
 
