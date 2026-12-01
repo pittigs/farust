@@ -1700,6 +1700,23 @@ pub fn run_headless_on(
                         let list: Vec<String> = near.iter().map(|(t, n)| format!("{t}x{n}")).collect();
                         acu.push_str(&format!(" near[{}] hp{}", list.join(","), c.hp / crate::sim::SCALE));
                     }
+                    // Phase 101b: who hit the commander last (long-range fire, splash).
+                    if c.hp < c.max_hp {
+                        let by = match c.last_hit_by_unit() {
+                            None => "?".to_string(),
+                            Some(k) => match w.unit(k) {
+                                Some(k) => format!(
+                                    "A{}:{}@{},{}",
+                                    k.army,
+                                    k.type_id,
+                                    k.pos.x / crate::sim::SCALE,
+                                    k.pos.y / crate::sim::SCALE
+                                ),
+                                None => format!("#{k}(gone)"),
+                            },
+                        };
+                        acu.push_str(&format!(" hp{} hit-by {by}", c.hp / crate::sim::SCALE));
+                    }
                 }
                 line.push_str(&format!(
                     " | A{} m{:.0} e{:.0}/{:.0} u{mobile} s{structs} v{value}{acu}{}",
@@ -1733,6 +1750,102 @@ pub fn run_headless_on(
                     ));
                 }
                 out(line);
+            }
+            if let Some((px, pz, r)) = std::env::var("FARUST_TRACE_NEAR").ok().and_then(|s| {
+                let v: Vec<i64> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                (v.len() == 3).then(|| (v[0], v[1], v[2]))
+            }) {
+                let mut groups: BTreeMap<(ArmyId, String), (u32, i64)> = BTreeMap::new();
+                for u in w.units().filter(|u| u.alive) {
+                    let (dx, dz) = (u.pos.x / SCALE - px, u.pos.y / SCALE - pz);
+                    if dx * dx + dz * dz <= r * r {
+                        let g = groups.entry((u.army, u.type_id.clone())).or_default();
+                        g.0 += 1;
+                        g.1 += u.hp / SCALE;
+                    }
+                }
+                let list: Vec<String> =
+                    groups.iter().map(|((a, t), (n, hp))| format!("A{a}:{t}x{n}(hp{hp})")).collect();
+                out(format!("          near {px},{pz}: {}", list.join(" ")));
+            }
+            if let Ok(pts) = std::env::var("FARUST_TRACE_REACH") {
+                let pts: Vec<(i64, i64)> = pts
+                    .split_whitespace()
+                    .filter_map(|p| p.split_once(','))
+                    .filter_map(|(a, b)| Some((a.parse::<i64>().ok()? * SCALE, b.parse::<i64>().ok()? * SCALE)))
+                    .collect();
+                for layer in [crate::flowfield::NavLayer::Land, crate::flowfield::NavLayer::Hover] {
+                    let hier = w.hierarchy(layer);
+                    let grid = Arc::clone(w.layer_grid(layer));
+                    let mut line = format!("          reach {layer:?}:");
+                    for &p in &pts {
+                        let c = grid.world_to_cell(p.0, p.1);
+                        let a = crate::pathfinding::find_path(
+                            &grid,
+                            &crate::pathfinding::PathRequest { id: 0, start: pts[0], goal: p },
+                        );
+                        line.push_str(&format!(
+                            " ({},{}) comp {} blocked {} astar {}",
+                            p.0 / SCALE,
+                            p.1 / SCALE,
+                            hier.component_at(c),
+                            grid.is_blocked(c.0, c.1),
+                            a.found
+                        ));
+                    }
+                    out(line);
+                }
+            }
+            // Phase 101b: `FARUST_TRACE_ARMY=N` also lists army N's mobile units grouped by
+            // type and front order (count, mean position, formation members) — mission tuning.
+            if let Some(army) = std::env::var("FARUST_TRACE_ARMY").ok().and_then(|s| s.parse::<ArmyId>().ok()) {
+                let mut groups: BTreeMap<(String, String), (i64, i64, i64, i64)> = BTreeMap::new();
+                for u in w.units().filter(|u| u.alive && u.army == army && !u.role.is_structure()) {
+                    let order = match u.orders.front() {
+                        None => "idle".to_string(),
+                        Some(o) => {
+                            let s = format!("{o:?}");
+                            let kind = s.split([' ', '(', '{']).next().unwrap_or("").to_string();
+                            match o {
+                                crate::skirmish::UnitOrder::Move { x, y }
+                                | crate::skirmish::UnitOrder::AttackMove { x, y }
+                                | crate::skirmish::UnitOrder::Patrol { x, y } => {
+                                    format!(
+                                        "{kind}->{},{}",
+                                        x / crate::sim::SCALE / 25 * 25,
+                                        y / crate::sim::SCALE / 25 * 25
+                                    )
+                                }
+                                crate::skirmish::UnitOrder::Assist(t) | crate::skirmish::UnitOrder::Guard(t) => {
+                                    match w.unit(*t) {
+                                        Some(t) => format!(
+                                            "{kind}->{}@{},{}",
+                                            t.type_id,
+                                            t.pos.x / crate::sim::SCALE / 25 * 25,
+                                            t.pos.y / crate::sim::SCALE / 25 * 25
+                                        ),
+                                        None => kind,
+                                    }
+                                }
+                                _ => kind,
+                            }
+                        }
+                    };
+                    let g = groups.entry((u.type_id.clone(), order)).or_default();
+                    g.0 += 1;
+                    g.1 += u.pos.x / crate::sim::SCALE;
+                    g.2 += u.pos.y / crate::sim::SCALE;
+                    g.3 += i64::from(u.formation != 0);
+                }
+                for l in w.formation_debug(army) {
+                    out(format!("            A{army} {l}"));
+                }
+                if let Some(ai) = ais.iter().find(|ai| ai.army == army) {
+                    out(format!("            A{army} ai: {}", ai.army_status(&w)));
+                }
+                for ((t, o), (n, sx, sz, f)) in groups {
+                    out(format!("            A{army} {t} x{n} @{},{} f{f} {o}", sx / n, sz / n));
+                }
             }
             let cmds: Vec<String> = issued.iter().map(|(a, n)| format!("A{a}:{n}")).collect();
             out(format!("          AI commands issued since the last trace: {}", cmds.join(" ")));
@@ -2279,8 +2392,16 @@ impl MissionRuntime {
                 phase.as_deref(),
                 m.difficulty,
                 m.players,
+                m.human_army().map(|h| h as ArmyId),
             );
-            w.set_mission_eco(crate::base_manager::economy(&m.bases, &self.bases, w, m.difficulty, m.players));
+            w.set_mission_eco(crate::base_manager::economy(
+                &m.bases,
+                &self.bases,
+                w,
+                m.difficulty,
+                m.players,
+                m.human_army().map(|h| h as ArmyId),
+            ));
         }
         let phase_tick = tick.saturating_sub(self.phase_start.unwrap_or(0));
         for i in 0..self.mission.triggers.len() {

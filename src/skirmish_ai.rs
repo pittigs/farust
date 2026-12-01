@@ -913,6 +913,36 @@ impl ScriptedAi {
         }
     }
 
+    /// Phase 101b (mission tuning trace): the land army's phase and target.
+    pub fn army_status(&self, w: &Skirmish) -> String {
+        match &self.brain {
+            Brain::Smart(s) => format!(
+                "{:?} {:?} tech_push {} starts {:?} target {:?} unreachable {:?} exps {:?} enemy_exps {:?}",
+                s.phase,
+                s.personality,
+                s.personality.apply(s.profile()).tech_push,
+                w.armies()
+                    .iter()
+                    .filter(|a| !a.defeated && !w.are_allies(self.army, a.id))
+                    .map(|a| (
+                        a.id,
+                        s.land.as_ref().map(|r| (r.near(a.start, 2), r.near_world(a.start, ISLAND_REACH))),
+                        s.amph.as_ref().map(|r| r.near_world(a.start, ISLAND_REACH))
+                    ))
+                    .collect::<Vec<_>>(),
+                s.target.map(|t| (t.0 / U, t.1 / U)),
+                s.unreachable.iter().map(|(t, until)| (t.0 / U, t.1 / U, *until)).collect::<Vec<_>>(),
+                s.strat
+                    .exps
+                    .iter()
+                    .map(|(id, o)| (*id, o.mode, o.target.map(|t| (t.0 / U, t.1 / U))))
+                    .collect::<Vec<_>>(),
+                s.strat.enemy_exps.iter().map(|(id, (q, _, t))| (*id, q.0 / U, q.1 / U, *t)).collect::<Vec<_>>()
+            ),
+            Brain::Legacy(_) => String::new(),
+        }
+    }
+
     /// Phase 80 operation counts: `[fleet sorties, bomber runs, gunship raids, drops landed]`.
     pub fn ops(&self) -> [u32; 4] {
         match &self.brain {
@@ -1365,6 +1395,9 @@ struct Smart {
     progress: Option<((i64, i64), i64, u64)>,
     /// Phase 68: targets a push could not get closer to, ignored until the tick given.
     unreachable: Vec<((i64, i64), u64)>,
+    /// Phase 101b (campaign): the commander's HP at an earlier think `(hp, tick)` — a commander
+    /// shelled by something it cannot see falls back to its army.
+    acu_hp_seen: (i64, u64),
     waves: u32,
     raid_target: Option<(i64, i64)>,
     raid_cursor: usize,
@@ -1421,6 +1454,7 @@ impl Smart {
             attack_power: 0,
             progress: None,
             unreachable: Vec::new(),
+            acu_hp_seen: (0, 0),
             waves: 0,
             raid_target: None,
             raid_cursor: 0,
@@ -1890,8 +1924,11 @@ impl Smart {
     }
 
     /// Phase 52 map awareness: no enemy base is reachable by land (island maps; hard only).
+    /// Phase 101b: in campaign missions for every profile — the Phase 79 tuned hard profile
+    /// turned `tech_push` off, which silently disabled the Phase 68 island army (land units no
+    /// longer wade through the sea since Phase 98, so they piled up on the shore to the cap).
     fn island(&self, v: &View) -> bool {
-        v.p.tech_push
+        (v.p.tech_push || campaign(v.w))
             && !v.enemy_starts.is_empty()
             && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near(*s, 2)))
     }
@@ -1899,11 +1936,21 @@ impl Smart {
     /// Phase 68: hard AI on a true island map — no enemy start is reachable by land even
     /// within [`ISLAND_REACH`] of it (start markers often sit on blocked base cells or bluffs),
     /// but one is reachable by amphibious units.
+    /// Phase 101b: also when every target of the active primary objectives lies beyond land
+    /// reach (Op 6's Fletcher and Vedetta sit on their own plateaus while the Seraphim bases
+    /// are reachable: the land army piled up at the nearest shore).
     fn water_locked(&self, v: &View) -> bool {
-        campaign(v.w)
-            && self.island(v)
-            && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near_world(*s, ISLAND_REACH)))
-            && self.amph.as_ref().is_some_and(|r| v.enemy_starts.iter().any(|(_, s)| r.near_world(*s, ISLAND_REACH)))
+        if !campaign(v.w) {
+            return false;
+        }
+        let locked = |pts: &mut dyn Iterator<Item = (i64, i64)>| {
+            let pts: Vec<(i64, i64)> = pts.collect();
+            !pts.is_empty()
+                && self.land.as_ref().is_some_and(|r| pts.iter().all(|p| !r.near_world(*p, ISLAND_REACH)))
+                && self.amph.as_ref().is_some_and(|r| pts.iter().any(|p| r.near_world(*p, ISLAND_REACH)))
+        };
+        (self.island(v) && locked(&mut v.enemy_starts.iter().map(|(_, s)| *s)))
+            || locked(&mut self.objective_targets(v).into_iter())
     }
 
     fn free_mex_count(&self, v: &View) -> usize {
@@ -2448,13 +2495,18 @@ impl Smart {
     }
 
     /// Something worth assisting near `from`: big builds, factory upgrades, busy factories.
-    fn assist_target(&self, v: &View, from: (i64, i64)) -> Option<UnitId> {
+    /// `near`: only work sites (a builder's job, a factory) within this circle (Phase 101b).
+    fn assist_target(&self, v: &View, from: (i64, i64), near: Option<((i64, i64), i64)>) -> Option<UnitId> {
         if v.mass_stall() {
             return None;
         }
         let w = v.w;
         let mut best: Option<(u8, i128, UnitId)> = None;
         let mut consider = |prio: u8, u: &Unit| {
+            let site = u.build.as_ref().map_or(pos(u), |j| (j.x, j.y));
+            if near.is_some_and(|(c, r)| d2(site, c) > sq(r)) {
+                return;
+            }
             let d = d2(from, pos(u));
             if best.is_none_or(|(bp, bd, bid)| (prio, d, u.id) < (bp, bd, bid)) {
                 best = Some((prio, d, u.id));
@@ -2487,6 +2539,31 @@ impl Smart {
         let busy_oc = matches!(acu.orders.front(), Some(UnitOrder::Overcharge(_)));
         if busy_oc {
             return;
+        }
+        // Phase 101b (campaign): losing HP fast to something out of sight (Op 6's Fatboy
+        // shelled the commander from beyond its base's vision at 100 m) -> fall back to the army.
+        if campaign(v.w) {
+            let (seen_hp, seen_tick) = self.acu_hp_seen;
+            if tick >= seen_tick + 50 || acu.hp > seen_hp {
+                self.acu_hp_seen = (acu.hp, tick);
+            }
+            let shelled = seen_hp - acu.hp >= acu.max_hp / 10 && tick < seen_tick + 60;
+            let unseen = !v.contacts.iter().any(|c| !c.air && d2(c.pos, ap) <= sq(acu.max_range + 15 * U));
+            // ... and an intruder far stronger than the commander (that Fatboy, once in sight)
+            // is left to the army rather than charged.
+            let overmatched = bt.pos.is_some_and(|ip| d2(ip, ap) <= sq(120 * U))
+                && bt.power > 2 * ai_threat::unit_power(acu).surface as i64;
+            if ((shelled && unseen) || overmatched) && !self.recent(acu.id, tick, p.reorder) {
+                let army = self.task_units(v, Task::Army);
+                let dest = centroid(&army).filter(|c| d2(*c, ap) > sq(40 * U)).unwrap_or(v.gather);
+                if d2(dest, ap) > sq(20 * U) {
+                    if out.push(Command::Move { units: vec![acu.id], x: dest.0, y: dest.1, queue: false }) {
+                        self.mark(&[acu.id], tick);
+                        self.acu_hp_seen = (acu.hp, tick);
+                    }
+                    return;
+                }
+            }
         }
         // Overcharge the most valuable enemy in reach.
         let reserve = if p.micro { 0 } else { 1_000 * U };
@@ -2539,6 +2616,16 @@ impl Smart {
             }
             return;
         }
+        // Phase 101b (campaign): an assist order does not drag the commander off its leash (it
+        // followed an engineer that walked to a far build 300 m off Op 4's plateau, into a T3
+        // tank that killed it).
+        let assisting = matches!(acu.orders.front(), Some(UnitOrder::Assist(_) | UnitOrder::Guard(_)));
+        if campaign(v.w) && assisting && d2(ap, v.start) > sq(ACU_LEASH) && !self.recent(acu.id, tick, p.reorder) {
+            if out.push(Command::Move { units: vec![acu.id], x: v.start.0, y: v.start.1, queue: false }) {
+                self.mark(&[acu.id], tick);
+            }
+            return;
+        }
         if !is_idle(acu) || self.recent(acu.id, tick, p.reorder) || !self.idle_ready(acu.id, tick, p.idle_delay) {
             return;
         }
@@ -2571,7 +2658,10 @@ impl Smart {
             self.issue_builds(v, acu.id, items, out);
             return;
         }
-        if let Some(t) = self.assist_target(v, ap)
+        // Phase 101b (campaign): the commander only assists work inside its leash — it followed
+        // an engineer 300 m off Op 4's plateau into a T3 tank that killed it.
+        let near = campaign(v.w).then_some((v.start, ACU_LEASH));
+        if let Some(t) = self.assist_target(v, ap, near)
             && out.push(Command::Assist { units: vec![acu.id], target: t, queue: false })
         {
             self.mark(&[acu.id], tick);
@@ -2760,16 +2850,20 @@ impl Smart {
 
     fn pick_factory_upgrade(&self, v: &View) -> Option<(UnitId, String)> {
         let p = v.p;
-        if !p.fac_upgrade || v.factories.iter().any(|f| upgrading(f)) || (v.want.pgens > 0 && !p.tech_push) {
+        // Phase 101b: a water-locked campaign army has nothing to build at T1 (no amphibious
+        // tier-1 units), so its land factories go to T2 / T3 without waiting for the income
+        // thresholds — the normal AI otherwise sat on Op 1's landing zone with a dozen guards.
+        let wl = self.water_locked(v);
+        if !p.fac_upgrade || v.factories.iter().any(|f| upgrading(f)) || (v.want.pgens > 0 && !p.tech_push && !wl) {
             return None;
         }
         let inc = v.inc_m_s();
         let lands: Vec<&&Unit> = v.factories.iter().filter(|f| f.role == Role::Factory).collect();
-        if lands.len() < 2 {
+        if lands.len() < 2 && !wl {
             return None;
         }
         let maxed = v.count(Role::Factory) >= v.want.land;
-        if !(maxed || v.mass_float()) {
+        if !(maxed || v.mass_float() || wl) {
             return None;
         }
         let mut cands: Vec<&&Unit> = v
@@ -2777,8 +2871,8 @@ impl Smart {
             .iter()
             .filter(|f| p.tech_push || (is_idle(f) && f.production.is_empty()))
             .filter(|f| match (f.role, f.tier) {
-                (Role::Factory, 1) => inc >= p.fac_t2_income,
-                (Role::Factory, 2) => inc >= p.fac_t3_income,
+                (Role::Factory, 1) => inc >= p.fac_t2_income || wl,
+                (Role::Factory, 2) => inc >= p.fac_t3_income || (wl && inc >= p.fac_t2_income),
                 (Role::AirFactory, 1) => p.micro && inc >= 30,
                 // Phase 80: destroyers / battleships need upgraded naval factories.
                 (Role::NavalFactory, 1) => p.navy && inc >= p.fac_t2_income + 5,
@@ -2995,7 +3089,7 @@ impl Smart {
                     }
                 }
                 None => {
-                    if idle && let Some(t) = self.assist_target(v, pos(e)) {
+                    if idle && let Some(t) = self.assist_target(v, pos(e), None) {
                         assist.entry(t).or_default().push(e.id);
                     }
                 }
@@ -3038,6 +3132,44 @@ impl Smart {
         }
     }
 
+    /// Phase 101b (campaign): what the player's objective markers point at — hostile surface
+    /// units inside the area of an active primary objective, or within 40 m of its point (a
+    /// commander to defeat, an Arch to destroy, a palace to protect). A human sees these on
+    /// the map; the stand-in AI's threat map only remembers what its units have seen, so it
+    /// idled next to the last factory of Op 3's naval base and never targeted the Arch supports.
+    fn objective_targets(&self, v: &View) -> Vec<(i64, i64)> {
+        use crate::mission::{ObjectiveMarker, ObjectiveState, Place, PlayArea};
+        let Some(rt) = v.w.mission() else { return Vec::new() };
+        let mut out = Vec::new();
+        for (o, state) in rt.visible_objectives() {
+            if !o.primary || state != ObjectiveState::Active {
+                continue;
+            }
+            let inside: Box<dyn Fn((i64, i64)) -> bool> = match &o.marker {
+                Some(ObjectiveMarker::Area(PlayArea::Rect((x0, z0, x1, z1)))) => {
+                    let (x0, z0, x1, z1) = (*x0, *z0, *x1, *z1);
+                    Box::new(move |p: (i64, i64)| p.0 >= x0 && p.0 <= x1 && p.1 >= z0 && p.1 <= z1)
+                }
+                Some(ObjectiveMarker::At(Place::Pos(c))) => {
+                    let c = *c;
+                    Box::new(move |p: (i64, i64)| d2(p, c) <= sq(40 * U))
+                }
+                _ => continue,
+            };
+            for u in v.w.units() {
+                if u.alive
+                    && u.domain != NavDomain::Air
+                    && u.carried_by.is_none()
+                    && !v.w.are_allies(self.army, u.army)
+                    && inside(pos(u))
+                {
+                    out.push(pos(u));
+                }
+            }
+        }
+        out
+    }
+
     /// Best attack target `(position, estimated defence)` seen from `from`.
     /// `cleared`: a target the army just reached and found empty (Phase 68: an enemy start
     /// point there is skipped, so a razed start does not win again and again while that army's
@@ -3057,13 +3189,20 @@ impl Smart {
             None if hunt => (ArmyId::MAX, v.start),
             None => return None,
         };
+        let blocked =
+            |pt: &(i64, i64)| self.unreachable.iter().any(|(b, until)| v.tick < *until && d2(*pt, *b) <= sq(40 * U));
+        let objective: Vec<(i64, i64)> = self.objective_targets(v).into_iter().filter(|p| !blocked(p)).collect();
         if !v.p.threat_targets && v.focus.is_some() {
+            // Phase 101b: the nearest objective target first (campaign only).
+            if let Some(&t) = objective.iter().min_by_key(|p| (d2(**p, from), **p)) {
+                return Some((t, 0));
+            }
             let t = self.enemy_acu.get(&focus_id).map(|x| x.0).unwrap_or(focus_start);
             return Some((t, 0));
         }
         let tm = self.tm();
         let hard = v.p.micro;
-        let mut cands: Vec<((i64, i64), i64)> = Vec::new();
+        let mut cands: Vec<((i64, i64), i64)> = objective.iter().map(|p| (*p, 800)).collect();
         for &(p, t) in self.enemy_acu.values() {
             if v.tick < t + 1_200 {
                 cands.push((p, if hard { 3_000 } else { 1_500 }));
@@ -3103,8 +3242,6 @@ impl Smart {
         if cands.iter().any(|(pt, _)| v.w.in_playable(pt.0, pt.1)) {
             cands.retain(|(pt, _)| v.w.in_playable(pt.0, pt.1));
         }
-        let blocked =
-            |pt: &(i64, i64)| self.unreachable.iter().any(|(b, until)| v.tick < *until && d2(*pt, *b) <= sq(40 * U));
         if cands.iter().any(|(pt, _)| !blocked(pt)) {
             cands.retain(|(pt, _)| !blocked(pt));
         }

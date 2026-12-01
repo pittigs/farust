@@ -746,7 +746,10 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// 20 = Phase 101 campaign polish: co-op scaling of enemy script spawns and base-manager
 ///      waves / income by difficulty, base managers garrison scripted units they do not build,
 ///      `order` may name a commander by type (old co-op campaign replays would diverge).
-pub const RULES_VERSION: u32 = 20;
+/// 21 = Phase 101b campaign retune: an attack-moving / patrolling unit whose direct line of
+///      fire to the target it acquired is soaked by the terrain keeps closing in instead of
+///      stopping in range (flat maps and lobbed weapons simulate exactly as rules 20).
+pub const RULES_VERSION: u32 = 21;
 
 /// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
 /// operations that already declare 8 armies).
@@ -3203,6 +3206,11 @@ pub struct Unit {
 }
 
 impl Unit {
+    /// Phase 101b (mission traces): the unit that hit this one last.
+    pub fn last_hit_by_unit(&self) -> Option<UnitId> {
+        self.last_hit_by_unit
+    }
+
     #[allow(dead_code)]
     pub fn is_idle(&self) -> bool {
         self.orders.is_empty() && self.build.is_none() && self.production.is_empty()
@@ -3923,6 +3931,61 @@ impl Skirmish {
                     out.push(c);
                 }
             }
+        }
+        out
+    }
+
+    /// Phase 101b (mission tuning trace, read-only): one line per formation of `army` — size,
+    /// anchor / goal / remaining path, whether it arrived, and what its members are doing
+    /// (`w` = no target, `f` = firing at an attack-move target, `e` = closing in on one: target
+    /// type and position, distance).
+    pub fn formation_debug(&self, army: ArmyId) -> Vec<String> {
+        let mut out = Vec::new();
+        for (fid, f) in self.formations.iter().filter(|(_, f)| f.army == army) {
+            let mut waiting = 0;
+            let mut firing = 0;
+            let mut engaging: BTreeMap<String, (u32, i64)> = BTreeMap::new();
+            for m in &f.members {
+                let Some(u) = self.units.get(&m.id) else { continue };
+                let attack = matches!(u.orders.front(), Some(UnitOrder::AttackMove { .. }));
+                let found = (attack && u.max_range > 0)
+                    .then(|| {
+                        self.nearest_enemy_filtered(
+                            u.army,
+                            (u.pos.x, u.pos.y),
+                            u.max_range + ACQUIRE_BONUS,
+                            u.can_fire_aa,
+                            u.can_fire_surface,
+                        )
+                    })
+                    .flatten();
+                match found {
+                    Some(e) if self.in_weapon_range(u, e) && !self.shot_blocked(u, e) => firing += 1,
+                    Some(e) => {
+                        let t = &self.units[&e];
+                        let d = isqrt(dist_sq((u.pos.x, u.pos.y), (t.pos.x, t.pos.y))) / SCALE;
+                        let g = engaging
+                            .entry(format!("{}@{},{}", t.type_id, t.pos.x / SCALE, t.pos.y / SCALE))
+                            .or_default();
+                        g.0 += 1;
+                        g.1 = d;
+                    }
+                    None => waiting += 1,
+                }
+            }
+            let eng: Vec<String> = engaging.iter().map(|(k, (n, d))| format!("{k}x{n}(d{d})")).collect();
+            out.push(format!(
+                "F{fid} n{} {:?} anchor {},{} goal {},{} path {} done {} | w{waiting} f{firing} e[{}]",
+                f.members.len(),
+                f.layer,
+                f.anchor.0 / SCALE,
+                f.anchor.1 / SCALE,
+                f.anchor_goal.0 / SCALE,
+                f.anchor_goal.1 / SCALE,
+                f.path.len(),
+                f.done,
+                eng.join(" ")
+            ));
         }
         out
     }
@@ -8047,6 +8110,28 @@ impl Skirmish {
         self.nearest_enemy_filtered(army, p, radius, true, true)
     }
 
+    /// Phase 101b: the terrain soaks every direct shot `u` would fire at `target` (the same
+    /// muzzle → centre line the weapon fires along). Lobbed (splash) weapons, aircraft and air
+    /// targets are never blocked. An attack-moving unit keeps closing in instead of standing
+    /// in range forever firing into a cliff (amphibious units on the sea floor below an island
+    /// base held whole formations still for the rest of the game).
+    fn shot_blocked(&self, u: &Unit, target: UnitId) -> bool {
+        let Some(t) = self.unit(target) else { return false };
+        if u.domain == NavDomain::Air
+            || t.domain == NavDomain::Air
+            || u.weapons.iter().any(|w| w.anti_surface && w.splash_radius > 0)
+        {
+            return false;
+        }
+        let muzzle = (
+            u.pos.x,
+            u.pos.y,
+            self.terrain.height_at(u.pos.x, u.pos.y) + u.altitude + (u.height * 3 / 4).max(SCALE / 2),
+        );
+        let centre = (t.pos.x, t.pos.y, self.terrain.height_at(t.pos.x, t.pos.y) + t.altitude + t.height / 2);
+        self.terrain.segment_hit(muzzle, centre, LOF_CLEARANCE, SCALE, t.radius + SCALE).is_some()
+    }
+
     fn in_weapon_range(&self, u: &Unit, target: UnitId) -> bool {
         self.unit(target).is_some_and(|t| {
             if !t.targetable_by(u.army) {
@@ -8096,7 +8181,10 @@ impl Skirmish {
                     if u.max_range > 0
                         && let Some(e) = found
                     {
-                        if self.in_weapon_range(&self.units[&id], e) && domain != NavDomain::Air {
+                        if self.in_weapon_range(&self.units[&id], e)
+                            && domain != NavDomain::Air
+                            && !self.shot_blocked(&self.units[&id], e)
+                        {
                             return None;
                         }
                         let t = self.unit(e).unwrap();

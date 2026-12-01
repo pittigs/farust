@@ -65,6 +65,9 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_POWER` | =battery / =ac pretends the power source (battery frame cap testing) |
 | `FARUST_LEGACY_DIR` | cache of archived builds for legacy replays (Phase 96) |
 | `FARUST_UPDATE_URL` | releases API URL of the update check (mirrors, mocked tests) |
+| `FARUST_TRACE_ARMY` | mission --trace: list army N's mobile units by type / order and its AI target |
+| `FARUST_TRACE_NEAR` | mission --trace: list every unit within R of X,Z (`X,Z,R`) |
+| `FARUST_TRACE_REACH` | mission --trace: land / hover connectivity of points (`X,Z X,Z ...`) |
 
 ### Tests and snapshots (env-only)
 

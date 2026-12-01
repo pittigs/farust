@@ -119,6 +119,13 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_POWER", Class::Dev, "=battery / =ac pretends the power source (battery frame cap testing)"),
     env("FARUST_LEGACY_DIR", Class::Dev, "cache of archived builds for legacy replays (Phase 96)"),
     env("FARUST_UPDATE_URL", Class::Dev, "releases API URL of the update check (mirrors, mocked tests)"),
+    env(
+        "FARUST_TRACE_ARMY",
+        Class::Dev,
+        "mission --trace: list army N's mobile units by type / order and its AI target",
+    ),
+    env("FARUST_TRACE_NEAR", Class::Dev, "mission --trace: list every unit within R of X,Z (`X,Z,R`)"),
+    env("FARUST_TRACE_REACH", Class::Dev, "mission --trace: land / hover connectivity of points (`X,Z X,Z ...`)"),
     // --- tests / snapshots -------------------------------------------------------------
     env("FARUST_FIXED_TIME", Class::Test, "pin the shader clock (seconds) for byte-comparable snapshots"),
     env("FARUST_SNAPSHOT_SELECT", Class::Test, "snapshot hook: preselect units / open card panels"),

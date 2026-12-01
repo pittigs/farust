@@ -263,6 +263,24 @@ pub fn difficulty_scale(d: MissionDifficulty, players: usize) -> (i64, i64, i64)
     (wave * c / 100, income * c / 100, rebuild)
 }
 
+/// Phase 101b: [`difficulty_scale`] for base `d`: a base of an army allied with the human
+/// player (`human`) runs unscaled — difficulty and co-op scaling make the *enemy* stronger
+/// (FA's allied bases, such as the Princess's in Red Flag, get fewer defenders on hard; a
+/// mission declares those per difficulty with `waves … difficulty …` lines).
+fn base_scale(
+    d: &BaseDecl,
+    w: &Skirmish,
+    difficulty: MissionDifficulty,
+    players: usize,
+    human: Option<ArmyId>,
+) -> (i64, i64, i64) {
+    if human.is_some_and(|h| h == d.army || w.are_allies(h, d.army)) {
+        (100, 100, 100)
+    } else {
+        difficulty_scale(difficulty, players)
+    }
+}
+
 /// A wave template count scaled by difficulty (rounded, at least one).
 pub fn scaled_count(n: u32, pct: i64) -> u32 {
     ((i64::from(n) * pct + 50) / 100).max(1) as u32
@@ -384,10 +402,11 @@ pub fn economy(
     w: &Skirmish,
     difficulty: MissionDifficulty,
     players: usize,
+    human: Option<ArmyId>,
 ) -> Vec<[i64; 5]> {
     let mut out = vec![[0i64; 5]; w.armies().len()];
-    let (_, inc_pct, _) = difficulty_scale(difficulty, players);
     for (d, s) in decls.iter().zip(states) {
+        let (_, inc_pct, _) = base_scale(d, w, difficulty, players, human);
         if s.active_since.is_none() || w.army(d.army).is_none_or(|a| a.defeated) {
             continue;
         }
@@ -507,6 +526,7 @@ pub fn step(
     phase: Option<&str>,
     difficulty: MissionDifficulty,
     players: usize,
+    human: Option<ArmyId>,
 ) {
     for (i, (d, s)) in decls.iter().zip(states.iter_mut()).enumerate() {
         if w.army(d.army).is_none_or(|a| a.defeated) {
@@ -526,7 +546,8 @@ pub fn step(
         if !(tick + i as u64).is_multiple_of(THINK_TICKS) {
             continue;
         }
-        think(d, s, waves, w, tick, difficulty, players);
+        let scale = base_scale(d, w, difficulty, players, human);
+        think(d, s, waves, w, tick, difficulty, scale);
     }
 }
 
@@ -537,12 +558,12 @@ fn think(
     w: &mut Skirmish,
     tick: u64,
     difficulty: MissionDifficulty,
-    players: usize,
+    scale: (i64, i64, i64),
 ) {
     let army = d.army;
     let r = rect_of(d);
     let home = center(r);
-    let (wave_pct, _, rebuild_pct) = difficulty_scale(difficulty, players);
+    let (wave_pct, _, rebuild_pct) = scale;
     let local = tick - s.active_since.unwrap_or(tick);
 
     // 1. Bookkeeping: drop the dead, adopt newly produced units.
