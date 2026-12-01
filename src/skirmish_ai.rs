@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+pub mod adaptive;
 mod air;
 mod navy;
 mod strategic;
@@ -79,6 +80,10 @@ pub enum Difficulty {
     /// Phase 79: the hand-written Phase 52 `hard` profile, frozen as the benchmark the
     /// self-play tuned `hard` ([`HARD_PROFILE`]) is measured against (`hard52`).
     Hard52,
+    /// Phase 82 human stand-ins (benchmarks for `adaptive`, not in the menu): a beginner and a
+    /// good player, as profile data ([`STANDIN_WEAK`], [`STANDIN_STRONG`]).
+    StandinWeak,
+    StandinStrong,
 }
 
 impl Difficulty {
@@ -94,6 +99,8 @@ impl Difficulty {
             Difficulty::Adaptive => "adaptive",
             Difficulty::Hard19 => "hard19",
             Difficulty::Hard52 => "hard52",
+            Difficulty::StandinWeak => "standin-weak",
+            Difficulty::StandinStrong => "standin-strong",
         }
     }
 
@@ -106,9 +113,11 @@ impl Difficulty {
             Difficulty::Hard => {
                 "self-play tuned: fast APM, tight queued openings, raids, overcharge & focus-fire micro"
             }
-            Difficulty::Adaptive => "normal that plays harder while losing and softer while winning",
+            Difficulty::Adaptive => "tracks how you play and keeps the match close (soft to hard)",
             Difficulty::Hard19 => "the Phase 19 hard AI, kept as a benchmark",
             Difficulty::Hard52 => "the hand-written Phase 52 hard AI, kept as a benchmark",
+            Difficulty::StandinWeak => "human stand-in: a beginner (slow, idle factories, small waves)",
+            Difficulty::StandinStrong => "human stand-in: a good player (hard macro at human APM)",
         }
     }
 }
@@ -126,6 +135,8 @@ impl FromStr for Difficulty {
             "legacy" | "old" => Ok(Difficulty::Legacy),
             "hard19" => Ok(Difficulty::Hard19),
             "hard52" => Ok(Difficulty::Hard52),
+            "standin-weak" | "weak" => Ok(Difficulty::StandinWeak),
+            "standin-strong" | "strong" => Ok(Difficulty::StandinStrong),
             "easy" => Ok(Difficulty::Easy),
             "normal" | "medium" => Ok(Difficulty::Normal),
             "hard" => Ok(Difficulty::Hard),
@@ -372,6 +383,16 @@ pub struct Profile {
     /// of a site near ours; targets the most valuable known structures in range.
     pub arty: bool,
     pub arty_income: i64,
+    /// Phase 82 handicaps (human stand-ins and the soft end of `adaptive`): ticks an idle
+    /// factory / engineer / commander waits before it gets new orders (reaction time, idle
+    /// factories; 0 = none) and the most extractors held (0 = no cap).
+    pub idle_delay: u64,
+    pub mex_cap: usize,
+    /// Phase 82: at most this many factories produce at a time (the oldest; 0 = all), so a
+    /// softened adaptive AI does not keep running every factory it built while harder.
+    pub busy_fac: usize,
+    /// Phase 82: units each fixed wave grows by (`wave_units + wave_grow * waves`, at most 30).
+    pub wave_grow: usize,
 }
 
 impl Profile {
@@ -442,6 +463,10 @@ impl Profile {
             smd_tick: 21_000,
             arty: false,
             arty_income: 250,
+            idle_delay: 0,
+            mex_cap: 0,
+            busy_fac: 0,
+            wave_grow: 4,
         };
         match d {
             Difficulty::Easy => Self {
@@ -478,6 +503,8 @@ impl Profile {
             // Phase 79: hard is data — the self-play tuned profile checked in as
             // `data/ai/hard.profile` (over hard52).
             Difficulty::Hard => *tuned_hard(),
+            Difficulty::StandinWeak => *embedded(0),
+            Difficulty::StandinStrong => *embedded(1),
             // Phase 52: hard keeps hard19's economy / APM but fights like a committed
             // normal (Phase 19 hard over-retreated and bled units into raids).
             Difficulty::Hard52 => Self {
@@ -532,6 +559,16 @@ impl Profile {
 /// lockstep peer of a build plays the same AI; [`profiles_digest`] is part of the net
 /// handshake.
 pub const HARD_PROFILE: &str = include_str!("../data/ai/hard.profile");
+
+/// Phase 82 human stand-ins (benchmarks for `adaptive`).
+pub const STANDIN_WEAK: &str = include_str!("../data/ai/standin-weak.profile");
+pub const STANDIN_STRONG: &str = include_str!("../data/ai/standin-strong.profile");
+
+fn embedded(k: usize) -> &'static Profile {
+    static P: [std::sync::OnceLock<Profile>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    let (src, name) = [(STANDIN_WEAK, "standin-weak"), (STANDIN_STRONG, "standin-strong")][k];
+    P[k].get_or_init(|| Profile::parse_text(src).unwrap_or_else(|e| panic!("data/ai/{name}.profile: {e}")))
+}
 
 fn tuned_hard() -> &'static Profile {
     static P: std::sync::OnceLock<Profile> = std::sync::OnceLock::new();
@@ -674,6 +711,10 @@ profile_knobs!(
     smd_tick,
     arty,
     arty_income,
+    idle_delay,
+    mex_cap,
+    busy_fac,
+    wave_grow,
 );
 
 impl Profile {
@@ -732,6 +773,24 @@ impl Profile {
         out
     }
 
+    /// Replaces "derived" zero values by what they derive to (`exp_income` / `pd_income` 0 =
+    /// difficulty default); plays exactly like `self`.
+    pub fn explicit(mut self) -> Self {
+        if self.exp_income == 0 {
+            self.exp_income = if self.micro { 70 } else { 90 };
+        }
+        if self.pd_income == 0 {
+            self.pd_income = if self.micro {
+                10
+            } else if self.tech {
+                8
+            } else {
+                5
+            };
+        }
+        self
+    }
+
     /// FNV-1a over every field.
     pub fn digest(&self) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -747,9 +806,19 @@ impl Profile {
 /// Phase 79: digest of every difficulty's profile. Lockstep peers run the AI slots
 /// locally, so the net handshake refuses peers whose AI profiles differ.
 pub fn profiles_digest() -> u64 {
-    [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Hard19, Difficulty::Hard52]
-        .iter()
-        .fold(0x5157_1a1e_u64, |h, d| splitmix(h ^ Profile::of(*d).digest()))
+    let h = [
+        Difficulty::Easy,
+        Difficulty::Normal,
+        Difficulty::Hard,
+        Difficulty::Hard19,
+        Difficulty::Hard52,
+        Difficulty::StandinWeak,
+        Difficulty::StandinStrong,
+    ]
+    .iter()
+    .fold(0x5157_1a1e_u64, |h, d| splitmix(h ^ Profile::of(*d).digest()));
+    // Phase 82: the adaptive floor anchor (the rest of its range is normal / hard).
+    splitmix(h ^ adaptive::floor().digest())
 }
 
 // ---------------------------------------------------------------------------
@@ -793,6 +862,15 @@ impl ScriptedAi {
         ai
     }
 
+    /// Phase 82: an `adaptive` AI with explicit controller settings (`ai-tune` experiments).
+    pub fn with_adaptive(army: ArmyId, cfg: adaptive::Cfg) -> Self {
+        let mut ai = Self::with_difficulty(army, Difficulty::Adaptive);
+        if let Brain::Smart(s) = &mut ai.brain {
+            s.adapt = Some(Box::new(adaptive::Adapt::new(cfg)));
+        }
+        ai
+    }
+
     /// Phase 79: a smart AI playing an explicit `profile` (the tuner's candidates).
     pub fn with_profile(army: ArmyId, profile: Profile) -> Self {
         let mut ai = Self::with_difficulty(army, Difficulty::Hard);
@@ -816,6 +894,22 @@ impl ScriptedAi {
         match &self.brain {
             Brain::Legacy(_) => Difficulty::Legacy,
             Brain::Smart(s) => s.eff,
+        }
+    }
+
+    /// Phase 82: the adaptive controller's level / lead (`None` unless `adaptive`).
+    pub fn adaptive_status(&self) -> Option<adaptive::Status> {
+        match &self.brain {
+            Brain::Smart(s) => s.adapt.as_ref().map(|a| a.status()),
+            Brain::Legacy(_) => None,
+        }
+    }
+
+    /// Phase 82: `(tick, level, lead)` per controller evaluation (empty unless `adaptive`).
+    pub fn adaptive_history(&self) -> &[(u64, i16, i16)] {
+        match &self.brain {
+            Brain::Smart(s) => s.adapt.as_ref().map_or(&[], |a| &a.history),
+            Brain::Legacy(_) => &[],
         }
     }
 
@@ -1269,7 +1363,10 @@ struct Smart {
     enemy_def_seen: i32,
     base_hit_tick: u64,
     base_hit_peak: i32,
-    last_adapt: u64,
+    /// Phase 82: the adaptive controller (only for [`Difficulty::Adaptive`]).
+    adapt: Option<Box<adaptive::Adapt>>,
+    /// Phase 82 `idle_delay`: tick each idle factory / engineer / commander was first seen idle.
+    idle_since: BTreeMap<UnitId, u64>,
     /// Phase 52 tech push: factory held back for its upgrade.
     upgrade_reserve: Option<UnitId>,
     /// Phase 53 play style and the newest ally ping already handled `(tick, army)`.
@@ -1322,7 +1419,8 @@ impl Smart {
             enemy_def_seen: 0,
             base_hit_tick: 0,
             base_hit_peak: 0,
-            last_adapt: 0,
+            adapt: (level == Difficulty::Adaptive).then(Box::default),
+            idle_since: BTreeMap::new(),
             upgrade_reserve: None,
             personality: Personality::Balanced,
             ping_seen: (0, 0),
@@ -1336,6 +1434,9 @@ impl Smart {
     }
 
     fn profile(&self) -> Profile {
+        if let Some(a) = &self.adapt {
+            return a.profile;
+        }
         self.custom.unwrap_or_else(|| Profile::of(self.eff))
     }
 
@@ -1391,25 +1492,40 @@ impl Smart {
         }
     }
 
-    /// `adaptive`: re-evaluate every minute from the public kill/loss score.
+    /// Phase 82 `adaptive`: sample both sides every 30 s and move the level (see [`adaptive`]).
     fn adapt(&mut self, w: &Skirmish) {
-        if self.level != Difficulty::Adaptive {
-            return;
-        }
-        let tick = w.tick();
-        if tick < 1_800 || tick < self.last_adapt + 600 {
-            return;
-        }
-        self.last_adapt = tick;
-        let Some(a) = w.army(self.army) else { return };
-        let ratio = (a.kills as i64 + 3) * 100 / (a.units_lost as i64 + 3);
-        self.eff = if ratio < 70 {
-            Difficulty::Hard
-        } else if ratio > 170 {
-            Difficulty::Easy
-        } else {
-            Difficulty::Normal
+        let Some(a) = self.adapt.as_mut() else { return };
+        a.update(w, self.army);
+        self.eff = match a.level {
+            l if l < 250 => Difficulty::Easy,
+            l if l < 750 => Difficulty::Normal,
+            _ => Difficulty::Hard,
         };
+    }
+
+    /// Phase 82 `idle_delay`: remembers when factories, engineers and the commander fell idle.
+    fn track_idle(&mut self, v: &View) {
+        if v.p.idle_delay == 0 {
+            self.idle_since.clear();
+            return;
+        }
+        let mut next = BTreeMap::new();
+        let idle_fac = |f: &Unit| f.production.is_empty() && is_idle(f);
+        for u in v
+            .factories
+            .iter()
+            .filter(|f| idle_fac(f))
+            .chain(v.engineers.iter().filter(|e| is_idle(e)))
+            .chain(v.acu.iter().filter(|a| is_idle(a)))
+        {
+            next.insert(u.id, self.idle_since.get(&u.id).copied().unwrap_or(v.tick));
+        }
+        self.idle_since = next;
+    }
+
+    /// Whether idle unit `id` has waited out `idle_delay`.
+    fn idle_ready(&self, id: UnitId, tick: u64, delay: u64) -> bool {
+        delay == 0 || self.idle_since.get(&id).is_some_and(|&t| tick >= t + delay)
     }
 
     fn decide(&mut self, w: &Skirmish) -> Vec<Command> {
@@ -1440,6 +1556,7 @@ impl Smart {
         }
         self.prune(w, tick);
         let mut v = self.view(w, f, p);
+        self.track_idle(&v);
         self.air.on = match p.air_ctl {
             0 => false,
             1 => self.wet(&v),
@@ -2031,6 +2148,9 @@ impl Smart {
     ) -> Option<(usize, (i64, i64))> {
         let w = v.w;
         let tm = self.tm();
+        if v.p.mex_cap > 0 && v.count(Role::Extractor) as usize >= v.p.mex_cap {
+            return None;
+        }
         let max_r = if is_acu { ACU_MEX_RANGE } else { v.p.mex_range.saturating_mul(U) };
         let enemy = v.focus.map(|f| f.1);
         let mut best: Option<(i64, usize, (i64, i64))> = None;
@@ -2399,7 +2519,7 @@ impl Smart {
             }
             return;
         }
-        if !is_idle(acu) || self.recent(acu.id, tick, p.reorder) {
+        if !is_idle(acu) || self.recent(acu.id, tick, p.reorder) || !self.idle_ready(acu.id, tick, p.idle_delay) {
             return;
         }
         if d2(ap, v.start) > sq(ACU_LEASH) {
@@ -2676,7 +2796,12 @@ impl Smart {
         let mut eng_total = v.have[Role::Engineer.code() as usize] as usize + v.eng_queued;
         let mut eng_now = v.eng_queued;
         let mut t3_short = self.t3_engineers_short(v);
-        let facs = v.factories.clone();
+        let mut facs = v.factories.clone();
+        if p.busy_fac > 0 {
+            // Phase 82: only the oldest `busy_fac` factories take new orders.
+            facs.sort_by_key(|f| f.id);
+            facs.truncate(p.busy_fac);
+        }
         for fac in facs {
             if !out.room() {
                 break;
@@ -2692,7 +2817,7 @@ impl Smart {
             if upg || !fac.production.is_empty() || fac.build.is_some() || !fac.orders.is_empty() {
                 continue;
             }
-            if self.recent(fac.id, tick, p.reorder) {
+            if self.recent(fac.id, tick, p.reorder) || !self.idle_ready(fac.id, tick, p.idle_delay) {
                 continue;
             }
             if let Some((uid, ty)) = &upgrade
@@ -2837,6 +2962,9 @@ impl Smart {
                 }
             }
             if !(idle || assisting) || self.recent(e.id, tick, if idle { p.reorder } else { 300 }) {
+                continue;
+            }
+            if idle && !self.idle_ready(e.id, tick, p.idle_delay) {
                 continue;
             }
             match self.pick_job(v, e, false) {
@@ -3124,7 +3252,7 @@ impl Smart {
                 }
                 let target = self.choose_target(v, v.gather, power, None);
                 let ready = if p.wave_units > 0 {
-                    army.len() >= (p.wave_units + 4 * self.waves as usize).min(30)
+                    army.len() >= (p.wave_units + p.wave_grow * self.waves as usize).min(30)
                 } else {
                     let risk = target.map(|t| t.1).unwrap_or(0);
                     let need = (risk * p.attack_ratio / 100).max(p.min_attack_power);
@@ -3619,6 +3747,112 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_tracks_the_opponent_within_its_limits() {
+        use adaptive::{EVAL_TICKS, LEVEL_MAX};
+        let c = adaptive::Cfg::default();
+        let mut ends = Vec::new();
+        // Against the tuned hard and against an opponent that never gives an order.
+        for opp in [Some(Difficulty::Hard), None] {
+            for side in [0u8, 1] {
+                let run = || {
+                    let mut w = test_world(21);
+                    let mut me = ScriptedAi::with_difficulty(side, Difficulty::Adaptive);
+                    let mut other = opp.map(|d| ScriptedAi::with_difficulty(1 - side, d));
+                    for _ in 0..6_000 {
+                        me.think(&mut w);
+                        if let Some(o) = other.as_mut() {
+                            o.think(&mut w);
+                        }
+                        w.step();
+                        if w.result().is_some() {
+                            break;
+                        }
+                    }
+                    (w, me)
+                };
+                let ((w, ai), (w2, ai2)) = (run(), run());
+                assert_eq!(w.state_hash(), w2.state_hash(), "deterministic");
+                assert_eq!(ai, ai2, "AI state agrees across peers");
+                let h = ai.adaptive_history();
+                assert!(h.len() as u64 >= w.tick() / EVAL_TICKS - 1, "{opp:?}: {} evaluations", h.len());
+                for x in h {
+                    assert!((0..=LEVEL_MAX as i16).contains(&x.1));
+                    if x.0 < c.warmup {
+                        assert_eq!(x.1, c.start as i16, "no change during the warm-up");
+                    }
+                }
+                for p in h.windows(2) {
+                    let (down, up) = if p[1].0 < c.fast_until { (c.fast, c.fast_up) } else { (c.down, c.up) };
+                    assert!((-down as i16..=up as i16).contains(&(p[1].1 - p[0].1)), "rate limit: {p:?}");
+                }
+                let st = ai.adaptive_status().unwrap();
+                assert_eq!(st.level, h.last().unwrap().1 as i64);
+                let mean = h.iter().map(|x| x.1 as i64).sum::<i64>() / h.len() as i64;
+                ends.push((opp, side, st.level, st.lead, mean));
+            }
+        }
+        // The tiny test map favours one start, so against hard the level climbs on one side and
+        // falls on the other (it follows the measured lead); against an opponent that never
+        // plays it bottoms out on both.
+        for side in [0, 1] {
+            let vs_hard = ends.iter().find(|e| e.0.is_some() && e.1 == side).unwrap();
+            let vs_idle = ends.iter().find(|e| e.0.is_none() && e.1 == side).unwrap();
+            assert!(vs_hard.4 >= vs_idle.4, "never softer against hard (mean level): {ends:?}");
+            assert!(vs_idle.2 == 0 && vs_idle.3 < 0, "bottoms out against an idle opponent: {ends:?}");
+            assert_eq!(vs_hard.2 > c.start, vs_hard.3 > 0, "ends on the side of its lead: {ends:?}");
+        }
+        assert!(ends.iter().any(|e| e.0.is_some() && e.4 > c.start && e.2 > c.start), "climbs against hard: {ends:?}");
+    }
+
+    #[test]
+    fn handicaps_slow_production_and_cap_extractors() {
+        let n = Profile::of(Difficulty::Normal);
+        // Alone on the test map (the opponent gives no orders) for 4 minutes.
+        let built = |p: Profile| {
+            let mut w = test_world(7);
+            let mut ai = ScriptedAi::with_profile(0, p);
+            for _ in 0..2_400 {
+                ai.think(&mut w);
+                w.step();
+            }
+            let mex = w.units().filter(|u| u.army == 0 && u.role == Role::Extractor).count();
+            (w.army(0).unwrap().units_built, mex)
+        };
+        let (plain, plain_mex) = built(n);
+        let (slow, _) = built(Profile { idle_delay: 400, ..n });
+        assert!(slow < plain, "idle factories / engineers build less: {slow} vs {plain}");
+        let (_, capped) = built(Profile { mex_cap: 1, ..n });
+        assert!(plain_mex > 1 && capped <= 1, "mex cap: {capped} (uncapped {plain_mex})");
+        // Off by default: every shipped profile keeps its behaviour.
+        for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Hard19, Difficulty::Hard52] {
+            let p = Profile::of(d);
+            assert_eq!((p.idle_delay, p.mex_cap, p.busy_fac, p.wave_grow), (0, 0, 0, 4), "{d}");
+        }
+    }
+
+    #[test]
+    fn standins_are_profile_data_and_differ() {
+        let (wk, st, n, h) = (
+            Profile::of(Difficulty::StandinWeak),
+            Profile::of(Difficulty::StandinStrong),
+            Profile::of(Difficulty::Normal),
+            Profile::of(Difficulty::Hard),
+        );
+        assert_eq!(Profile::parse_text(STANDIN_WEAK), Ok(wk));
+        assert_eq!(Profile::parse_text(STANDIN_STRONG), Ok(st));
+        assert!(wk.think > n.think && wk.max_cmds < n.max_cmds && wk.idle_delay > 0 && wk.wave_units > 0);
+        // Strong: the tuned hard's macro at a human decision rate.
+        assert_eq!((st.eng_max, st.max_land_fac, st.fac_per_income), (h.eng_max, h.max_land_fac, h.fac_per_income));
+        assert!(st.think > h.think && st.max_cmds < h.max_cmds && st.idle_delay > 0);
+        for d in [Difficulty::StandinWeak, Difficulty::StandinStrong] {
+            assert_eq!(d.name().parse::<Difficulty>(), Ok(d));
+            assert!(!Difficulty::ALL.contains(&d), "benchmark only, not in the menu");
+        }
+        assert_eq!("weak".parse::<Difficulty>(), Ok(Difficulty::StandinWeak));
+        assert!(Difficulty::ALL.contains(&Difficulty::Adaptive), "adaptive is in the menu");
+    }
+
+    #[test]
     fn difficulty_parses_displays_and_lists() {
         for d in Difficulty::ALL {
             assert_eq!(d.to_string().parse::<Difficulty>(), Ok(d));
@@ -3829,7 +4063,7 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 65);
+        assert_eq!(Profile::KNOBS.len(), 69);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
