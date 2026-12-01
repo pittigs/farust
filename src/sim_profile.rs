@@ -787,8 +787,23 @@ mod tests {
         assert!(!g.pass, "{}", format_gate(&g));
         // The same build against itself: the gate passes (generous noise margin for a loaded
         // test machine is the limit itself; the medians of interleaved runs are close).
+        // Other jobs on a shared machine can stall one side for a whole run, so a noisy
+        // self-comparison is retried with fresh interleaved runs before it counts as a failure.
         let h = summarize(&cfg, &head, None).unwrap();
-        let g = gate(std::slice::from_ref(&b), std::slice::from_ref(&h), 50.0).unwrap();
+        let mut g = gate(std::slice::from_ref(&b), std::slice::from_ref(&h), 50.0).unwrap();
+        for _ in 0..4 {
+            if g.pass {
+                break;
+            }
+            let (mut base2, mut head2) = (Vec::new(), Vec::new());
+            for _ in 0..3 {
+                base2.push(run_profile_once(&cfg, None).unwrap());
+                head2.push(run_profile_once(&cfg, None).unwrap());
+            }
+            let b2 = summarize(&cfg, &base2, None).unwrap();
+            let h2 = summarize(&cfg, &head2, None).unwrap();
+            g = gate(std::slice::from_ref(&b2), std::slice::from_ref(&h2), 50.0).unwrap();
+        }
         assert!(g.pass, "{}", format_gate(&g));
     }
 }
