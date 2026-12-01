@@ -1926,11 +1926,21 @@ impl Smart {
     /// Phase 68: hard AI on a true island map — no enemy start is reachable by land even
     /// within [`ISLAND_REACH`] of it (start markers often sit on blocked base cells or bluffs),
     /// but one is reachable by amphibious units.
+    /// Phase 101b: also when every target of the active primary objectives lies beyond land
+    /// reach (Op 6's Fletcher and Vedetta sit on their own plateaus while the Seraphim bases
+    /// are reachable: the land army piled up at the nearest shore).
     fn water_locked(&self, v: &View) -> bool {
-        campaign(v.w)
-            && self.island(v)
-            && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near_world(*s, ISLAND_REACH)))
-            && self.amph.as_ref().is_some_and(|r| v.enemy_starts.iter().any(|(_, s)| r.near_world(*s, ISLAND_REACH)))
+        if !campaign(v.w) {
+            return false;
+        }
+        let locked = |pts: &mut dyn Iterator<Item = (i64, i64)>| {
+            let pts: Vec<(i64, i64)> = pts.collect();
+            !pts.is_empty()
+                && self.land.as_ref().is_some_and(|r| pts.iter().all(|p| !r.near_world(*p, ISLAND_REACH)))
+                && self.amph.as_ref().is_some_and(|r| pts.iter().any(|p| r.near_world(*p, ISLAND_REACH)))
+        };
+        (self.island(v) && locked(&mut v.enemy_starts.iter().map(|(_, s)| *s)))
+            || locked(&mut self.objective_targets(v).into_iter())
     }
 
     fn free_mex_count(&self, v: &View) -> usize {

@@ -2364,8 +2364,16 @@ impl MissionRuntime {
                 phase.as_deref(),
                 m.difficulty,
                 m.players,
+                m.human_army().map(|h| h as ArmyId),
             );
-            w.set_mission_eco(crate::base_manager::economy(&m.bases, &self.bases, w, m.difficulty, m.players));
+            w.set_mission_eco(crate::base_manager::economy(
+                &m.bases,
+                &self.bases,
+                w,
+                m.difficulty,
+                m.players,
+                m.human_army().map(|h| h as ArmyId),
+            ));
         }
         let phase_tick = tick.saturating_sub(self.phase_start.unwrap_or(0));
         for i in 0..self.mission.triggers.len() {

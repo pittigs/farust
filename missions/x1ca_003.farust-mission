@@ -382,6 +382,34 @@ start 7 UAB2301 x1 at 1869.5,656.5
 start 7 UAB5202 x1 at 1866.5,666.5
 start 7 UAB2301 x1 at 1843.5,654.5
 start 7 UAB5202 x1 at 1843.5,664.5
+# Phase 101b: the Princess's own base around the palace (FA's M3_Princess_Base_D3 — the group
+# every difficulty gets: four T3 air factories, point defences, SAMs, flak and shields; its
+# economy and missile defence are left out, the base manager below supplies the income). Before
+# Phase 98 the player's land army waded straight across the sea and reached the siege within a
+# few minutes; with real shorelines, amphibious crossings and formations moving at the slowest
+# member's speed it arrives several minutes later, and the undefended palace fell to the first
+# western raid (3 hover tanks + gunships) on 3 of 5 hard seeds.
+start 7 UAB0302 x1 at 1804.5,754.5
+start 7 UAB0302 x1 at 1832.5,754.5
+start 7 UAB0302 x1 at 1804.5,800.5
+start 7 UAB0302 x1 at 1832.5,800.5
+start 7 UAB2301 x1 at 1778.5,817.5
+start 7 UAB2301 x1 at 1843.5,733.5
+start 7 UAB2301 x1 at 1721.5,725.5
+start 7 UAB2301 x1 at 1765.5,756.5
+start 7 UAB2301 x1 at 1765.5,759.5
+start 7 UAB2301 x1 at 1727.5,719.5
+start 7 UAB2304 x1 at 1861.5,775.5
+start 7 UAB2304 x1 at 1778.5,769.5
+start 7 UAB2304 x1 at 1818.5,820.5
+start 7 UAB2204 x1 at 1729.5,719.5
+start 7 UAB2204 x1 at 1721.5,727.5
+start 7 UAB4202 x1 at 1839.5,735.5
+start 7 UAB4202 x1 at 1782.5,815.5
+start 7 UAB4202 x1 at 1774.5,771.5
+start 7 UAB4202 x1 at 1761.5,760.5
+start 7 UAB4301 x1 at 1811.5,803.5
+start 7 UAB4301 x1 at 1825.5,751.5
 
 # ==============================================================================
 # Base managers (Phase 101; Phase 71 machinery): the naval base's air wing (m1), the northern
@@ -404,6 +432,15 @@ base m3_north waves m3_north_raid every 2:00 from 1:30 attack 1818.5,777.5
 base m3_north waves m3_north_hard every 2:00 from 2:00 attack 1818.5,777.5 difficulty hard
 base m3_west army 6 area 1318,540,1492,800 income 10 build 200%
 base m3_west waves m3_west_air every 2:30 from 2:00 attack 1818.5,777.5
+# Phase 101b: FA's Princess base manager (PrincessBaseAirAttacks: interceptor and gunship
+# defence patrols over the palace, 8 / 6 / 4 of each on easy / normal / hard). An allied base is
+# not scaled by difficulty or co-op, so the per-difficulty sizes are spelled out: a gunship
+# guard on every difficulty, more air on easy and normal.
+wave m3_princess_guard UAA0203 x3 UAA0303 x1
+wave m3_princess_air UAA0203 x2 UAA0303 x1
+base m3_princess army 7 area 1700,640,1900,890 engineers UAL0309 x2 income 15 rebuild 1:00 build 200% guard m3_princess_guard
+base m3_princess waves m3_princess_air every 2:00 from 1:00 attack 1818.5,777.5 difficulty easy
+base m3_princess waves m3_princess_air every 3:00 from 2:00 attack 1818.5,777.5 difficulty normal
 during all
 
 # ==============================================================================
