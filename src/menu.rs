@@ -5,8 +5,8 @@ mod campaign_screens;
 mod first_run_screens;
 mod lobby_ii_screens;
 mod mod_browser_screen;
-mod patch_notes_screen;
 mod options_screen;
+mod patch_notes_screen;
 mod profile_screen;
 
 use std::collections::BTreeMap;
@@ -4545,6 +4545,64 @@ mod tests {
         assert_eq!(st.replays.len(), 2);
     }
 
+    /// Phase 96: a replay of older sim rules is never re-simulated in this build: VERIFY /
+    /// WATCH become legacy-build actions (dispatched to the archived build's worker).
+    #[test]
+    fn older_rules_replay_routes_to_the_legacy_build() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        let mut old = sample_vault_entry("old.farust-replay", "SCMP_001");
+        old.rules = 14;
+        st.vault_index.entries = vec![old];
+        st.navigate(ScreenId::Replays);
+        st.replay_selected = 0;
+        let ws = st.replay_widgets(1280.0, 800.0);
+        let (vx, vy) = ws.iter().find(|(_, a)| matches!(a, Action::VerifyReplay)).unwrap().0.center();
+        let ev = st.click(1280.0, 800.0, vx, vy);
+        assert!(matches!(ev, MenuEvent::None));
+        assert!(st.status.contains("archived rules v14 build"), "{}", st.status);
+        assert!(st.update.busy());
+        // A second request while one runs is refused.
+        let (wx, wy) = ws.iter().find(|(_, a)| matches!(a, Action::WatchReplay)).unwrap().0.center();
+        assert!(matches!(st.click(1280.0, 800.0, wx, wy), MenuEvent::None));
+        assert!(st.status_err && st.status.contains("already"), "{}", st.status);
+        let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
+        st.draw(&mut c);
+    }
+
+    /// Phase 96: PATCH NOTES screen (bundled changelog + fetched notes) and the main-menu notice.
+    #[test]
+    fn patch_notes_screen_and_update_notice() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        assert_eq!(ScreenId::from_str("patch-notes").unwrap(), ScreenId::PatchNotes);
+        assert!(st.update_notice_rect(1280.0).is_none(), "no check, no notice");
+        let main = st.main_widgets(1280.0, 720.0);
+        assert!(main.iter().any(|(r, a)| *a == Action::Go(ScreenId::PatchNotes) && r.bottom() <= 720.0));
+        st.update.outcome = Some(crate::update_check::Outcome {
+            latest: crate::update_check::ReleaseInfo {
+                tag: "v9.0.0".into(),
+                url: "https://github.com/pittigs/farust/releases/tag/v9.0.0".into(),
+                body: "## Highlights\n- legacy replays".into(),
+                ..Default::default()
+            },
+            newer: true,
+            cached: false,
+        });
+        let r = st.update_notice_rect(1280.0).unwrap();
+        st.screen = ScreenId::Main;
+        st.click(1280.0, 800.0, r.center().0, r.center().1);
+        assert_eq!(st.screen, ScreenId::PatchNotes);
+        let ws = st.widgets(1280.0, 800.0);
+        assert!(ws.iter().any(|(_, a)| *a == Action::OpenReleasePage));
+        let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
+        st.draw(&mut c);
+        let lines = st.patch_note_lines(&c, 1000.0);
+        assert!(lines[0].text.contains("NEW RELEASE") && lines.iter().any(|l| l.text.contains("legacy replays")));
+        assert!(lines.iter().any(|l| l.text.contains("rules v14")), "bundled changelog follows");
+        let down = ws.iter().find(|(_, a)| matches!(a, Action::PatchNotesScroll(d) if *d > 0)).unwrap().0.center();
+        st.click(1280.0, 800.0, down.0, down.1);
+        assert!(st.update.scroll > 0);
+    }
+
     #[test]
     fn mods_screen_toggles_and_detects_conflicts() {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
@@ -4634,6 +4692,7 @@ mod tests {
             ScreenId::Profile,
             ScreenId::LobbyBrowser,
             ScreenId::ModBrowser,
+            ScreenId::PatchNotes,
             ScreenId::FirstRun(FirstRunStep::Install),
             ScreenId::FirstRun(FirstRunStep::Browse),
             ScreenId::FirstRun(FirstRunStep::Hardware),

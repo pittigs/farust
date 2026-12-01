@@ -137,9 +137,12 @@ impl MenuState {
         }
         let (tx, rx) = mpsc::channel();
         let game_dir = self.game_dir.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(crate::legacy::menu_run(&path, &game_dir, watch));
-        });
+        // Unit tests stop at the dispatch (no downloads or old-commit builds).
+        if !cfg!(test) {
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::legacy::menu_run(&path, &game_dir, watch));
+            });
+        }
         self.update.legacy_rx = Some(rx);
         self.set_status(
             format!(
@@ -167,7 +170,12 @@ impl MenuState {
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
         if let (Some(r), Some(o)) = (self.update_notice_rect(c.w), self.update.newer()) {
-            let txt = format!("{} {} — {}", tr("ui.update_available", "NEW VERSION AVAILABLE:"), o.latest.tag, o.latest.link());
+            let txt = format!(
+                "{} {} — {}",
+                tr("ui.update_available", "NEW VERSION AVAILABLE:"),
+                o.latest.tag,
+                o.latest.link()
+            );
             let t = c.fonts.fit(bold(15.0), &txt, r.w - 8.0);
             let col = if c.is_hover(r) { theme::TEXT } else { theme::GOLD };
             c.text_in(r, bold(15.0), &t, col, Align::Left);
@@ -186,7 +194,7 @@ impl MenuState {
     }
 
     /// All lines of the screen (fetched release notes first, then the bundled changelog).
-    fn patch_note_lines(&self, c: &Canvas, width: f32) -> Vec<NoteLine> {
+    pub(super) fn patch_note_lines(&self, c: &Canvas, width: f32) -> Vec<NoteLine> {
         let mut md = String::new();
         if let Some(o) = &self.update.outcome {
             let title = if o.latest.name.is_empty() { o.latest.tag.clone() } else { o.latest.name.clone() };
@@ -311,7 +319,9 @@ mod tests {
 
     #[test]
     fn bundled_changelog_covers_this_version() {
-        assert!(CHANGELOG.contains(&format!("## {}", env!("CARGO_PKG_VERSION"))) || CHANGELOG.contains("## Unreleased"));
+        assert!(
+            CHANGELOG.contains(&format!("## {}", env!("CARGO_PKG_VERSION"))) || CHANGELOG.contains("## Unreleased")
+        );
         assert!(CHANGELOG.contains("rules v18"));
     }
 }

@@ -388,6 +388,17 @@ mod tests {
                     assert_eq!(s.battery_fps_cap, crate::settings::BATTERY_CAP_DEFAULT);
                 }),
             ),
+            (
+                "v12_phase94.ini",
+                12,
+                Box::new(|s: &Settings| {
+                    // Phase 94 keys kept; the Phase 96 update check stays off (opt-in).
+                    assert_eq!(s.render_scale, crate::settings::RenderScale::Auto);
+                    assert!(s.low_end);
+                    assert_eq!(s.battery_fps_cap, 45);
+                    assert!(!s.update_check);
+                }),
+            ),
         ]
     }
 

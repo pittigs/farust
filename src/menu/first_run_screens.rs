@@ -959,7 +959,11 @@ impl MenuState {
         if self.first_run.full {
             // Phase 96: asked once here (default off); Options -> Interface changes it later.
             let r = Self::fr_update_toggle(bd);
-            c.checkbox(Rect::new(r.x, r.y, 70.0, r.h), self.first_run.update_check, WState { hover: c.is_hover(r), ..Default::default() });
+            c.checkbox(
+                Rect::new(r.x, r.y, 70.0, r.h),
+                self.first_run.update_check,
+                WState { hover: c.is_hover(r), ..Default::default() },
+            );
             let q = tr(
                 "ui.fr.update_check",
                 "Check GitHub once a day for a new version (only the request is sent; off by default)",

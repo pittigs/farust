@@ -146,14 +146,7 @@ impl ReleaseInfo {
                 Some((n, u))
             })
             .collect();
-        Some(Self {
-            tag,
-            name: s("name"),
-            url: s("html_url"),
-            body: s("body"),
-            published: s("published_at"),
-            assets,
-        })
+        Some(Self { tag, name: s("name"), url: s("html_url"), body: s("body"), published: s("published_at"), assets })
     }
 
     pub fn version(&self) -> Option<Semver> {
@@ -266,12 +259,13 @@ pub fn check(url: &str, cache_dir: &Path, now: u64, force: bool) -> Result<Outco
         return Ok(Outcome { latest, newer, cached: true });
     }
     st.last_check = now;
-    let fetched = crate::http_fetch::get(url, "application/vnd.github+json", TIMEOUT, crate::http_fetch::MAX_TEXT_BYTES)
-        .and_then(|r| match r.status {
-            200 => parse_latest(&r.text()),
-            404 => Err("no release published yet".into()),
-            s => Err(format!("releases API answered HTTP {s}")),
-        });
+    let fetched =
+        crate::http_fetch::get(url, "application/vnd.github+json", TIMEOUT, crate::http_fetch::MAX_TEXT_BYTES)
+            .and_then(|r| match r.status {
+                200 => parse_latest(&r.text()),
+                404 => Err("no release published yet".into()),
+                s => Err(format!("releases API answered HTTP {s}")),
+            });
     match fetched {
         Ok(rel) => {
             st.release = Some(rel.clone());
@@ -367,7 +361,17 @@ mod tests {
         for bad in ["", "x1.2", "1..2", "1.2.3.4", "1.2.3-", "latest"] {
             assert!(Semver::parse(bad).is_none(), "{bad}");
         }
-        let order = ["0.1.0", "0.1.1", "0.2.0-alpha", "0.2.0-alpha.1", "0.2.0-alpha.beta", "0.2.0-rc.2", "0.2.0-rc.10", "0.2.0", "1.0.0"];
+        let order = [
+            "0.1.0",
+            "0.1.1",
+            "0.2.0-alpha",
+            "0.2.0-alpha.1",
+            "0.2.0-alpha.beta",
+            "0.2.0-rc.2",
+            "0.2.0-rc.10",
+            "0.2.0",
+            "1.0.0",
+        ];
         for w in order.windows(2) {
             assert!(v(w[0]) < v(w[1]), "{} < {}", w[0], w[1]);
         }

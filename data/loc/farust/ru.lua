@@ -380,3 +380,12 @@ ui.opt.render_scale="Масштаб рендеринга"
 ui.opt.render_scale_auto="АВТО (ДИНАМИЧЕСКИЙ)"
 ui.opt.low_end="Режим слабого ПК"
 ui.opt.battery_cap="Лимит кадров от батареи"
+
+-- Phase 96: update check, patch notes (machine-translated).
+ui.opt.update_check="Проверять обновления"
+ui.patch_notes="СПИСОК ИЗМЕНЕНИЙ"
+ui.patch_notes_open="ПОКАЗАТЬ СПИСОК ИЗМЕНЕНИЙ"
+ui.patch_notes_title="ЧТО НОВОГО"
+ui.update_available="ДОСТУПНА НОВАЯ ВЕРСИЯ:"
+ui.open_release="ОТКРЫТЬ СТРАНИЦУ ВЫПУСКА"
+ui.fr.update_check="Раз в день проверять новую версию на GitHub (отправляется только запрос; по умолчанию выключено)"

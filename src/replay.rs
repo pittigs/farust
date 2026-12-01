@@ -648,8 +648,11 @@ impl Replay {
         };
         let mods = if ver >= REPLAY_VERSION_V4 { crate::mods::decode_identities(data, &mut pos)? } else { Vec::new() };
         let rules = if ver >= REPLAY_VERSION_V5 { read_u32(data, &mut pos)? } else { 1 };
-        let mission =
-            if ver >= REPLAY_VERSION_V6 && read_u8(data, &mut pos)? != 0 { Some(read_str(data, &mut pos)?) } else { None };
+        let mission = if ver >= REPLAY_VERSION_V6 && read_u8(data, &mut pos)? != 0 {
+            Some(read_str(data, &mut pos)?)
+        } else {
+            None
+        };
         let build = if ver >= REPLAY_VERSION { read_str(data, &mut pos)? } else { String::new() };
         let n_cmds = read_u32(data, &mut pos)? as usize;
         let mut commands = Vec::with_capacity(n_cmds.min(100_000));

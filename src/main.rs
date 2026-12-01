@@ -38,10 +38,10 @@ mod gpu_cull;
 mod gpu_particles;
 mod graphics_bench;
 mod hpath;
+mod http_fetch;
 mod hud;
 mod hud_parity;
 mod install_check;
-mod http_fetch;
 mod jobs;
 mod keymap;
 mod legacy;
@@ -98,8 +98,8 @@ mod transmission;
 mod ttf;
 mod udp_transport;
 mod ui_kit;
-mod update_check;
 mod ui_parity;
+mod update_check;
 mod vault;
 mod vfx;
 mod viewer;
@@ -250,7 +250,9 @@ fn print_usage() {
     eprintln!(
         "  farust legacy <list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE [GAME_DIR] | clean [RULES]> [--build-from-source] [--repo DIR] [--commit SHA] [--jobs N]   (Phase 96: replays of older sim rules via archived builds)"
     );
-    eprintln!("  farust update-check [--force] [--url URL]     (Phase 96: is a newer release published? one GET to GitHub)");
+    eprintln!(
+        "  farust update-check [--force] [--url URL]     (Phase 96: is a newer release published? one GET to GitHub)"
+    );
     eprintln!(
         "  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]"
     );

@@ -310,11 +310,7 @@ fn run_logged(cmd: &mut Command, what: &str) -> Result<(), String> {
     } else {
         let err = String::from_utf8_lossy(&out.stderr);
         let tail: Vec<&str> = err.lines().rev().take(12).collect();
-        Err(format!(
-            "{what} failed ({}): {}",
-            out.status,
-            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-        ))
+        Err(format!("{what} failed ({}): {}", out.status, tail.into_iter().rev().collect::<Vec<_>>().join("\n")))
     }
 }
 
@@ -341,9 +337,8 @@ pub fn build_from_source(
     // The commit must be in the checkout (a shallow clone needs `git fetch --unshallow`).
     if run_logged(&mut git(&["cat-file", "-e", &format!("{commit}^{{commit}}")]), "git cat-file").is_err() {
         log("commit not in the checkout; fetching it from origin ...");
-        run_logged(&mut git(&["fetch", "origin", commit]), "git fetch").map_err(|e| {
-            format!("{e} (commit {commit} is not in {}; try `git fetch --unshallow`)", repo.display())
-        })?;
+        run_logged(&mut git(&["fetch", "origin", commit]), "git fetch")
+            .map_err(|e| format!("{e} (commit {commit} is not in {}; try `git fetch --unshallow`)", repo.display()))?;
     }
     let _ = git(&["worktree", "remove", "--force"]).arg(&src).output();
     let _ = std::fs::remove_dir_all(&src);
@@ -609,7 +604,10 @@ mod tests {
 
     #[test]
     fn parses_tool_output() {
-        assert_eq!(parse_rules_from_version("farust 0.1.0 (rules v14, protocol v21, linux/x86_64, build local)"), Some(14));
+        assert_eq!(
+            parse_rules_from_version("farust 0.1.0 (rules v14, protocol v21, linux/x86_64, build local)"),
+            Some(14)
+        );
         assert_eq!(parse_rules_from_version("farust 0.1.0"), None);
         let out = "replay verified: SCMP_001 | ticks=6000 cmds=251 checkpoints=20 | hash=81ea6c4d2be8d580 (431ms)\n";
         assert_eq!(parse_verified_hash(out), Some((0x81ea6c4d2be8d580, 6000)));
@@ -648,7 +646,9 @@ mod tests {
                 );
                 (200, vec![], json.into_bytes())
             }
-            "/bin" => (200, vec![], b"#!/bin/sh\necho 'farust 0.0.0 (rules v14, protocol v1, x/y, build t)'\n".to_vec()),
+            "/bin" => {
+                (200, vec![], b"#!/bin/sh\necho 'farust 0.0.0 (rules v14, protocol v1, x/y, build t)'\n".to_vec())
+            }
             _ => (404, vec![], vec![]),
         }));
         *srv_base.lock().unwrap() = srv.base.clone();
