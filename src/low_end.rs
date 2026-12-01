@@ -15,8 +15,9 @@
 //!   (low 1024² → 768², high 2048² → 1024²), the water reflection renders at 0.35× instead of
 //!   0.5×, particle and decal budgets follow the frame time ([`BudgetGovernor`], a global
 //!   scale read by the particle pool and the decal tracker), worker pools use at most
-//!   [`LOW_END_THREADS`] threads and material / terrain / decal textures are box-filtered down
-//!   to [`LOW_END_MAX_TEXTURE`] px on upload.
+//!   [`LOW_END_THREADS`] threads, unit textures are decoded from the DDS mip level that fits
+//!   [`LOW_END_MESH_TEXTURE`] px and other material / terrain / decal textures are box-filtered
+//!   down to [`LOW_END_MAX_TEXTURE`] px on upload.
 //! - `battery_fps_cap`: on battery power ([`power_source`]: `/sys/class/power_supply` on
 //!   Linux, `GetSystemPowerStatus` on Windows, `pmset -g batt` on macOS, else unknown = mains)
 //!   the match frame rate is capped ([`pace_frame`]) and the dynamic resolution budget relaxes
@@ -40,8 +41,11 @@ pub const DYNRES_STEP: f32 = 0.05;
 pub const DYNRES_TARGET_MS: f32 = 16.7;
 /// Worker threads in low-end mode.
 pub const LOW_END_THREADS: usize = 4;
-/// Largest material / terrain / decal texture side in low-end mode.
+/// Largest terrain / decal / prop texture side in low-end mode.
 pub const LOW_END_MAX_TEXTURE: u32 = 1024;
+/// Largest unit texture side in low-end mode (units cover a few hundred pixels at most at
+/// 1080p; their textures are decoded from the matching DDS mip level).
+pub const LOW_END_MESH_TEXTURE: u32 = 512;
 /// Lowest particle / decal budget scale the governor goes to.
 pub const FX_SCALE_MIN: f32 = 0.25;
 
@@ -100,6 +104,10 @@ impl RenderProfile {
 
     pub fn max_texture(&self) -> Option<u32> {
         self.low_end.then_some(LOW_END_MAX_TEXTURE)
+    }
+
+    pub fn max_mesh_texture(&self) -> Option<u32> {
+        self.low_end.then_some(LOW_END_MESH_TEXTURE)
     }
 }
 
@@ -360,20 +368,19 @@ pub fn halve(pixels: &[u8], w: u32, h: u32, bpp: usize) -> (Vec<u8>, u32, u32) {
 
 /// Halves `(pixels, w, h)` until its longer side is at most `max` (`None` = unchanged).
 pub fn limit_pixels(pixels: &[u8], w: u32, h: u32, bpp: usize, max: Option<u32>) -> Option<(Vec<u8>, u32, u32)> {
-    let full = u64::from(w) * u64::from(h) * bpp as u64;
-    TEX_BYTES_FULL.fetch_add(full, Ordering::Relaxed);
-    let max = max.filter(|m| *m >= 1 && w.max(h) > *m && pixels.len() >= full as usize);
-    let Some(max) = max else {
-        TEX_BYTES.fetch_add(full, Ordering::Relaxed);
-        return None;
-    };
+    let full = w as usize * h as usize * bpp;
+    let max = max.filter(|m| *m >= 1 && w.max(h) > *m && pixels.len() >= full)?;
     let (mut p, mut cw, mut ch) = halve(pixels, w, h, bpp);
     while cw.max(ch) > max {
-        let r = halve(&p, cw, ch, bpp);
-        (p, cw, ch) = r;
+        (p, cw, ch) = halve(&p, cw, ch, bpp);
     }
-    TEX_BYTES.fetch_add(p.len() as u64, Ordering::Relaxed);
     Some((p, cw, ch))
+}
+
+/// Records one texture upload of `uploaded` bytes (`full` before the cap) for the bench.
+pub fn note_texture(full: usize, uploaded: usize) {
+    TEX_BYTES_FULL.fetch_add(full as u64, Ordering::Relaxed);
+    TEX_BYTES.fetch_add(uploaded as u64, Ordering::Relaxed);
 }
 
 // ---------------------------------------------------------------------------

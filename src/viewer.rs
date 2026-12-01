@@ -2083,18 +2083,22 @@ fn upload_cubemap(
 /// textures only; HUD atlases stay full size).
 fn capped_rgba(img: &RgbaImage) -> std::borrow::Cow<'_, RgbaImage> {
     let max = crate::low_end::RenderProfile::current().max_texture();
-    match crate::low_end::limit_pixels(&img.pixels, img.width, img.height, 4, max) {
+    let out = match crate::low_end::limit_pixels(&img.pixels, img.width, img.height, 4, max) {
         Some((pixels, width, height)) => std::borrow::Cow::Owned(RgbaImage { width, height, pixels }),
         None => std::borrow::Cow::Borrowed(img),
-    }
+    };
+    crate::low_end::note_texture(img.pixels.len(), out.pixels.len());
+    out
 }
 
 fn capped_spec_glow(sg: &SpecGlowMap) -> std::borrow::Cow<'_, SpecGlowMap> {
     let max = crate::low_end::RenderProfile::current().max_texture();
-    match crate::low_end::limit_pixels(&sg.pixels, sg.width, sg.height, 2, max) {
+    let out = match crate::low_end::limit_pixels(&sg.pixels, sg.width, sg.height, 2, max) {
         Some((pixels, width, height)) => std::borrow::Cow::Owned(SpecGlowMap { width, height, pixels }),
         None => std::borrow::Cow::Borrowed(sg),
-    }
+    };
+    crate::low_end::note_texture(sg.pixels.len(), out.pixels.len());
+    out
 }
 
 fn create_rgba_bind_group(

@@ -921,7 +921,7 @@ fn print_low_end(r: &RenderBenchRow, emulate: Option<crate::low_end::IgpuModel>,
     );
     let (tex, tex_full) = crate::low_end::texture_bytes();
     println!(
-        "  capped textures: {:.0} MiB uploaded ({:.0} MiB before the cap); peak RSS {}",
+        "  material / terrain / decal textures: {:.0} MiB uploaded ({:.0} MiB before the upload cap); peak RSS {}",
         tex as f64 / 1048576.0,
         tex_full as f64 / 1048576.0,
         peak_rss_mib().map_or("n/a".to_string(), |m| format!("{m:.0} MiB"))

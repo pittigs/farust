@@ -38,6 +38,49 @@ pub fn decode_dds_rgba8(data: &[u8]) -> Result<RgbaImage, String> {
     decode_payload_rgba8(&header, payload)
 }
 
+/// Phase 94: decodes a DDS no larger than `max` px on its longer side: the first stored mip
+/// level that fits (no decoding of the larger levels), else the full image box-filtered down.
+/// `None` (or an image that fits) is exactly [`decode_dds_rgba8`].
+pub fn decode_dds_rgba8_max(data: &[u8], max: Option<u32>) -> Result<RgbaImage, String> {
+    let Some(max) = max.filter(|m| *m >= 1) else {
+        return decode_dds_rgba8(data);
+    };
+    let header = parse_dds(data)?;
+    if header.width.max(header.height) <= max {
+        return decode_dds_rgba8(data);
+    }
+    let payload = data.get(header.data_offset..).ok_or_else(|| "DDS data offset out of bounds".to_string())?;
+    if header.mip_count > 1 && !header.is_cubemap && !header.is_volume {
+        let (mut w, mut h, mut offset) = (header.width, header.height, 0usize);
+        let mut level = 0u32;
+        while w.max(h) > max && level + 1 < header.mip_count {
+            let Ok(len) = dds_mip_byte_len(&header.format, w, h) else { break };
+            offset += len;
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+            level += 1;
+        }
+        if level > 0
+            && let Some(mip) = payload.get(offset..)
+        {
+            let mut sub = header.clone();
+            sub.width = w;
+            sub.height = h;
+            if let Ok(img) = decode_payload_rgba8(&sub, mip) {
+                return Ok(match crate::low_end::limit_pixels(&img.pixels, img.width, img.height, 4, Some(max)) {
+                    Some((pixels, width, height)) => RgbaImage { width, height, pixels },
+                    None => img,
+                });
+            }
+        }
+    }
+    let img = decode_payload_rgba8(&header, payload)?;
+    Ok(match crate::low_end::limit_pixels(&img.pixels, img.width, img.height, 4, Some(max)) {
+        Some((pixels, width, height)) => RgbaImage { width, height, pixels },
+        None => img,
+    })
+}
+
 pub fn decode_payload_rgba8(header: &DdsHeader, payload: &[u8]) -> Result<RgbaImage, String> {
     let width = header.width;
     let height = header.height;
@@ -465,6 +508,41 @@ mod tests {
         header.pitch_or_linear_size = pitch_or_linear_size;
         header.format = format;
         header
+    }
+
+    /// Phase 94: the capped decode picks the stored mip level that fits, else box-filters.
+    #[test]
+    fn capped_decode_uses_the_fitting_mip_level() {
+        // A solid-colour DXT1 block: colour0 = c, all indices 0.
+        let block = |c: u16| {
+            let mut b = [0u8; 8];
+            b[0..2].copy_from_slice(&c.to_le_bytes());
+            b[2..4].copy_from_slice(&c.to_le_bytes());
+            b
+        };
+        let mut payload = Vec::new();
+        for _ in 0..4 {
+            payload.extend_from_slice(&block(0xF800)); // 8x8 red
+        }
+        payload.extend_from_slice(&block(0x07E0)); // 4x4 green
+        payload.extend_from_slice(&block(0x001F)); // 2x2 blue
+        let mut dds = make_dxt1_dds_bytes(8, 8, &payload);
+        dds[28..32].copy_from_slice(&3u32.to_le_bytes());
+        let full = decode_dds_rgba8_max(&dds, None).unwrap();
+        assert_eq!((full.width, full.height, &full.pixels[0..3]), (8, 8, &[255u8, 0, 0][..]));
+        assert_eq!(full, decode_dds_rgba8(&dds).unwrap());
+        assert_eq!(decode_dds_rgba8_max(&dds, Some(8)).unwrap(), full);
+        let m1 = decode_dds_rgba8_max(&dds, Some(4)).unwrap();
+        assert_eq!((m1.width, m1.height, &m1.pixels[0..3]), (4, 4, &[0u8, 255, 0][..]));
+        let m2 = decode_dds_rgba8_max(&dds, Some(3)).unwrap();
+        assert_eq!((m2.width, m2.height, &m2.pixels[0..3]), (2, 2, &[0u8, 0, 255][..]));
+        // Below the smallest stored level: that level, box-filtered.
+        let m3 = decode_dds_rgba8_max(&dds, Some(1)).unwrap();
+        assert_eq!((m3.width, m3.height, &m3.pixels[0..3]), (1, 1, &[0u8, 0, 255][..]));
+        // Without mips: the full image box-filtered.
+        let dds1 = make_dxt1_dds_bytes(8, 8, &payload[..32]);
+        let f = decode_dds_rgba8_max(&dds1, Some(4)).unwrap();
+        assert_eq!((f.width, f.height, &f.pixels[0..3]), (4, 4, &[255u8, 0, 0][..]));
     }
 
     #[test]

@@ -2701,6 +2701,8 @@ impl LivingBattlefield {
                 proj_meshes.contains_key(&key).then_some(key)
             };
 
+            // Phase 94: low-end mode decodes LOD textures from a smaller mip level.
+            let tex_max = crate::low_end::RenderProfile::current().max_mesh_texture();
             let built: Vec<Option<UnitRenderAssets>> = par_map_ordered(&ids, threads, |i, id| {
                 let utype = catalog.types.get(id)?;
                 let target_span = (utype.size[0].max(utype.size[2]) as f32 / crate::sim::SCALE as f32).max(1.6);
@@ -2763,11 +2765,12 @@ impl LivingBattlefield {
                         }
                         break;
                     };
-                    let spec_tex = files.get(&paths.2).and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok());
+                    let spec_tex =
+                        files.get(&paths.2).and_then(|b| crate::dds_decode::decode_dds_rgba8_max(b, tex_max).ok());
                     let spec_glow = spec_tex.as_ref().map(crate::dds_decode::SpecGlowMap::from_spec_team);
                     let Some(albedo) = files
                         .get(&paths.1)
-                        .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok())
+                        .and_then(|b| crate::dds_decode::decode_dds_rgba8_max(b, tex_max).ok())
                         .map(|a| crate::scene::pack_albedo_team_mask(a, spec_tex.as_ref()))
                     else {
                         audit.skipped.push((level, "albedo missing"));
