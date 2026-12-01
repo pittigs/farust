@@ -5,6 +5,7 @@ mod ai_tune;
 mod asset_import;
 mod asset_view;
 mod audio_play;
+mod balance_parity;
 mod base_manager;
 mod blueprint;
 mod camera;
@@ -210,6 +211,7 @@ fn print_usage() {
     eprintln!(
         "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]"
     );
+    eprintln!("  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]");
     eprintln!(
         "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]"
     );
@@ -326,6 +328,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "menu" => cmd_menu(args, connect_lobby),
         "rendezvous" => cmd_rendezvous(args),
         "ai-arena" => cmd_ai_arena(args),
+        "balance-parity" => balance_parity::cmd_balance_parity(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
         "inventory" => {
             let game_dir = positional_after(args, 2).unwrap_or_else(scd::default_game_dir);

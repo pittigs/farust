@@ -239,6 +239,7 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
         w.put(q("damage"), wp.damage);
         w.put(q("range_sq"), wp.range_sq);
         w.put(q("reset"), wp.reset);
+        w.put(q("shot_idx"), wp.shot_idx);
     }
 }
 

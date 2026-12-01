@@ -1,0 +1,1307 @@
+//! Phase 97: balance parity harness (`farust balance-parity`).
+//!
+//! Compares what the simulation actually does with values derived straight from the
+//! original FA blueprints, per unit: weapon DPS against land / naval / air targets,
+//! time-to-kill (TTK) against a same-tier reference victim, weapon range, top speed,
+//! acceleration and factory build time, plus a table of representative A-vs-B duels.
+//!
+//! **Reference model** ([`RefUnit::from_blueprint`]) reads the raw blueprint `Value`
+//! tables itself (it never looks at the sim's [`crate::skirmish::UnitType`]), so parse
+//! bugs in the sim show up as divergences. Weapon DPS follows the FAF in-game unit view
+//! (`lua/ui/game/unitviewDetail.lua`), which simulates the engine fire cycle on 0.1 s
+//! ticks:
+//!
+//! - damage per projectile = `Damage × DoTPulses + InitialDamage`; beams
+//!   (`BeamLifetime > 0`) deal `Damage × (1 + ⌊round(10·BeamLifetime) /
+//!   (round(10·BeamCollisionDelay) + 1)⌋)` per shot;
+//! - tick-rounded delays (each non-zero value at least one tick):
+//!   `FC = max(1, round(10 / RateOfFire))`, `CT = round(10·RackSalvoChargeTime)`,
+//!   `MD = round(10·MuzzleSalvoDelay) + round(10·MuzzleChargeDelay)`,
+//!   `RT = round(10·RackSalvoReloadTime)`;
+//! - projectiles per rack = `#MuzzleBones` when `MuzzleSalvoDelay == 0`, else
+//!   `MuzzleSalvoSize`; `sub` accumulates `projectiles × MD`;
+//! - racks that do not `RackFireTogether` each take `FC` (or `sub + CT + 1` when that is
+//!   longer) before the next rack; the cycle ends with `FC` (or `sub + CT + RT + 1` when
+//!   `FC ≤ sub + CT + RT`);
+//! - DPS = damage per projectile × projectiles per cycle / cycle time.
+//!
+//! `ManualFire`, `Kamikaze`, `Defense` (anti-missile / anti-torpedo), `Death` and
+//! enhancement-gated weapons have no DPS (as in the FAF unit view). Energy-charged weapons
+//! (`EnergyRequired`) are assumed fully powered and `DamageToShields` is ignored (both as in
+//! the FAF view). A weapon counts against land / naval / air targets from its
+//! `FireTargetLayerCapsTable` (`Land` / `Water` / `Air`) and `TargetRestrictOnlyAllow` /
+//! `TargetRestrictDisallow`.
+//!
+//! Reference TTK replays that tick schedule (all weapons start their cycle together at the
+//! first hit) against the victim's `MaxHealth` + personal shield, with `RegenRate` per tick,
+//! and reports the time from the first hit to the killing hit. Speed is `Physics.MaxSpeed`
+//! (`Air.MaxAirspeed` for aircraft); build time is `BuildTime / BuildRate` of the cheapest
+//! factory that produces the unit.
+//!
+//! **Engine measurement** runs deterministic micro-scenarios on a flat open 512×512 map with
+//! no commanders: the shooter and a target are held in place with [`Skirmish::bench_hold`];
+//! DPS is the damage dealt in a window of whole reference cycles (≥ 60 cycles) starting at
+//! the first hit against a dummy whose health is refilled every tick; TTK is first hit to
+//! death of a real (held, hold-fire) victim; speed is the best 1 s displacement on a straight
+//! 380-unit move; build time is order-to-rollout with unlimited resources.
+//!
+//! A metric is *within tolerance* at ≤ 5 % deviation (TTK also within one 0.1 s tick);
+//! larger deviations are *engine approximations* when a documented cause applies (see
+//! [`Cause`]) and *suspected bugs* otherwise.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use crate::blueprint::Value;
+use crate::pathfinding::PathGrid;
+use crate::roster::BuildKind;
+use crate::sim::{SCALE, TICK_HZ};
+use crate::skirmish::{ArmySetup, Catalog, Command, FireState, GameOptions, Skirmish, UnitId, VictoryCondition};
+
+/// Relative tolerance of the exit metric.
+pub const TOLERANCE: f64 = 0.05;
+/// Exit threshold: share of T1–T3 land / air / naval units within tolerance on DPS and TTK.
+pub const EXIT_SHARE: f64 = 0.95;
+
+const TICKS_PER_SEC: f64 = TICK_HZ as f64;
+/// Bench map edge (units).
+const MAP: i64 = 512;
+
+// ---------------------------------------------------------------------------------------
+// Reference model
+// ---------------------------------------------------------------------------------------
+
+/// Target class a weapon's damage is measured against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Bucket {
+    Land,
+    Naval,
+    Air,
+}
+
+impl Bucket {
+    pub const ALL: [Bucket; 3] = [Bucket::Land, Bucket::Naval, Bucket::Air];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Bucket::Land => "land",
+            Bucket::Naval => "naval",
+            Bucket::Air => "air",
+        }
+    }
+}
+
+/// Movement class of a unit under test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UnitClass {
+    Land,
+    Air,
+    Naval,
+}
+
+impl UnitClass {
+    pub fn label(self) -> &'static str {
+        match self {
+            UnitClass::Land => "land",
+            UnitClass::Air => "air",
+            UnitClass::Naval => "naval",
+        }
+    }
+}
+
+/// FA `MATH_IRound` (round half up).
+fn iround(x: f64) -> i64 {
+    (x + 0.5).floor() as i64
+}
+
+/// Seconds to ticks with FA's rounding and the one-tick minimum for non-zero delays.
+fn ticks_of(secs: f64) -> u32 {
+    if secs > 0.0 { iround(secs * TICKS_PER_SEC).max(1) as u32 } else { 0 }
+}
+
+/// One weapon of the reference model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefWeapon {
+    pub label: String,
+    /// Damage per projectile (DoT pulses and beam pulses folded in).
+    pub shot_damage: f64,
+    /// `(tick offset within the cycle, projectiles)` events of one fire cycle.
+    pub schedule: Vec<(u32, u32)>,
+    /// Fire cycle length (ticks).
+    pub cycle: u32,
+    pub max_range: f64,
+    pub min_range: f64,
+    pub splash: f64,
+    pub land: bool,
+    pub naval: bool,
+    pub air: bool,
+    /// Modelling notes (beam, DoT, energy-charged, multi-rack, ...).
+    pub notes: Vec<&'static str>,
+}
+
+impl RefWeapon {
+    pub fn projectiles(&self) -> u32 {
+        self.schedule.iter().map(|e| e.1).sum()
+    }
+
+    pub fn dps(&self) -> f64 {
+        self.shot_damage * self.projectiles() as f64 * TICKS_PER_SEC / self.cycle.max(1) as f64
+    }
+
+    pub fn hits(&self, b: Bucket) -> bool {
+        match b {
+            Bucket::Land => self.land,
+            Bucket::Naval => self.naval,
+            Bucket::Air => self.air,
+        }
+    }
+
+    /// The reference weapon for one blueprint `Weapon` entry, `None` when FA shows no DPS
+    /// for it (manual-fire, kamikaze, defense, death and enhancement weapons, no damage).
+    pub fn from_blueprint(w: &Value) -> Option<Self> {
+        let cat = w.get_str("WeaponCategory").unwrap_or("");
+        let label = w.get_str("Label").unwrap_or("").to_string();
+        if w.get_bool("ManualFire").unwrap_or(false)
+            || matches!(cat, "Kamikaze" | "Defense" | "Death")
+            || w.get_str("RangeCategory") == Some("UWRC_Countermeasure")
+            || w.get_str("EnabledByEnhancement").is_some_and(|e| !e.is_empty())
+            || label.contains("DeathWeapon")
+            || label.contains("OverCharge")
+            || w.get("NukeInnerRingDamage").is_some()
+        {
+            return None;
+        }
+        let damage = w.get_f64("Damage").unwrap_or(0.0);
+        let rof = w.get_f64("RateOfFire").unwrap_or(1.0);
+        let max_range = w.get_f64("MaxRadius").unwrap_or(0.0);
+        if damage <= 0.0 || rof <= 0.0 || max_range <= 0.0 {
+            return None;
+        }
+        let mut notes = Vec::new();
+
+        // Damage per projectile.
+        let beam_life = w.get_f64("BeamLifetime").unwrap_or(0.0);
+        let shot_damage = if beam_life > 0.0 {
+            notes.push("beam");
+            let bcd = w.get_f64("BeamCollisionDelay").unwrap_or(0.0);
+            damage * (1 + iround(beam_life * 10.0) / (iround(bcd * 10.0) + 1)) as f64
+        } else {
+            let pulses = w.get_f64("DoTPulses").unwrap_or(1.0).max(1.0);
+            if pulses > 1.0 {
+                notes.push("dot");
+            }
+            damage * pulses + w.get_f64("InitialDamage").unwrap_or(0.0)
+        };
+        if w.get_f64("EnergyRequired").unwrap_or(0.0) > 0.0 {
+            notes.push("energy-charged");
+        }
+        if w.get_bool("ContinuousBeam").unwrap_or(false) {
+            notes.push("continuous-beam");
+        }
+
+        // Fire cycle (FAF unit view, in ticks).
+        let fc = iround(TICKS_PER_SEC / rof).max(1) as u32;
+        let ct = ticks_of(w.get_f64("RackSalvoChargeTime").unwrap_or(0.0));
+        let msd_raw = w.get_f64("MuzzleSalvoDelay").unwrap_or(0.0);
+        let mut md = ticks_of(msd_raw);
+        let mcd = ticks_of(w.get_f64("MuzzleChargeDelay").unwrap_or(0.0));
+        if mcd > 0 {
+            md += mcd;
+            notes.push("muzzle-charge");
+        }
+        let rt = ticks_of(w.get_f64("RackSalvoReloadTime").unwrap_or(0.0));
+        let together = w.get_bool("RackFireTogether").unwrap_or(false);
+        let salvo = w.get_f64("MuzzleSalvoSize").unwrap_or(1.0).max(1.0).round() as u32;
+        let racks: Vec<u32> = w
+            .get("RackBones")
+            .map(Value::table_list)
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                if msd_raw == 0.0 {
+                    (r.get("MuzzleBones").map(|m| m.string_list().len()).unwrap_or(1) as u32).max(1)
+                } else {
+                    salvo
+                }
+            })
+            .collect();
+        let racks = if racks.is_empty() { vec![if msd_raw == 0.0 { 1 } else { salvo }] } else { racks };
+        if racks.len() > 1 && !together {
+            notes.push("multi-rack");
+        }
+
+        let mut cycle = 0u32;
+        let mut sub = 0u32;
+        let mut schedule: Vec<(u32, u32)> = Vec::new();
+        let mut rack_start = 0u32;
+        let push = |schedule: &mut Vec<(u32, u32)>, at: u32, n: u32| match schedule.iter_mut().find(|e| e.0 == at) {
+            Some(e) => e.1 += n,
+            None => schedule.push((at, n)),
+        };
+        let last = racks.len() - 1;
+        for (i, &mc) in racks.iter().enumerate() {
+            sub += mc * md;
+            for k in 0..mc {
+                // Racks firing together fire their k-th muzzles at the same time.
+                let at = if together { k * md } else { rack_start + k * md };
+                push(&mut schedule, at, 1);
+            }
+            if !together && i != last {
+                let step = if fc <= sub + ct { sub + ct + 1 } else { fc };
+                cycle += step;
+                rack_start += step;
+                sub = 0;
+            }
+        }
+        cycle += if fc <= sub + ct + rt { sub + ct + rt + 1 } else { fc };
+        schedule.sort_unstable();
+
+        // Target classes.
+        let layers: String = w
+            .get("FireTargetLayerCapsTable")
+            .map(|t| match t {
+                Value::Table { entries, .. } => entries
+                    .iter()
+                    .filter_map(|e| match &e.value {
+                        Value::Str(s) => Some(s.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|"),
+                _ => String::new(),
+            })
+            .unwrap_or_else(|| "Land|Water".into());
+        let only = w.get_str("TargetRestrictOnlyAllow").unwrap_or("").to_ascii_uppercase();
+        let disallow = w.get_str("TargetRestrictDisallow").unwrap_or("").to_ascii_uppercase();
+        let allowed = |cat: &str| {
+            let only_ok = only.is_empty() || only.split([',', ' ']).any(|c| c.trim() == cat);
+            only_ok && !disallow.split([',', ' ']).any(|c| c.trim() == cat)
+        };
+        if !only.is_empty() && !["AIR", "LAND", "NAVAL"].iter().any(|c| allowed(c)) {
+            // Only missiles / torpedoes (anti-projectile) — no unit DPS.
+            return None;
+        }
+        let anti_air_only = w.get_str("RangeCategory") == Some("UWRC_AntiAir");
+        let land = layers.contains("Land") && allowed("LAND") && !anti_air_only;
+        let naval = layers.contains("Water") && allowed("NAVAL") && !anti_air_only;
+        let air = layers.contains("Air") && allowed("AIR");
+        let min_range = w.get_f64("MinRadius").unwrap_or(0.0).max(0.0);
+        if min_range > 0.0 {
+            notes.push("min-range");
+        }
+        Some(Self {
+            label,
+            shot_damage,
+            schedule,
+            cycle,
+            max_range,
+            min_range,
+            splash: w.get_f64("DamageRadius").unwrap_or(0.0).max(0.0),
+            land,
+            naval,
+            air,
+            notes,
+        })
+    }
+}
+
+/// One unit of the reference model (raw blueprint values).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefUnit {
+    pub id: String,
+    pub name: String,
+    pub tier: u8,
+    pub class: UnitClass,
+    pub hp: f64,
+    /// Health per second.
+    pub regen: f64,
+    /// Personal shield health (0 = none).
+    pub shield: f64,
+    /// Top speed (units / s).
+    pub speed: f64,
+    /// Acceleration (units / s²).
+    pub accel: f64,
+    pub build_time: f64,
+    pub weapons: Vec<RefWeapon>,
+}
+
+impl RefUnit {
+    /// The reference unit of a mobile T1–T3 land / air / naval blueprint, `None` for
+    /// structures, commanders, experimentals and anything without a tech level.
+    pub fn from_blueprint(id: &str, root: &Value) -> Option<Self> {
+        let cats: Vec<String> = root.get("Categories").map(Value::string_list).unwrap_or_default();
+        let has = |c: &str| cats.iter().any(|x| x.eq_ignore_ascii_case(c));
+        if has("STRUCTURE") || has("COMMAND") || has("SUBCOMMANDER") || has("EXPERIMENTAL") || has("POD") {
+            return None;
+        }
+        let tier = if has("TECH1") {
+            1
+        } else if has("TECH2") {
+            2
+        } else if has("TECH3") {
+            3
+        } else {
+            return None;
+        };
+        let class = if has("AIR") {
+            UnitClass::Air
+        } else if has("NAVAL") {
+            UnitClass::Naval
+        } else if has("LAND") {
+            UnitClass::Land
+        } else {
+            return None;
+        };
+        let def = root.get("Defense");
+        let phys = root.get("Physics");
+        let speed = if class == UnitClass::Air {
+            root.get("Air").and_then(|a| a.get_f64("MaxAirspeed"))
+        } else {
+            phys.and_then(|p| p.get_f64("MaxSpeed"))
+        }
+        .unwrap_or(0.0);
+        let shield = def.and_then(|d| d.get("Shield"));
+        let personal = shield.is_some_and(|s| {
+            s.get_bool("PersonalShield").unwrap_or(false) || s.get_f64("ShieldSize").unwrap_or(0.0) <= 0.0
+        });
+        let name = root
+            .get("General")
+            .and_then(|g| g.get_str("UnitName"))
+            .or_else(|| root.get_str("Description"))
+            .map(|d| match d.find('>') {
+                Some(i) if d.starts_with("<LOC") => d[i + 1..].to_string(),
+                _ => d.to_string(),
+            })
+            .unwrap_or_else(|| id.to_string());
+        Some(Self {
+            id: id.to_string(),
+            name,
+            tier,
+            class,
+            hp: def.and_then(|d| d.get_f64("MaxHealth")).unwrap_or(1.0),
+            regen: def.and_then(|d| d.get_f64("RegenRate")).unwrap_or(0.0).max(0.0),
+            shield: if personal { shield.and_then(|s| s.get_f64("ShieldMaxHealth")).unwrap_or(0.0) } else { 0.0 },
+            speed,
+            accel: phys.and_then(|p| p.get_f64("MaxAcceleration")).unwrap_or(0.0),
+            build_time: root.get("Economy").and_then(|e| e.get_f64("BuildTime")).unwrap_or(0.0),
+            weapons: root
+                .get("Weapon")
+                .map(Value::table_list)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(RefWeapon::from_blueprint)
+                .collect(),
+        })
+    }
+
+    pub fn dps(&self, b: Bucket) -> f64 {
+        self.weapons.iter().filter(|w| w.hits(b)).map(RefWeapon::dps).sum()
+    }
+
+    /// The bucket this unit deals the most damage to (`None` when unarmed).
+    pub fn primary_bucket(&self) -> Option<Bucket> {
+        Bucket::ALL
+            .into_iter()
+            .filter(|&b| self.dps(b) > 0.0)
+            .max_by(|&a, &b| self.dps(a).partial_cmp(&self.dps(b)).unwrap_or(std::cmp::Ordering::Equal).then(b.cmp(&a)))
+    }
+
+    /// Bench distance for `b`: inside every bucket weapon's band when possible.
+    pub fn bench_distance(&self, b: Bucket) -> f64 {
+        let ws: Vec<&RefWeapon> = self.weapons.iter().filter(|w| w.hits(b)).collect();
+        let max_r = ws.iter().map(|w| w.max_range).fold(f64::INFINITY, f64::min);
+        let min_r = ws.iter().map(|w| w.min_range).fold(0.0, f64::max);
+        if !max_r.is_finite() {
+            return 10.0;
+        }
+        (max_r * 0.8).max(min_r + 1.0).max(3.0)
+    }
+
+    /// DPS against `b` of the weapons that reach distance `d`.
+    pub fn dps_at(&self, b: Bucket, d: f64) -> f64 {
+        self.weapons.iter().filter(|w| w.hits(b) && w.max_range >= d && w.min_range <= d).map(RefWeapon::dps).sum()
+    }
+}
+
+/// Reference time-to-kill (seconds from the first hit to the killing hit) of `shooter`'s
+/// weapons that hit bucket `b` and reach `d`, against `victim`. `None` when the victim
+/// survives an hour.
+pub fn reference_ttk(shooter: &RefUnit, b: Bucket, d: f64, victim: &RefUnit) -> Option<f64> {
+    let ws: Vec<&RefWeapon> =
+        shooter.weapons.iter().filter(|w| w.hits(b) && w.max_range >= d && w.min_range <= d).collect();
+    if ws.is_empty() {
+        return None;
+    }
+    let max = victim.hp;
+    let mut hp = victim.hp + victim.shield;
+    let regen = victim.regen / TICKS_PER_SEC;
+    for t in 0..36_000u32 {
+        for w in &ws {
+            let phase = t % w.cycle.max(1);
+            for &(at, n) in &w.schedule {
+                if at == phase {
+                    hp -= w.shot_damage * n as f64;
+                }
+            }
+        }
+        if hp <= 1e-9 {
+            return Some(t as f64 / TICKS_PER_SEC);
+        }
+        hp = (hp + regen).min(max + victim.shield);
+    }
+    None
+}
+
+/// Reads every unit blueprint of the install (vanilla, no mods).
+pub fn read_roots(game_dir: &Path) -> Result<BTreeMap<String, Value>, String> {
+    Catalog::read_blueprints(game_dir)
+}
+
+// ---------------------------------------------------------------------------------------
+// Engine measurement
+// ---------------------------------------------------------------------------------------
+
+/// Same-tier victims (and DPS dummies) per bucket: land, naval, air.
+pub const VICTIMS: [(Bucket, [&str; 3]); 3] = [
+    (Bucket::Land, ["UEL0201", "UEL0202", "XEL0305"]),
+    (Bucket::Naval, ["UES0103", "UES0201", "UES0302"]),
+    (Bucket::Air, ["UEA0102", "UEA0203", "UEA0303"]),
+];
+
+pub fn victim_of(b: Bucket, tier: u8) -> &'static str {
+    let row = VICTIMS.iter().find(|v| v.0 == b).map(|v| v.1).unwrap_or(VICTIMS[0].1);
+    row[(tier.clamp(1, 3) - 1) as usize]
+}
+
+/// A bench world: flat, open land and water everywhere, no commanders, sandbox rules.
+fn bench_world(cat: &Catalog) -> Result<Skirmish, String> {
+    let cell = 4 * SCALE;
+    let n = (MAP * SCALE / cell) as u32;
+    let mut w = Skirmish::new(
+        cat.clone(),
+        PathGrid::new(n, n, cell),
+        (MAP * SCALE, MAP * SCALE),
+        Vec::new(),
+        &[
+            ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup {
+                name: "B".into(),
+                faction: 1.min(cat.factions.len() - 1),
+                start: (490 * SCALE, 490 * SCALE),
+                team: 1,
+            },
+        ],
+        97,
+    )?
+    .with_options(GameOptions { victory: VictoryCondition::Sandbox, ..Default::default() });
+    w.set_domain_grids(PathGrid::new(n, n, cell), PathGrid::new(n, n, cell), Vec::new());
+    w.remove_initial_commander(0);
+    w.remove_initial_commander(1);
+    Ok(w)
+}
+
+fn milli(v: f64) -> i64 {
+    (v * SCALE as f64).round() as i64
+}
+
+/// Engine weapon cycle hint (ticks) for sizing measurement windows.
+fn engine_cycle(cat: &Catalog, id: &str) -> u32 {
+    cat.get(id).map(|t| t.weapons.iter().map(|w| w.reset).max().unwrap_or(10)).unwrap_or(10).min(600)
+}
+
+/// Engine DPS of `id` against a held, self-healing dummy of bucket `b` at distance `d`.
+/// `None` when the unit never hits within 60 s.
+pub fn measure_dps(cat: &Catalog, id: &str, b: Bucket, d: f64, ref_cycle: u32) -> Option<f64> {
+    let mut w = bench_world(cat).ok()?;
+    let s_pos = (150 * SCALE, 256 * SCALE);
+    let t_pos = (s_pos.0 + milli(d), s_pos.1);
+    let shooter = w.spawn_unit(0, id, s_pos)?;
+    let dummy = w.spawn_unit(1, victim_of(b, 2), t_pos)?;
+    if let Some(u) = w.bench_unit_mut(dummy) {
+        u.fire_state = FireState::HoldFire;
+        // Survives any single tick of damage (refilled every tick).
+        u.max_hp = 1_000_000_000 * SCALE;
+        u.hp = u.max_hp;
+    }
+    let hold = |w: &mut Skirmish| {
+        w.bench_hold(shooter, s_pos, Some(t_pos), true);
+        w.bench_hold(dummy, t_pos, Some(s_pos), true);
+    };
+    hold(&mut w);
+    w.rebuild_spatial();
+    let dealt = |w: &Skirmish| w.armies()[0].damage_dealt;
+    let mut first = None;
+    for t in 0..600u32 {
+        let before = dealt(&w);
+        w.step();
+        hold(&mut w);
+        if dealt(&w) > before {
+            first = Some((t, before));
+            break;
+        }
+    }
+    let (_, base) = first?;
+    let cyc = ref_cycle.max(engine_cycle(cat, id)).max(1);
+    let window = (cyc * 60).clamp(600, 12_000);
+    // The first hit's tick is already stepped: run the rest of the window.
+    for _ in 1..window {
+        w.step();
+        hold(&mut w);
+    }
+    Some((dealt(&w) - base) as f64 / SCALE as f64 * TICKS_PER_SEC / window as f64)
+}
+
+/// Engine TTK (seconds from first damage to death) of `id` against a held, hold-fire
+/// `victim` at distance `d`; `None` when it never kills within the cap.
+pub fn measure_ttk(cat: &Catalog, id: &str, victim: &str, d: f64, cap_secs: f64) -> Option<f64> {
+    let mut w = bench_world(cat).ok()?;
+    let s_pos = (150 * SCALE, 256 * SCALE);
+    let t_pos = (s_pos.0 + milli(d), s_pos.1);
+    let shooter = w.spawn_unit(0, id, s_pos)?;
+    let vid = w.spawn_unit(1, victim, t_pos)?;
+    if let Some(u) = w.bench_unit_mut(vid) {
+        u.fire_state = FireState::HoldFire;
+    }
+    let hold = |w: &mut Skirmish| {
+        w.bench_hold(shooter, s_pos, Some(t_pos), true);
+        w.bench_hold(vid, t_pos, Some(s_pos), false);
+    };
+    hold(&mut w);
+    w.rebuild_spatial();
+    let full = |w: &Skirmish| w.unit(vid).map(|u| u.hp + u.shield_hp);
+    let start = full(&w)?;
+    let mut first: Option<u64> = None;
+    let cap = (cap_secs * TICKS_PER_SEC) as u64 + 600;
+    for _ in 0..cap {
+        w.step();
+        let alive = w.unit(vid).is_some_and(|u| u.alive && u.hp > 0);
+        if !alive {
+            let t = w.tick();
+            return first.map(|f| (t - f) as f64 / TICKS_PER_SEC).or(Some(0.0));
+        }
+        if first.is_none() && full(&w).is_some_and(|h| h < start) {
+            first = Some(w.tick());
+        }
+        hold(&mut w);
+    }
+    None
+}
+
+/// Engine top speed (units / s, best 1 s displacement) and the time to reach 90 % of it.
+pub fn measure_speed(cat: &Catalog, id: &str) -> Option<(f64, f64)> {
+    let mut w = bench_world(cat).ok()?;
+    let start = (60 * SCALE, 256 * SCALE);
+    let uid = w.spawn_unit(0, id, start)?;
+    w.rebuild_spatial();
+    w.apply_command_direct(0, Command::Move { units: vec![uid], x: 470 * SCALE, y: 256 * SCALE, queue: false });
+    let mut xs = vec![start.0];
+    for _ in 0..1200 {
+        w.step();
+        let Some(u) = w.unit(uid) else { break };
+        xs.push(u.pos.x);
+        if u.pos.x > 440 * SCALE {
+            break;
+        }
+    }
+    let k = TICK_HZ as usize;
+    if xs.len() <= k {
+        return None;
+    }
+    let best = (0..xs.len() - k).map(|i| xs[i + k] - xs[i]).max().unwrap_or(0) as f64 / SCALE as f64;
+    let target = 0.9 * best / TICKS_PER_SEC * SCALE as f64;
+    let t90 = (1..xs.len()).find(|&i| (xs[i] - xs[i - 1]) as f64 >= target).unwrap_or(0) as f64 / TICKS_PER_SEC;
+    Some((best, t90))
+}
+
+/// The factory (lowest tier, then id) that produces `id`, from the sim's roster.
+pub fn factory_for(cat: &Catalog, id: &str) -> Option<String> {
+    let mut best: Option<(u8, String)> = None;
+    for (b, opts) in &cat.roster.options {
+        let Some(bt) = cat.get(b) else { continue };
+        if !bt.role.is_factory() || !opts.iter().any(|o| o.id == id && o.kind == BuildKind::Produce) {
+            continue;
+        }
+        let key = (bt.tier, b.clone());
+        if best.as_ref().is_none_or(|x| key < *x) {
+            best = Some(key);
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Engine build time (seconds from the order until the unit rolls out) of `id` from
+/// `factory` with unlimited resources.
+pub fn measure_build(cat: &Catalog, id: &str, factory: &str) -> Option<f64> {
+    let mut cat = cat.clone();
+    let t = cat.types.get_mut(factory)?;
+    t.storage_mass = 50_000_000 * SCALE;
+    t.storage_energy = 500_000_000 * SCALE;
+    t.mass_per_tick = 200_000 * SCALE / TICK_HZ as i64;
+    t.energy_per_tick = 2_000_000 * SCALE / TICK_HZ as i64;
+    let mut w = bench_world(&cat).ok()?;
+    let fid = w.spawn_unit(0, factory, (256 * SCALE, 256 * SCALE))?;
+    w.rebuild_spatial();
+    w.run(20);
+    let before: Vec<UnitId> = w.units().map(|u| u.id).collect();
+    if !w.apply_command_direct(0, Command::Produce { factory: fid, unit_type: id.to_string(), count: 1 }) {
+        return None;
+    }
+    let t0 = w.tick();
+    for _ in 0..36_000 {
+        w.step();
+        if w.units().any(|u| u.type_id == id && !before.contains(&u.id) && u.alive) {
+            return Some((w.tick() - t0) as f64 / TICKS_PER_SEC);
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------------------
+// Report
+// ---------------------------------------------------------------------------------------
+
+/// Verdict of one metric.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Verdict {
+    Within,
+    Approximation,
+    SuspectedBug,
+    NotMeasured,
+}
+
+impl Verdict {
+    pub fn label(self) -> &'static str {
+        match self {
+            Verdict::Within => "ok",
+            Verdict::Approximation => "approx",
+            Verdict::SuspectedBug => "BUG?",
+            Verdict::NotMeasured => "n/a",
+        }
+    }
+}
+
+/// Documented engine-approximation causes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cause {
+    /// Beam pulses / DoT pulses land as one hit per shot (TTK granularity only).
+    LumpedPulses,
+    /// Weapons with disjoint range bands (min range above another weapon's max range).
+    DisjointRanges,
+    /// Energy-charged weapon: the sim does not throttle fire by the charge.
+    EnergyCharged,
+    /// Engine movement: acceleration / flight model (speed and accel metrics).
+    FlightModel,
+    /// Factory roll-off / production pipeline overhead.
+    Rolloff,
+    /// Few-hit kills: one cycle of phase offset between weapons dominates the TTK.
+    FewHits,
+}
+
+impl Cause {
+    pub fn label(self) -> &'static str {
+        match self {
+            Cause::LumpedPulses => "beam/DoT pulses lumped per shot",
+            Cause::DisjointRanges => "weapons with disjoint range bands",
+            Cause::EnergyCharged => "energy charge not simulated",
+            Cause::FlightModel => "engine movement / flight model",
+            Cause::Rolloff => "factory roll-off overhead",
+            Cause::FewHits => "few-hit kill: weapon phase offsets dominate",
+        }
+    }
+}
+
+/// Reference vs engine for one metric.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Metric {
+    pub name: String,
+    pub reference: f64,
+    pub engine: Option<f64>,
+    pub verdict: Verdict,
+    pub reason: String,
+}
+
+impl Metric {
+    /// Relative deviation `(engine - reference) / reference` (`None` when unmeasured).
+    pub fn deviation(&self) -> Option<f64> {
+        let e = self.engine?;
+        if self.reference.abs() < 1e-9 {
+            return Some(if e.abs() < 1e-9 { 0.0 } else { 1.0 });
+        }
+        Some((e - self.reference) / self.reference)
+    }
+
+    fn new(name: &str, reference: f64, engine: Option<f64>, slack: f64, causes: &[Cause]) -> Self {
+        let mut m = Self { name: name.into(), reference, engine, verdict: Verdict::NotMeasured, reason: String::new() };
+        let Some(e) = engine else {
+            m.reason = "engine measurement failed".into();
+            m.verdict = Verdict::SuspectedBug;
+            return m;
+        };
+        let within = (e - reference).abs() <= TOLERANCE * reference.abs() + slack;
+        if within {
+            m.verdict = Verdict::Within;
+        } else if let Some(c) = causes.first() {
+            m.verdict = Verdict::Approximation;
+            m.reason = causes.iter().map(|c| c.label()).collect::<Vec<_>>().join("; ");
+            let _ = c;
+        } else {
+            m.verdict = Verdict::SuspectedBug;
+            m.reason = "unexplained deviation".into();
+        }
+        m
+    }
+}
+
+/// Everything measured for one unit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnitReport {
+    pub id: String,
+    pub name: String,
+    pub tier: u8,
+    pub class: UnitClass,
+    pub dps: Vec<(Bucket, Metric)>,
+    pub ttk: Option<(String, Metric)>,
+    pub range: Option<Metric>,
+    pub speed: Option<Metric>,
+    pub accel: Option<Metric>,
+    pub build: Option<Metric>,
+    /// In the exit population (armed T1–T3 land / air / naval unit).
+    pub armed: bool,
+}
+
+impl UnitReport {
+    /// Within tolerance on every DPS bucket and on TTK.
+    pub fn dps_ttk_ok(&self) -> bool {
+        self.dps.iter().all(|(_, m)| m.verdict == Verdict::Within)
+            && self.ttk.as_ref().is_none_or(|(_, m)| m.verdict == Verdict::Within)
+    }
+}
+
+/// One representative duel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Duel {
+    pub a: String,
+    pub b: String,
+    pub distance: f64,
+    /// Reference TTK of A on B and B on A (seconds; `None` = cannot kill / out of reach).
+    pub ref_ttk: (Option<f64>, Option<f64>),
+    /// Engine winner (`"A"`, `"B"`, `"draw"`, `"none"`) and seconds until the fight ended.
+    pub engine: (String, f64),
+}
+
+impl Duel {
+    pub fn ref_winner(&self) -> &'static str {
+        match self.ref_ttk {
+            (Some(a), Some(b)) if (a - b).abs() < 0.05 => "draw",
+            (Some(a), Some(b)) => {
+                if a < b {
+                    "A"
+                } else {
+                    "B"
+                }
+            }
+            (Some(_), None) => "A",
+            (None, Some(_)) => "B",
+            (None, None) => "none",
+        }
+    }
+}
+
+/// Representative pairings per tier / role (A attacks B at 95 % of A's range).
+pub const DUELS: &[(&str, &str)] = &[
+    // T1 land
+    ("UEL0201", "URL0107"),
+    ("UAL0201", "XSL0201"),
+    ("UEL0103", "UEB2101"),
+    // T2 land
+    ("UEL0202", "URL0202"),
+    ("UAL0202", "XSL0202"),
+    ("UEL0111", "UEB2301"),
+    // T3 land
+    ("XEL0305", "XRL0305"),
+    ("UAL0303", "XSL0303"),
+    ("UEL0304", "UEB2301"),
+    // Air vs AA / air vs air
+    ("UEA0102", "URA0102"),
+    ("UEL0104", "URA0103"),
+    ("UEA0303", "URA0303"),
+    ("UAL0205", "UEA0203"),
+    // Naval
+    ("UES0103", "URS0103"),
+    ("UES0201", "URS0201"),
+    ("UAS0302", "UES0302"),
+    ("URS0203", "UES0201"),
+];
+
+/// Engine duel: both units held at `d`, both fire at will.
+pub fn measure_duel(cat: &Catalog, a: &str, b: &str, d: f64) -> Option<(String, f64)> {
+    let mut w = bench_world(cat).ok()?;
+    let pa = (150 * SCALE, 256 * SCALE);
+    let pb = (pa.0 + milli(d), pa.1);
+    let ia = w.spawn_unit(0, a, pa)?;
+    let ib = w.spawn_unit(1, b, pb)?;
+    w.rebuild_spatial();
+    for _ in 0..18_000 {
+        w.bench_hold(ia, pa, Some(pb), false);
+        w.bench_hold(ib, pb, Some(pa), false);
+        w.step();
+        let la = w.unit(ia).is_some_and(|u| u.alive && u.hp > 0);
+        let lb = w.unit(ib).is_some_and(|u| u.alive && u.hp > 0);
+        let t = w.tick() as f64 / TICKS_PER_SEC;
+        match (la, lb) {
+            (true, true) => {}
+            (true, false) => return Some(("A".into(), t)),
+            (false, true) => return Some(("B".into(), t)),
+            (false, false) => return Some(("draw".into(), t)),
+        }
+    }
+    Some(("none".into(), w.tick() as f64 / TICKS_PER_SEC))
+}
+
+/// The whole report.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Report {
+    pub units: Vec<UnitReport>,
+    pub duels: Vec<Duel>,
+}
+
+impl Report {
+    /// `(passing, population)` of the exit metric.
+    pub fn exit_counts(&self) -> (usize, usize) {
+        let pop: Vec<&UnitReport> = self.units.iter().filter(|u| u.armed).collect();
+        (pop.iter().filter(|u| u.dps_ttk_ok()).count(), pop.len())
+    }
+
+    pub fn exit_share(&self) -> f64 {
+        let (p, n) = self.exit_counts();
+        if n == 0 { 1.0 } else { p as f64 / n as f64 }
+    }
+}
+
+/// Options of a harness run.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Comma-separated id substrings (case-insensitive); empty = all units.
+    pub filter: Vec<String>,
+    pub threads: usize,
+    /// Skip the speed / build / duel measurements (DPS + TTK only).
+    pub quick: bool,
+}
+
+fn causes_for(u: &RefUnit, b: Bucket) -> Vec<Cause> {
+    let ws: Vec<&RefWeapon> = u.weapons.iter().filter(|w| w.hits(b)).collect();
+    let mut c = Vec::new();
+    let max_r = ws.iter().map(|w| w.max_range).fold(f64::INFINITY, f64::min);
+    let min_r = ws.iter().map(|w| w.min_range).fold(0.0, f64::max);
+    if min_r >= max_r {
+        c.push(Cause::DisjointRanges);
+    }
+    if ws.iter().any(|w| w.notes.contains(&"energy-charged")) {
+        c.push(Cause::EnergyCharged);
+    }
+    c
+}
+
+/// Measures one unit.
+pub fn measure_unit(cat: &Catalog, refs: &BTreeMap<String, RefUnit>, r: &RefUnit, quick: bool) -> UnitReport {
+    let mut rep = UnitReport {
+        id: r.id.clone(),
+        name: r.name.clone(),
+        tier: r.tier,
+        class: r.class,
+        dps: Vec::new(),
+        ttk: None,
+        range: None,
+        speed: None,
+        accel: None,
+        build: None,
+        armed: r.primary_bucket().is_some(),
+    };
+    let et = cat.get(&r.id);
+    for b in Bucket::ALL {
+        let ref_any = r.dps(b) > 0.0;
+        let eng_any = et.is_some_and(|t| {
+            t.weapons.iter().filter(|w| !w.kamikaze).any(|w| match b {
+                Bucket::Air => w.anti_air,
+                Bucket::Naval => w.anti_surface,
+                Bucket::Land => w.anti_surface && !w.naval_only,
+            })
+        });
+        if !ref_any && !eng_any {
+            continue;
+        }
+        let d = if ref_any {
+            r.bench_distance(b)
+        } else {
+            et.map(|t| t.weapons.iter().map(|w| w.range).min().unwrap_or(0) as f64 / SCALE as f64 * 0.8).unwrap_or(5.0)
+        };
+        let ref_cycle = r.weapons.iter().filter(|w| w.hits(b)).map(|w| w.cycle).max().unwrap_or(10);
+        let reference = r.dps_at(b, d);
+        let engine = measure_dps(cat, &r.id, b, d, ref_cycle).or(Some(0.0));
+        let mut causes = causes_for(r, b);
+        if !ref_any {
+            causes.clear();
+        }
+        rep.dps.push((b, Metric::new("dps", reference, engine, 0.0, &causes)));
+    }
+    if let Some(b) = r.primary_bucket() {
+        let vid = victim_of(b, r.tier);
+        if let Some(v) = refs.get(vid) {
+            let d = r.bench_distance(b);
+            if let Some(reference) = reference_ttk(r, b, d, v) {
+                let engine = measure_ttk(cat, &r.id, vid, d, reference * 3.0 + 30.0);
+                let mut causes = causes_for(r, b);
+                let pulses =
+                    r.weapons.iter().any(|w| w.hits(b) && w.notes.iter().any(|n| matches!(*n, "beam" | "dot")));
+                if pulses {
+                    causes.push(Cause::LumpedPulses);
+                }
+                let hits = r
+                    .weapons
+                    .iter()
+                    .filter(|w| w.hits(b))
+                    .map(|w| reference * TICKS_PER_SEC / w.cycle.max(1) as f64)
+                    .fold(0.0, f64::max);
+                if hits < 4.0 && r.weapons.iter().filter(|w| w.hits(b)).count() > 1 {
+                    causes.push(Cause::FewHits);
+                }
+                rep.ttk = Some((vid.to_string(), Metric::new("ttk", reference, engine, 0.1, &causes)));
+            }
+        }
+        // Range: the sim's longest weapon of the bucket vs the blueprint's.
+        let ref_range = r.weapons.iter().filter(|w| w.hits(b)).map(|w| w.max_range).fold(0.0, f64::max);
+        let eng_range = et.map(|t| {
+            t.weapons
+                .iter()
+                .filter(|w| match b {
+                    Bucket::Air => w.anti_air,
+                    _ => w.anti_surface,
+                })
+                .map(|w| w.range)
+                .max()
+                .unwrap_or(0) as f64
+                / SCALE as f64
+        });
+        rep.range = Some(Metric::new("range", ref_range, eng_range, 0.0, &[]));
+    }
+    if !quick {
+        if r.speed > 0.0 {
+            let m = measure_speed(cat, &r.id);
+            rep.speed = Some(Metric::new("speed", r.speed, m.map(|x| x.0), 0.0, &[Cause::FlightModel]));
+            if r.accel > 0.0 {
+                let ref_t90 = 0.9 * r.speed / r.accel;
+                rep.accel = Some(Metric::new("t90", ref_t90, m.map(|x| x.1), 0.1, &[Cause::FlightModel]));
+            }
+        }
+        if let Some(f) = factory_for(cat, &r.id)
+            && let Some(rate) = cat.get(&f).map(|t| t.build_rate).filter(|&r| r > 0)
+        {
+            let reference = r.build_time / rate as f64;
+            let engine = measure_build(cat, &r.id, &f);
+            rep.build = Some(Metric::new("build", reference, engine, 0.1, &[Cause::Rolloff]));
+        }
+    }
+    rep
+}
+
+/// Runs the harness on an install.
+pub fn run(game_dir: &Path, opts: &Options) -> Result<Report, String> {
+    let roots = read_roots(game_dir)?;
+    let cat = Catalog::from_roots_with_mods(game_dir, roots.clone(), &[])?;
+    run_on(&roots, &cat, opts)
+}
+
+/// Runs the harness on parsed blueprints and a catalog built from them.
+pub fn run_on(roots: &BTreeMap<String, Value>, cat: &Catalog, opts: &Options) -> Result<Report, String> {
+    let refs: BTreeMap<String, RefUnit> =
+        roots.iter().filter_map(|(id, root)| RefUnit::from_blueprint(id, root).map(|r| (id.clone(), r))).collect();
+    let selected: Vec<&RefUnit> = refs
+        .values()
+        .filter(|r| cat.get(&r.id).is_some())
+        .filter(|r| {
+            opts.filter.is_empty()
+                || opts.filter.iter().any(|f| r.id.to_ascii_lowercase().contains(&f.to_ascii_lowercase()))
+        })
+        .collect();
+    let threads = opts.threads.max(1).min(selected.len().max(1));
+    let mut units: Vec<UnitReport> = Vec::with_capacity(selected.len());
+    std::thread::scope(|s| {
+        let chunks: Vec<Vec<&RefUnit>> =
+            (0..threads).map(|k| selected.iter().skip(k).step_by(threads).copied().collect()).collect();
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| {
+                let refs = &refs;
+                s.spawn(move || chunk.into_iter().map(|r| measure_unit(cat, refs, r, opts.quick)).collect::<Vec<_>>())
+            })
+            .collect();
+        for h in handles {
+            units.extend(h.join().unwrap_or_default());
+        }
+    });
+    units.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut duels = Vec::new();
+    if !opts.quick && opts.filter.is_empty() {
+        for &(a, b) in DUELS {
+            let (Some(ra), Some(rb)) =
+                (roots.get(a).and_then(|r| ref_any(a, r)), roots.get(b).and_then(|r| ref_any(b, r)))
+            else {
+                continue;
+            };
+            if cat.get(a).is_none() || cat.get(b).is_none() {
+                continue;
+            }
+            let vb = victim_bucket(&rb);
+            let va = victim_bucket(&ra);
+            let Some(ba) = Some(vb).filter(|&k| ra.dps(k) > 0.0) else { continue };
+            let d = ra.weapons.iter().filter(|w| w.hits(ba)).map(|w| w.max_range).fold(0.0, f64::max) * 0.95;
+            let ra_ttk = reference_ttk(&ra, ba, d, &rb);
+            let rb_ttk = if rb.dps(va) > 0.0 { reference_ttk(&rb, va, d, &ra) } else { None };
+            let engine = measure_duel(cat, a, b, d).unwrap_or(("none".into(), 0.0));
+            duels.push(Duel { a: a.into(), b: b.into(), distance: d, ref_ttk: (ra_ttk, rb_ttk), engine });
+        }
+    }
+    Ok(Report { units, duels })
+}
+
+/// Bucket a unit is hit in as a target.
+fn victim_bucket(r: &RefUnit) -> Bucket {
+    match r.class {
+        UnitClass::Air => Bucket::Air,
+        UnitClass::Naval => Bucket::Naval,
+        UnitClass::Land => Bucket::Land,
+    }
+}
+
+/// Reference unit of a structure / any blueprint for duels (structures are not in the
+/// per-unit population but appear as duel targets).
+pub fn ref_any(id: &str, root: &Value) -> Option<RefUnit> {
+    RefUnit::from_blueprint(id, root).or_else(|| {
+        let def = root.get("Defense");
+        Some(RefUnit {
+            id: id.to_string(),
+            name: id.to_string(),
+            tier: 1,
+            class: UnitClass::Land,
+            hp: def.and_then(|d| d.get_f64("MaxHealth"))?,
+            regen: def.and_then(|d| d.get_f64("RegenRate")).unwrap_or(0.0),
+            shield: 0.0,
+            speed: 0.0,
+            accel: 0.0,
+            build_time: 0.0,
+            weapons: root
+                .get("Weapon")
+                .map(Value::table_list)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(RefWeapon::from_blueprint)
+                .collect(),
+        })
+    })
+}
+
+fn fmt_opt(v: Option<f64>) -> String {
+    v.map(|x| format!("{x:.2}")).unwrap_or_else(|| "-".into())
+}
+
+fn fmt_dev(m: &Metric) -> String {
+    m.deviation().map(|d| format!("{:+.1}%", d * 100.0)).unwrap_or_else(|| "-".into())
+}
+
+/// Plain-text report.
+pub fn render_text(rep: &Report) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "balance parity: {} units", rep.units.len());
+    let _ = writeln!(
+        s,
+        "{:<8} {:<4} {:<5} {:<34} {:<8} {:>10} {:>10} {:>8} verdict",
+        "unit", "tier", "class", "metric", "", "ref", "engine", "dev"
+    );
+    for u in &rep.units {
+        let mut rows: Vec<(String, &Metric)> = u.dps.iter().map(|(b, m)| (format!("dps {}", b.label()), m)).collect();
+        if let Some((v, m)) = &u.ttk {
+            rows.push((format!("ttk vs {v}"), m));
+        }
+        for m in [&u.range, &u.speed, &u.accel, &u.build].into_iter().flatten() {
+            rows.push((m.name.clone(), m));
+        }
+        for (name, m) in rows {
+            let _ = writeln!(
+                s,
+                "{:<8} T{:<3} {:<5} {:<34} {:<8} {:>10} {:>10} {:>8} {} {}",
+                u.id,
+                u.tier,
+                u.class.label(),
+                name,
+                "",
+                format!("{:.2}", m.reference),
+                fmt_opt(m.engine),
+                fmt_dev(m),
+                m.verdict.label(),
+                m.reason
+            );
+        }
+    }
+    if !rep.duels.is_empty() {
+        let _ = writeln!(s, "\nduels (A attacks B at 95% of A's range; reference TTK A->B / B->A):");
+        for d in &rep.duels {
+            let _ = writeln!(
+                s,
+                "  {} vs {} @ {:.1}: ref {}/{} -> {}; engine {} at {:.1}s{}",
+                d.a,
+                d.b,
+                d.distance,
+                fmt_opt(d.ref_ttk.0),
+                fmt_opt(d.ref_ttk.1),
+                d.ref_winner(),
+                d.engine.0,
+                d.engine.1,
+                if d.engine.0 == d.ref_winner() { "" } else { "  <-- winner differs" }
+            );
+        }
+    }
+    let (p, n) = rep.exit_counts();
+    let count = |f: &dyn Fn(&Metric) -> bool| -> usize {
+        rep.units
+            .iter()
+            .flat_map(|u| {
+                u.dps
+                    .iter()
+                    .map(|x| &x.1)
+                    .chain(u.ttk.as_ref().map(|x| &x.1))
+                    .chain([&u.range, &u.speed, &u.accel, &u.build].into_iter().flatten())
+            })
+            .filter(|m| f(m))
+            .count()
+    };
+    let _ = writeln!(
+        s,
+        "\nmetrics: {} ok, {} engine approximations, {} suspected bugs",
+        count(&|m| m.verdict == Verdict::Within),
+        count(&|m| m.verdict == Verdict::Approximation),
+        count(&|m| m.verdict == Verdict::SuspectedBug)
+    );
+    let _ = writeln!(
+        s,
+        "exit: {p}/{n} armed T1-T3 land/air/naval units within {:.0}% on DPS and TTK ({:.1}%, target {:.0}%)",
+        TOLERANCE * 100.0,
+        rep.exit_share() * 100.0,
+        EXIT_SHARE * 100.0
+    );
+    s
+}
+
+fn json_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => o.push(' '),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn json_num(v: Option<f64>) -> String {
+    v.filter(|x| x.is_finite()).map(|x| format!("{x:.4}")).unwrap_or_else(|| "null".into())
+}
+
+fn json_metric(m: &Metric) -> String {
+    format!(
+        "{{\"reference\":{},\"engine\":{},\"deviation\":{},\"verdict\":{},\"reason\":{}}}",
+        json_num(Some(m.reference)),
+        json_num(m.engine),
+        json_num(m.deviation()),
+        json_str(m.verdict.label()),
+        json_str(&m.reason)
+    )
+}
+
+/// JSON report (`--json FILE`).
+pub fn render_json(rep: &Report) -> String {
+    let mut s = String::from("{\"units\":[");
+    for (i, u) in rep.units.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let _ = write!(
+            s,
+            "{{\"id\":{},\"name\":{},\"tier\":{},\"class\":{},\"armed\":{},\"dps_ttk_ok\":{}",
+            json_str(&u.id),
+            json_str(&u.name),
+            u.tier,
+            json_str(u.class.label()),
+            u.armed,
+            u.dps_ttk_ok()
+        );
+        s.push_str(",\"dps\":{");
+        for (k, (b, m)) in u.dps.iter().enumerate() {
+            if k > 0 {
+                s.push(',');
+            }
+            let _ = write!(s, "{}:{}", json_str(b.label()), json_metric(m));
+        }
+        s.push('}');
+        if let Some((v, m)) = &u.ttk {
+            let _ = write!(s, ",\"ttk\":{{\"victim\":{},\"metric\":{}}}", json_str(v), json_metric(m));
+        }
+        for m in [&u.range, &u.speed, &u.accel, &u.build].into_iter().flatten() {
+            let _ = write!(s, ",{}:{}", json_str(&m.name), json_metric(m));
+        }
+        s.push('}');
+    }
+    s.push_str("],\"duels\":[");
+    for (i, d) in rep.duels.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let _ = write!(
+            s,
+            "{{\"a\":{},\"b\":{},\"distance\":{},\"ref_ttk_a\":{},\"ref_ttk_b\":{},\"ref_winner\":{},\"engine_winner\":{},\"engine_secs\":{}}}",
+            json_str(&d.a),
+            json_str(&d.b),
+            json_num(Some(d.distance)),
+            json_num(d.ref_ttk.0),
+            json_num(d.ref_ttk.1),
+            json_str(d.ref_winner()),
+            json_str(&d.engine.0),
+            json_num(Some(d.engine.1))
+        );
+    }
+    let (p, n) = rep.exit_counts();
+    let _ = write!(s, "],\"exit\":{{\"passing\":{p},\"population\":{n},\"share\":{:.4}}}}}", rep.exit_share());
+    s
+}
+
+/// `farust balance-parity [GAME_DIR] [--json FILE] [--units FILTER] [--threads N] [--quick]`.
+pub fn cmd_balance_parity(args: &[String]) -> Result<(), String> {
+    let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
+    let game_dir = (2..args.len())
+        .find(|&i| !args[i].starts_with("--") && !matches!(args[i - 1].as_str(), "--json" | "--units" | "--threads"))
+        .map(|i| std::path::PathBuf::from(&args[i]))
+        .unwrap_or_else(crate::scd::default_game_dir);
+    let opts = Options {
+        filter: flag("--units")
+            .map(|f| f.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default(),
+        threads: flag("--threads")
+            .and_then(|t| t.parse().ok())
+            .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4)),
+        quick: args.iter().any(|a| a == "--quick"),
+    };
+    let rep = run(&game_dir, &opts)?;
+    print!("{}", render_text(&rep));
+    if let Some(path) = flag("--json") {
+        std::fs::write(&path, render_json(&rep)).map_err(|e| format!("cannot write {path}: {e}"))?;
+        println!("wrote {path}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "balance_parity_tests.rs"]
+mod tests;
