@@ -4975,7 +4975,7 @@ impl Skirmish {
             } else {
                 formation::layout_slots(&info, dest, fwd, spacing)
             };
-            let mut slots: Vec<(UnitId, (i64, i64), (i64, i64))> = Vec::with_capacity(raw.len());
+            let mut slots: Vec<formation::MemberStart> = Vec::with_capacity(raw.len());
             let mut taken = BTreeSet::new();
             for (id, (sx, sy)) in raw {
                 let p = self.clamp_cmd(sx, sy);

@@ -28,6 +28,9 @@ use crate::pathfinding::PathGrid;
 use crate::sim::SCALE;
 use crate::skirmish::{ArmyId, UnitId, isqrt};
 
+/// `(unit, final slot, current position)` of a member joining a new formation.
+pub type MemberStart = (UnitId, (i64, i64), (i64, i64));
+
 /// One member: its final slot and its offset in the formation frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
@@ -178,7 +181,7 @@ impl Formation {
         layer: NavLayer,
         speed: i64,
         spacing: i64,
-        members: &[(UnitId, (i64, i64), (i64, i64))],
+        members: &[MemberStart],
         dest: (i64, i64),
         centroid: (i64, i64),
         fwd: (i64, i64),

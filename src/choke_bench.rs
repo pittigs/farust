@@ -204,11 +204,10 @@ fn field_dist(f: &FlowField, p: (i64, i64)) -> i64 {
 
 /// Ideal-stream and free-flow arrival ticks for units at `starts` heading to `slots`
 /// (see the module docs).
-pub fn ideal_ticks(
-    grid: &PathGrid,
-    gap_cells: u32,
-    units: &[((i64, i64), (i64, i64), i64, i64)],
-) -> (u64, u64, i64, i64) {
+/// `(start, slot, speed, radius)` of one unit for [`ideal_ticks`].
+pub type IdealUnit = ((i64, i64), (i64, i64), i64, i64);
+
+pub fn ideal_ticks(grid: &PathGrid, gap_cells: u32, units: &[IdealUnit]) -> (u64, u64, i64, i64) {
     let gap0 = (H_CELLS - gap_cells.min(H_CELLS)) / 2;
     let choke = FlowField::compute(grid, (WALL_X0 + (WALL_X1 - WALL_X0) / 2, gap0 + gap_cells / 2));
     let v_f = units.iter().map(|u| u.2).min().unwrap_or(1).max(1);
@@ -500,7 +499,8 @@ fn soak_once(
     }
     let mut ais: Vec<ScriptedAi> = (0..2).map(|i| ScriptedAi::with_difficulty(i as u8, Difficulty::Hard)).collect();
     // unit → (order, position, tick the order/position was first seen)
-    let mut watch: BTreeMap<UnitId, ((i64, i64), (i64, i64), u64)> = BTreeMap::new();
+    type Watch = ((i64, i64), (i64, i64), u64);
+    let mut watch: BTreeMap<UnitId, Watch> = BTreeMap::new();
     let mut stuck = std::collections::BTreeSet::new();
     let mut blocked = 0usize;
     while w.tick() < max_ticks && w.result().is_none() {

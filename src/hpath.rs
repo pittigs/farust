@@ -368,12 +368,9 @@ pub fn find_path(grid: &PathGrid, hier: &NavHierarchy, req: &PathRequest) -> Pat
     if res.found {
         // Off-centre first leg that would clip a blocked corner: go via the cell centre.
         let centre = grid.cell_to_world(start_cell.0, start_cell.1);
-        if start != req.start
-            || res.waypoints.first().is_some_and(|&w| !crate::formation::line_clear(grid, req.start, w))
-        {
-            if res.waypoints.first() != Some(&centre) {
-                res.waypoints.insert(0, centre);
-            }
+        let clips = res.waypoints.first().is_some_and(|&w| !crate::formation::line_clear(grid, req.start, w));
+        if (start != req.start || clips) && res.waypoints.first() != Some(&centre) {
+            res.waypoints.insert(0, centre);
         }
     }
     res

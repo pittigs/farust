@@ -1330,9 +1330,12 @@ mod tests {
         let ids: Vec<ArmyId> = survivors.iter().map(|p| p.army).filter(|&a| !is_observer(a)).collect();
         assert_reference(&hs, &[(0, resume)], &ids, hash);
         if sensitive {
-            // The comparison is not vacuous: losing the host 10 turns later (beyond the AI's
-            // decision cadence), or never, ends on other hashes.
-            for drops in [vec![(0, resume + 10)], vec![]] {
+            // The comparison is not vacuous: losing the host 40 turns later (well beyond the
+            // AI's decision cadence), or never, ends on other hashes. (Phase 98: 10 turns no
+            // longer suffice — the takeover AI re-issues its group moves and the new
+            // formations start from the units' positions, so a drop anywhere in the first ~20
+            // turns after `resume` converges to the same state.)
+            for drops in [vec![(0, resume + 40)], vec![]] {
                 let other = run_reference(&hs, &drops);
                 assert_ne!(other[1].1.as_ref().unwrap(), &hash, "drops {drops:?} must change the hash");
             }
