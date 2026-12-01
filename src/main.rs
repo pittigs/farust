@@ -11,6 +11,7 @@ mod camera;
 mod campaign;
 mod caster;
 mod chat;
+mod choke_bench;
 mod colorblind;
 mod combat;
 mod command_card;
@@ -27,6 +28,7 @@ mod env_vars;
 mod faction;
 mod first_run;
 mod flowfield;
+mod formation;
 mod fuzz;
 mod gamepad;
 mod gltf;
@@ -34,6 +36,7 @@ mod gpu_ctx;
 mod gpu_cull;
 mod gpu_particles;
 mod graphics_bench;
+mod hpath;
 mod hud;
 mod install_check;
 mod jobs;
@@ -196,6 +199,9 @@ fn print_usage() {
     eprintln!("  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]");
     eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
     eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
+    eprintln!(
+        "  farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] [--attack-move] [--tanks-only] [--json]"
+    );
     eprintln!(
         "  farust sim-profile [--units N] [--ticks T] [--runs R] [--seed S] [--json] [--out FILE] [--inject-slowdown SPAN=PCT]"
     );
@@ -497,6 +503,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "latency-probe" => perf_cmds::cmd_latency_probe(args),
         "fuzz-parsers" => perf_cmds::cmd_fuzz_parsers(args),
         "sim-profile" => sim_profile::cmd_sim_profile(args),
+        "choke-bench" => choke_bench::cmd_choke_bench(args),
         "perf-gate" => sim_profile::cmd_perf_gate(args),
         "desync-bisect" => desync_bisect::cmd_desync_bisect(args),
         "skirmish" => cmd_skirmish(args),

@@ -161,6 +161,7 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
     w.put(f("turret_yaw_mrad"), u.turret_yaw_mrad);
     w.put(f("moving"), u.moving);
     w.put(f("still_ticks"), u.still_ticks);
+    w.put(f("formation"), u.formation);
     w.put(f("radius"), u.radius);
     w.put(f("half_extents"), format!("({}, {})", u.half_extents.0, u.half_extents.1));
     w.put(f("height"), u.height);
@@ -219,6 +220,8 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
     w.put(f("path.next"), opt_xy(u.path.front().copied()));
     w.put(f("path.last"), opt_xy(u.path.back().copied()));
     w.put(f("path_goal"), opt_xy(u.path_goal));
+    w.put(f("path_snap"), opt_xy(u.path_snap));
+    w.put(f("rolloff_n"), u.rolloff_n);
     match &u.build {
         Some(b) => {
             w.put(f("build"), format!("{} at ({}, {})", b.unit_type, b.x, b.y));
