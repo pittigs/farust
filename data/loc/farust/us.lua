@@ -380,3 +380,12 @@ ui.opt.render_scale="Render Scale"
 ui.opt.render_scale_auto="AUTO (DYNAMIC)"
 ui.opt.low_end="Low-End Mode"
 ui.opt.battery_cap="Battery Frame Cap"
+
+-- Phase 96: update check, patch notes.
+ui.opt.update_check="Check for Updates"
+ui.patch_notes="PATCH NOTES"
+ui.patch_notes_open="VIEW PATCH NOTES"
+ui.patch_notes_title="WHAT'S NEW"
+ui.update_available="NEW VERSION AVAILABLE:"
+ui.open_release="OPEN RELEASE PAGE"
+ui.fr.update_check="Check GitHub once a day for a new version (only the request is sent; off by default)"

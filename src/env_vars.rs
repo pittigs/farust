@@ -87,6 +87,12 @@ pub const ENV_VARS: &[EnvVar] = &[
         "low-end mode: half-rate shadows / water, frame-time effect budgets, 4 threads",
     ),
     player("FARUST_BATTERY_CAP", "battery_fps_cap", ("45", "45"), "frame cap on battery power (0 = off)"),
+    player(
+        "FARUST_UPDATE_CHECK",
+        "update_check",
+        ("1", "true"),
+        "check GitHub once a day for a newer release (opt-in; one plain GET, nothing else sent)",
+    ),
     // --- developer / benchmarking ------------------------------------------------------
     env("FARUST_PROFILE_EXIT", Class::Dev, "print the profiler span table on exit"),
     env("FARUST_PARTICLES", Class::Dev, "=cpu forces the CPU particle fallback"),
@@ -105,6 +111,8 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_MAPGEN_DEBUG", Class::Dev, "print random map generator layout attempts (Phase 102)"),
     env("FARUST_MODS_CACHE_DIR", Class::Dev, "cache of mods downloaded from lobby hosts"),
     env("FARUST_POWER", Class::Dev, "=battery / =ac pretends the power source (battery frame cap testing)"),
+    env("FARUST_LEGACY_DIR", Class::Dev, "cache of archived builds for legacy replays (Phase 96)"),
+    env("FARUST_UPDATE_URL", Class::Dev, "releases API URL of the update check (mirrors, mocked tests)"),
     // --- tests / snapshots -------------------------------------------------------------
     env("FARUST_FIXED_TIME", Class::Test, "pin the shader clock (seconds) for byte-comparable snapshots"),
     env("FARUST_SNAPSHOT_SELECT", Class::Test, "snapshot hook: preselect units / open card panels"),

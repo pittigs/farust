@@ -38,11 +38,13 @@ mod gpu_cull;
 mod gpu_particles;
 mod graphics_bench;
 mod hpath;
+mod http_fetch;
 mod hud;
 mod hud_parity;
 mod install_check;
 mod jobs;
 mod keymap;
+mod legacy;
 mod lobby;
 mod lobby_ii;
 mod loc;
@@ -97,6 +99,7 @@ mod ttf;
 mod udp_transport;
 mod ui_kit;
 mod ui_parity;
+mod update_check;
 mod vault;
 mod vfx;
 mod viewer;
@@ -243,6 +246,12 @@ fn print_usage() {
     );
     eprintln!(
         "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--caster graphs,pip,follow[=ID|acu:A],pov=A,series=value|mass|energy|units]"
+    );
+    eprintln!(
+        "  farust legacy <list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE [GAME_DIR] | clean [RULES]> [--build-from-source] [--repo DIR] [--commit SHA] [--jobs N]   (Phase 96: replays of older sim rules via archived builds)"
+    );
+    eprintln!(
+        "  farust update-check [--force] [--url URL]     (Phase 96: is a newer release published? one GET to GitHub)"
     );
     eprintln!(
         "  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]"
@@ -515,6 +524,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "move-soak" => choke_bench::cmd_move_soak(args),
         "perf-gate" => sim_profile::cmd_perf_gate(args),
         "desync-bisect" => desync_bisect::cmd_desync_bisect(args),
+        "legacy" => legacy::cmd_legacy(args),
+        "update-check" => update_check::cmd_update_check(args),
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
         "replay" => cmd_replay(args),
@@ -1998,6 +2009,10 @@ fn cmd_replay(args: &[String]) -> Result<(), String> {
     let game_dir = positional_after(args, 4).unwrap_or_else(scd::default_game_dir);
 
     let rep = replay::Replay::load(&replay_path)?;
+    // Phase 96: never mis-play a replay of other sim rules; point at legacy playback.
+    if let Some(why) = legacy::refusal(&replay_path, rep.header.rules) {
+        return Err(why);
+    }
     let mut catalog = skirmish::Catalog::load(&game_dir)?;
     if let Some(src) = &rep.header.mission {
         mission::ensure_mission_types_src(src, &mut catalog, &game_dir)?;

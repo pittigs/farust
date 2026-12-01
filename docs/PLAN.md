@@ -3282,13 +3282,83 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 - Exit: 8 h soak with flat RSS (< 5 % drift) and 0 crashes; 10M fuzz cases per decoder,
   0 panics; truncated saves/replays give an error message, never a crash.
 
-### Phase 96 — Updates, patch notes & legacy replays (planned)
-- In-app "new version" notice (GitHub releases, opt-in, no data sent beyond the
+### Phase 96 — Updates, patch notes & legacy replays (done; release-asset path untested until a tagged release)
+- Planned: in-app "new version" notice (GitHub releases, opt-in, no data sent beyond the
   request), patch-notes screen, and legacy replay playback: replays record their rules
   version, and the vault can fetch/run the matching archived build (or a bundled
-  legacy-rules interpreter for the last N rules versions).
-- Exit: a replay recorded under rules 14 plays to its recorded final hash on a build
-  with rules ≥ 15.
+  legacy-rules interpreter for the last N rules versions). Exit: a replay recorded under
+  rules 14 plays to its recorded final hash on a build with rules ≥ 15.
+- **Legacy replays — archived builds, not an interpreter** (`src/legacy.rs`). Keeping N old
+  sims inside one binary would freeze every shared system (pathing, combat, AI-visible state)
+  in N copies; a rules version already marks "a different program", so the program is kept
+  instead. `LEGACY_BUILDS` maps rules 1–17 to the **last first-parent commit of
+  `roadmap-28-57` that simulated them** (found by walking the history for changes of
+  `RULES_VERSION`; rules 1 = header v1–v4). A `RULES_VERSION` bump must add the previous
+  rules' last commit there (a unit test fails otherwise). Archived binaries live in
+  `<data>/legacy/rules-<N>/farust[.exe]` (+ `build.txt`; `FARUST_LEGACY_DIR` moves the cache).
+  A missing one is obtained from (1) a GitHub release asset `farust-rules<N>-<os>-<arch>[.exe]`
+  — the release workflow now uploads the bare binary under that name on every platform,
+  the newest release carrying the name wins — else (2) the **dev fallback**: `git worktree
+  add --detach` of the table's commit into the cache, `cargo build --release --locked -j N`
+  (default 4 jobs: a full old build is memory-hungry) with its own target folder, binary
+  copied, worktree and target folder removed (`--keep-target` keeps the latter). The binary
+  must report the expected rules (`farust version`); it runs `replay verify|play FILE
+  GAME_DIR` with `FARUST_DATA_DIR` under the cache, and `verify` succeeds only when it
+  re-simulates every checkpoint and reaches the replay's recorded final hash.
+- **This build refuses** a replay of other rules instead of mis-playing it: `farust replay
+  verify|play` (which never checked the rules for `play` before) fails with a message naming
+  `farust legacy verify|play FILE`; a newer-rules replay says "update farust". The Replays
+  screen turns VERIFY HASH / WATCH REPLAY into **VERIFY / WATCH (LEGACY BUILD)** for such
+  replays (worker thread: fetch or build, then verify, or open the old build's viewer window).
+- `farust legacy list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE
+  [GAME_DIR] [viewer flags] | clean [RULES]` with `--build-from-source --repo DIR --commit SHA
+  --jobs N --keep-target --releases-url URL|none --cache DIR`.
+- **Replay header v7** (backward compatible; v1–v6 still read): the recording build's identity
+  (`farust <version> build <FARUST_BUILD_ID|local>`) after the mission script; `farust legacy
+  which` prints it. Tagged CI builds stamp the tag, so a v7 replay names its release.
+  `PROTOCOL_VERSION` unchanged (the replay header is not on the lockstep wire; shared replays
+  travel as opaque bytes).
+- **Update notice** (`src/update_check.rs`, `src/http_fetch.rs`): setting `update_check`
+  (default **off**, settings schema 13; asked once on the first-run wizard's last page,
+  Options → Interface → Check for Updates, `FARUST_UPDATE_CHECK`). When on, the menu starts a
+  background thread that sends at most one plain `GET
+  https://api.github.com/repos/pittigs/farust/releases/latest` per 24 h (cached in
+  `<data>/updates/`, the timestamp also on failure so an offline machine does not retry each
+  launch), headers `Host`, `User-Agent: farust-update-check`, `Accept` only. `tag_name` is
+  compared as semver (pre-releases below their release) with `CARGO_PKG_VERSION`; a newer one
+  shows a gold line on the main menu (click → patch notes). No HTTP/TLS crate was in the
+  tree, and rustls + ring (or native-tls) for one GET a day is a heavy C-compiling dependency
+  on five CI targets, so `https://` goes through the system `curl` (Windows 10+, macOS and
+  desktop Linux ship it; `-q`, `--proto =https,http`, `--max-time 8`) and `http://` (mocked
+  tests, mirrors; `FARUST_UPDATE_URL`) through a ~150-line std client. No curl / offline /
+  timeout = no notice, never an error dialog; startup never waits.
+- **Patch notes**: new `docs/CHANGELOG.md` (history grouped by sim rules version, bundled with
+  `include_str!` and in the release archives) on a PATCH NOTES screen (main-menu link,
+  Options → Interface, `--screen patch-notes`), with the fetched release's notes on top and
+  OPEN RELEASE PAGE (system browser, else the link is copied). `farust update-check [--force]
+  [--url URL]` runs one check by hand. 7 new strings in all 11 languages (machine-translated,
+  marked).
+- **Exit (met)**: `tests/fixtures/replays/rules14_scmp001.farust-replay` (9 KB) was recorded by
+  a build of `e601d1b` — the parent of the rules-15 bump `6aba97d` — with `farust skirmish
+  SCMP_001 --max-ticks 6000 --record` (AI vs AI, 251 commands, 864 shots, 50 kills, final
+  hash `81ea6c4d2be8d580`). Re-simulated under rules 18 it desyncs at the first checkpoint
+  (tick 300), and the rules-18 build now refuses it. `farust legacy verify
+  tests/fixtures/replays/rules14_scmp001.farust-replay --build-from-source` on the rules-18
+  build: no release asset yet → built `26241882fe14` (the table's rules-14 commit, a later
+  commit than the recorder) with `-j4` in 78 s on this machine, `farust version` = rules v14,
+  `legacy replay verified: ... rules v14 ... ticks=6000 | hash=81ea6c4d2be8d580 (recorded
+  81ea6c4d2be8d580)`. Automated as the ignored test
+  `legacy::tests::legacy_exit_rules14_replay_plays_to_its_recorded_hash` (needs FA data and an
+  old-commit build); fast tests cover dispatch / refusal / output parsing, the fixture's
+  detection, release-asset discovery and download from a mocked releases list, the update
+  check against a mocked API (once a day, cache, no notice for older releases, generic headers
+  only, offline), semver ordering and the patch-notes markdown.
+- Left: the release-asset path has only run against the mock (no tagged release exists yet);
+  legacy builds of rules ≤ 13 are untested and may not compile with today's toolchain (the
+  source fallback reports cargo's error); replays recorded with mods need the same mods
+  enabled for the old build; the legacy viewer is a separate window of the old build (its own
+  settings era, not the current HUD); no checksum pinning of downloaded assets beyond the
+  rules self-report; the new strings await native review.
 
 ### Arc R — Feels like Forged Alliance (97–101)
 

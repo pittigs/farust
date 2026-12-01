@@ -39,6 +39,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_RENDER_SCALE` | `render_scale` | Graphics → Render Scale | `auto` → `auto` | 3D render scale: auto (dynamic) or 50..100 percent |
 | `FARUST_LOW_END` | `low_end` | Graphics → Low-End Mode | `1` → `true` | low-end mode: half-rate shadows / water, frame-time effect budgets, 4 threads |
 | `FARUST_BATTERY_CAP` | `battery_fps_cap` | Graphics → Battery Frame Cap | `45` → `45` | frame cap on battery power (0 = off) |
+| `FARUST_UPDATE_CHECK` | `update_check` | Interface → Check for Updates | `1` → `true` | check GitHub once a day for a newer release (opt-in; one plain GET, nothing else sent) |
 
 ### Developer / debugging (env-only)
 
@@ -61,6 +62,8 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_MAPGEN_DEBUG` | print random map generator layout attempts (Phase 102) |
 | `FARUST_MODS_CACHE_DIR` | cache of mods downloaded from lobby hosts |
 | `FARUST_POWER` | =battery / =ac pretends the power source (battery frame cap testing) |
+| `FARUST_LEGACY_DIR` | cache of archived builds for legacy replays (Phase 96) |
+| `FARUST_UPDATE_URL` | releases API URL of the update check (mirrors, mocked tests) |
 
 ### Tests and snapshots (env-only)
 
@@ -145,3 +148,15 @@ verbatim and reported. Fixtures of every earlier format live in `tests/fixtures/
 | 10 | 92 | game_dir, first_run_done | missing `first_run_done` → `true` (profile predates the wizard) |
 | 11 | 93 | schema, voice_volume, ambient_volume, ui_volume, effect_density, lod_detail, perf_overlay, scroll_speed, zoom_speed, force_relay, record_replays, crash_reports, maps_dir, mods_dir | `music_volume=80` (the old default, which never reached the mixer) → `100`; graphics matching the Phase 92 LOW / MEDIUM preset gain that preset's effect density and detail distance |
 | 12 | 94 | render_scale, low_end, battery_fps_cap | |
+| 13 | 96 | update_check | |
+
+## Update check (Phase 96)
+
+**Check for Updates** (`update_check`, default **off**; asked once on the first-run wizard's
+last page, Options → Interface, `FARUST_UPDATE_CHECK`): when on, the menu asks the GitHub
+releases API (`https://api.github.com/repos/pittigs/farust/releases/latest`) at most once per
+24 hours, on a background thread with an 8 s timeout. The request is one plain `GET` with the
+generic `User-Agent: farust-update-check` — no version, OS, player name or install data. A
+newer release shows a one-line notice on the main menu; its release notes appear on the
+PATCH NOTES screen. Offline or without `curl` (used for HTTPS) nothing is shown. The answer
+is cached in `<data>/updates/`. `farust update-check [--force]` runs one check by hand.

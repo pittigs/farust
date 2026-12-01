@@ -1,0 +1,104 @@
+# Changelog
+
+farust has not published a tagged release yet; everything below ships as **0.1.0**. The
+history is grouped by **sim rules version** — the number replays and saves record. A replay
+recorded under older rules plays in the archived build of its rules version
+(`farust legacy play FILE`, or WATCH / VERIFY (LEGACY BUILD) on the Replays screen). Details
+of every phase are in `docs/PLAN.md`.
+
+## 0.1.0 (unreleased)
+
+### rules v18 — current (protocol v25, replay header v7, settings schema 13)
+
+- Phase 96: opt-in update check (off by default; one plain GET to GitHub a day), this
+  PATCH NOTES screen, replays record the build that made them, and legacy playback of
+  replays of older sim rules through archived builds (`farust legacy`).
+- Phase 98: hierarchical pathfinding, FA-style formations, hover units over water.
+- Phase 94: low-end & laptop target — MINIMUM preset, dynamic resolution, battery frame cap.
+- Phase 93: settings completeness, presets, `settings.ini` schema versioning.
+- Phase 92: first-run wizard (game folder, hardware preset, language, first match).
+- Phase 100: interface parity & polish. Phase 102: random map generator.
+- Phases 122–123: faction framework and the original asset pipeline.
+
+### rules v17 — balance parity (Phase 97)
+
+- FA fire cycles on 0.1 s ticks (muzzle salvos, racks, charge / reload, beam and DoT pulses),
+  torpedo / depth-charge targeting, `TargetRestrict*` AIR honoured.
+- `farust balance-parity` harness against the original blueprints.
+
+### rules v16 — data-driven abilities II (Phase 89)
+
+- Buffs from enhancements and auras, regeneration, enhancement weapons, teleport, stealth /
+  cloak fields, FA shield timing.
+- Also in this generation: Phase 90 accessibility & UI II, Phase 91 desync & perf triage
+  tools (`farust desync-bisect`, perf gate), Phase 87–88 mod browser, map & mission packs.
+
+### rules v15 — manual-fire weapons
+
+- `ManualFire` / `EnabledByEnhancement` weapons never auto-fire (Seraphim ACU / SCU
+  missile, Cybran ACU torpedo, Cybran SCU nanite missile).
+
+### rules v14 — campaign AI base managers (Phase 71)
+
+- Campaign AI bases rebuild, send factory waves, defend and run a difficulty-scaled economy.
+- Also in this generation: Phases 72–73 caster tools & broadcast relay, 74–78 rendering IV
+  (GPU culling, shadows, water II, mesh LOD, GPU particles), 79–82 AI IV (self-play tuner,
+  naval & air, experimentals, adaptive difficulty), 83–85 matchmaking, profiles, lobby II.
+
+### rules v13 — co-op campaign (Phase 70)
+
+- Lend units to allies (`GiveUnits`), up to 16 armies; operations 1–6 (Phases 67–69).
+
+### rules v12 — flight model (Phase 59)
+
+- Air speeds, blueprint acceleration / turn rates and the aircraft flight model.
+
+### rules v11 — structure boxes (Phase 60)
+
+- Rectangular structure boxes and FA grid snapping. Also Phases 61–65: animation pass,
+  responsiveness, rejoin everywhere, host migration.
+
+### rules v10 — co-op pings (Phase 53)
+
+- Pings as sim commands (allied AIs react); AI personalities. Also Phases 44–58: UDP
+  lockstep, reconnect, replay vault, scenario scripting, first campaign operation, map
+  authoring, mod manager, strategic AI, 10k-unit sim & rendering, ports, CI and packaging.
+
+### rules v9 — ferries (Phase 36)
+
+- Build templates, hotbuild, waypoint editing and ferry routes. Also Phases 37–43:
+  localization, observers, onboarding, FA effects, decals, HDR bloom, announcer & music.
+
+### rules v8 — fire states (Phase 35)
+
+- Fire states, ground fire, guard and build pause.
+
+### rules v7 — reclaim (Phase 34)
+
+- Map prop reclaim and live-unit reclaim.
+
+### rules v6 — specials (Phase 33)
+
+- Novax satellite, EMP stun, death explosions and kamikaze weapons.
+
+### rules v5 — mobile factories (Phase 32)
+
+- Mobile factories, mobile air staging and hatching eggs.
+
+### rules v4 — engineering stations (Phase 31)
+
+- Engineering stations (Kennel / Hive) and pod drones.
+
+### rules v3 — air fuel (Phase 30)
+
+- Air fuel, staging platforms, docking and refuel.
+
+### rules v2 — ballistics (Phase 29)
+
+- Ballistic shells, turret slew, terrain line of fire, structure footprints blocking paths.
+
+### rules v1 — foundations (Phases 0–28)
+
+- Game data inspector, blueprints, viewer, deterministic lockstep sim, multicore, playable
+  skirmish, replays & TCP multiplayer, combined arms, RTS controls, audio, lobby, front end,
+  FA command interface, mods, online play, the old-school FA layout and walls.

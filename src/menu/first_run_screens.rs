@@ -56,6 +56,8 @@ pub(super) struct FirstRunState {
     /// The player picked a preset by hand (a finishing benchmark does not override it).
     pub preset_touched: bool,
     pub language: String,
+    /// Phase 96: the update-check question on the last page (default off).
+    pub update_check: bool,
     pub languages: Vec<(String, String)>,
     /// The folder the menu currently uses works (cached: diagnosing reads archive indexes).
     pub current_ok: bool,
@@ -81,6 +83,7 @@ impl FirstRunState {
             measured: false,
             preset_touched: false,
             language: "us".to_string(),
+            update_check: false,
             languages: Vec::new(),
         }
     }
@@ -306,6 +309,7 @@ impl MenuState {
         if fr.full {
             fr.preset.apply(&mut s);
             s.language = fr.language.clone();
+            s.update_check = fr.update_check;
         }
         if fr.picked && fr.diagnosis.ok() && fr.selected == self.game_dir {
             s.game_dir = self.game_dir.display().to_string();
@@ -326,6 +330,8 @@ impl MenuState {
         if let Err(e) = saved {
             self.set_status(format!("Settings not saved: {e}"), true);
         }
+        // Phase 96: the answer to the update-check question takes effect at once.
+        self.update.start(settings::with_env(self.settings.clone()).update_check);
     }
 
     /// Back one page (Esc / BACK).
@@ -436,6 +442,7 @@ impl MenuState {
                     self.set_status(name, false);
                 }
             }
+            Action::FrUpdateCheck => self.first_run.update_check = !self.first_run.update_check,
             Action::FrTutorial => {
                 self.finish_first_run();
                 self.navigate(ScreenId::Main);
@@ -541,6 +548,12 @@ impl MenuState {
             .collect()
     }
 
+    /// Phase 96: the "check for new versions" toggle under the start cards.
+    fn fr_update_toggle(bd: Rect) -> Rect {
+        let cards = Self::fr_start_cards(bd);
+        Rect::new(bd.x, cards[0].bottom() + 24.0, bd.w.min(820.0), 30.0)
+    }
+
     fn fr_start_cards(bd: Rect) -> [Rect; 3] {
         let gap = 24.0;
         let w = (bd.w - 2.0 * gap) / 3.0;
@@ -591,6 +604,9 @@ impl MenuState {
             FirstRunStep::Start => {
                 let [a, b, c] = Self::fr_start_cards(bd);
                 out.extend([(a, Action::FrTutorial), (b, Action::FrSkirmish), (c, Action::FrCampaign)]);
+                if self.first_run.full {
+                    out.push((Self::fr_update_toggle(bd), Action::FrUpdateCheck));
+                }
                 out.push((f.footer_button(0, false, 160.0), Action::FrBack));
                 out.push((f.footer_button(0, true, 260.0), Action::FrMainMenu));
             }
@@ -939,6 +955,21 @@ impl MenuState {
                 c.text_in(Rect::new(r.x + 20.0, y, r.w - 40.0, 22.0), body(15.0), &line, theme::DIM, Align::Center);
                 y += 24.0;
             }
+        }
+        if self.first_run.full {
+            // Phase 96: asked once here (default off); Options -> Interface changes it later.
+            let r = Self::fr_update_toggle(bd);
+            c.checkbox(
+                Rect::new(r.x, r.y, 70.0, r.h),
+                self.first_run.update_check,
+                WState { hover: c.is_hover(r), ..Default::default() },
+            );
+            let q = tr(
+                "ui.fr.update_check",
+                "Check GitHub once a day for a new version (only the request is sent; off by default)",
+            );
+            let t = c.fonts.fit(body(15.0), &q, r.w - 80.0);
+            c.text_in(Rect::new(r.x + 80.0, r.y, r.w - 80.0, r.h), body(15.0), &t, theme::TEXT, Align::Left);
         }
         if !self.first_run.current_ok {
             let warn = tr("ui.fr.no_game_data", "Without a working game folder only Options and Replays work.");

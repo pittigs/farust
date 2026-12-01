@@ -380,3 +380,12 @@ ui.opt.render_scale="렌더 배율"
 ui.opt.render_scale_auto="자동 (동적)"
 ui.opt.low_end="저사양 모드"
 ui.opt.battery_cap="배터리 프레임 제한"
+
+-- Phase 96: update check, patch notes (machine-translated).
+ui.opt.update_check="업데이트 확인"
+ui.patch_notes="패치 노트"
+ui.patch_notes_open="패치 노트 보기"
+ui.patch_notes_title="새로운 소식"
+ui.update_available="새 버전 사용 가능:"
+ui.open_release="릴리스 페이지 열기"
+ui.fr.update_check="하루에 한 번 GitHub에서 새 버전 확인 (요청만 전송됨, 기본값 꺼짐)"

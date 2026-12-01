@@ -245,3 +245,12 @@ ui.opt.render_scale="Renderauflösung"
 ui.opt.render_scale_auto="AUTO (DYNAMISCH)"
 ui.opt.low_end="Low-End-Modus"
 ui.opt.battery_cap="Akku-Bildratenlimit"
+
+-- Phase 96: update check, patch notes (machine-translated).
+ui.opt.update_check="Nach Updates suchen"
+ui.patch_notes="PATCH-NOTIZEN"
+ui.patch_notes_open="PATCH-NOTIZEN ANZEIGEN"
+ui.patch_notes_title="WAS IST NEU"
+ui.update_available="NEUE VERSION VERFÜGBAR:"
+ui.open_release="RELEASE-SEITE ÖFFNEN"
+ui.fr.update_check="Einmal täglich auf GitHub nach einer neuen Version suchen (nur die Anfrage wird gesendet; standardmäßig aus)"

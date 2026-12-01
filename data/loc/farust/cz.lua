@@ -380,3 +380,12 @@ ui.opt.render_scale="Měřítko vykreslování"
 ui.opt.render_scale_auto="AUTO (DYNAMICKÉ)"
 ui.opt.low_end="Režim slabého hardwaru"
 ui.opt.battery_cap="Limit snímků na baterii"
+
+-- Phase 96: update check, patch notes (machine-translated).
+ui.opt.update_check="Hledat aktualizace"
+ui.patch_notes="POZNÁMKY K VERZI"
+ui.patch_notes_open="ZOBRAZIT POZNÁMKY K VERZI"
+ui.patch_notes_title="CO JE NOVÉHO"
+ui.update_available="K DISPOZICI JE NOVÁ VERZE:"
+ui.open_release="OTEVŘÍT STRÁNKU VYDÁNÍ"
+ui.fr.update_check="Jednou denně zkontrolovat na GitHubu novou verzi (odesílá se jen požadavek; ve výchozím stavu vypnuto)"

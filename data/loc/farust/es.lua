@@ -380,3 +380,12 @@ ui.opt.render_scale="Escala de renderizado"
 ui.opt.render_scale_auto="AUTO (DINÁMICA)"
 ui.opt.low_end="Modo de gama baja"
 ui.opt.battery_cap="Límite de FPS con batería"
+
+-- Phase 96: update check, patch notes (machine-translated).
+ui.opt.update_check="Buscar actualizaciones"
+ui.patch_notes="NOTAS DE LA VERSIÓN"
+ui.patch_notes_open="VER NOTAS DE LA VERSIÓN"
+ui.patch_notes_title="NOVEDADES"
+ui.update_available="NUEVA VERSIÓN DISPONIBLE:"
+ui.open_release="ABRIR PÁGINA DE LA VERSIÓN"
+ui.fr.update_check="Buscar una nueva versión en GitHub una vez al día (solo se envía la solicitud; desactivado por defecto)"

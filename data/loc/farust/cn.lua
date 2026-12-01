@@ -380,3 +380,12 @@ ui.opt.render_scale="渲染比例"
 ui.opt.render_scale_auto="自动（动态）"
 ui.opt.low_end="低配模式"
 ui.opt.battery_cap="电池帧率上限"
+
+-- Phase 96: update check, patch notes (machine-translated).
+ui.opt.update_check="检查更新"
+ui.patch_notes="更新说明"
+ui.patch_notes_open="查看更新说明"
+ui.patch_notes_title="新内容"
+ui.update_available="有新版本可用："
+ui.open_release="打开发布页面"
+ui.fr.update_check="每天在 GitHub 上检查一次新版本（只发送请求本身；默认关闭）"

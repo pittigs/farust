@@ -539,6 +539,23 @@ cargo run --release -- ai-tune eval adaptive standin-weak --maps SCMP_003,SCMP_0
 cargo run --release -- ai-tune eval adaptive standin-strong --maps SCMP_003 --seeds 601 --factions cybran:cybran --trace 1800
 ```
 
+## Step 96 — updates, patch notes & legacy replays
+
+```bash
+# A replay recorded under older sim rules: this build refuses to mis-play it and points here.
+cargo run --release -- legacy which old.farust-replay
+# Fetch the archived build of its rules version (release asset), or build that commit
+# locally from this git checkout (dev fallback, cargo -j4), then verify / watch with it.
+cargo run --release -- legacy verify tests/fixtures/replays/rules14_scmp001.farust-replay --build-from-source
+cargo run --release -- legacy play old.farust-replay --build-from-source
+cargo run --release -- legacy list            # cached archived builds per rules version
+cargo run --release -- update-check --force   # one GET to the GitHub releases API
+```
+
+The update check is **off** by default (first-run wizard / Options → Interface → Check for
+Updates); when on, the menu asks GitHub at most once a day and sends nothing but the request.
+The PATCH NOTES screen shows `docs/CHANGELOG.md` and the newest release's notes.
+
 ## License
 
 FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).
