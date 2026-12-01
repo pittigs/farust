@@ -388,6 +388,9 @@ pub struct Profile {
     /// factories; 0 = none) and the most extractors held (0 = no cap).
     pub idle_delay: u64,
     pub mex_cap: usize,
+    /// Phase 82: at most this many factories produce at a time (the oldest; 0 = all), so a
+    /// softened adaptive AI does not keep running every factory it built while harder.
+    pub busy_fac: usize,
 }
 
 impl Profile {
@@ -460,6 +463,7 @@ impl Profile {
             arty_income: 250,
             idle_delay: 0,
             mex_cap: 0,
+            busy_fac: 0,
         };
         match d {
             Difficulty::Easy => Self {
@@ -706,6 +710,7 @@ profile_knobs!(
     arty_income,
     idle_delay,
     mex_cap,
+    busy_fac,
 );
 
 impl Profile {
@@ -2787,7 +2792,12 @@ impl Smart {
         let mut eng_total = v.have[Role::Engineer.code() as usize] as usize + v.eng_queued;
         let mut eng_now = v.eng_queued;
         let mut t3_short = self.t3_engineers_short(v);
-        let facs = v.factories.clone();
+        let mut facs = v.factories.clone();
+        if p.busy_fac > 0 {
+            // Phase 82: only the oldest `busy_fac` factories take new orders.
+            facs.sort_by_key(|f| f.id);
+            facs.truncate(p.busy_fac);
+        }
         for fac in facs {
             if !out.room() {
                 break;
@@ -3783,19 +3793,26 @@ mod tests {
                     }
                 }
                 for p in h.windows(2) {
-                    assert!((-c.down as i16..=c.up as i16).contains(&(p[1].1 - p[0].1)), "rate limit: {p:?}");
+                    let (down, up) = if p[1].0 < c.fast_until { (c.fast, c.fast_up) } else { (c.down, c.up) };
+                    assert!((-down as i16..=up as i16).contains(&(p[1].1 - p[0].1)), "rate limit: {p:?}");
                 }
                 let st = ai.adaptive_status().unwrap();
                 assert_eq!(st.level, h.last().unwrap().1 as i64);
-                ends.push((opp, side, st.level, st.lead));
+                let mean = h.iter().map(|x| x.1 as i64).sum::<i64>() / h.len() as i64;
+                ends.push((opp, side, st.level, st.lead, mean));
             }
         }
+        // The tiny test map favours one start, so against hard the level climbs on one side and
+        // falls on the other (it follows the measured lead); against an opponent that never
+        // plays it bottoms out on both.
         for side in [0, 1] {
             let vs_hard = ends.iter().find(|e| e.0.is_some() && e.1 == side).unwrap();
             let vs_idle = ends.iter().find(|e| e.0.is_none() && e.1 == side).unwrap();
-            assert!(vs_hard.2 > vs_idle.2 + 200, "harder against hard: {ends:?}");
-            assert!(vs_idle.2 < c.start && vs_idle.3 < 0, "softens against an idle opponent: {ends:?}");
+            assert!(vs_hard.4 >= vs_idle.4, "never softer against hard (mean level): {ends:?}");
+            assert!(vs_idle.2 == 0 && vs_idle.3 < 0, "bottoms out against an idle opponent: {ends:?}");
+            assert_eq!(vs_hard.2 > c.start, vs_hard.3 > 0, "ends on the side of its lead: {ends:?}");
         }
+        assert!(ends.iter().any(|e| e.0.is_some() && e.4 > c.start + 200), "climbs against hard: {ends:?}");
     }
 
     #[test]
@@ -3820,7 +3837,7 @@ mod tests {
         // Off by default: every shipped profile keeps its behaviour.
         for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Hard19, Difficulty::Hard52] {
             let p = Profile::of(d);
-            assert_eq!((p.idle_delay, p.mex_cap), (0, 0), "{d}");
+            assert_eq!((p.idle_delay, p.mex_cap, p.busy_fac), (0, 0, 0), "{d}");
         }
     }
 
@@ -4057,7 +4074,7 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 67);
+        assert_eq!(Profile::KNOBS.len(), 68);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 

@@ -10,10 +10,13 @@
 //! - **Lead** ([`Adapt::lead`], −1000..1000, positive = the opponent is ahead): a weighted mean
 //!   of bounded per-metric differences `1000 (h − a) / (h + a + k)` over sliding windows
 //!   (income / army / territory over the last [`AVG_SAMPLES`] samples, damage trade over the
-//!   last [`TRADE_SAMPLES`]).
-//! - **Controller** ([`Cfg`]): a velocity-form PI on the lead with a dead-band, a rate limit
-//!   (separate for rising and falling) and hard bounds `0..=1000`; nothing moves before the
-//!   warm-up.
+//!   last [`TRADE_SAMPLES`]). Income dominates (weights 10 : 2 : 1 : 2 : 0 : 1 for income,
+//!   army, trade, territory, tech, APM): the economy decides long games, while army value and
+//!   trade swing with every engagement.
+//! - **Controller** ([`Cfg`]): a velocity-form PI on the lead with a dead-band (±60), a rate
+//!   limit of 50 per evaluation (100 per minute) that opens to 150 (300 per minute, gains
+//!   doubled) only while the lead is clear (≥ 150 either way), and hard bounds `0..=1000`. It
+//!   starts at 650 (between `normal` and `hard`) and nothing moves before the 1-minute warm-up.
 //! - **Mapping** ([`profile_at`]): the level picks a point on a piecewise-linear path of
 //!   profiles — 0 the soft `data/ai/adaptive-floor.profile`, 500 `normal`, 1000 the tuned
 //!   `hard` — interpolating every knob (switches flip half-way), so eco build rate, decision
@@ -49,7 +52,7 @@ pub(super) fn floor() -> &'static Profile {
 /// `adaptive:key=value,...` overrides ([`Cfg::parse`]) for experiments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cfg {
-    /// Starting level (500 = `normal`) and the tick before which it does not move.
+    /// Starting level (500 = `normal`, 1000 = `hard`) and the tick before which it does not move.
     pub start: i64,
     pub warmup: u64,
     /// Leads within ±`dead_band` count as even.
@@ -60,7 +63,21 @@ pub struct Cfg {
     /// Largest rise / fall per evaluation (rate limit).
     pub up: i64,
     pub down: i64,
-    /// Metric weights: income, army value, damage trade, territory, tech, APM.
+    /// Calibration phase: until tick `fast_until`, while the lead is at least `fast_lead` either
+    /// way (a clear mismatch), the gains are doubled and the rate limit is `fast` per
+    /// evaluation in both directions — find the opponent's level before either side has a lead
+    /// it cannot lose, without overreacting to an even opening.
+    pub fast_until: u64,
+    pub fast: i64,
+    pub fast_lead: i64,
+    /// Fast-phase limit when rising (`fast` when falling).
+    pub fast_up: i64,
+    /// Lead the opponent may keep before the level rises, at level 0 (falling linearly to 0
+    /// at level 500): at equal income a weaker player still loses the fights, so the soft end
+    /// lets them be ahead on the economy.
+    pub mercy: i64,
+    /// Metric weights: income, army value, damage trade, territory, tech, APM (all six are
+    /// measured and shown; a weight of 0 leaves a metric out of the lead).
     pub weights: [i64; 6],
     /// The profiles at level 0, 500 and 1000.
     pub floor: Profile,
@@ -70,15 +87,25 @@ pub struct Cfg {
 
 impl Default for Cfg {
     fn default() -> Self {
+        // Phase 82 dev-set sweeps (`ai-tune eval adaptive:... standin-weak|standin-strong`,
+        // docs/PLAN.md): an income-heavy lead (army value and damage trade mislead — a big idle
+        // army is no progress while the other side out-ecos it 2:1; who techs first says
+        // little), a start a little above normal, a 1-minute warm-up (a beginner's economy is
+        // visible by then) and a fast rate only while the lead is clear.
         Self {
-            start: 500,
-            warmup: 1_200,
+            start: 650,
+            warmup: 600,
             dead_band: 60,
             kp: 600,
             ki: 300,
             up: 50,
             down: 50,
-            weights: [3, 3, 2, 1, 1, 1],
+            fast_until: u64::MAX,
+            fast: 150,
+            fast_lead: 150,
+            fast_up: 150,
+            mercy: 0,
+            weights: [10, 2, 1, 2, 0, 1],
             floor: *floor(),
             mid: Profile::of(Difficulty::Normal),
             top: Profile::of(Difficulty::Hard),
@@ -89,7 +116,7 @@ impl Default for Cfg {
 impl Cfg {
     /// Applies `key=value` overrides separated by `,` (`start`, `warmup`, `dead_band`, `kp`,
     /// `ki`, `up`, `down`, `rate` (= up and down), `w` (six weights `a:b:c:d:e:f`), `floor` /
-    /// `mid` / `top` (a difficulty or profile file)).
+    /// `mid` / `top` (a difficulty or profile file), `fast_until`, `fast`, `fast_lead`, `fast_up`, `mercy`).
     pub fn parse(spec: &str) -> Result<Self, String> {
         let mut c = Self::default();
         for kv in spec.split(',').map(str::trim).filter(|x| !x.is_empty()) {
@@ -111,6 +138,11 @@ impl Cfg {
                 "up" => c.up = num()?,
                 "down" => c.down = num()?,
                 "rate" => (c.up, c.down) = (num()?, num()?),
+                "fast_until" => c.fast_until = num()?.max(0) as u64,
+                "fast" => c.fast = num()?,
+                "fast_lead" => c.fast_lead = num()?,
+                "fast_up" => c.fast_up = num()?,
+                "mercy" => c.mercy = num()?,
                 "w" => {
                     let w: Vec<i64> =
                         v.split(':').map(|x| x.parse().map_err(|_| "bad weight")).collect::<Result<_, _>>()?;
@@ -136,8 +168,9 @@ impl Cfg {
     }
 }
 
-/// `mex_cap` 0 (no cap) interpolates as this many extractors; results at or above it uncap.
-const MEX_UNCAPPED: i128 = 40;
+/// Knobs where 0 means "no cap", with the count they interpolate as (results at or above it
+/// uncap): extractors held, factories producing.
+const UNCAPPED: [(&str, i128); 2] = [("mex_cap", 40), ("busy_fac", 8)];
 
 /// Profile `t` per mille of the way from `a` to `b` (rounded; switches flip at 500). Derived
 /// zeros (`exp_income`, `pd_income`) are resolved first ([`Profile::explicit`]).
@@ -147,12 +180,12 @@ pub fn lerp(a: &Profile, b: &Profile, t: i64) -> Profile {
     let mut out = a;
     for k in Profile::KNOBS {
         let (mut x, mut y) = (a.knob(k).unwrap_or(0) as i128, b.knob(k).unwrap_or(0) as i128);
-        let uncap = *k == "mex_cap";
-        if uncap {
-            (x, y) = (if x == 0 { MEX_UNCAPPED } else { x }, if y == 0 { MEX_UNCAPPED } else { y });
+        let uncap = UNCAPPED.iter().find(|u| u.0 == *k).map(|u| u.1);
+        if let Some(n) = uncap {
+            (x, y) = (if x == 0 { n } else { x }, if y == 0 { n } else { y });
         }
         let mut v = x + ((y - x) * t * 2 + if y >= x { 1_000 } else { -1_000 }) / 2_000;
-        if uncap && v >= MEX_UNCAPPED {
+        if uncap.is_some_and(|n| v >= n) {
             v = 0;
         }
         let _ = out.set_knob(k, v.clamp(i64::MIN as i128, i64::MAX as i128) as i64);
@@ -344,8 +377,11 @@ impl Adapt {
         let before = self.level;
         let c = self.cfg;
         if tick >= c.warmup {
-            let e = if lead.abs() <= c.dead_band { 0 } else { lead - c.dead_band * lead.signum() };
-            let step = ((c.kp * (e - self.err_prev) + c.ki * e) / 1_000).clamp(-c.down, c.up);
+            let x = lead - c.mercy * (LEVEL_MAX / 2 - self.level).max(0) / (LEVEL_MAX / 2);
+            let e = if x.abs() <= c.dead_band { 0 } else { x - c.dead_band * x.signum() };
+            let fast = tick < c.fast_until && lead.abs() >= c.fast_lead;
+            let (gain, down, up) = if fast { (2, c.fast, c.fast_up) } else { (1, c.down, c.up) };
+            let step = (gain * (c.kp * (e - self.err_prev) + c.ki * e) / 1_000).clamp(-down, up);
             self.err_prev = e;
             self.level = (self.level + step).clamp(0, LEVEL_MAX);
         }
@@ -384,8 +420,8 @@ mod tests {
             let (a, b) = (profile_at(l), profile_at(l + 25));
             assert!(b.think <= a.think && b.max_cmds >= a.max_cmds && b.eng_max >= a.eng_max, "level {l}");
             assert!(b.idle_delay <= a.idle_delay, "level {l}");
-            let cap = |p: Profile| if p.mex_cap == 0 { usize::MAX } else { p.mex_cap };
-            assert!(cap(b) >= cap(a), "level {l}");
+            let cap = |n: usize| if n == 0 { usize::MAX } else { n };
+            assert!(cap(b.mex_cap) >= cap(a.mex_cap) && cap(b.busy_fac) >= cap(a.busy_fac), "level {l}");
         }
     }
 
