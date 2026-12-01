@@ -93,6 +93,10 @@ pub enum HudAction {
     Upgrade,
     /// Enhancement row (index into `PlaySession::enhancement_panel`).
     EnhanceRow(u16),
+    /// Phase 100: selection grid cell (index into `PlaySession::selection_grid_groups`).
+    SelGroup(u16),
+    /// Phase 100: enhancement queue entry (index into the unit's queue).
+    EnhQueueItem(u16),
 }
 
 /// Phase 21 modal match overlay.

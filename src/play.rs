@@ -1269,6 +1269,12 @@ impl PlaySession {
             HudAction::QueueItem(idx) => self.trigger_queue_cancel(idx as usize, shift),
             HudAction::Upgrade => self.trigger_upgrade(),
             HudAction::EnhanceRow(idx) => self.trigger_enhance_row(idx as usize),
+            HudAction::SelGroup(idx) => self.trigger_sel_group(idx as usize, shift, self.ui.ctrl_held),
+            HudAction::EnhQueueItem(idx) => {
+                if let Some((unit, _)) = self.enhancement_panel() {
+                    self.cancel_enhancement(unit, idx as usize);
+                }
+            }
         }
     }
 
@@ -1282,6 +1288,17 @@ impl PlaySession {
             }
             HudAction::QueueItem(idx) => {
                 self.trigger_queue_cancel(idx as usize, shift);
+                true
+            }
+            // Phase 100: RMB on an enhancement row / queue entry cancels it.
+            HudAction::EnhanceRow(idx) => {
+                self.cancel_enhance_row(idx as usize);
+                true
+            }
+            HudAction::EnhQueueItem(idx) => {
+                if let Some((unit, _)) = self.enhancement_panel() {
+                    self.cancel_enhancement(unit, idx as usize);
+                }
                 true
             }
             _ => false,
@@ -3222,6 +3239,10 @@ impl PlayApp {
         use crate::command_card::OrderKind as OK;
         use crate::keymap::Action as KA;
         match action {
+            KA::CancelOrMenu if self.session.ui.ping_wheel.is_some() => {
+                self.session.close_ping_wheel(None);
+                ui_changed = true;
+            }
             KA::CancelOrMenu => {
                 if self.session.build_mode.is_some()
                     || self.session.current_order_mode().is_some()
@@ -3258,11 +3279,17 @@ impl PlayApp {
             }
             KA::ChatAll | KA::ChatAllies => {}
             KA::ScoreScreen => {
-                self.session.menu = if matches!(self.session.menu, hud::MatchMenu::Score { .. }) {
+                let open = matches!(self.session.menu, hud::MatchMenu::Score { .. });
+                self.session.menu = if open {
                     hud::MatchMenu::None
                 } else {
                     hud::MatchMenu::Score { series: crate::stats::Series::MassIncome }
                 };
+                self.session.ui_sound(if open {
+                    crate::ui_parity::UiSound::ScoreClose
+                } else {
+                    crate::ui_parity::UiSound::ScoreOpen
+                });
                 ui_changed = true;
             }
             KA::QuickSave => {
@@ -3353,6 +3380,39 @@ impl PlayApp {
             }
             KA::CasterFollowNext => {
                 self.session.follow_next_commander();
+                ui_changed = true;
+            }
+            // Phase 100 interface parity.
+            KA::CycleSubgroup => {
+                self.session.cycle_subgroup(shift);
+                ui_changed = true;
+            }
+            KA::EconomyOverlay => {
+                self.session.ui.econ_overlay = !self.session.ui.econ_overlay;
+                self.session.status_banner =
+                    format!("Economy overlay {}", if self.session.ui.econ_overlay { "ON" } else { "OFF" });
+                self.session.ui_sound(crate::ui_parity::UiSound::Economy);
+                ui_changed = true;
+            }
+            KA::PingWheel => {
+                if self.session.ui.ping_wheel.is_some() {
+                    let hover = self.session.ui.ping_wheel.and_then(|w| w.hover);
+                    self.session.close_ping_wheel(hover);
+                } else if !self.session.is_replay() {
+                    let (w, h) = (st.config.width, st.config.height);
+                    let cur = st.cursor_px.unwrap_or((f64::from(w) * 0.5, f64::from(h) * 0.5));
+                    let layout = hud::HudLayout::compute(&self.session, w, h);
+                    let (px, py) = (cur.0 as f32, cur.1 as f32);
+                    let target = if let Some((u, v)) = layout.hit_test_minimap(px, py) {
+                        Some(((u as f64 * self.map.size.0 as f64) as i64, (v as f64 * self.map.size.1 as f64) as i64))
+                    } else {
+                        pick_terrain_point(&st.camera, &self.map.scmap, px, py, w, h).map(world_f32_to_milli)
+                    };
+                    match target {
+                        Some(t) => self.session.open_ping_wheel(layout.to_logical(px, py), t),
+                        None => self.session.ui_error("Point the cursor at the map to ping"),
+                    }
+                }
                 ui_changed = true;
             }
             KA::ReplayBack | KA::ReplayForward | KA::ReplayStart if self.session.is_replay() => {
@@ -3547,6 +3607,11 @@ impl PlayApp {
             }
             KA::BookmarkSave(i) | KA::BookmarkRecall(i) => {
                 let save = matches!(action, KA::BookmarkSave(_));
+                self.session.ui_sound(if save {
+                    crate::ui_parity::UiSound::CameraSave
+                } else {
+                    crate::ui_parity::UiSound::CameraRecall
+                });
                 let mut target_cam = st.camera.clone();
                 if self.session.apply_bookmark(i as usize, save, &mut target_cam) {
                     let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
@@ -3606,6 +3671,8 @@ impl ApplicationHandler for PlayApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Phase 100: queued enhancements go out when the unit is free.
+        self.session.pump_enh_queue();
         if let Some(st) = self.state.as_ref() {
             let _p = crate::profiler::scope("audio.frame");
             crate::audio_play::frame(&mut self.session, Some(&self.map.scmap), self.game_dir.as_deref(), &st.camera);
@@ -3698,6 +3765,11 @@ impl ApplicationHandler for PlayApp {
         // Phase 23: animated map pings keep redrawing until they expire.
         if !self.session.chat.pings.is_empty() {
             self.session.chat.prune_pings(now);
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
+        // Phase 100: subtitles appear / advance on real time; markers expire.
+        if self.session.ui.transmissions.current.is_some() || self.session.ui.transmissions.pending_len() > 0 {
             st.dirty_dynamic = true;
             st.window.request_redraw();
         }
@@ -3802,6 +3874,7 @@ impl ApplicationHandler for PlayApp {
             }
             WindowEvent::ModifiersChanged(mods) => {
                 st.modifiers = mods.state();
+                self.session.ui.ctrl_held = st.modifiers.control_key();
                 let shift = st.modifiers.shift_key();
                 if self.session.ui.shift_held != shift {
                     self.session.ui.shift_held = shift;
@@ -3853,6 +3926,21 @@ impl ApplicationHandler for PlayApp {
             WindowEvent::CursorMoved { position, .. } => {
                 let cur = (position.x, position.y);
                 st.cursor_px = Some(cur);
+                // Phase 100: the ping wheel follows the cursor and swallows world hover.
+                if let Some(mut wheel) = self.session.ui.ping_wheel {
+                    let s = crate::settings::ui_scale_for(st.config.width, st.config.height);
+                    let item = wheel.item_at(cur.0 as f32 / s, cur.1 as f32 / s);
+                    if item != wheel.hover {
+                        wheel.hover = item;
+                        self.session.ui.ping_wheel = Some(wheel);
+                        if item.is_some() {
+                            self.session.ui_sound(crate::ui_parity::UiSound::Rollover);
+                        }
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
+                    }
+                    return;
+                }
                 let hit = pick_terrain_point(
                     &st.camera,
                     &self.map.scmap,
@@ -4013,6 +4101,17 @@ impl ApplicationHandler for PlayApp {
                 if pressed && self.session.nis_letterbox() {
                     return;
                 }
+                // Phase 100: an open ping wheel takes the click (LMB sends, other buttons cancel).
+                if let Some(wheel) = self.session.ui.ping_wheel {
+                    if pressed {
+                        let item = if button == MouseButton::Left { wheel.hover } else { None };
+                        self.session.close_ping_wheel(item);
+                        crate::audio_play::pump_immediate_acks(&mut self.session);
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
+                    }
+                    return;
+                }
                 let cur = st.cursor_px.unwrap_or((st.config.width as f64 * 0.5, st.config.height as f64 * 0.5));
                 let shift = st.modifiers.shift_key();
                 let hud_layout = HudLayout::compute(&self.session, st.config.width, st.config.height);
@@ -4055,19 +4154,8 @@ impl ApplicationHandler for PlayApp {
                             (_, true) => crate::chat::PingKind::Attack,
                             _ => crate::chat::PingKind::Alert,
                         };
-                        self.session.chat.send_ping(kind, x, z);
-                        self.session.flush_local_chat();
-                        // Phase 53: also a sim command, so allied AIs can react.
-                        if !self.session.is_replay() {
-                            let code = match kind {
-                                crate::chat::PingKind::Alert => 0,
-                                crate::chat::PingKind::Move => 1,
-                                crate::chat::PingKind::Attack => 2,
-                            };
-                            self.session.issue_local(Command::Ping { kind: code, x, y: z });
-                            crate::audio_play::pump_immediate_acks(&mut self.session);
-                        }
-                        self.session.status_banner = format!("{} ping sent to allies", kind.label());
+                        self.session.send_ping_kind(kind, x, z);
+                        crate::audio_play::pump_immediate_acks(&mut self.session);
                         st.dirty_dynamic = true;
                         st.window.request_redraw();
                         return;
@@ -4128,6 +4216,7 @@ impl ApplicationHandler for PlayApp {
                                 return;
                             }
                             if let Some(act) = hud_layout.hit_test_button(cur.0 as f32, cur.1 as f32) {
+                                self.session.ui_sound(crate::ui_parity::UiSound::click_for(act));
                                 self.session.trigger_hud_action(act, shift);
                                 st.dirty_dynamic = true;
                                 st.window.request_redraw();
@@ -4482,21 +4571,26 @@ impl ApplicationHandler for PlayApp {
                 let gpu_ms = st.resources.poll_gpu_timer().map(|(s, m)| s + m).unwrap_or(0.0);
                 // Phase 48: mission messages / objective changes → banner, camera requests.
                 if let Some(rt) = self.session.world.mission() {
+                    // Phase 100: `say` lines are transmissions (subtitle box + voice), not banners.
                     let mut banner = None;
-                    if rt.log.len() > self.session.ui.mission_said {
-                        banner = rt.log.last().map(|(_, t)| t.clone());
-                    }
+                    let mut sounds = Vec::new();
                     let states: Vec<crate::mission::ObjectiveState> =
                         rt.mission.objectives.iter().map(|o| rt.objectives[&o.id]).collect();
                     for (i, o) in rt.mission.objectives.iter().enumerate() {
                         if self.session.ui.mission_objectives.get(i).is_some_and(|s| *s != states[i]) {
                             banner = Some(format!("Objective {:?}: {}", states[i], o.text));
+                            sounds.push(match states[i] {
+                                crate::mission::ObjectiveState::Complete => crate::ui_parity::UiSound::ObjectiveComplete,
+                                crate::mission::ObjectiveState::Failed => crate::ui_parity::UiSound::ObjectiveFailed,
+                                crate::mission::ObjectiveState::Active => crate::ui_parity::UiSound::ObjectiveNew,
+                            });
                         }
                     }
                     if rt.phase_log.len() > self.session.ui.mission_phases.max(1)
                         && let Some(p) = rt.phase_log.last().and_then(|(_, p)| rt.mission.phases.get(*p))
                     {
                         banner = Some(format!("New phase: {}", p.title));
+                        sounds.push(crate::ui_parity::UiSound::ObjectiveNew);
                     }
                     self.session.ui.mission_phases = rt.phase_log.len();
                     let cam = rt.camera;
@@ -4504,6 +4598,9 @@ impl ApplicationHandler for PlayApp {
                     self.session.ui.mission_objectives = states;
                     if let Some(b) = banner {
                         self.session.status_banner = b;
+                    }
+                    for snd in sounds {
+                        self.session.ui_sound(snd);
                     }
                     if let Some((t, at, zoom)) = cam
                         && self.session.ui.mission_camera != Some(t)

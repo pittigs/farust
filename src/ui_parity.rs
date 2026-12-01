@@ -1,0 +1,1215 @@
+//! Phase 100: FA interface parity — the client-side models behind the new HUD pieces.
+//!
+//! - [`UnitView`]: the unit-view panel (FA's bottom-right "unit view"): health, shield,
+//!   fuel, veterancy progress, kills, DPS (Phase 97 fire-cycle numbers), range, speed,
+//!   per-unit economy, build / upgrade / enhancement progress and enhancement slots.
+//! - [`selection_groups`] + [`SubgroupCycle`]: the multi-selection grid (one cell per unit
+//!   type; click narrows, Shift+click removes the type, Ctrl+click keeps one unit) and
+//!   Tab-style sub-group cycling.
+//! - [`EnhQueue`]: queued ACU / SCU enhancements per unit with prerequisite chains (FAF
+//!   queues a missing prerequisite — and the removal of a conflicting branch — first). The
+//!   sim installs one enhancement per `Command::Enhance`, so the queue lives client-side and
+//!   issues the next one when the previous finishes: no new command, no protocol change.
+//! - [`UnitEcon`]: per-unit mass / energy income and drain (unit view and economy overlay).
+//! - [`PingWheel`]: the radial ping / marker menu.
+//! - [`UiSound`]: UI sound requests (click, rollover, error, transmissions, objectives ...)
+//!   that the audio side turns into FA `Interface` cues.
+//!
+//! Nothing here touches the simulation except through ordinary local commands.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+
+use crate::play::PlaySession;
+use crate::sim::{SCALE, TICK_HZ};
+use crate::skirmish::{Command, EnhancementSpec, Role, Skirmish, Unit, UnitId, UnitOrder};
+
+// ---------------------------------------------------------------------------
+// UI sounds
+// ---------------------------------------------------------------------------
+
+/// Faction of a transmission chirp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CommFaction {
+    Uef,
+    Aeon,
+    Cybran,
+    Seraphim,
+}
+
+impl CommFaction {
+    /// From an FA strings-table / faction name (`None` for `NONE` and unknown).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "uef" => Some(Self::Uef),
+            "aeon" => Some(Self::Aeon),
+            "cybran" => Some(Self::Cybran),
+            "seraphim" => Some(Self::Seraphim),
+            _ => None,
+        }
+    }
+
+    fn cue_key(self) -> &'static str {
+        match self {
+            Self::Uef => "UEF",
+            Self::Aeon => "AEON",
+            Self::Cybran => "CYB",
+            Self::Seraphim => "SER",
+        }
+    }
+}
+
+/// A UI sound request (played by `audio_play::GameAudio`, never by the sim).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum UiSound {
+    /// HUD button press / rollover.
+    Click,
+    Rollover,
+    /// Command card tech tab / category chip.
+    TabClick,
+    TabRollover,
+    /// Rejected input (nothing to upgrade, blocked site, locked enhancement, ...).
+    Error,
+    /// Enhancement queued / enhancement row rollover.
+    Enhance,
+    EnhanceRollover,
+    /// Selection grid narrowed / sub-group cycled.
+    SubgroupCycle,
+    /// Economy overlay toggled.
+    Economy,
+    /// Ping wheel opened / ping or marker sent / ally ping or marker received.
+    WheelOpen,
+    PingSent,
+    PingReceived,
+    /// Mission objectives.
+    ObjectiveNew,
+    ObjectiveComplete,
+    ObjectiveFailed,
+    /// Transmission window opens / closes (portrait chirp).
+    CommIn(Option<CommFaction>),
+    CommOut(Option<CommFaction>),
+    /// Score screen / pause menu.
+    ScoreOpen,
+    ScoreClose,
+    MenuOpen,
+    MenuClose,
+    /// Camera bookmarks.
+    CameraSave,
+    CameraRecall,
+}
+
+impl UiSound {
+    /// The FA `Interface` cue.
+    pub fn cue(self) -> String {
+        match self {
+            Self::Click => "UI_MFD_Click".into(),
+            Self::Rollover => "UI_MFD_Rollover".into(),
+            Self::TabClick => "UI_Tab_Click_01".into(),
+            Self::TabRollover => "UI_Tab_Rollover_01".into(),
+            Self::Error => "UI_Input_Error".into(),
+            Self::Enhance => "UI_Enhancements_Click".into(),
+            Self::EnhanceRollover => "UI_Enhancements_Rollover".into(),
+            Self::SubgroupCycle => "UI_Tab_Click_02".into(),
+            Self::Economy => "UI_Economy_Click".into(),
+            Self::WheelOpen => "UI_Mini_Rollover".into(),
+            Self::PingSent => "UI_Mini_MouseDown".into(),
+            Self::PingReceived => "UI_Announcement_Open".into(),
+            Self::ObjectiveNew => "UI_Objective_Description".into(),
+            Self::ObjectiveComplete => "UI_Objective_Checked".into(),
+            Self::ObjectiveFailed => "UI_Menu_Error_01".into(),
+            Self::CommIn(f) => format!("UI_Comm_{}_In", f.unwrap_or(CommFaction::Uef).cue_key()),
+            Self::CommOut(f) => format!("UI_Comm_{}_Out", f.unwrap_or(CommFaction::Uef).cue_key()),
+            Self::ScoreOpen => "UI_Score_Window_Open".into(),
+            Self::ScoreClose => "UI_Score_Window_Close".into(),
+            Self::MenuOpen => "UI_Main_Window_Open".into(),
+            Self::MenuClose => "UI_Main_Window_Close".into(),
+            Self::CameraSave => "UI_Camera_Save_Position".into(),
+            Self::CameraRecall => "UI_Camera_Recall_Position".into(),
+        }
+    }
+
+    /// Every request kind (cue coverage reports / tests).
+    pub fn all() -> Vec<UiSound> {
+        let mut v = vec![
+            Self::Click,
+            Self::Rollover,
+            Self::TabClick,
+            Self::TabRollover,
+            Self::Error,
+            Self::Enhance,
+            Self::EnhanceRollover,
+            Self::SubgroupCycle,
+            Self::Economy,
+            Self::WheelOpen,
+            Self::PingSent,
+            Self::PingReceived,
+            Self::ObjectiveNew,
+            Self::ObjectiveComplete,
+            Self::ObjectiveFailed,
+            Self::ScoreOpen,
+            Self::ScoreClose,
+            Self::MenuOpen,
+            Self::MenuClose,
+            Self::CameraSave,
+            Self::CameraRecall,
+        ];
+        for f in [None, Some(CommFaction::Aeon), Some(CommFaction::Cybran), Some(CommFaction::Seraphim)] {
+            v.push(Self::CommIn(f));
+            v.push(Self::CommOut(f));
+        }
+        v
+    }
+
+    /// Rollover sounds of a HUD element (`None`: silent).
+    pub fn rollover_for(action: crate::hud::HudAction) -> Option<UiSound> {
+        use crate::hud::HudAction as H;
+        match action {
+            H::CardTab(_) | H::CardGroup(_) | H::CardPage => Some(Self::TabRollover),
+            H::EnhanceRow(_) => Some(Self::EnhanceRollover),
+            _ => Some(Self::Rollover),
+        }
+    }
+
+    /// Click sound of a HUD element.
+    pub fn click_for(action: crate::hud::HudAction) -> UiSound {
+        use crate::hud::HudAction as H;
+        match action {
+            H::CardTab(_) | H::CardGroup(_) | H::CardPage => Self::TabClick,
+            H::SelGroup(_) => Self::SubgroupCycle,
+            _ => Self::Click,
+        }
+    }
+}
+
+/// Front-end (menu) sound cues.
+pub mod menu_cues {
+    pub const ROLLOVER: &str = "UI_Menu_Rollover_Sml";
+    pub const CLICK: &str = "UI_Menu_MouseDown_Sml";
+    pub const BACK: &str = "UI_Back_MouseDown";
+    pub const ACCEPT: &str = "UI_Menu_Accept_01";
+    pub const ERROR: &str = "UI_Menu_Error_01";
+    pub const ALL: [&str; 5] = [ROLLOVER, CLICK, BACK, ACCEPT, ERROR];
+}
+
+// ---------------------------------------------------------------------------
+// Per-unit economy
+// ---------------------------------------------------------------------------
+
+/// Per-unit resource flow, per second (whole units).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UnitEcon {
+    pub mass_in: f32,
+    pub mass_out: f32,
+    pub energy_in: f32,
+    pub energy_out: f32,
+}
+
+impl UnitEcon {
+    pub fn is_zero(&self) -> bool {
+        self.mass_in == 0.0 && self.mass_out == 0.0 && self.energy_in == 0.0 && self.energy_out == 0.0
+    }
+
+    pub fn mass_net(&self) -> f32 {
+        self.mass_in - self.mass_out
+    }
+
+    pub fn energy_net(&self) -> f32 {
+        self.energy_in - self.energy_out
+    }
+}
+
+/// What unit `u` produces and drains right now: blueprint production (with its adjacency
+/// bonus, as `step_income` pays it), Resource Allocation enhancements, construction /
+/// upgrade / enhancement / missile drain at its build rate, shield and ability upkeep.
+pub fn unit_econ(world: &Skirmish, u: &Unit) -> UnitEcon {
+    let per_s = |milli_per_tick: i64| milli_per_tick as f32 * TICK_HZ as f32 / SCALE as f32;
+    let mut e = UnitEcon::default();
+    if !u.alive || u.carried_by.is_some() {
+        return e;
+    }
+    if let Some(t) = world.catalog().get(&u.type_id) {
+        let mult = 100 + u.adjacency_bonus_pct;
+        let (m, en) = (t.mass_per_tick, t.energy_per_tick);
+        if m >= 0 {
+            e.mass_in += per_s(m * mult / 100);
+        } else {
+            e.mass_out += per_s(-m);
+        }
+        if en >= 0 {
+            e.energy_in += per_s(en * mult / 100);
+        } else {
+            e.energy_out += per_s(-en);
+        }
+    }
+    e.mass_in += per_s(u.enh.mass_per_tick.max(0));
+    e.energy_in += per_s(u.enh.energy_per_tick.max(0));
+    e.energy_out += per_s(u.enh.upkeep_per_tick.max(0));
+    if u.shield_max_hp > 0 && u.shield_on {
+        e.energy_out += per_s(u.shield_upkeep.max(0));
+    }
+    if let Some(job) = &u.build
+        && !u.build_paused
+    {
+        let (m, en) = job.project.cost_per_step();
+        e.mass_out += per_s(m);
+        e.energy_out += per_s(en);
+    }
+    e
+}
+
+/// `"+5.0"` / `"-12"` style rate text (one decimal below 10).
+pub fn fmt_rate(v: f32) -> String {
+    let a = v.abs();
+    let s = if a < 10.0 { format!("{a:.1}") } else { format!("{a:.0}") };
+    if v < 0.0 { format!("-{s}") } else { format!("+{s}") }
+}
+
+// ---------------------------------------------------------------------------
+// Unit view
+// ---------------------------------------------------------------------------
+
+/// Kind of work shown on the unit view's progress bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressKind {
+    Build,
+    Upgrade,
+    Enhance,
+}
+
+impl ProgressKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Build => "BUILDING",
+            Self::Upgrade => "UPGRADING",
+            Self::Enhance => "ENHANCING",
+        }
+    }
+}
+
+/// One enhancement slot of the unit view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotView {
+    pub slot: String,
+    /// Installed enhancement (display name).
+    pub installed: Option<String>,
+    /// Queued enhancements in this slot (display names, in order).
+    pub queued: Vec<String>,
+}
+
+/// Everything the unit-view panel shows about one unit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnitView {
+    pub id: UnitId,
+    pub type_id: String,
+    pub name: String,
+    pub description: String,
+    pub army: u8,
+    pub tier: u8,
+    pub hp: i64,
+    pub max_hp: i64,
+    /// `(hp, max, on)`.
+    pub shield: Option<(i64, i64, bool)>,
+    /// `(left, max)` fuel ticks of aircraft.
+    pub fuel: Option<(u32, u32)>,
+    pub vet_level: u8,
+    pub kills: u32,
+    /// Kills needed for the next veterancy level (`None` at the top).
+    pub vet_next: Option<u32>,
+    /// Kills at the current level's threshold (bar start).
+    pub vet_prev: u32,
+    /// Phase 97 fire-cycle DPS vs surface / air targets.
+    pub dps_surface: f32,
+    pub dps_air: f32,
+    /// Longest weapon range (world units).
+    pub range: f32,
+    /// Top speed (world units / s; 0 for structures).
+    pub speed: f32,
+    pub econ: UnitEcon,
+    /// `(kind, target display name, per-mille)`.
+    pub progress: Option<(ProgressKind, String, i64)>,
+    pub slots: Vec<SlotView>,
+    /// Short status tags (`STEALTH`, `CLOAKED`, `STUNNED`, `PAUSED`, `ABOARD`, ...).
+    pub flags: Vec<String>,
+    pub cost_mass: i64,
+    pub cost_energy: i64,
+    /// Missiles stored (silos and launchers).
+    pub missiles: Option<u32>,
+    /// Units in the selection (1 for a hover view).
+    pub selection_count: usize,
+}
+
+fn display_name(world: &Skirmish, type_id: &str) -> String {
+    let fb = world.catalog().get(type_id).map(|t| t.name.trim().to_string()).unwrap_or_default();
+    crate::loc::unit_display_name(type_id, &fb)
+}
+
+impl UnitView {
+    pub fn of(world: &Skirmish, id: UnitId, selection_count: usize, queue: Option<&EnhQueue>) -> Option<Self> {
+        let u = world.unit(id)?;
+        let t = world.catalog().get(&u.type_id);
+        let role_name = display_name(world, &u.type_id);
+        let (name, description) = match crate::loc::unit_proper_name(&u.type_id) {
+            Some(p) if !p.eq_ignore_ascii_case(&role_name) => (p, role_name),
+            _ => (role_name, String::new()),
+        };
+        let thresholds = t.map(|t| t.vet_thresholds).unwrap_or([5, 10, 25, 50, 100]);
+        let lvl = u.vet_level.min(5) as usize;
+        let vet_next = thresholds.get(lvl).copied().filter(|_| lvl < 5);
+        let vet_prev = if lvl == 0 { 0 } else { thresholds[lvl - 1] };
+        let mut dps_surface = 0.0f64;
+        let mut dps_air = 0.0f64;
+        for w in &u.weapons {
+            let d = (w.damage * w.burst.shots()) as f64 / SCALE as f64 * TICK_HZ as f64 / w.reset.max(1) as f64;
+            if w.anti_surface {
+                dps_surface += d;
+            }
+            if w.anti_air {
+                dps_air += d;
+            }
+        }
+        let fuel_max = t.map(|t| t.ext.fuel_ticks).unwrap_or(0);
+        let progress = match (u.orders.front(), u.build.as_ref()) {
+            (Some(UnitOrder::Upgrade(to)), j) => {
+                Some((ProgressKind::Upgrade, display_name(world, to), j.map_or(0, |j| j.progress_permille())))
+            }
+            (Some(UnitOrder::Enhance(n)), j) => {
+                let disp = t
+                    .and_then(|t| t.ext.enhancement(n))
+                    .map(|s| crate::loc::enhancement_name(&u.type_id, &s.name, &s.display))
+                    .unwrap_or_else(|| n.clone());
+                Some((ProgressKind::Enhance, disp, j.map_or(0, |j| j.progress_permille())))
+            }
+            (_, Some(j)) => Some((ProgressKind::Build, display_name(world, &j.unit_type), j.progress_permille())),
+            _ => None,
+        };
+        let mut slots: Vec<SlotView> = Vec::new();
+        if let Some(t) = t {
+            let enh_name = |n: &str| {
+                t.ext
+                    .enhancement(n)
+                    .map(|s| crate::loc::enhancement_name(&u.type_id, &s.name, &s.display))
+                    .unwrap_or_else(|| n.to_string())
+            };
+            let mut names: Vec<&str> = Vec::new();
+            for e in t.ext.enhancements.iter().filter(|e| !e.is_removal()) {
+                if !names.contains(&e.slot.as_str()) {
+                    names.push(&e.slot);
+                }
+            }
+            names.sort_by_key(|s| crate::command_card::slot_order(s));
+            for s in names {
+                let installed = u.enh.installed.iter().find(|(sl, _)| sl == s).map(|(_, n)| enh_name(n));
+                let queued = queue
+                    .map(|q| q.queued(id))
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|n| t.ext.enhancement(n))
+                    .filter(|e| e.slot == s && !e.is_removal())
+                    .map(|e| enh_name(&e.name))
+                    .collect();
+                slots.push(SlotView { slot: s.to_string(), installed, queued });
+            }
+        }
+        let mut flags = Vec::new();
+        if u.carried_by.is_some() {
+            flags.push("ABOARD".to_string());
+        }
+        if u.stunned > 0 {
+            flags.push("STUNNED".to_string());
+        }
+        if u.build_paused {
+            flags.push("PAUSED".to_string());
+        }
+        if u.radar_stealth {
+            flags.push("STEALTH".to_string());
+        }
+        if u.cloaked {
+            flags.push("CLOAKED".to_string());
+        }
+        if u.enh.stalled {
+            flags.push("NO POWER".to_string());
+        }
+        if u.repeat_queue {
+            flags.push("REPEAT".to_string());
+        }
+        if !matches!(u.fire_state, crate::skirmish::FireState::FireAtWill) && !u.weapons.is_empty() {
+            flags.push(format!("{:?}", u.fire_state).to_uppercase());
+        }
+        if u.teleport_progress > 0 {
+            flags.push("TELEPORTING".to_string());
+        }
+        let missiles = (u.role == Role::MissileSilo || u.enh.missile.is_some()).then_some(u.silo_missiles);
+        Some(Self {
+            id,
+            type_id: u.type_id.clone(),
+            name,
+            description,
+            army: u.army,
+            tier: u.tier,
+            hp: u.hp,
+            max_hp: u.max_hp,
+            shield: (u.shield_max_hp > 0).then_some((u.shield_hp, u.shield_max_hp, u.shield_on)),
+            fuel: (fuel_max > 0).then_some((u.fuel.min(fuel_max), fuel_max)),
+            vet_level: u.vet_level,
+            kills: u.vet_kills,
+            vet_next,
+            vet_prev,
+            dps_surface: dps_surface as f32,
+            dps_air: dps_air as f32,
+            range: u.max_range as f32 / SCALE as f32,
+            speed: if u.speed > 0 { u.speed as f32 * TICK_HZ as f32 / SCALE as f32 } else { 0.0 },
+            econ: unit_econ(world, u),
+            progress,
+            slots,
+            flags,
+            cost_mass: t.map_or(0, |t| t.cost_mass),
+            cost_energy: t.map_or(0, |t| t.cost_energy),
+            missiles,
+            selection_count,
+        })
+    }
+
+    /// Veterancy bar fill in `[0, 1]` (1 at max level).
+    pub fn vet_frac(&self) -> f32 {
+        match self.vet_next {
+            Some(n) if n > self.vet_prev => {
+                (self.kills.saturating_sub(self.vet_prev) as f32 / (n - self.vet_prev) as f32).clamp(0.0, 1.0)
+            }
+            Some(_) => 0.0,
+            None => 1.0,
+        }
+    }
+
+    /// Stat line texts (`DPS 120 / AA 40  RNG 26  SPD 3.2`), plain ASCII.
+    pub fn stat_line(&self) -> String {
+        let mut parts = Vec::new();
+        if self.dps_surface > 0.0 {
+            parts.push(format!("DPS {:.0}", self.dps_surface));
+        }
+        if self.dps_air > 0.0 && (self.dps_air - self.dps_surface).abs() > 0.5 {
+            parts.push(format!("AA {:.0}", self.dps_air));
+        }
+        if self.range > 0.0 {
+            parts.push(format!("RNG {:.0}", self.range));
+        }
+        if self.speed > 0.0 {
+            parts.push(format!("SPD {:.1}", self.speed));
+        }
+        parts.join("  ")
+    }
+
+    /// Economy line (`M +5.0  E -20`), empty when the unit has no flow.
+    pub fn econ_line(&self) -> String {
+        let e = self.econ;
+        if e.is_zero() {
+            return String::new();
+        }
+        let mut parts = Vec::new();
+        if e.mass_in != 0.0 || e.mass_out != 0.0 {
+            parts.push(format!("M {}", fmt_rate(e.mass_net())));
+        }
+        if e.energy_in != 0.0 || e.energy_out != 0.0 {
+            parts.push(format!("E {}", fmt_rate(e.energy_net())));
+        }
+        parts.join("  ")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Selection grid & sub-groups
+// ---------------------------------------------------------------------------
+
+/// One cell of the multi-selection grid: every selected unit of one type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelGroup {
+    pub type_id: String,
+    pub units: Vec<UnitId>,
+    /// Mean health fraction.
+    pub hp_frac: f32,
+    pub role: Role,
+    pub tier: u8,
+}
+
+fn role_rank(r: Role) -> u8 {
+    match r {
+        Role::Commander => 0,
+        Role::Experimental => 1,
+        Role::Engineer => 3,
+        Role::Mobile | Role::AntiAir => 2,
+        _ if r.is_structure() => 5,
+        _ => 4,
+    }
+}
+
+/// Groups `selected` by unit type: commander first, then experimentals, combat units,
+/// engineers, others and structures; higher tiers first, then type id. Units keep their
+/// selection order inside a group.
+pub fn selection_groups(world: &Skirmish, selected: &[UnitId]) -> Vec<SelGroup> {
+    let mut by_type: BTreeMap<&str, (Vec<UnitId>, f32, Role, u8)> = BTreeMap::new();
+    for id in selected {
+        let Some(u) = world.unit(*id) else { continue };
+        let e = by_type.entry(u.type_id.as_str()).or_insert_with(|| (Vec::new(), 0.0, u.role, u.tier));
+        e.0.push(*id);
+        e.1 += (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
+    }
+    let mut out: Vec<SelGroup> = by_type
+        .into_iter()
+        .map(|(t, (units, hp, role, tier))| SelGroup {
+            type_id: t.to_string(),
+            hp_frac: hp / units.len().max(1) as f32,
+            units,
+            role,
+            tier,
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        role_rank(a.role)
+            .cmp(&role_rank(b.role))
+            .then(b.tier.cmp(&a.tier))
+            .then(b.units.len().cmp(&a.units.len()))
+            .then(a.type_id.cmp(&b.type_id))
+    });
+    out
+}
+
+/// Tab-style sub-group cycling state: the selection the cycle started from and the group
+/// currently selected (`None` = the whole selection again).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SubgroupCycle {
+    pub full: Vec<UnitId>,
+    pub index: Option<usize>,
+    /// The selection this cycle last produced (a different selection ends the cycle).
+    pub current: Vec<UnitId>,
+}
+
+// ---------------------------------------------------------------------------
+// Enhancement queue
+// ---------------------------------------------------------------------------
+
+/// Client-side enhancement queue (FA's per-unit enhancement command queue).
+#[derive(Debug, Clone, Default)]
+pub struct EnhQueue {
+    units: BTreeMap<UnitId, VecDeque<String>>,
+    /// Head enhancement already sent as `Command::Enhance`, with the world tick it was sent.
+    issued: BTreeMap<UnitId, (String, u64)>,
+}
+
+/// Ticks an issued enhancement may stay unseen (lockstep input delay, a paused frame)
+/// before the queue counts it as cancelled.
+const ISSUE_GRACE_TICKS: u64 = 40;
+
+/// Projected installed enhancements (slot → name) after `queue`, starting from `installed`.
+fn project(
+    specs: &[EnhancementSpec],
+    installed: &[(String, String)],
+    queue: impl IntoIterator<Item = String>,
+) -> Vec<(String, String)> {
+    let mut cur: Vec<(String, String)> = installed.to_vec();
+    for n in queue {
+        let Some(s) = specs.iter().find(|s| s.name == n) else { continue };
+        cur.retain(|(sl, _)| *sl != s.slot);
+        if !s.is_removal() {
+            cur.push((s.slot.clone(), s.name.clone()));
+        }
+    }
+    cur
+}
+
+/// Whether `e` may follow the projected state (same slot rules as the sim).
+fn allowed(cur: &[(String, String)], e: &EnhancementSpec) -> bool {
+    let c = cur.iter().find(|(s, _)| *s == e.slot).map(|(_, n)| n.as_str());
+    if e.is_removal() {
+        return e.prerequisite.as_deref().is_some_and(|p| c == Some(p));
+    }
+    match (c, e.prerequisite.as_deref()) {
+        (Some(c), _) if c == e.name => false,
+        (None, None) => true,
+        (Some(c), Some(p)) => c == p,
+        _ => false,
+    }
+}
+
+/// The enhancements to queue so `target` can be installed after the projected state `cur`:
+/// its missing prerequisites (oldest first), preceded by the removal of a conflicting
+/// installed branch when the blueprint has one. `None` when impossible.
+pub fn plan_enhancement(specs: &[EnhancementSpec], cur: &[(String, String)], target: &str) -> Option<Vec<String>> {
+    let spec = specs.iter().find(|s| s.name == target)?;
+    if cur.iter().any(|(s, n)| *s == spec.slot && n == target) {
+        return None;
+    }
+    // Chain target ← prereq ← ... back to an enhancement that is installed in the slot or
+    // has no prerequisite.
+    let slot_cur = cur.iter().find(|(s, _)| *s == spec.slot).map(|(_, n)| n.clone());
+    let mut chain = vec![spec.name.clone()];
+    let mut p = spec.prerequisite.clone();
+    while let Some(pn) = p {
+        if slot_cur.as_deref() == Some(pn.as_str()) || chain.len() > 16 {
+            break;
+        }
+        let ps = specs.iter().find(|s| s.name == pn)?;
+        chain.push(pn.clone());
+        p = ps.prerequisite.clone();
+    }
+    chain.reverse();
+    let mut plan: Vec<String> = Vec::new();
+    let first = specs.iter().find(|s| s.name == chain[0])?;
+    if !allowed(cur, first) {
+        // A different branch occupies the slot: remove it first (FA `...Remove`).
+        let occupied = slot_cur?;
+        let removal = specs.iter().find(|s| s.is_removal() && s.prerequisite.as_deref() == Some(occupied.as_str()))?;
+        plan.push(removal.name.clone());
+        let after = project(specs, cur, plan.clone());
+        if !allowed(&after, first) {
+            return None;
+        }
+    }
+    plan.extend(chain);
+    // Validate the whole plan step by step.
+    let mut st = cur.to_vec();
+    for n in &plan {
+        let s = specs.iter().find(|s| s.name == *n)?;
+        if !allowed(&st, s) {
+            return None;
+        }
+        st = project(specs, &st, [n.clone()]);
+    }
+    Some(plan)
+}
+
+impl EnhQueue {
+    /// Queued enhancements of `unit` (head first, including the one being installed).
+    pub fn queued(&self, unit: UnitId) -> Vec<String> {
+        self.units.get(&unit).map(|q| q.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// 1-based queue position of `name` on `unit`.
+    pub fn position(&self, unit: UnitId, name: &str) -> Option<usize> {
+        self.units.get(&unit)?.iter().position(|n| n == name).map(|i| i + 1)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.units.is_empty()
+    }
+
+    pub fn clear_unit(&mut self, unit: UnitId) {
+        self.units.remove(&unit);
+        self.issued.remove(&unit);
+    }
+
+    /// Queues `name` (and whatever it needs first) on `unit`. Returns the enhancements added.
+    pub fn enqueue(&mut self, world: &Skirmish, unit: UnitId, name: &str) -> Result<Vec<String>, String> {
+        let u = world.unit(unit).ok_or("unit is gone")?;
+        let t = world.catalog().get(&u.type_id).ok_or("unknown unit type")?;
+        let specs = &t.ext.enhancements;
+        let q = self.queued(unit);
+        if q.iter().any(|n| n == name) {
+            return Err(format!("{name} is already queued"));
+        }
+        // The enhancement being installed counts as done.
+        let mut base = u.enh.installed.clone();
+        if let Some(UnitOrder::Enhance(active)) = u.orders.front()
+            && !q.first().is_some_and(|h| h == active)
+        {
+            base = project(specs, &base, [active.clone()]);
+        }
+        let cur = project(specs, &base, q.iter().cloned());
+        let plan = plan_enhancement(specs, &cur, name).ok_or_else(|| {
+            let spec = specs.iter().find(|s| s.name == name);
+            match spec.and_then(|s| s.prerequisite.clone()) {
+                Some(p) => format!("{name} requires {p}"),
+                None => format!("{name}: slot is occupied"),
+            }
+        })?;
+        let e = self.units.entry(unit).or_default();
+        for n in &plan {
+            e.push_back(n.clone());
+        }
+        Ok(plan)
+    }
+
+    /// Removes queue entry `idx` of `unit` and everything queued after it in the same slot
+    /// (they build on it). Returns `(removed names, whether the head was removed)`.
+    pub fn cancel(&mut self, world: &Skirmish, unit: UnitId, idx: usize) -> (Vec<String>, bool) {
+        let Some(q) = self.units.get_mut(&unit) else {
+            return (Vec::new(), false);
+        };
+        let Some(name) = q.get(idx).cloned() else {
+            return (Vec::new(), false);
+        };
+        let slot_of = |n: &str| {
+            world
+                .unit(unit)
+                .and_then(|u| world.catalog().get(&u.type_id))
+                .and_then(|t| t.ext.enhancement(n))
+                .map(|s| s.slot.clone())
+        };
+        let slot = slot_of(&name);
+        let mut removed = Vec::new();
+        let mut keep = VecDeque::new();
+        for (i, n) in q.drain(..).enumerate() {
+            if i == idx || (i > idx && slot.is_some() && slot_of(&n) == slot) {
+                removed.push(n);
+            } else {
+                keep.push_back(n);
+            }
+        }
+        *q = keep;
+        let head = idx == 0;
+        if head {
+            self.issued.remove(&unit);
+        }
+        if q.is_empty() {
+            self.units.remove(&unit);
+        }
+        (removed, head)
+    }
+
+    /// Drives the queue: drops dead units, pops finished heads, notices cancelled ones and
+    /// returns the `Command::Enhance` orders to send now.
+    pub fn pump(&mut self, world: &Skirmish) -> Vec<Command> {
+        let mut out = Vec::new();
+        let tick = world.tick();
+        let ids: Vec<UnitId> = self.units.keys().copied().collect();
+        for id in ids {
+            let Some(u) = world.unit(id).filter(|u| u.alive) else {
+                self.clear_unit(id);
+                continue;
+            };
+            let Some(specs) = world.catalog().get(&u.type_id).map(|t| &t.ext.enhancements) else {
+                self.clear_unit(id);
+                continue;
+            };
+            loop {
+                let Some(head) = self.units.get(&id).and_then(|q| q.front().cloned()) else {
+                    self.units.remove(&id);
+                    self.issued.remove(&id);
+                    break;
+                };
+                let active = matches!(u.orders.front(), Some(UnitOrder::Enhance(n)) if *n == head);
+                let done = match specs.iter().find(|s| s.name == head) {
+                    Some(s) if s.is_removal() => !u.enh.installed.iter().any(|(sl, _)| *sl == s.slot),
+                    Some(s) => u.enh.installed.iter().any(|(sl, n)| *sl == s.slot && *n == s.name),
+                    None => true,
+                };
+                match self.issued.get(&id).cloned() {
+                    Some((n, _)) if n == head && done && !active => {
+                        // Finished: next one.
+                        self.issued.remove(&id);
+                        if let Some(q) = self.units.get_mut(&id) {
+                            q.pop_front();
+                        }
+                        continue;
+                    }
+                    Some((n, at)) if n == head => {
+                        if !active && !done && tick > at + ISSUE_GRACE_TICKS {
+                            // Replaced by another order (or refused): FA drops the queue.
+                            self.clear_unit(id);
+                        }
+                    }
+                    _ => {
+                        if done && !active {
+                            if let Some(q) = self.units.get_mut(&id) {
+                                q.pop_front();
+                            }
+                            continue;
+                        }
+                        // Wait while another enhancement / upgrade is running.
+                        if !matches!(u.orders.front(), Some(UnitOrder::Enhance(_) | UnitOrder::Upgrade(_))) {
+                            out.push(Command::Enhance { unit: id, name: head.clone() });
+                            self.issued.insert(id, (head, tick));
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ping / marker wheel
+// ---------------------------------------------------------------------------
+
+/// Wheel segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelItem {
+    Alert,
+    Move,
+    Attack,
+    Marker,
+}
+
+impl WheelItem {
+    /// Clockwise from the top.
+    pub const ALL: [WheelItem; 4] = [WheelItem::Alert, WheelItem::Move, WheelItem::Attack, WheelItem::Marker];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Alert => "ALERT",
+            Self::Move => "MOVE",
+            Self::Attack => "ATTACK",
+            Self::Marker => "MARKER",
+        }
+    }
+
+    pub fn rgb(self) -> [f32; 3] {
+        match self {
+            Self::Alert => crate::chat::PingKind::Alert.rgb(),
+            Self::Move => crate::chat::PingKind::Move.rgb(),
+            Self::Attack => crate::chat::PingKind::Attack.rgb(),
+            Self::Marker => crate::chat::PingKind::Marker.rgb(),
+        }
+    }
+
+    pub fn ping_kind(self) -> crate::chat::PingKind {
+        match self {
+            Self::Alert => crate::chat::PingKind::Alert,
+            Self::Move => crate::chat::PingKind::Move,
+            Self::Attack => crate::chat::PingKind::Attack,
+            Self::Marker => crate::chat::PingKind::Marker,
+        }
+    }
+}
+
+/// Open radial menu: centre in logical HUD pixels and the world point it pings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PingWheel {
+    pub center: (f32, f32),
+    pub world: (i64, i64),
+    pub hover: Option<WheelItem>,
+}
+
+impl PingWheel {
+    pub const INNER: f32 = 22.0;
+    pub const OUTER: f32 = 84.0;
+
+    /// Segment under logical `(x, y)` (`None` in the centre / outside).
+    pub fn item_at(&self, x: f32, y: f32) -> Option<WheelItem> {
+        let (dx, dy) = (x - self.center.0, y - self.center.1);
+        let d = dx.hypot(dy);
+        if !(Self::INNER..=Self::OUTER * 1.6).contains(&d) {
+            return None;
+        }
+        // Angle clockwise from up, segments centred on up / right / down / left.
+        let a = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU);
+        let idx = ((a + std::f32::consts::FRAC_PI_4) / std::f32::consts::FRAC_PI_2).floor() as usize % 4;
+        Some(WheelItem::ALL[idx])
+    }
+
+    /// Label anchor of `item` (logical px).
+    pub fn label_pos(&self, item: WheelItem) -> (f32, f32) {
+        let r = (Self::INNER + Self::OUTER) * 0.5;
+        let (dx, dy) = match item {
+            WheelItem::Alert => (0.0, -r),
+            WheelItem::Move => (r, 0.0),
+            WheelItem::Attack => (0.0, r),
+            WheelItem::Marker => (-r, 0.0),
+        };
+        (self.center.0 + dx, self.center.1 + dy)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PlaySession glue
+// ---------------------------------------------------------------------------
+
+impl PlaySession {
+    /// Feeds new mission `say` lines into the transmission queue (idempotent per frame).
+    pub fn pump_transmissions(&mut self) {
+        let Some(rt) = self.world.mission() else {
+            if self.ui.transmissions.seen > 0 {
+                self.ui.transmissions = Default::default();
+            }
+            return;
+        };
+        let key = std::sync::Arc::as_ptr(&rt.mission) as usize;
+        let map = match &self.ui.mission_voice_map {
+            Some((k, m)) if *k == key => m.clone(),
+            _ => {
+                let m = std::sync::Arc::new(crate::transmission::mission_voice_map(&rt.mission));
+                self.ui.mission_voice_map = Some((key, m.clone()));
+                m
+            }
+        };
+        if rt.log.len() == self.ui.transmissions.seen {
+            return;
+        }
+        let lib = crate::transmission::voice_library(None);
+        let rt = self.world.mission().expect("checked");
+        self.ui.transmissions.sync_mission_log(&rt.log, |t| map.get(t).cloned(), &lib);
+    }
+
+    /// Advances the transmission queue by the real time since the last call.
+    pub fn step_transmissions(&mut self, voice_playing: Option<bool>) {
+        let now = std::time::Instant::now();
+        let dt = self.ui.transmissions_at.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.5);
+        self.ui.transmissions_at = Some(now);
+        self.ui.transmissions.update(dt, voice_playing);
+    }
+
+    /// Requests a UI sound (played by the audio side; dropped without audio).
+    pub fn ui_sound(&mut self, s: UiSound) {
+        if self.ui.ui_sounds.len() < 16 && !self.ui.ui_sounds.contains(&s) {
+            self.ui.ui_sounds.push(s);
+        }
+    }
+
+    /// Rejected input: banner + error sound.
+    pub fn ui_error(&mut self, msg: impl Into<String>) {
+        self.status_banner = msg.into();
+        self.ui_sound(UiSound::Error);
+    }
+
+    /// The unit-view subject: hovered unit, else the selection's first unit (`None` when the
+    /// selection grid shows instead).
+    pub fn unit_view(&self) -> Option<UnitView> {
+        let q = Some(&self.ui.enh_queue);
+        if let Some(h) = self.ui.hover_unit.filter(|&id| self.world.unit(id).is_some()) {
+            return UnitView::of(&self.world, h, 1, q);
+        }
+        let first = self.selected.iter().copied().find(|&id| self.world.unit(id).is_some())?;
+        if self.selection_grid_groups().len() > 1 {
+            return None;
+        }
+        UnitView::of(&self.world, first, self.selected.len(), q)
+    }
+
+    /// Groups the selection grid shows: the sub-group cycle's full selection while one of
+    /// its groups is selected, else the selection.
+    pub fn selection_grid_groups(&self) -> Vec<SelGroup> {
+        match &self.ui.subgroup {
+            Some(c) if c.index.is_some() && c.current == self.selected => selection_groups(&self.world, &c.full),
+            _ => selection_groups(&self.world, &self.selected),
+        }
+    }
+
+    /// Index of the grid group the sub-group cycle selected (highlighted cell).
+    pub fn active_subgroup(&self) -> Option<usize> {
+        self.ui.subgroup.as_ref().filter(|c| c.current == self.selected).and_then(|c| c.index)
+    }
+
+    /// Selection grid click on group `idx`: narrow to it; `shift` removes the type instead;
+    /// `ctrl` keeps a single unit of it.
+    pub fn trigger_sel_group(&mut self, idx: usize, shift: bool, ctrl: bool) {
+        let groups = self.selection_grid_groups();
+        let Some(g) = groups.get(idx) else { return };
+        let base: Vec<UnitId> = match &self.ui.subgroup {
+            Some(c) if c.index.is_some() && c.current == self.selected => c.full.clone(),
+            _ => self.selected.clone(),
+        };
+        self.ui.subgroup = None;
+        let name = display_name(&self.world, &g.type_id);
+        if shift {
+            let drop: HashSet<UnitId> = g.units.iter().copied().collect();
+            self.selected = base.into_iter().filter(|id| !drop.contains(id)).collect();
+            self.status_banner = format!("Deselected {} x {name}", g.units.len());
+        } else if ctrl {
+            self.selected = g.units.first().copied().into_iter().collect();
+            self.status_banner = format!("Selected one {name}");
+        } else {
+            self.selected = g.units.clone();
+            self.status_banner = format!("Selected {} x {name}", g.units.len());
+        }
+        self.ui_sound(UiSound::SubgroupCycle);
+    }
+
+    /// Tab-style sub-group cycling: selects the next (`back`: previous) type group of the
+    /// selection; after the last group the whole selection comes back.
+    pub fn cycle_subgroup(&mut self, back: bool) {
+        let (full, prev) = match &self.ui.subgroup {
+            Some(c) if c.current == self.selected => (c.full.clone(), c.index),
+            _ => (self.selected.clone(), None),
+        };
+        let groups = selection_groups(&self.world, &full);
+        if groups.len() < 2 {
+            self.ui_error("Selection has a single unit type");
+            return;
+        }
+        let n = groups.len();
+        let next = match (prev, back) {
+            (None, false) => Some(0),
+            (None, true) => Some(n - 1),
+            (Some(i), false) => (i + 1 < n).then_some(i + 1),
+            (Some(i), true) => i.checked_sub(1),
+        };
+        let sel = match next {
+            Some(i) => groups[i].units.clone(),
+            None => full.clone(),
+        };
+        self.status_banner = match next {
+            Some(i) => format!(
+                "Sub-group {}/{n}: {} x {}",
+                i + 1,
+                groups[i].units.len(),
+                display_name(&self.world, &groups[i].type_id)
+            ),
+            None => format!("Whole selection ({} units)", full.len()),
+        };
+        self.selected = sel.clone();
+        self.ui.subgroup = Some(SubgroupCycle { full, index: next, current: sel });
+        self.ui_sound(UiSound::SubgroupCycle);
+    }
+
+    /// Queues enhancement `name` on `unit` (prerequisites / removal first) and sends the head.
+    pub fn queue_enhancement(&mut self, unit: UnitId, name: &str) -> bool {
+        if self.is_replay() {
+            return false;
+        }
+        match self.ui.enh_queue.enqueue(&self.world, unit, name) {
+            Ok(plan) => {
+                let extra = plan.len().saturating_sub(1);
+                self.status_banner = if extra > 0 {
+                    format!("Queued {name} (+{extra} required first)")
+                } else {
+                    format!("Queued {name}")
+                };
+                self.ui_sound(UiSound::Enhance);
+                self.pump_enh_queue();
+                true
+            }
+            Err(e) => {
+                self.ui_error(e);
+                false
+            }
+        }
+    }
+
+    /// Cancels queue entry `idx` of `unit` (the running one stops the unit).
+    pub fn cancel_enhancement(&mut self, unit: UnitId, idx: usize) {
+        let running = matches!(self.world.unit(unit).and_then(|u| u.orders.front()), Some(UnitOrder::Enhance(_)));
+        let (removed, head) = self.ui.enh_queue.cancel(&self.world, unit, idx);
+        if removed.is_empty() {
+            return;
+        }
+        if head && running {
+            self.issue_local(Command::Stop { units: vec![unit] });
+        }
+        self.status_banner = format!("Cancelled {}", removed.join(", "));
+        self.ui_sound(UiSound::Click);
+        self.pump_enh_queue();
+    }
+
+    /// Sends queued enhancements whose turn has come (call once per frame).
+    pub fn pump_enh_queue(&mut self) {
+        if self.ui.enh_queue.is_empty() || self.is_replay() {
+            return;
+        }
+        for cmd in self.ui.enh_queue.pump(&self.world) {
+            self.issue_local(cmd);
+        }
+    }
+
+    /// Opens the ping wheel at logical `center` pinging world `(x, z)` milli.
+    pub fn open_ping_wheel(&mut self, center: (f32, f32), world: (i64, i64)) {
+        if self.is_replay() {
+            return;
+        }
+        self.ui.ping_wheel = Some(PingWheel { center, world, hover: None });
+        self.ui_sound(UiSound::WheelOpen);
+    }
+
+    /// Sends `item` at the wheel's point (or cancels with `None`) and closes the wheel.
+    pub fn close_ping_wheel(&mut self, item: Option<WheelItem>) -> bool {
+        let Some(w) = self.ui.ping_wheel.take() else { return false };
+        let Some(item) = item else { return false };
+        self.send_ping_kind(item.ping_kind(), w.world.0, w.world.1);
+        true
+    }
+
+    /// Sends a ping / marker as an allies-only chat line; alert / move / attack pings are
+    /// also `Command::Ping` sim commands so allied AIs react (Phase 53).
+    pub fn send_ping_kind(&mut self, kind: crate::chat::PingKind, x: i64, z: i64) {
+        self.chat.send_ping(kind, x, z);
+        self.flush_local_chat();
+        if !self.is_replay()
+            && let Some(code) = kind.sim_code()
+        {
+            self.issue_local(Command::Ping { kind: code, x, y: z });
+        }
+        self.status_banner = format!("{} sent to allies", kind.label());
+        self.ui_sound(UiSound::PingSent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(name: &str, slot: &str, pre: Option<&str>, removes: &[&str]) -> EnhancementSpec {
+        EnhancementSpec {
+            name: name.into(),
+            display: name.into(),
+            slot: slot.into(),
+            prerequisite: pre.map(str::to_string),
+            removes: removes.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn acu_specs() -> Vec<EnhancementSpec> {
+        vec![
+            spec("AdvancedEngineering", "LCH", None, &[]),
+            spec("T3Engineering", "LCH", Some("AdvancedEngineering"), &[]),
+            spec("T3EngineeringRemove", "LCH", Some("T3Engineering"), &["AdvancedEngineering", "T3Engineering"]),
+            spec("AdvancedEngineeringRemove", "LCH", Some("AdvancedEngineering"), &["AdvancedEngineering"]),
+            spec("Shield", "Back", None, &[]),
+            spec("ShieldGeneratorField", "Back", Some("Shield"), &[]),
+            spec("ResourceAllocation", "LCH", None, &[]),
+        ]
+    }
+
+    #[test]
+    fn plans_prerequisites_and_branch_removal_like_faf() {
+        let s = acu_specs();
+        assert_eq!(plan_enhancement(&s, &[], "T3Engineering").unwrap(), vec!["AdvancedEngineering", "T3Engineering"]);
+        let cur = vec![("LCH".to_string(), "AdvancedEngineering".to_string())];
+        assert_eq!(plan_enhancement(&s, &cur, "T3Engineering").unwrap(), vec!["T3Engineering"]);
+        assert!(plan_enhancement(&s, &cur, "AdvancedEngineering").is_none(), "already installed");
+        // A different branch in the slot is removed first.
+        assert_eq!(
+            plan_enhancement(&s, &cur, "ResourceAllocation").unwrap(),
+            vec!["AdvancedEngineeringRemove", "ResourceAllocation"]
+        );
+        let t3 = vec![("LCH".to_string(), "T3Engineering".to_string())];
+        assert_eq!(plan_enhancement(&s, &t3, "ResourceAllocation").unwrap(), vec!["T3EngineeringRemove", "ResourceAllocation"]);
+        assert_eq!(
+            plan_enhancement(&s, &[], "ShieldGeneratorField").unwrap(),
+            vec!["Shield", "ShieldGeneratorField"]
+        );
+        // Projection: queued items count as installed.
+        let after = project(&s, &[], ["AdvancedEngineering".to_string(), "Shield".to_string()]);
+        assert_eq!(plan_enhancement(&s, &after, "T3Engineering").unwrap(), vec!["T3Engineering"]);
+    }
+
+    #[test]
+    fn wheel_segments_follow_the_cursor_angle() {
+        let w = PingWheel { center: (100.0, 100.0), world: (0, 0), hover: None };
+        assert_eq!(w.item_at(100.0, 50.0), Some(WheelItem::Alert));
+        assert_eq!(w.item_at(150.0, 100.0), Some(WheelItem::Move));
+        assert_eq!(w.item_at(100.0, 150.0), Some(WheelItem::Attack));
+        assert_eq!(w.item_at(50.0, 100.0), Some(WheelItem::Marker));
+        assert_eq!(w.item_at(104.0, 104.0), None, "centre cancels");
+        for it in WheelItem::ALL {
+            let (x, y) = w.label_pos(it);
+            assert_eq!(w.item_at(x, y), Some(it));
+        }
+    }
+
+    #[test]
+    fn rate_text() {
+        assert_eq!(fmt_rate(5.0), "+5.0");
+        assert_eq!(fmt_rate(-12.4), "-12");
+        assert_eq!(fmt_rate(0.25), "+0.2");
+    }
+
+    #[test]
+    fn every_ui_sound_names_an_interface_cue() {
+        let all = UiSound::all();
+        assert!(all.len() >= 29);
+        for s in all {
+            assert!(s.cue().starts_with("UI_"), "{s:?}");
+        }
+        assert_eq!(UiSound::CommIn(Some(CommFaction::Cybran)).cue(), "UI_Comm_CYB_In");
+        assert_eq!(UiSound::CommOut(None).cue(), "UI_Comm_UEF_Out");
+    }
+}

@@ -210,6 +210,25 @@ pub struct UiState {
     pub nis_skipped: Option<u64>,
     /// Phase 67: mission phase changes already announced.
     pub mission_phases: usize,
+    // ----- Phase 100 interface parity -----
+    /// Live Ctrl modifier (selection-grid Ctrl+click).
+    pub ctrl_held: bool,
+    /// Mission dialogue: subtitles shown one line at a time, voiced by the audio side.
+    pub transmissions: crate::transmission::TransmissionQueue,
+    /// Real time of the last transmission update.
+    pub transmissions_at: Option<Instant>,
+    /// Cached `say` caption → voice cue map of the running mission (keyed by its address).
+    pub mission_voice_map: Option<(usize, std::sync::Arc<std::collections::HashMap<String, String>>)>,
+    /// UI sound requests for the audio side.
+    pub ui_sounds: Vec<crate::ui_parity::UiSound>,
+    /// Client-side enhancement queue.
+    pub enh_queue: crate::ui_parity::EnhQueue,
+    /// Tab-style sub-group cycle.
+    pub subgroup: Option<crate::ui_parity::SubgroupCycle>,
+    /// Open ping / marker wheel.
+    pub ping_wheel: Option<crate::ui_parity::PingWheel>,
+    /// Economy overlay (per-unit income / drain over own units).
+    pub econ_overlay: bool,
 }
 
 impl UiState {

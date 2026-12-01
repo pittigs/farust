@@ -465,6 +465,11 @@ pub struct EnhRow {
     pub state: EnhState,
 }
 
+/// Phase 100: display order of an enhancement slot (left arm, right arm, back, other).
+pub fn slot_order(slot: &str) -> u8 {
+    slot_rank(slot)
+}
+
 fn slot_rank(slot: &str) -> u8 {
     match slot.to_ascii_uppercase().as_str() {
         "LCH" => 0,
@@ -1228,6 +1233,8 @@ impl PlaySession {
         Some((u.id, enhancement_rows(specs, &u.enh.installed, active)))
     }
 
+    /// Phase 100: click on an enhancement row queues it (with whatever it needs first, FAF
+    /// style); the queue sends it when the unit is free.
     pub fn trigger_enhance_row(&mut self, idx: usize) {
         let Some((unit, rows)) = self.enhancement_panel() else {
             return;
@@ -1236,19 +1243,33 @@ impl PlaySession {
             return;
         };
         match row.state {
-            EnhState::Available => {
-                self.issue_local(Command::Enhance { unit, name: row.name.clone() });
-                self.status_banner =
-                    format!("Installing {} (M{} E{})", row.display, row.cost_mass / SCALE, row.cost_energy / SCALE);
-            }
-            EnhState::Installed => self.status_banner = format!("{} already installed", row.display),
+            EnhState::Installed => self.ui_error(format!("{} already installed", row.display)),
             EnhState::InProgress(p) => self.status_banner = format!("{} in progress ({}%)", row.display, p / 10),
-            EnhState::Locked => {
-                self.status_banner = match &row.prerequisite {
-                    Some(p) => format!("{} requires {p}", row.display),
-                    None => format!("{} slot is occupied", slot_label(&row.slot)),
+            EnhState::Available | EnhState::Locked => {
+                if self.ui.enh_queue.position(unit, &row.name).is_some() {
+                    self.ui_error(format!("{} is already queued", row.display));
+                } else {
+                    self.queue_enhancement(unit, &row.name);
                 }
             }
+        }
+    }
+
+    /// Phase 100: RMB on an enhancement row cancels it when queued or being installed.
+    pub fn cancel_enhance_row(&mut self, idx: usize) {
+        let Some((unit, rows)) = self.enhancement_panel() else {
+            return;
+        };
+        let Some(row) = rows.get(idx) else {
+            return;
+        };
+        match self.ui.enh_queue.position(unit, &row.name) {
+            Some(pos) => self.cancel_enhancement(unit, pos - 1),
+            None if matches!(row.state, EnhState::InProgress(_)) => {
+                self.issue_local(Command::Stop { units: vec![unit] });
+                self.status_banner = format!("Cancelled {}", row.display);
+            }
+            None => self.ui_error(format!("{} is not queued", row.display)),
         }
     }
 
