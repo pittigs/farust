@@ -546,7 +546,10 @@ pub fn project_to_screen(camera: &OrbitCamera, p: [f32; 3], width: f32, height: 
 
 /// Sustained DPS of a unit (whole HP per second).
 pub fn unit_dps(u: &crate::skirmish::Unit) -> f64 {
-    u.weapons.iter().map(|w| (w.damage as f64 / SCALE as f64) * TICK_HZ as f64 / w.reset.max(1) as f64).sum()
+    u.weapons
+        .iter()
+        .map(|w| (w.damage * w.burst.shots()) as f64 / SCALE as f64 * TICK_HZ as f64 / w.reset.max(1) as f64)
+        .sum()
 }
 
 fn fmt_k(v: i64) -> String {

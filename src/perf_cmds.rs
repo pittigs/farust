@@ -962,6 +962,8 @@ pub fn synthetic_probe_map_and_catalog() -> (MapContext, Catalog) {
                 forward_arc_mrad: 0,
                 rof_milli: 1000,
                 naval_only: false,
+                sub_only: false,
+                burst: crate::skirmish::Burst::SINGLE,
             }]
         } else {
             Vec::new()

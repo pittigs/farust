@@ -475,6 +475,117 @@ pub enum IntelVisibility {
     Hidden,
 }
 
+/// Phase 97: one FA fire cycle on 0.1 s ticks — `racks` racks fired `rack_interval` ticks
+/// apart (one rack when `RackFireTogether`), each firing `events` muzzle events
+/// `event_delay` ticks apart, `event_shots` projectiles per event. The whole cycle lasts
+/// the weapon's `reset` ticks (FAF unit-view cycle rule, see `balance_parity`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Burst {
+    pub racks: u16,
+    pub events: u16,
+    pub event_shots: u16,
+    pub event_delay: u16,
+    pub rack_interval: u16,
+}
+
+impl Burst {
+    /// One projectile per cycle.
+    pub const SINGLE: Burst = Burst { racks: 1, events: 1, event_shots: 1, event_delay: 0, rack_interval: 0 };
+
+    /// Fire events per cycle.
+    pub fn total_events(&self) -> u32 {
+        u32::from(self.racks.max(1)) * u32::from(self.events.max(1))
+    }
+
+    /// Projectiles per cycle (damage per cycle = `damage × shots()`).
+    pub fn shots(&self) -> i64 {
+        i64::from(self.total_events()) * i64::from(self.event_shots.max(1))
+    }
+
+    /// Tick offset of fire event `e` from the start of the cycle.
+    pub fn offset(&self, e: u32) -> u32 {
+        let ev = u32::from(self.events.max(1));
+        (e / ev) * u32::from(self.rack_interval) + (e % ev) * u32::from(self.event_delay)
+    }
+
+    /// Offset of the last event of the cycle.
+    pub fn last_offset(&self) -> u32 {
+        self.offset(self.total_events() - 1)
+    }
+
+    /// The FA fire cycle of a blueprint weapon: `(burst, cycle ticks)` for `rof` shots / s.
+    pub fn from_blueprint(t: &Value, rof: f64) -> (Self, u32) {
+        let iround = |x: f64| (x + 0.5).floor() as i64;
+        let ticks = |k: &str| {
+            let v = t.get_f64(k).unwrap_or(0.0);
+            if v > 0.0 { iround(v * TICK_HZ as f64).max(1) as u32 } else { 0 }
+        };
+        let fc = iround(TICK_HZ as f64 / rof).max(1) as u32;
+        let ct = ticks("RackSalvoChargeTime");
+        let rt = ticks("RackSalvoReloadTime");
+        let msd_raw = t.get_f64("MuzzleSalvoDelay").unwrap_or(0.0);
+        let md = ticks("MuzzleSalvoDelay") + ticks("MuzzleChargeDelay");
+        let together = t.get_bool("RackFireTogether").unwrap_or(false);
+        let salvo = t.get_f64("MuzzleSalvoSize").unwrap_or(1.0).max(1.0).round() as u32;
+        let mut racks: Vec<u32> = t
+            .get("RackBones")
+            .map(Value::table_list)
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                if msd_raw == 0.0 {
+                    (r.get("MuzzleBones").map(|m| m.string_list().len()).unwrap_or(1) as u32).max(1)
+                } else {
+                    salvo
+                }
+            })
+            .collect();
+        if racks.is_empty() {
+            racks.push(if msd_raw == 0.0 { 1 } else { salvo });
+        }
+        let n = racks.len() as u32;
+        let (mut cycle, mut sub, mut rack_step) = (0u32, 0u32, 0u32);
+        for (i, &mc) in racks.iter().enumerate() {
+            sub += mc * md;
+            if !together && i + 1 != racks.len() {
+                let step = if fc <= sub + ct { sub + ct + 1 } else { fc };
+                rack_step = rack_step.max(step);
+                cycle += step;
+                sub = 0;
+            }
+        }
+        cycle += if fc <= sub + ct + rt { sub + ct + rt + 1 } else { fc };
+        let mc = racks.iter().copied().max().unwrap_or(1);
+        let total: u32 = racks.iter().sum();
+        let clamp = |v: u32| v.min(u32::from(u16::MAX)) as u16;
+        let burst = if together || n == 1 {
+            // All racks fire their k-th muzzle together.
+            if md == 0 {
+                Burst { racks: 1, events: 1, event_shots: clamp(total), event_delay: 0, rack_interval: 0 }
+            } else {
+                Burst { racks: 1, events: clamp(mc), event_shots: clamp(n), event_delay: clamp(md), rack_interval: 0 }
+            }
+        } else if md == 0 {
+            Burst {
+                racks: clamp(n),
+                events: 1,
+                event_shots: clamp(mc),
+                event_delay: 0,
+                rack_interval: clamp(rack_step),
+            }
+        } else {
+            Burst {
+                racks: clamp(n),
+                events: clamp(mc),
+                event_shots: 1,
+                event_delay: clamp(md),
+                rack_interval: clamp(rack_step),
+            }
+        };
+        (burst, cycle.max(burst.last_offset() + 1))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeaponType {
     pub label: String,
@@ -508,6 +619,10 @@ pub struct WeaponType {
     /// Phase 89: only fires at naval units (target layers without `Land` / `Air`, e.g. the
     /// Cybran ACU torpedo). Set on enhancement weapons only (see Phase 89 leftovers).
     pub naval_only: bool,
+    /// Phase 97: only fires at submarines (`SUBMERSIBLE` naval units; depth charges).
+    pub sub_only: bool,
+    /// Phase 97: FA fire cycle (salvos, racks); `damage` is per projectile.
+    pub burst: Burst,
 }
 
 /// Phase 33: the first `BuffType = 'STUN'` entry of a weapon's `Buffs` list that applies
@@ -557,7 +672,11 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      teleport (`Command::Teleport`), enhancement stealth / cloak fields, FA shield timing
 ///      (recharge / drain recharge / regen start, full refill, no overkill pass-through) and
 ///      no continuous teleporter upkeep.
-pub const RULES_VERSION: u32 = 16;
+/// 17 = Phase 97 balance parity: FA fire cycles on 0.1 s ticks (muzzle salvos, racks,
+///      charge / reload, beam and DoT pulses), weapons fire every `reset` ticks (was
+///      `reset + 1`), torpedoes / depth charges only hit naval / submarine targets,
+///      `TargetRestrict*` AIR honoured, `Defense` / `Death` weapons never fire at units.
+pub const RULES_VERSION: u32 = 17;
 
 /// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
 /// operations that already declare 8 armies).
@@ -1020,6 +1139,17 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
     if d <= 0.0 || r <= 0.0 || rof <= 0.0 {
         return None;
     }
+    // Phase 97: damage per projectile — beams deal one hit per collision pulse over their
+    // lifetime, DoT shells all their pulses (both land as one hit per projectile).
+    let beam_life = t.get_f64("BeamLifetime").unwrap_or(0.0);
+    let d = if beam_life > 0.0 {
+        let iround = |x: f64| (x + 0.5).floor() as i64;
+        let delay = t.get_f64("BeamCollisionDelay").unwrap_or(0.0);
+        d * (1 + iround(beam_life * 10.0) / (iround(delay * 10.0) + 1)) as f64
+    } else {
+        d * t.get_f64("DoTPulses").unwrap_or(1.0).max(1.0) + t.get_f64("InitialDamage").unwrap_or(0.0)
+    };
+    let (burst, cycle) = Burst::from_blueprint(t, rof);
 
     let layers_str = t
         .get("FireTargetLayerCapsTable")
@@ -1036,8 +1166,24 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
             && !layers_str.contains("Land")
             && !layers_str.contains("Water")
             && !layers_str.contains("Seabed"));
-    let anti_air = explicit_aa;
-    let anti_surface = !only_aa;
+    // Phase 97: `TargetRestrictOnlyAllow = 'AIR'` / `TargetRestrictDisallow = '.., AIR'`.
+    let restrict_has = |k: &str, cat: &str| {
+        t.get_str(k).is_some_and(|v| v.split([',', ' ']).any(|c| c.trim().eq_ignore_ascii_case(cat)))
+    };
+    let anti_air = explicit_aa && !restrict_has("TargetRestrictDisallow", "AIR");
+    let anti_surface = !only_aa && !restrict_has("TargetRestrictOnlyAllow", "AIR");
+    // Phase 97: depth charges (`Seabed|Sub` without `Water`) only hit submarines.
+    let sub_only = anti_surface
+        && layers_str.contains("Sub")
+        && !layers_str.contains("Water")
+        && !layers_str.contains("Land")
+        && !layers_str.contains("Air");
+    // Phase 97: torpedoes (target layers `Water` / `Sub` / `Seabed` only) never hit land.
+    let naval_only = anti_surface
+        && !layers_str.is_empty()
+        && !layers_str.contains("Land")
+        && !layers_str.contains("Air")
+        && (layers_str.contains("Water") || layers_str.contains("Sub"));
 
     let splash_radius = t.get_f64("DamageRadius").map(q).unwrap_or(0).max(0);
     let muzzle_velocity = t.get_f64("MuzzleVelocity").map(per_tick).unwrap_or(0).max(0);
@@ -1074,7 +1220,7 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         label,
         damage: q(d),
         range: q(r),
-        reset: combat::cooldown_reset_ticks(TICK_HZ, q(rof)),
+        reset: cycle,
         splash_radius,
         muzzle_velocity,
         anti_air,
@@ -1090,7 +1236,9 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         stun,
         forward_arc_mrad,
         rof_milli: q(rof),
-        naval_only: false,
+        naval_only: naval_only || sub_only,
+        sub_only,
+        burst,
     })
 }
 
@@ -1324,6 +1472,13 @@ impl UnitType {
                 // launchers: ACU/SCU tactical missiles); silos/nukes were handled above, and
                 // the sim has no manual-fire order for any other weapon, so they never auto-fire.
                 if t.get_bool("ManualFire").unwrap_or(false) {
+                    return None;
+                }
+                // Phase 97: `Defense` weapons (anti-torpedo / anti-missile flak) and death
+                // weapons only shoot projectiles or fire on death — never at units.
+                if matches!(t.get_str("WeaponCategory"), Some("Defense" | "Death"))
+                    || t.get_str("RangeCategory") == Some("UWRC_Countermeasure")
+                {
                     return None;
                 }
 
@@ -2800,6 +2955,11 @@ pub struct WeaponState {
     pub forward_arc_mrad: i64,
     /// Phase 89: fires at naval targets only.
     pub naval_only: bool,
+    /// Phase 97: fires at submarines only.
+    pub sub_only: bool,
+    /// Phase 97: fire cycle and the index of the next fire event within it.
+    pub burst: Burst,
+    pub shot_idx: u16,
     /// Phase 29: current turret yaw (mrad, `atan2(dx, dz)` convention).
     pub yaw: i64,
 }
@@ -2824,7 +2984,25 @@ impl WeaponState {
             stun: w.stun,
             forward_arc_mrad: w.forward_arc_mrad,
             naval_only: w.naval_only,
+            sub_only: w.sub_only,
+            burst: w.burst,
+            shot_idx: 0,
             yaw: 0,
+        }
+    }
+
+    /// Phase 97: fires the next event of the cycle: `(projectiles, cooldown until the next
+    /// event, next event index)`. Cooldown counts ticks between fire ticks (a weapon with
+    /// `reset = 10` fires every 10 ticks).
+    pub fn burst_next(&self) -> (i64, u32, u16) {
+        let b = self.burst;
+        let total = b.total_events();
+        let i = u32::from(self.shot_idx).min(total - 1);
+        let shots = i64::from(b.event_shots.max(1));
+        if i + 1 < total {
+            (shots, (b.offset(i + 1) - b.offset(i)).max(1), (i + 1) as u16)
+        } else {
+            (shots, self.reset.saturating_sub(b.offset(i)).max(1), 0)
         }
     }
 }
@@ -2998,6 +3176,8 @@ struct UnitSpatialSnap {
     untargetable: bool,
     can_fire_aa: bool,
     can_fire_surface: bool,
+    /// Phase 97: every surface weapon is a torpedo (acquires naval targets only).
+    surface_naval_only: bool,
     max_range: i64,
     /// Phase 18: cloaked, and the armies whose omni reveals it.
     cloaked: bool,
@@ -3646,6 +3826,41 @@ impl Skirmish {
 
     pub fn remove_initial_commander(&mut self, army: ArmyId) {
         self.units.retain(|_, u| !(u.army == army && u.role == Role::Commander));
+    }
+
+    /// Phase 97 (balance-parity bench): holds `id` at `pos` — no orders or path, zero
+    /// velocity, facing `face` (when given), full fuel, no bomber break-off — so a
+    /// micro-scenario measures the weapon pipeline without the movement model. `refill`
+    /// also restores full health and shield (an indestructible DPS dummy). Never used by
+    /// normal play.
+    pub fn bench_hold(&mut self, id: UnitId, pos: (i64, i64), face: Option<(i64, i64)>, refill: bool) {
+        let fuel = self.units.get(&id).and_then(|u| self.catalog.get(&u.type_id)).map_or(0, |t| t.ext.fuel_ticks);
+        let Some(u) = self.units.get_mut(&id) else {
+            return;
+        };
+        u.pos = Vec2 { x: pos.0, y: pos.1 };
+        u.vel = (0, 0);
+        u.cur_speed = 0;
+        u.moving = false;
+        u.orders.clear();
+        u.path.clear();
+        u.path_goal = None;
+        u.air_breakoff_ticks = 0;
+        u.fuel = fuel;
+        if let Some(f) = face {
+            u.heading_mrad = combat::atan2_mrad(f.0 - pos.0, f.1 - pos.1);
+            u.heading_init = true;
+        }
+        if refill {
+            u.hp = u.max_hp;
+            u.shield_hp = u.shield_max_hp;
+        }
+    }
+
+    /// Phase 97 (balance-parity bench): direct mutable access to a unit (fire state, test
+    /// set-up). Never used by normal play.
+    pub fn bench_unit_mut(&mut self, id: UnitId) -> Option<&mut Unit> {
+        self.units.get_mut(&id)
     }
 
     /// Phase 49: sets `id`'s hit points to `pct`% (`1..=100`) of its max health.
@@ -5633,6 +5848,8 @@ impl Skirmish {
                 untargetable: u.untargetable,
                 can_fire_aa: u.can_fire_aa,
                 can_fire_surface: u.can_fire_surface,
+                surface_naval_only: u.can_fire_surface
+                    && u.weapons.iter().filter(|w| w.anti_surface).all(|w| w.naval_only),
                 max_range: u.max_range,
                 cloaked: u.cloaked,
                 omni_mask: u.omni_mask,
@@ -6387,9 +6604,12 @@ impl Skirmish {
                 let splash = buff_calc(w.splash_radius, on(BuffAffect::DamageRadius)).max(0);
                 let r = buff_calc(w.range, on(BuffAffect::MaxRadius)).max(0);
                 let rof_val = buff_calc(SCALE, on(BuffAffect::RateOfFire));
+                // Phase 97: rate-of-fire buffs scale the whole fire cycle (`RateOfFire` Mult
+                // 0.5 = twice as fast; never shorter than the cycle's salvo).
                 let reset = if rof_val != SCALE && rof_val > 0 {
-                    let rof = if w.rof_milli > 0 { w.rof_milli } else { 10 * SCALE / w.reset.max(1) as i64 };
-                    combat::cooldown_reset_ticks(TICK_HZ, (rof * SCALE / rof_val).max(1))
+                    ((i64::from(w.reset) * rof_val + SCALE / 2) / SCALE)
+                        .max(i64::from(w.burst.last_offset()) + 1)
+                        .min(i64::from(u32::MAX)) as u32
                 } else {
                     w.reset
                 };
@@ -6404,7 +6624,15 @@ impl Skirmish {
                 }
             })
             .collect();
-        u.max_range = u.weapons.iter().filter(|w| !w.naval_only).map(|w| isqrt(w.range_sq)).max().unwrap_or(0);
+        // Torpedo-only units (subs) range with their torpedoes; others with their guns.
+        u.max_range = u
+            .weapons
+            .iter()
+            .filter(|w| !w.naval_only)
+            .map(|w| isqrt(w.range_sq))
+            .max()
+            .or_else(|| u.weapons.iter().map(|w| isqrt(w.range_sq)).max())
+            .unwrap_or(0);
         u.can_fire_aa = u.weapons.iter().any(|w| w.anti_air);
         u.can_fire_surface = u.weapons.iter().any(|w| w.anti_surface);
 
@@ -8421,7 +8649,10 @@ impl Skirmish {
                 return;
             }
             let o_air = o.domain == NavDomain::Air;
-            if (o_air && !u.can_fire_aa) || (!o_air && !u.can_fire_surface) {
+            if (o_air && !u.can_fire_aa)
+                || (!o_air && !u.can_fire_surface)
+                || (!o_air && u.surface_naval_only && o.domain != NavDomain::Naval)
+            {
                 return;
             }
             let reach = (u.max_range + o.radius) as i128;
@@ -8561,6 +8792,12 @@ impl Skirmish {
                     .map(|u| (t, (u.pos.x, u.pos.y), u.radius, u.altitude, u.domain == NavDomain::Air, u.height, u.vel))
             });
             let t_naval = target.and_then(|t| self.unit(t)).is_some_and(|u| u.domain == NavDomain::Naval);
+            let t_sub = t_naval
+                && self.units[&id].weapons.iter().any(|w| w.sub_only)
+                && target
+                    .and_then(|t| self.unit(t))
+                    .and_then(|u| self.catalog.get(&u.type_id))
+                    .is_some_and(|ty| ty.ext.categories.iter().any(|c| c == "SUBMERSIBLE"));
             let (my_height, my_heading, my_heading_init, my_breakoff, my_bomber) = {
                 let me = &self.units[&id];
                 (me.height, me.heading_mrad, me.heading_init, me.air_breakoff_ticks, me.motion.bomber)
@@ -8595,15 +8832,25 @@ impl Skirmish {
                         }
                     }
                 }
-                let w = self.units[&id].weapons[wi].clone();
+                let mut w = self.units[&id].weapons[wi].clone();
+                // Phase 97: a weapon with cooldown `reset` fires every `reset` ticks (the
+                // cooldown runs down and the weapon fires in the same tick).
                 if w.cooldown > 0 {
-                    self.units.get_mut(&id).unwrap().weapons[wi].cooldown -= 1;
-                    continue;
+                    w.cooldown -= 1;
+                    self.units.get_mut(&id).unwrap().weapons[wi].cooldown = w.cooldown;
+                    if w.cooldown > 0 {
+                        continue;
+                    }
                 }
                 let Some((tid, tp, tr, t_alt, t_air, t_height, t_vel)) = tinfo else {
                     continue;
                 };
-                if (t_air && !w.anti_air) || (!t_air && !w.anti_surface) || !aimed || (w.naval_only && !t_naval) {
+                if (t_air && !w.anti_air)
+                    || (!t_air && !w.anti_surface)
+                    || !aimed
+                    || (w.naval_only && !t_naval)
+                    || (w.sub_only && !t_sub)
+                {
                     continue;
                 }
                 let alive = self.units.get(&tid).is_some_and(|t| t.alive);
@@ -8612,9 +8859,14 @@ impl Skirmish {
                 if combat::can_fire(0, alive, Some(reach_sq), dist_sq(pos, tp), Some(w.damage)) {
                     let tick = self.tick;
                     let yaw_mrad = w.yaw;
+                    // Phase 97: the next event of the fire cycle (salvo / rack timing); all
+                    // projectiles of one event land as one hit.
+                    let (shots, next_cd, next_idx) = w.burst_next();
+                    w.damage *= shots;
                     {
                         let me = self.units.get_mut(&id).unwrap();
-                        me.weapons[wi].cooldown = w.reset;
+                        me.weapons[wi].cooldown = next_cd;
+                        me.weapons[wi].shot_idx = next_idx;
                         me.last_shot = Some((tid, tick));
                         me.turret_yaw_mrad = yaw_mrad;
                     }
@@ -8736,18 +8988,24 @@ impl Skirmish {
         let _ = shield_ids;
         let n = self.units[&id].weapons.len();
         for wi in 0..n {
-            let w = self.units[&id].weapons[wi].clone();
+            let mut w = self.units[&id].weapons[wi].clone();
             if w.cooldown > 0 {
-                self.units.get_mut(&id).unwrap().weapons[wi].cooldown -= 1;
-                continue;
+                w.cooldown -= 1;
+                self.units.get_mut(&id).unwrap().weapons[wi].cooldown = w.cooldown;
+                if w.cooldown > 0 {
+                    continue;
+                }
             }
             if !w.anti_surface || w.kamikaze || w.naval_only || dist_sq(pos, g) > w.range_sq {
                 continue;
             }
             let tick = self.tick;
+            let (shots, next_cd, next_idx) = w.burst_next();
+            w.damage *= shots;
             {
                 let me = self.units.get_mut(&id).unwrap();
-                me.weapons[wi].cooldown = w.reset;
+                me.weapons[wi].cooldown = next_cd;
+                me.weapons[wi].shot_idx = next_idx;
                 me.weapons[wi].yaw = combat::atan2_mrad(g.0 - pos.0, g.1 - pos.1);
                 me.turret_yaw_mrad = me.weapons[wi].yaw;
                 me.last_shot = Some((0, tick));
@@ -9438,6 +9696,9 @@ impl Skirmish {
             }
             for w in &u.weapons {
                 m(&mut h, &w.cooldown.to_le_bytes());
+                if w.shot_idx > 0 {
+                    m(&mut h, &w.shot_idx.to_le_bytes());
+                }
             }
             // Phase 18 state, mixed only when non-default so pre-Phase-18 hashes are kept.
             if u.carried_by.is_some()
@@ -9546,6 +9807,8 @@ pub(crate) mod tests {
                     forward_arc_mrad: 0,
                     rof_milli: 1000,
                     naval_only: false,
+                    sub_only: false,
+                    burst: Burst::SINGLE,
                 }]
             } else {
                 vec![]

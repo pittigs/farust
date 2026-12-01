@@ -3079,12 +3079,99 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 
 ### Arc R — Feels like Forged Alliance (97–101)
 
-### Phase 97 — Balance parity harness (planned)
-- Automated check of every unit's DPS, range, speed, build time and TTK matchups vs
-  values derived from the original blueprints; a report lists divergences with
-  cause (engine approximation vs bug). Optional FAF-balance ruleset as a bundled mod.
-- Exit: ≥ 95 % of T1–T3 land/air/naval units within 5 % of reference DPS/TTK in the
-  harness; remaining ones documented with a reason.
+### Phase 97 — Balance parity harness (done; FAF-balance ruleset mod left as a plan note)
+- Planned: automated check of every unit's DPS, range, speed, build time and TTK matchups vs
+  values derived from the original blueprints; a report lists divergences with cause (engine
+  approximation vs bug). Optional FAF-balance ruleset as a bundled mod. Exit: ≥ 95 % of T1–T3
+  land/air/naval units within 5 % of reference DPS/TTK in the harness; remaining ones
+  documented with a reason.
+- `farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]`
+  (`src/balance_parity.rs`): per unit and metric reference vs engine, deviation and verdict
+  (`ok` ≤ 5 % — TTK also within one 0.1 s tick —, `approx` with a documented cause, `BUG?`
+  otherwise), representative duels, the exit share; `--json` writes the same as JSON.
+  Population: every mobile TECH1–3 LAND / AIR / NAVAL blueprint in the catalog (no
+  commanders, SCUs, experimentals, structures, pods): 155 units, 122 armed (the exit set).
+- **Reference model** reads the raw blueprint tables itself (never the sim's `UnitType`), so
+  parse bugs show. Weapon DPS follows the FAF in-game unit view (`unitviewDetail.lua`) fire
+  cycle on 0.1 s ticks: damage per projectile `Damage × DoTPulses + InitialDamage`, beams
+  `Damage × (1 + ⌊round(10·BeamLifetime) / (round(10·BeamCollisionDelay) + 1)⌋)`;
+  `FC = max(1, round(10 / RateOfFire))`, charge / muzzle delay (+ `MuzzleChargeDelay`) /
+  reload rounded to ticks (≥ 1 when non-zero); projectiles per rack = `#MuzzleBones` when
+  `MuzzleSalvoDelay = 0`, else `MuzzleSalvoSize`; racks that do not `RackFireTogether` take
+  `max(FC, sub + CT + 1)` each; the cycle ends with `FC`, or `sub + CT + RT + 1` when
+  `FC ≤ sub + CT + RT`. `ManualFire`, `Kamikaze`, `Defense`, `Death`, countermeasure and
+  enhancement weapons have no DPS; energy-charged weapons are assumed powered and
+  `DamageToShields` ignored (both as in the FAF view). Target buckets land / naval / air from
+  `FireTargetLayerCapsTable` (`Land` / `Water` / `Air`) and `TargetRestrictOnlyAllow` /
+  `Disallow`. Reference TTK replays the tick schedule (every weapon starts at t = 0, each hit
+  after its flight time `d / MuzzleVelocity`) against the same-tier victim's `MaxHealth` +
+  personal shield with `RegenRate`, from first hit to kill; victims (no shields): land
+  UEL0201 / UEL0202 / XEL0305, naval UES0103 / UES0201 / UES0302, air UEA0102 / UEA0203 /
+  UEA0303. Speed `Physics.MaxSpeed` (`Air.MaxAirspeed`), t90 = `0.9 · speed / MaxAcceleration`,
+  build time `BuildTime / BuildRate` of the lowest-tier factory that produces the unit.
+- **Engine measurement**: deterministic micro-scenarios on a flat open 512² map, no
+  commanders, a T3 power plant + energy storage per army far from the lane (shields and
+  energy weapons need energy), shooter and target held with `Skirmish::bench_hold`: DPS =
+  damage dealt over ≥ 60 reference cycles from the first hit on an indestructible held dummy
+  per bucket (UEL0202 / UES0201 / UEA0203), at 80 % of the shortest bucket range (inside every
+  min-range band); TTK = first damage to death of the held, hold-fire victim; range = the
+  sim's weapon range; speed = best 1 s displacement on a straight 380-unit move; build =
+  order-to-rollout with unlimited resources. Duels: A and B held at 95 % of A's range, both
+  firing, winner vs the reference duel.
+- **Exit: 121 / 122 armed T1–T3 land/air/naval units (99.2 %) within 5 % on DPS and TTK**
+  (baseline before the fixes: 19 / 122, 15.6 %). All 908 other metrics within tolerance
+  (DPS per bucket, TTK, range, speed, t90, build); 0 suspected bugs; all 17 duels won by the
+  side the reference picks (T1/T2/T3 land, artillery vs PD, air vs air, AA vs bombers,
+  naval incl. subs). The one outside: XSS0202 (Seraphim T2 cruiser) TTK vs the T2 gunship,
+  2.2 s vs 1.9 s — a three-hit kill by two AA guns whose relative timing differs because
+  non-splash anti-air is hitscan in the sim (documented approximation `HitscanAa`).
+  `balance_parity::tests::phase97_exit_parity_on_fa_data` (FA-data gated) asserts ≥ 95 %, no
+  DPS suspected bug and no flipped duel; synthetic tests (no FA data) cover the cycle formula
+  (single shot, salvo with delay, multi-muzzle, racks in turn / together, charge + reload,
+  muzzle charge), beam / DoT pulses, exclusions and target buckets, reference TTK with flight
+  time and regen, the engine fire cycle == the reference schedule, the engine bench reproducing
+  reference DPS / TTK on a synthetic salvo unit, and a weapon firing every `reset` ticks.
+- **Bugs fixed (sim, `RULES_VERSION` 16 → 17)**:
+  - Weapons fired every `reset + 1` ticks (cooldown decremented, then checked next tick):
+    −8 … −9 % DPS on every weapon. Now the cooldown runs down and the weapon fires in the same
+    tick.
+  - Fire cycle ignored `MuzzleSalvoSize`, multiple muzzle bones, racks, `RackSalvoChargeTime`
+    / `RackSalvoReloadTime` and `MuzzleChargeDelay` (−40 … −70 % for most T2/T3 units). New
+    `skirmish::Burst` (racks × muzzle events × projectiles, delays in ticks) from the FA cycle
+    rule; `WeaponState::burst_next` fires the cycle's events (projectiles of one event land as
+    one hit), `reset` is now the whole cycle; rate-of-fire buffs scale the cycle.
+  - Beam pulses (`BeamLifetime` / `BeamCollisionDelay`) and `DoTPulses` / `InitialDamage` were
+    ignored (one `Damage` per shot); now folded into the per-projectile damage.
+  - Torpedoes (target layers `Water|Sub|Seabed` only) fired at land units; now naval-only, and
+    torpedo-only units (subs) acquire only naval targets and range with their torpedoes.
+  - Depth charges (`Seabed|Sub` without `Water`) hit surface ships; now submarines
+    (`SUBMERSIBLE`) only.
+  - `TargetRestrictDisallow = '…AIR'` (e.g. the Loyalist EMP) and `TargetRestrictOnlyAllow =
+    'AIR'` were ignored; `Defense` (anti-missile / anti-torpedo flak) and `Death` weapons were
+    auto weapons that shot units.
+  - `ai_threat` unit power and the HUD / build-card DPS readouts count projectiles per cycle.
+  - Golden hashes unchanged: the pinned Phase 4 synthetic sim, hard52 and hard test-catalog
+    matches fire no shot inside their pinned windows; FA-data matches change (AI-vs-AI exit
+    tests still pass); replays / saves recorded under rules 16 are refused as usual.
+    1 thread == N threads holds (existing determinism tests pass; the changes sit in the
+    sequential weapon pass and a deterministic acquisition-snapshot flag).
+- Documented engine approximations (none currently pushes a unit out of tolerance, but they
+  bound what the harness measures): projectiles of one salvo event and beam / DoT pulses land
+  as one hit (TTK granularity); non-splash anti-air is hitscan; no `MinRadius` (minimum
+  range) in the sim; energy-charged weapons (`EnergyRequired`) are not throttled; weapon reach
+  is `MaxRadius` + target radius; `DamageToShields` and scripted fragmentation (vanilla Lobo /
+  Zthuee shells split in Lua; FAF-only `Physics.Fragments`) are in neither model; torpedoes can
+  still hit hover units (`Disallow HOVER` ignored).
+- Leftovers: the bench holds units still, so the flight model (bomber passes, gunship circling,
+  dogfights), turret slew and first-shot latency are outside DPS / TTK (duel times include
+  them); turn rates are not measured; `skirmish_ai/strategic.rs` still estimates experimental
+  DPS as `damage / reset` (Phase 82 area — multiply by `burst.shots()`); commanders / SCUs /
+  experimentals / structures are not in the per-unit population (structures only as duel
+  targets); Phase 127 cross-faction TTK tables can reuse `reference_ttk` / `measure_ttk`.
+- FAF-balance ruleset mod (optional, not built): plan — a bundled blueprint mod (Phase 25
+  `mods` pipeline, `*_unit.bp` merge patches) carrying the FAF balance values, with
+  `balance-parity` run against a catalog built with that mod (`Catalog::from_roots_with_mods`
+  already takes a mod list) so the harness gates FAF parity the same way.
 
 ### Phase 98 — Pathfinding & formations II (planned)
 - Hierarchical flow fields for large groups, FA-style formation movement (speed
