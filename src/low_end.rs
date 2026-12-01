@@ -397,6 +397,7 @@ pub enum PowerSource {
 }
 
 /// One `/sys/class/power_supply/<name>` entry: `(type, scope, online, status)`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone, Default)]
 pub struct SysSupply {
     pub kind: String,
@@ -408,6 +409,7 @@ pub struct SysSupply {
 /// Linux rule: any online mains / USB-PD supply → mains; else a system battery (not a
 /// `Device`-scope battery such as a wireless mouse) that is discharging → battery; a machine
 /// without a system battery is on mains.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn classify_supplies(supplies: &[SysSupply]) -> PowerSource {
     let system = |s: &&SysSupply| !s.scope.eq_ignore_ascii_case("device");
     if supplies

@@ -1764,6 +1764,8 @@ struct Writer {
     started: bool,
 }
 
+// `Launch` is returned once per match; boxing the handshake isn't worth the churn.
+#[allow(clippy::large_enum_variant)]
 pub enum ClientPoll {
     Idle,
     Changed,
