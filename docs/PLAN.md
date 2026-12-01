@@ -2462,7 +2462,7 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   lobby-only (in-game chat moderation is Phase 110); no server-side abuse limits on publish
   rate; still no ranked-queue button in the menu (Phase 84 leftover).
 
-### Phase 86 — Steamworks (planned, blocked; was 46)
+### Phase 86 — Steamworks (in progress — claimed by the "Continue Phased Work Plan" session; App ID 480 workaround approved by the user)
 - Steam lobbies, friend invites, rich presence, Steam Datagram Relay transport.
 - Blocked until a Steam App ID exists.
 
