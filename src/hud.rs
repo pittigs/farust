@@ -1084,10 +1084,18 @@ fn build_hud_geometry_impl(
         draw_text(&mut fg_v, &mut fg_i, clock[0] + 10.0, clock[1] + 10.0, 1.55, &top_txt, p.title_gold, w, h);
         let sub_txt = format!("UNITS:{}{} SEL:{}", n_units, unit_cap_suffix(session), session.selected.len());
         draw_text(&mut fg_v, &mut fg_i, clock[0] + 10.0, clock[1] + 24.0, 1.4, &sub_txt, [0.90, 0.95, 1.0, 1.0], w, h);
+        // Phase 103: hill score / wave progress under the clock.
+        if let Some(line) = mode_hud_line(session) {
+            let bw = text_w(&line, 1.35) + 14.0;
+            let (bx, by) = (clock[0] + clock[2] - bw, clock[1] + clock[3] + 26.0);
+            push_rect(&mut v, &mut i, bx, by, bw, 18.0, p.panel_bot, w, h);
+            draw_text(&mut fg_v, &mut fg_i, bx + 7.0, by + 4.0, 1.35, &line, p.title_gold, w, h);
+        }
 
         if let Some(res) = session.world.result() {
             let banner = match res {
-                GameResult::Victory(a) if a == session.human_army => "VICTORY!",
+                // Phase 103: team wins (KOTH, survival) are a victory for every teammate.
+                GameResult::Victory(a) if session.world.are_allies(a, session.human_army) => "VICTORY!",
                 GameResult::Victory(_) => "DEFEAT",
                 GameResult::Draw => "DRAW",
             };
@@ -1188,10 +1196,13 @@ fn build_hud_geometry_impl(
             session.selected.len()
         );
         draw_text(&mut fg_v, &mut fg_i, 420.0, 16.0, 1.9, &mid_txt, [0.92, 0.95, 1.0, 1.0], w, h);
+        if let Some(line) = mode_hud_line(session) {
+            draw_text(&mut fg_v, &mut fg_i, 420.0, 58.0, 1.4, &line, [1.0, 0.85, 0.20, 1.0], w, h);
+        }
 
         if let Some(res) = session.world.result() {
             let banner = match res {
-                GameResult::Victory(a) if a == session.human_army => "VICTORY!",
+                GameResult::Victory(a) if session.world.are_allies(a, session.human_army) => "VICTORY!",
                 GameResult::Victory(_) => "DEFEAT",
                 GameResult::Draw => "DRAW",
             };
@@ -2153,6 +2164,11 @@ fn stall_flash() -> [f32; 4] {
 }
 
 /// Phase 100: `/cap` after the unit count when the match has a unit cap.
+/// Phase 103: the game mode's status (`HILL T1 120 / T2 40 | HELD BY T1 ...`, `WAVE 3/10 ...`).
+fn mode_hud_line(session: &PlaySession) -> Option<String> {
+    session.world.mode().map(|m| m.status_line(&session.world).replace('·', "|").to_uppercase())
+}
+
 fn unit_cap_suffix(session: &PlaySession) -> String {
     let cap = session.world.options().unit_cap;
     if cap > 0 { format!("/{cap}") } else { String::new() }

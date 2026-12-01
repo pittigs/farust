@@ -976,7 +976,9 @@ impl std::fmt::Debug for NetHostLaunch {
 }
 
 impl NetHostLaunch {
-    /// Sends every peer its handshake and returns the host handshake + lockstep transport.
+    /// Sends every peer its handshake and returns the host handshake + lockstep transport
+    /// (no game mode applied; the menu uses [`Self::into_transport_on`]).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn into_transport(self, starts: &[(String, (i64, i64))]) -> Result<(Handshake, LockstepHost), String> {
         let (hs, armies) = self.state.build_handshake(starts)?;
         self.into_transport_with(hs, armies)
