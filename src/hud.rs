@@ -2148,7 +2148,7 @@ fn stalling(stored: i64, cap: i64, income_per_tick: i64, drain_per_s: f32) -> bo
 fn stall_flash() -> [f32; 4] {
     // Two-level blink in 0.3 s steps (not a smooth pulse) so consecutive HUD builds within a
     // frame stay byte-identical (the split-dot cache test compares them).
-    let on = (crate::ui_parity::ui_clock_secs() / 0.3) as u64 % 2 == 0;
+    let on = ((crate::ui_parity::ui_clock_secs() / 0.3) as u64).is_multiple_of(2);
     [1.0, 0.22, 0.18, if on { 0.95 } else { 0.35 }]
 }
 
