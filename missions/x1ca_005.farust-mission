@@ -631,7 +631,11 @@ when at 0:30 do say "[HQ]: QAI's land base guards the approach to the mainframe.
 when at 5:00 and objective m3_path active do say "[QAI]: I have built something for your doctor." voice X05_QAI_M03_04446; spawn 4 URL0402 x1 at 468.5,250.5 attack 300.5,600.5
 when at 10:00 and objective m3_path active do say "[HQ]: QAI is sending a Fatboy it stole from us! HQ out." voice X05_HQ_M03_04445; spawn 4 UEL0401 x1 at 457.0,243.0 attack 300.5,600.5
 when difficulty hard and at 7:30 and objective m3_path active do spawn 4 URA0401 x1 at 468.5,251.0 attack 300.5,600.5
-when count 4 URB0301 in area M3_QAI_Land_Base == 0 and count 4 URB0302 in area M3_QAI_Land_Base == 0 do objective m3_path complete; say "[HQ]: The way is open. Dr. Brackman, you're clear to go. HQ out." voice X05_HQ_M03_03888; say "[Brackman]: Oh, splendid. Off we go, then." voice X05_HQ_M03_03868; say "[QAI]: Pulling my defences back. Come, then, doctor." voice X05_QAI_M03_04448; order 5 XRL0403 move 648.5,227.5
+# Phase 101b: "pulling my defences back" includes the experimentals QAI sent at Brackman's waiting
+# spot — they go home to the experimental yard. With formations the player's army reaches the
+# land base later and fights on that front, so a Monkeylord / Soul Ripper still loitering on the
+# road killed Brackman as he set off (hard, 1 of 10 seeds).
+when count 4 URB0301 in area M3_QAI_Land_Base == 0 and count 4 URB0302 in area M3_QAI_Land_Base == 0 do objective m3_path complete; say "[HQ]: The way is open. Dr. Brackman, you're clear to go. HQ out." voice X05_HQ_M03_03888; say "[Brackman]: Oh, splendid. Off we go, then." voice X05_HQ_M03_03868; say "[QAI]: Pulling my defences back. Come, then, doctor." voice X05_QAI_M03_04448; order 5 XRL0403 move 648.5,227.5; order 4 URL0402 move 468.5,250.5; order 4 URA0401 move 468.5,250.5; order 4 UEL0401 move 457.0,243.0
 when count 4 structures in area M3_QAI_Exper_Base == 0 do objective m3_exp complete; say "[HQ]: QAI's experimental yard is rubble. HQ out." voice X05_HQ_M03_03882
 when count 5 XRL0403 in area M3_BrackmanEscortArea >= 1 do objective m3_escort complete; objective m3_brackman complete; say "[Brackman]: Now then, QAI. Let us have a little chat." voice X05_Brackman_M03_04447
 when at 0:05 and count 5 XRL0403 == 0 and objective m3_brackman active do objective m3_brackman fail; say "[HQ]: Brackman is down! Get him out of there -- this operation is over." voice X05_Hall_M03_03870; lose 0

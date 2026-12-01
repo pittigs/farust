@@ -824,10 +824,14 @@ impl Smart {
         for &(_, s) in &v.enemy_starts {
             cands.push((s, 400));
         }
-        // Phase 101b (campaign): skip targets a push or an experimental could not get closer to.
+        // Phase 101b (campaign): targets a push or an experimental could not get closer to, or
+        // that a surface experimental cannot reach (Op 6: Fletcher's plateau, snapped to a
+        // harbour spot), are skipped.
         if campaign(v.w) {
+            let reach = if air { None } else { self.amph.as_ref() };
             cands.retain(|(pt, _)| {
                 !self.unreachable.iter().any(|(b, until)| v.tick < *until && d2(*pt, *b) <= sq(40 * U))
+                    && reach.is_none_or(|r| r.near_world(*pt, ISLAND_REACH))
             });
         }
         let mut best: Option<(i64, (i64, i64))> = None;

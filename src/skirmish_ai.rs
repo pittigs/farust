@@ -917,7 +917,7 @@ impl ScriptedAi {
     pub fn army_status(&self, w: &Skirmish) -> String {
         match &self.brain {
             Brain::Smart(s) => format!(
-                "{:?} {:?} tech_push {} starts {:?} target {:?} unreachable {:?}",
+                "{:?} {:?} tech_push {} starts {:?} target {:?} unreachable {:?} exps {:?} enemy_exps {:?}",
                 s.phase,
                 s.personality,
                 s.personality.apply(s.profile()).tech_push,
@@ -931,7 +931,13 @@ impl ScriptedAi {
                     ))
                     .collect::<Vec<_>>(),
                 s.target.map(|t| (t.0 / U, t.1 / U)),
-                s.unreachable.iter().map(|(t, until)| (t.0 / U, t.1 / U, *until)).collect::<Vec<_>>()
+                s.unreachable.iter().map(|(t, until)| (t.0 / U, t.1 / U, *until)).collect::<Vec<_>>(),
+                s.strat
+                    .exps
+                    .iter()
+                    .map(|(id, o)| (*id, o.mode, o.target.map(|t| (t.0 / U, t.1 / U))))
+                    .collect::<Vec<_>>(),
+                s.strat.enemy_exps.iter().map(|(id, (q, _, t))| (*id, q.0 / U, q.1 / U, *t)).collect::<Vec<_>>()
             ),
             Brain::Legacy(_) => String::new(),
         }
