@@ -4003,7 +4003,7 @@ fn start_net_host_match(
             let seed = launch.state.seed;
             launch.into_coop_transport(crate::net::coop_handshake(&l.source, &catalog, &map, seed, 0)?)?
         }
-        None => launch.into_transport(&map.starts)?,
+        None => launch.into_transport_on(&map, &catalog)?,
     };
     // Phase 64: the lobby listener / invite code keep accepting rejoins during the match.
     host.enable_rejoin(None, &hs, std::time::Duration::from_secs(20))?;

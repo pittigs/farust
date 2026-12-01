@@ -1,0 +1,4 @@
+# Phase 103 built-in game mode.
+mode sandbox "Sandbox"
+describe "Nobody is ever defeated; the match runs until it is ended."
+victory sandbox

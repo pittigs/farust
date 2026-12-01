@@ -489,7 +489,7 @@ pub fn local_identity(game_dir: &Path, map_id: &str) -> Result<(MapIdentity, Pat
 // Packs inside mods: maps and missions
 // ---------------------------------------------------------------------------
 
-fn find_ci(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_ci(dir: &Path, name: &str) -> Option<PathBuf> {
     let exact = dir.join(name);
     if exact.is_dir() {
         return Some(exact);

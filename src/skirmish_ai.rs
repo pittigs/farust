@@ -931,6 +931,10 @@ impl ScriptedAi {
     /// Commands for this tick (empty on non-decision ticks).
     pub fn decide(&mut self, w: &Skirmish) -> Vec<Command> {
         let _p = crate::profiler::scope("ai.decide");
+        // Phase 103: a game mode's scripted army (survival waves) is driven by the mode only.
+        if w.is_scripted_army(self.army) {
+            return Vec::new();
+        }
         match &mut self.brain {
             Brain::Legacy(l) => l.decide(w),
             Brain::Smart(s) => s.decide(w),

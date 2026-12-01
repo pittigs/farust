@@ -1,0 +1,26 @@
+# Phase 103 built-in game mode: Survival.
+# All players fight on one team against scripted waves that march in from the map edges
+# towards the nearest player units. Unit tokens resolve against the wave army's faction:
+# tank, scout, artillery, t2, t3, interceptor, bomber, gunship, experimental (falling back to a
+# lower tier when the faction has none) or a literal blueprint id. `per_player` multiplies
+# every count by the number of players. Survive every wave (all spawned and destroyed) or
+# until the survive time to win; lose when every player is defeated.
+mode survival "Survival"
+describe "All players team up against escalating enemy waves from the map edges. Destroy all 10 waves (or hold out for 25 minutes) to win; you lose when every Commander has fallen."
+victory assassination
+players allied
+wave_army "Wave Forces" faction cybran
+spawn edges
+per_player
+wave 2:00 scout x2
+wave 3:30 tank x3
+wave 5:00 tank x4 scout x2
+wave 6:30 tank x5 artillery x1
+wave 8:00 tank x6 artillery x2
+wave 9:30 t2 x3 tank x4
+wave 11:00 t2 x5 artillery x3
+wave 12:30 t2 x6 tank x6 gunship x2
+wave 14:00 t3 x3 t2 x6
+wave 16:00 t3 x5 t2 x6 bomber x3
+survive waves
+survive 25:00
