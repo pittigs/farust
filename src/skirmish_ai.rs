@@ -3065,6 +3065,44 @@ impl Smart {
         }
     }
 
+    /// Phase 101b (campaign): what the player's objective markers point at — hostile surface
+    /// units inside the area of an active primary objective, or within 40 m of its point (a
+    /// commander to defeat, an Arch to destroy, a palace to protect). A human sees these on
+    /// the map; the stand-in AI's threat map only remembers what its units have seen, so it
+    /// idled next to the last factory of Op 3's naval base and never targeted the Arch supports.
+    fn objective_targets(&self, v: &View) -> Vec<(i64, i64)> {
+        use crate::mission::{ObjectiveMarker, ObjectiveState, Place, PlayArea};
+        let Some(rt) = v.w.mission() else { return Vec::new() };
+        let mut out = Vec::new();
+        for (o, state) in rt.visible_objectives() {
+            if !o.primary || state != ObjectiveState::Active {
+                continue;
+            }
+            let inside: Box<dyn Fn((i64, i64)) -> bool> = match &o.marker {
+                Some(ObjectiveMarker::Area(PlayArea::Rect((x0, z0, x1, z1)))) => {
+                    let (x0, z0, x1, z1) = (*x0, *z0, *x1, *z1);
+                    Box::new(move |p: (i64, i64)| p.0 >= x0 && p.0 <= x1 && p.1 >= z0 && p.1 <= z1)
+                }
+                Some(ObjectiveMarker::At(Place::Pos(c))) => {
+                    let c = *c;
+                    Box::new(move |p: (i64, i64)| d2(p, c) <= sq(40 * U))
+                }
+                _ => continue,
+            };
+            for u in v.w.units() {
+                if u.alive
+                    && u.domain != NavDomain::Air
+                    && u.carried_by.is_none()
+                    && !v.w.are_allies(self.army, u.army)
+                    && inside(pos(u))
+                {
+                    out.push(pos(u));
+                }
+            }
+        }
+        out
+    }
+
     /// Best attack target `(position, estimated defence)` seen from `from`.
     /// `cleared`: a target the army just reached and found empty (Phase 68: an enemy start
     /// point there is skipped, so a razed start does not win again and again while that army's
@@ -3084,13 +3122,20 @@ impl Smart {
             None if hunt => (ArmyId::MAX, v.start),
             None => return None,
         };
+        let blocked =
+            |pt: &(i64, i64)| self.unreachable.iter().any(|(b, until)| v.tick < *until && d2(*pt, *b) <= sq(40 * U));
+        let objective: Vec<(i64, i64)> = self.objective_targets(v).into_iter().filter(|p| !blocked(p)).collect();
         if !v.p.threat_targets && v.focus.is_some() {
+            // Phase 101b: the nearest objective target first (campaign only).
+            if let Some(&t) = objective.iter().min_by_key(|p| (d2(**p, from), **p)) {
+                return Some((t, 0));
+            }
             let t = self.enemy_acu.get(&focus_id).map(|x| x.0).unwrap_or(focus_start);
             return Some((t, 0));
         }
         let tm = self.tm();
         let hard = v.p.micro;
-        let mut cands: Vec<((i64, i64), i64)> = Vec::new();
+        let mut cands: Vec<((i64, i64), i64)> = objective.iter().map(|p| (*p, 800)).collect();
         for &(p, t) in self.enemy_acu.values() {
             if v.tick < t + 1_200 {
                 cands.push((p, if hard { 3_000 } else { 1_500 }));
@@ -3130,8 +3175,6 @@ impl Smart {
         if cands.iter().any(|(pt, _)| v.w.in_playable(pt.0, pt.1)) {
             cands.retain(|(pt, _)| v.w.in_playable(pt.0, pt.1));
         }
-        let blocked =
-            |pt: &(i64, i64)| self.unreachable.iter().any(|(b, until)| v.tick < *until && d2(*pt, *b) <= sq(40 * U));
         if cands.iter().any(|(pt, _)| !blocked(pt)) {
             cands.retain(|(pt, _)| !blocked(pt));
         }
