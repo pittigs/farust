@@ -497,9 +497,9 @@ impl Burst {
         u32::from(self.racks.max(1)) * u32::from(self.events.max(1))
     }
 
-    /// Projectiles per cycle.
-    pub fn shots(&self) -> u32 {
-        self.total_events() * u32::from(self.event_shots.max(1))
+    /// Projectiles per cycle (damage per cycle = `damage × shots()`).
+    pub fn shots(&self) -> i64 {
+        i64::from(self.total_events()) * i64::from(self.event_shots.max(1))
     }
 
     /// Tick offset of fire event `e` from the start of the cycle.
@@ -672,7 +672,11 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      teleport (`Command::Teleport`), enhancement stealth / cloak fields, FA shield timing
 ///      (recharge / drain recharge / regen start, full refill, no overkill pass-through) and
 ///      no continuous teleporter upkeep.
-pub const RULES_VERSION: u32 = 16;
+/// 17 = Phase 97 balance parity: FA fire cycles on 0.1 s ticks (muzzle salvos, racks,
+///      charge / reload, beam and DoT pulses), weapons fire every `reset` ticks (was
+///      `reset + 1`), torpedoes / depth charges only hit naval / submarine targets,
+///      `TargetRestrict*` AIR honoured, `Defense` / `Death` weapons never fire at units.
+pub const RULES_VERSION: u32 = 17;
 
 /// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
 /// operations that already declare 8 armies).
@@ -6601,10 +6605,10 @@ impl Skirmish {
                 let splash = buff_calc(w.splash_radius, on(BuffAffect::DamageRadius)).max(0);
                 let r = buff_calc(w.range, on(BuffAffect::MaxRadius)).max(0);
                 let rof_val = buff_calc(SCALE, on(BuffAffect::RateOfFire));
-                // Phase 97: rate-of-fire buffs scale the whole fire cycle (never shorter than
-                // the cycle's salvo).
+                // Phase 97: rate-of-fire buffs scale the whole fire cycle (`RateOfFire` Mult
+                // 0.5 = twice as fast; never shorter than the cycle's salvo).
                 let reset = if rof_val != SCALE && rof_val > 0 {
-                    ((i64::from(w.reset) * SCALE + rof_val / 2) / rof_val)
+                    ((i64::from(w.reset) * rof_val + SCALE / 2) / SCALE)
                         .max(i64::from(w.burst.last_offset()) + 1)
                         .min(i64::from(u32::MAX)) as u32
                 } else {

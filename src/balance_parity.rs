@@ -133,6 +133,8 @@ pub struct RefWeapon {
     pub max_range: f64,
     pub min_range: f64,
     pub splash: f64,
+    /// `MuzzleVelocity` (units / s; 0 = beam / instant).
+    pub muzzle_velocity: f64,
     pub land: bool,
     pub naval: bool,
     pub air: bool,
@@ -298,6 +300,7 @@ impl RefWeapon {
             max_range,
             min_range,
             splash: w.get_f64("DamageRadius").unwrap_or(0.0).max(0.0),
+            muzzle_velocity: if beam_life > 0.0 { 0.0 } else { w.get_f64("MuzzleVelocity").unwrap_or(0.0).max(0.0) },
             land,
             naval,
             air,
@@ -425,8 +428,9 @@ impl RefUnit {
 }
 
 /// Reference time-to-kill (seconds from the first hit to the killing hit) of `shooter`'s
-/// weapons that hit bucket `b` and reach `d`, against `victim`. `None` when the victim
-/// survives an hour.
+/// weapons that hit bucket `b` and reach `d`, against `victim`. All weapons fire their
+/// first cycle at t = 0 and each hit lands after the flight time `d / MuzzleVelocity`
+/// (rounded to ticks; beams are instant). `None` when the victim survives an hour.
 pub fn reference_ttk(shooter: &RefUnit, b: Bucket, d: f64, victim: &RefUnit) -> Option<f64> {
     let ws: Vec<&RefWeapon> =
         shooter.weapons.iter().filter(|w| w.hits(b) && w.max_range >= d && w.min_range <= d).collect();
@@ -436,9 +440,17 @@ pub fn reference_ttk(shooter: &RefUnit, b: Bucket, d: f64, victim: &RefUnit) -> 
     let max = victim.hp;
     let mut hp = victim.hp + victim.shield;
     let regen = victim.regen / TICKS_PER_SEC;
-    for t in 0..36_000u32 {
-        for w in &ws {
-            let phase = t % w.cycle.max(1);
+    let flight: Vec<u32> = ws
+        .iter()
+        .map(|w| if w.muzzle_velocity > 0.0 { iround(d / w.muzzle_velocity * TICKS_PER_SEC).max(0) as u32 } else { 0 })
+        .collect();
+    let first = flight.iter().copied().min().unwrap_or(0);
+    for t in first..36_000u32 {
+        for (w, &fl) in ws.iter().zip(&flight) {
+            if t < fl {
+                continue;
+            }
+            let phase = (t - fl) % w.cycle.max(1);
             for &(at, n) in &w.schedule {
                 if at == phase {
                     hp -= w.shot_damage * n as f64;
@@ -446,7 +458,7 @@ pub fn reference_ttk(shooter: &RefUnit, b: Bucket, d: f64, victim: &RefUnit) -> 
             }
         }
         if hp <= 1e-9 {
-            return Some(t as f64 / TICKS_PER_SEC);
+            return Some((t - first) as f64 / TICKS_PER_SEC);
         }
         hp = (hp + regen).min(max + victim.shield);
     }
@@ -498,6 +510,18 @@ fn bench_world(cat: &Catalog) -> Result<Skirmish, String> {
     w.set_domain_grids(PathGrid::new(n, n, cell), PathGrid::new(n, n, cell), Vec::new());
     w.remove_initial_commander(0);
     w.remove_initial_commander(1);
+    // Energy for shields and energy weapons: a power plant and storage per army, far from
+    // the bench lane (out of every weapon's reach).
+    for (army, corner) in [(0u8, 20i64), (1, 490)] {
+        let f = &cat.factions[w.armies()[army as usize].faction];
+        let (pgen, store) = (f.t3_pgen.clone(), f.energy_storage.clone());
+        for (k, id) in [pgen, store].iter().enumerate() {
+            if !id.is_empty() {
+                w.spawn_unit(army, id, (corner * SCALE, (corner + 12 * k as i64 - 6) * SCALE));
+            }
+        }
+    }
+    w.run(30);
     Ok(w)
 }
 
@@ -696,6 +720,9 @@ pub enum Cause {
     Rolloff,
     /// Few-hit kills: one cycle of phase offset between weapons dominates the TTK.
     FewHits,
+    /// Anti-air without splash is hitscan in the sim (no missile flight time), which shifts
+    /// the relative timing of several AA weapons.
+    HitscanAa,
 }
 
 impl Cause {
@@ -707,6 +734,7 @@ impl Cause {
             Cause::FlightModel => "engine movement / flight model",
             Cause::Rolloff => "factory roll-off overhead",
             Cause::FewHits => "few-hit kill: weapon phase offsets dominate",
+            Cause::HitscanAa => "anti-air is hitscan in the sim (no flight time)",
         }
     }
 }
@@ -741,10 +769,9 @@ impl Metric {
         let within = (e - reference).abs() <= TOLERANCE * reference.abs() + slack;
         if within {
             m.verdict = Verdict::Within;
-        } else if let Some(c) = causes.first() {
+        } else if !causes.is_empty() {
             m.verdict = Verdict::Approximation;
             m.reason = causes.iter().map(|c| c.label()).collect::<Vec<_>>().join("; ");
-            let _ = c;
         } else {
             m.verdict = Verdict::SuspectedBug;
             m.reason = "unexplained deviation".into();
@@ -842,13 +869,14 @@ pub fn measure_duel(cat: &Catalog, a: &str, b: &str, d: f64) -> Option<(String, 
     let ia = w.spawn_unit(0, a, pa)?;
     let ib = w.spawn_unit(1, b, pb)?;
     w.rebuild_spatial();
+    let t0 = w.tick();
     for _ in 0..18_000 {
         w.bench_hold(ia, pa, Some(pb), false);
         w.bench_hold(ib, pb, Some(pa), false);
         w.step();
         let la = w.unit(ia).is_some_and(|u| u.alive && u.hp > 0);
         let lb = w.unit(ib).is_some_and(|u| u.alive && u.hp > 0);
-        let t = w.tick() as f64 / TICKS_PER_SEC;
+        let t = (w.tick() - t0) as f64 / TICKS_PER_SEC;
         match (la, lb) {
             (true, true) => {}
             (true, false) => return Some(("A".into(), t)),
@@ -856,7 +884,7 @@ pub fn measure_duel(cat: &Catalog, a: &str, b: &str, d: f64) -> Option<(String, 
             (false, false) => return Some(("draw".into(), t)),
         }
     }
-    Some(("none".into(), w.tick() as f64 / TICKS_PER_SEC))
+    Some(("none".into(), (w.tick() - t0) as f64 / TICKS_PER_SEC))
 }
 
 /// The whole report.
@@ -963,8 +991,15 @@ pub fn measure_unit(cat: &Catalog, refs: &BTreeMap<String, RefUnit>, r: &RefUnit
                     .filter(|w| w.hits(b))
                     .map(|w| reference * TICKS_PER_SEC / w.cycle.max(1) as f64)
                     .fold(0.0, f64::max);
-                if hits < 4.0 && r.weapons.iter().filter(|w| w.hits(b)).count() > 1 {
+                let n_weapons = r.weapons.iter().filter(|w| w.hits(b)).count();
+                if hits < 4.0 && n_weapons > 1 {
                     causes.push(Cause::FewHits);
+                }
+                if b == Bucket::Air
+                    && n_weapons > 1
+                    && r.weapons.iter().any(|w| w.hits(b) && w.splash <= 0.0 && w.muzzle_velocity > 0.0)
+                {
+                    causes.push(Cause::HitscanAa);
                 }
                 rep.ttk = Some((vid.to_string(), Metric::new("ttk", reference, engine, 0.1, &causes)));
             }

@@ -140,7 +140,8 @@ fn run_scenario() -> u64 {
     assert_eq!(u.weapons[0].damage, 100 * SCALE, "Gun damage doubled by the named buff");
     assert_eq!(isqrt(u.weapons[1].range_sq), 30 * SCALE, "Lance range from its blueprint");
     assert_eq!(u.weapons[1].reset, 10, "Lance rate of fire 0.5/s → 1/s");
-    assert_eq!(u.weapons[1].damage, 120 * SCALE, "the Gun-only damage buff leaves the Lance alone");
+    // Phase 97: a 0.2 s beam with no collision delay hits 1 + 2/1 = 3 times per shot.
+    assert_eq!(u.weapons[1].damage, 3 * 120 * SCALE, "the Gun-only damage buff leaves the Lance alone");
     assert_eq!(u.max_range, 30 * SCALE);
     assert_eq!((u.max_hp, u.hp), (6000 * SCALE, 6000 * SCALE));
     let m = u.enh.missile.clone().expect("Hammer launcher");

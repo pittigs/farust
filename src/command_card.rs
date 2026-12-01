@@ -360,8 +360,11 @@ pub fn item_tooltip(cat: &Catalog, unit_type: &str, build_rate: i64) -> Vec<Stri
         cost.push_str(&format!("  {l_time} {secs:.0}s"));
     }
     out.push(cost);
-    let dps: f64 =
-        t.weapons.iter().map(|w| (w.damage as f64 / SCALE as f64) * TICK_HZ as f64 / w.reset.max(1) as f64).sum();
+    let dps: f64 = t
+        .weapons
+        .iter()
+        .map(|w| (w.damage * w.burst.shots()) as f64 / SCALE as f64 * TICK_HZ as f64 / w.reset.max(1) as f64)
+        .sum();
     let l_hp = crate::loc::tr("tt.hp", "HP");
     if dps > 0.0 {
         let l_dps = crate::loc::tr("tt.dps", "DPS");

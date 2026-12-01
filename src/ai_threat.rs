@@ -65,7 +65,8 @@ pub fn power_of(dps: i64, hp_milli: i64) -> i32 {
 pub fn unit_power(u: &Unit) -> Power {
     let (mut s, mut a) = (0i64, 0i64);
     for w in &u.weapons {
-        let d = weapon_dps(w.damage, w.reset);
+        // Phase 97: `damage` is per projectile; a cycle fires `burst.shots()` of them.
+        let d = weapon_dps(w.damage * w.burst.shots(), w.reset);
         if w.anti_surface {
             s += d;
         }
