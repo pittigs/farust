@@ -203,16 +203,21 @@ impl NavHierarchy {
 
     /// Nearest passable cell around `from` (rings up to `max_r`; `from` itself if passable).
     pub fn nearest_open(&self, from: (u32, u32), max_r: u32) -> Option<(u32, u32)> {
-        self.nearest_matching(from, max_r, |c| c != 0)
+        self.nearest_matching(from, max_r, |_, c| c != 0)
     }
 
-    fn nearest_matching(&self, from: (u32, u32), max_r: u32, ok: impl Fn(u32) -> bool) -> Option<(u32, u32)> {
+    fn nearest_matching(
+        &self,
+        from: (u32, u32),
+        max_r: u32,
+        ok: impl Fn((u32, u32), u32) -> bool,
+    ) -> Option<(u32, u32)> {
         let at = |x: i64, z: i64| -> Option<(u32, u32)> {
             if x < 0 || z < 0 || x >= self.width as i64 || z >= self.height as i64 {
                 return None;
             }
             let c = (x as u32, z as u32);
-            ok(self.component_at(c)).then_some(c)
+            ok(c, self.component_at(c)).then_some(c)
         };
         let (fx, fz) = (from.0 as i64, from.1 as i64);
         if let Some(c) = at(fx, fz) {
@@ -246,11 +251,22 @@ impl NavHierarchy {
     /// Searches rings around the goal first, then falls back to the reachable region whose
     /// centre is nearest. `None` only when `from` sits in no component at all.
     pub fn nearest_reachable(&self, from: (u32, u32), goal: (u32, u32)) -> Option<(u32, u32)> {
+        self.nearest_reachable_avoiding(from, goal, &std::collections::BTreeSet::new())
+    }
+
+    /// [`Self::nearest_reachable`], skipping the cells in `taken` (so a group whose slots are
+    /// all unreachable gets distinct stand-in cells instead of piling onto one).
+    pub fn nearest_reachable_avoiding(
+        &self,
+        from: (u32, u32),
+        goal: (u32, u32),
+        taken: &std::collections::BTreeSet<(u32, u32)>,
+    ) -> Option<(u32, u32)> {
         let comp = self.component_at(from);
         if comp == 0 {
             return None;
         }
-        if let Some(c) = self.nearest_matching(goal, 2 * CLUSTER, |c| c == comp) {
+        if let Some(c) = self.nearest_matching(goal, 2 * CLUSTER, |cell, c| c == comp && !taken.contains(&cell)) {
             return Some(c);
         }
         self.regions

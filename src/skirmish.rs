@@ -4889,6 +4889,17 @@ impl Skirmish {
     /// reachable cell (a land unit sent into the sea stops on the shore, a ship sent inland at
     /// the coast, a hover unit to an unreachable plateau at its foot). Aircraft: unchanged.
     fn reachable_goal(&mut self, id: UnitId, goal: (i64, i64)) -> (i64, i64) {
+        self.reachable_goal_avoiding(id, goal, &mut BTreeSet::new())
+    }
+
+    /// [`Self::reachable_goal`] that never hands out a stand-in cell twice (`taken` collects
+    /// the stand-ins of one command).
+    fn reachable_goal_avoiding(
+        &mut self,
+        id: UnitId,
+        goal: (i64, i64),
+        taken: &mut BTreeSet<(u32, u32)>,
+    ) -> (i64, i64) {
         let Some((layer, pos)) = self.units.get(&id).and_then(|u| Self::unit_layer(u).map(|l| (l, (u.pos.x, u.pos.y))))
         else {
             return goal;
@@ -4899,8 +4910,11 @@ impl Skirmish {
             return goal;
         };
         let gcell = grid.world_to_cell(goal.0, goal.1);
-        match hier.nearest_reachable(from, gcell) {
-            Some(c) if c != gcell => grid.cell_to_world(c.0, c.1),
+        match hier.nearest_reachable_avoiding(from, gcell, taken) {
+            Some(c) if c != gcell => {
+                taken.insert(c);
+                grid.cell_to_world(c.0, c.1)
+            }
             _ => goal,
         }
     }
@@ -4962,9 +4976,10 @@ impl Skirmish {
                 formation::layout_slots(&info, dest, fwd, spacing)
             };
             let mut slots: Vec<(UnitId, (i64, i64), (i64, i64))> = Vec::with_capacity(raw.len());
+            let mut taken = BTreeSet::new();
             for (id, (sx, sy)) in raw {
                 let p = self.clamp_cmd(sx, sy);
-                let p = self.reachable_goal(id, p);
+                let p = self.reachable_goal_avoiding(id, p, &mut taken);
                 let order =
                     if attack { UnitOrder::AttackMove { x: p.0, y: p.1 } } else { UnitOrder::Move { x: p.0, y: p.1 } };
                 self.push_order(id, order, queue);
@@ -7212,6 +7227,29 @@ impl Skirmish {
         }
     }
 
+    /// Phase 98: unit `id` is within a step of `goal` but a friendly unit already stands on it:
+    /// close enough (two units can never share one point, they would jostle forever).
+    fn goal_taken(&self, id: UnitId, goal: (i64, i64)) -> bool {
+        let Some(u) = self.units.get(&id) else { return false };
+        let reach = u.radius + SCALE;
+        if dist_sq((u.pos.x, u.pos.y), goal) > (reach as i128) * (reach as i128) {
+            return false;
+        }
+        let mut taken = false;
+        self.spatial.for_each_in_radius(goal.0, goal.1, 2 * SCALE, |i| {
+            let o = &self.spatial_snap[i as usize];
+            if o.id != id
+                && o.army == u.army
+                && !o.is_struct
+                && o.domain == u.domain
+                && dist_sq((o.x, o.y), goal) <= (o.radius as i128) * (o.radius as i128)
+            {
+                taken = true;
+            }
+        });
+        taken
+    }
+
     /// Phase 98: `to`, unless that steps from an open cell of `g` onto a blocked one: then the
     /// x-only or z-only part of the step if that stays open, else `from`.
     fn guard_step(g: &PathGrid, from: (i64, i64), to: (i64, i64)) -> (i64, i64) {
@@ -8393,7 +8431,8 @@ impl Skirmish {
                         (snapped.unwrap_or(intent.goal()), u.speed, true)
                     }
                 };
-                if self.advance_along_path(id, goal, cap)
+                let arrived = self.advance_along_path(id, goal, cap) || (may_finish && self.goal_taken(id, goal));
+                if arrived
                     && may_finish
                     && let Some(u) = self.units.get_mut(&id)
                     && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
