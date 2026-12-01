@@ -1686,6 +1686,17 @@ impl PlaySession {
 /// unit class, and for `factory` / `enhance` starts a short queue / enhancement on the
 /// (throw-away) session clone so the panels show progress.
 pub fn snapshot_select(s: &mut PlaySession, what: &str) -> bool {
+    // Phase 100: several modes at once (`grid,talk,econ`).
+    if what.contains(',') {
+        let mut any = false;
+        for w in what.split(',') {
+            any |= snapshot_select(s, w.trim());
+        }
+        return any;
+    }
+    if snapshot_select_parity(s, what) {
+        return true;
+    }
     let army = s.human_army;
     let pick = |s: &PlaySession, f: &dyn Fn(&crate::skirmish::Unit) -> bool| {
         let mut v: Vec<&crate::skirmish::Unit> = s.world.units().filter(|u| u.army == army && f(u)).collect();
@@ -1737,6 +1748,92 @@ pub fn snapshot_select(s: &mut PlaySession, what: &str) -> bool {
     }
     s.selected.retain(|u| s.world.unit(*u).is_some());
     true
+}
+
+/// Phase 100 snapshot modes: `grid` (a mixed army selected: selection grid), `queue` (the
+/// commander with queued enhancements), `talk` (a transmission on screen: FA's text when the
+/// install has it), `econ` (economy overlay over a small base).
+fn snapshot_select_parity(s: &mut PlaySession, what: &str) -> bool {
+    let army = s.human_army;
+    let Some(acu) = s.world.commander_of(army).map(|u| (u.id, u.pos.x, u.pos.y)) else {
+        return false;
+    };
+    let fac = s.world.army(army).map(|a| a.faction).and_then(|f| s.world.catalog().factions.get(f)).cloned();
+    match what {
+        "grid" => {
+            let Some(f) = fac else { return false };
+            let mut ids = vec![acu.0];
+            let mut types: Vec<String> = f.land_units.iter().take(5).cloned().collect();
+            types.push(f.engineer.clone());
+            for (i, t) in types.iter().enumerate() {
+                for k in 0..(1 + i % 3) {
+                    let p = (acu.1 + (i as i64 * 4 - 10) * SCALE, acu.2 + (12 + k as i64 * 4) * SCALE);
+                    if let Some(id) = s.world.spawn_unit(army, t, p) {
+                        ids.push(id);
+                    }
+                }
+            }
+            s.selected = ids;
+            true
+        }
+        "queue" => {
+            s.selected = vec![acu.0];
+            let Some((_, rows)) = s.enhancement_panel() else { return false };
+            // The deepest chain first (its prerequisites are queued with it), then another slot.
+            let mut want: Vec<String> = Vec::new();
+            if let Some(r) = rows.iter().filter(|r| r.prerequisite.is_some()).max_by_key(|r| r.cost_mass) {
+                want.push(r.name.clone());
+                if let Some(o) = rows.iter().find(|o| o.slot != r.slot && o.state == EnhState::Available) {
+                    want.push(o.name.clone());
+                }
+            }
+            for n in want {
+                s.queue_enhancement(acu.0, &n);
+            }
+            for _ in 0..30 {
+                s.pump_enh_queue();
+                s.step_sim();
+            }
+            true
+        }
+        "talk" => {
+            let lib = crate::transmission::voice_library(None);
+            let t = crate::transmission::Transmission::from_say(
+                "[Fletcher]: You just gated into a hell of a mess, Colonel, but I'm glad you're here.",
+                Some("X01_Fletcher_M01_03419"),
+                &lib,
+            );
+            s.ui.transmissions.push(t);
+            s.ui.transmissions.update(0.1, None);
+            s.ui.transmissions.update(0.5, None);
+            true
+        }
+        "econ" => {
+            let Some(f) = fac else { return false };
+            for (i, t) in [&f.generator, &f.generator, &f.factory].iter().enumerate() {
+                let p = (acu.1 + (i as i64 * 12 - 12) * SCALE, acu.2 - 16 * SCALE);
+                s.world.spawn_unit(army, t, p);
+            }
+            let fid = s.world.units().find(|u| u.army == army && u.role.is_factory()).map(|u| u.id);
+            if let Some(fid) = fid {
+                let t = f.engineer.clone();
+                s.world.issue(army, Command::Produce { factory: fid, unit_type: t, count: 3 });
+            }
+            s.world.issue(army, Command::Build {
+                builder: acu.0,
+                unit_type: f.generator.clone(),
+                x: acu.1 + 14 * SCALE,
+                y: acu.2 + 6 * SCALE,
+                queue: false,
+            });
+            for _ in 0..25 {
+                s.world.step();
+            }
+            s.ui.econ_overlay = true;
+            true
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

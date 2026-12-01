@@ -2579,6 +2579,16 @@ pub fn render_skirmish_snapshot(
                 s.ui.hud_hover = layout.hit_test_button(cx, cy);
             }
         }
+        // Phase 100: `FARUST_SNAPSHOT_WHEEL=1` opens the ping wheel mid-screen (MOVE hovered).
+        if std::env::var("FARUST_SNAPSHOT_WHEEL").is_ok() {
+            let layout = HudLayout::compute(&s, width, height);
+            let c = (layout.width * 0.5, layout.height * 0.42);
+            s.open_ping_wheel(c, (map.size.0 / 2, map.size.1 / 2));
+            if let Some(w) = s.ui.ping_wheel.as_mut() {
+                w.hover = Some(crate::ui_parity::WheelItem::Move);
+            }
+            s.send_ping_kind(crate::chat::PingKind::Marker, map.size.0 / 3, map.size.1 / 3);
+        }
         let scale = SCALE as f32;
         let pts: Vec<(f32, f32)> = s
             .selected

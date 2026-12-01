@@ -747,7 +747,9 @@ impl HudLayout {
 
         let uv_rect = crate::hud_parity::unit_view_rect(w, h, classic, minimap, timeline.as_ref().map(|t| t.panel[1]));
         let unit_view = crate::hud_parity::UnitViewLayout::compute(session, uv_rect);
-        let transmission = crate::hud_parity::transmission_rect(session, w, classic, &top_panels);
+        // The observer panel (spectate sessions) is OBSERVER_COL_X[last] + 34 wide.
+        let observer_w = (session.spectate && !session.menu.is_open()).then_some(OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0);
+        let transmission = crate::hud_parity::transmission_rect(session, w, classic, &top_panels, observer_w);
         let caster = (session.spectate && !session.menu.is_open()).then(|| {
             let mut top = top_panels.first().map_or(48.0, |p| p[1] + p[3]);
             if session.world.mission().is_some_and(|m| !m.mission.objectives.is_empty()) {
@@ -2330,10 +2332,20 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             if let EnhState::InProgress(p) = row.state {
                 b.bg([r[0], r[1], r[2] * p as f32 / 1000.0, r[3]], [0.22, 0.50, 0.28, 0.95]);
             }
-            b.outline(*r, 1.0, if hover { slot_brd_active } else { slot_brd });
-            let cost = match row.state {
-                EnhState::Installed => "OK".to_string(),
-                EnhState::InProgress(p) => format!("{}%", p / 10),
+            // Phase 100: queued rows carry their queue position and an amber border.
+            let queued = session.ui.enh_queue.position(e.unit, &row.name);
+            let brd = if queued.is_some() {
+                [1.0, 0.74, 0.20, 0.95]
+            } else if hover {
+                slot_brd_active
+            } else {
+                slot_brd
+            };
+            b.outline(*r, 1.0, brd);
+            let cost = match (row.state, queued) {
+                (EnhState::Installed, _) => "OK".to_string(),
+                (EnhState::InProgress(p), _) => format!("{}%", p / 10),
+                (_, Some(q)) => format!("#{q}"),
                 _ => format!("M{}", fmt_cost(row.cost_mass)),
             };
             let cw = text_w(&cost, 1.3);
@@ -2341,6 +2353,33 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             let enh_lbl = crate::loc::enhancement_name(&enh_uid, &row.name, &row.display);
             b.text(r[0] + 5.0, r[1] + 8.0, 1.3, &trunc(&enh_lbl.to_uppercase(), max_chars), txt);
             b.text(r[0] + r[2] - cw - 5.0, r[1] + 8.0, 1.3, &cost, txt);
+        }
+        // Phase 100: the enhancement queue (click / RMB cancels an entry).
+        if !e.queue.is_empty() {
+            b.text(e.panel[0] + 8.0, e.queue[0].0[1] + 7.0, 1.3, "QUEUE", [0.55, 0.72, 0.90, 1.0]);
+            let unit = session.world.unit(e.unit);
+            let spec_of = |n: &str| session.world.catalog().get(&enh_uid).and_then(|t| t.ext.enhancement(n)).cloned();
+            for (r, k, name) in &e.queue {
+                let hover = session.ui.hud_hover == Some(HudAction::EnhQueueItem(*k as u16));
+                b.bg(*r, if hover { slot_hover } else { slot_bg });
+                let running = unit.is_some_and(
+                    |u| matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Enhance(n)) if n == name),
+                );
+                if running && let Some(j) = unit.and_then(|u| u.build.as_ref()) {
+                    let p = j.progress_permille() as f32 / 1000.0;
+                    b.bg([r[0], r[1], r[2] * p, r[3]], [0.22, 0.50, 0.28, 0.95]);
+                }
+                b.outline(*r, 1.0, if hover { slot_brd_active } else { [1.0, 0.74, 0.20, 0.9] });
+                let spec = spec_of(name);
+                let label = match &spec {
+                    Some(sp) => crate::loc::enhancement_name(&enh_uid, &sp.name, &sp.display),
+                    None => name.clone(),
+                };
+                let label = if spec.as_ref().is_some_and(|sp| sp.is_removal()) { format!("- {label}") } else { label };
+                let max_chars = (((r[2] - 22.0) / (4.0 * 1.25)).floor().max(3.0)) as usize;
+                b.text(r[0] + 4.0, r[1] + 7.0, 1.25, &format!("{}", k + 1), title_col);
+                b.text(r[0] + 14.0, r[1] + 7.0, 1.25, &trunc(&label.to_uppercase(), max_chars), [0.94, 0.97, 1.0, 1.0]);
+            }
         }
     }
 }
@@ -3401,7 +3440,41 @@ mod tests {
         let has_factory = crate::command_card::snapshot_select(&mut factory, "factory");
         let mut observer = PlaySession::new(test_world(72), 0, true, 1);
         observer.caster.pip = true;
-        let mut sessions = vec![("player", player), ("enhance", enhance), ("observer", observer)];
+        // Phase 100: multi-selection grid (many types, overflow cell), unit view with a
+        // transmission on screen, and an enhancement panel with queued enhancements.
+        let mut grid = player.clone();
+        let mut ids: Vec<crate::skirmish::UnitId> = grid.world.commander_of(0).map(|u| u.id).into_iter().collect();
+        for (i, t) in ["RT", "RENG", "RA", "RT2", "RAIR", "RF", "RM", "RP", "RPD", "RRAD", "RSH", "RF2", "RT", "RENG"]
+            .iter()
+            .enumerate()
+        {
+            for k in 0..(1 + i % 3) {
+                if let Some(id) = grid.world.spawn_unit(0, t, ((60 + i as i64 * 2) * SCALE, (60 + k as i64 * 2) * SCALE)) {
+                    ids.push(id);
+                }
+            }
+        }
+        grid.selected = ids;
+        let mut talk = player.clone();
+        talk.ui.transmissions.push(crate::transmission::Transmission::from_say(
+            "[HQ]: A rather long transmission that wraps over more than one line of the window, HQ out.",
+            None,
+            &crate::transmission::VoiceLibrary::default(),
+        ));
+        talk.ui.transmissions.update(0.1, None);
+        talk.ui.transmissions.update(0.5, None);
+        assert!(talk.ui.transmissions.subtitle().is_some());
+        let (mut enhq, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        enhq.selected = vec![acu];
+        assert!(enhq.queue_enhancement(acu, "T3Engineering") && enhq.queue_enhancement(acu, "ShieldGeneratorField"));
+        let mut sessions = vec![
+            ("player", player),
+            ("enhance", enhance),
+            ("observer", observer),
+            ("grid", grid),
+            ("talk", talk),
+            ("enhqueue", enhq),
+        ];
         if has_factory {
             sessions.push(("factory", factory));
         }
@@ -3445,6 +3518,14 @@ mod tests {
                             for (r, _, i) in &e.rows {
                                 targets.push((format!("enh {i}"), *r));
                             }
+                            for (r, k, _) in &e.queue {
+                                targets.push((format!("enh queue {k}"), *r));
+                            }
+                        }
+                        if let Some(u) = &l.unit_view {
+                            for (r, i) in &u.cells {
+                                targets.push((format!("sel group {i}"), *r));
+                            }
                         }
                         targets.push(("minimap".into(), l.minimap));
                         if let Some(c) = &l.caster {
@@ -3468,6 +3549,12 @@ mod tests {
                         }
                         if let Some(e) = &l.enh {
                             panels.push(("enh".into(), e.panel));
+                        }
+                        if let Some(u) = &l.unit_view {
+                            panels.push(("unit view".into(), u.panel));
+                        }
+                        if let Some(t) = l.transmission {
+                            panels.push(("transmission".into(), t));
                         }
                         if let Some(c) = &l.caster {
                             if let Some((g, _)) = c.graph {
@@ -3500,6 +3587,18 @@ mod tests {
                             )
                         };
                         if *name == "player" {
+                            // In a replay the unit view sits above the timeline (classic).
+                            if l.unit_view.is_some() {
+                                panels.retain(|(n, _)| n != "unit view");
+                                let r = crate::hud_parity::unit_view_rect(
+                                    l.width,
+                                    l.height,
+                                    l.classic,
+                                    l.minimap,
+                                    Some(tl.panel[1]),
+                                );
+                                panels.push(("unit view (replay)".into(), r));
+                            }
                             panels.push(("timeline".into(), tl.panel));
                             let tl_targets: Vec<(String, [f32; 4])> = vec![
                                 ("tl pause".into(), tl.pause),

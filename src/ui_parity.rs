@@ -1058,10 +1058,18 @@ impl PlaySession {
         match self.ui.enh_queue.enqueue(&self.world, unit, name) {
             Ok(plan) => {
                 let extra = plan.len().saturating_sub(1);
+                let disp = self
+                    .world
+                    .unit(unit)
+                    .and_then(|u| self.world.catalog().get(&u.type_id).map(|t| (u, t)))
+                    .and_then(|(u, t)| {
+                        t.ext.enhancement(name).map(|s| crate::loc::enhancement_name(&u.type_id, &s.name, &s.display))
+                    })
+                    .unwrap_or_else(|| name.to_string());
                 self.status_banner = if extra > 0 {
-                    format!("Queued {name} (+{extra} required first)")
+                    format!("Queued {disp} (+{extra} required first)")
                 } else {
-                    format!("Queued {name}")
+                    format!("Queued {disp}")
                 };
                 self.ui_sound(UiSound::Enhance);
                 self.pump_enh_queue();
@@ -1131,6 +1139,30 @@ impl PlaySession {
     }
 }
 
+/// Test session: the test catalog's red commander (`RC`) gets FA-like ACU enhancements
+/// (engineering chain with removals, shield chain, resource allocation).
+#[cfg(test)]
+pub(crate) fn test_session_with_acu_enhancements() -> (PlaySession, UnitId) {
+    use crate::skirmish::tests::test_catalog;
+    let mut cat = test_catalog();
+    let mut specs = tests::acu_specs();
+    for s in &mut specs {
+        s.cost_mass = 5 * SCALE;
+        s.cost_energy = 50 * SCALE;
+        s.build_work = 400;
+    }
+    cat.types.get_mut("RC").unwrap().ext.enhancements = specs;
+    let grid = crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE);
+    let setups = [
+        crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
+        crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+    ];
+    let w = Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), vec![], &setups, 100).unwrap();
+    let acu = w.commander_of(0).unwrap().id;
+    (PlaySession::new(w, 0, false, 1), acu)
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1146,7 +1178,7 @@ mod tests {
         }
     }
 
-    fn acu_specs() -> Vec<EnhancementSpec> {
+    pub(crate) fn acu_specs() -> Vec<EnhancementSpec> {
         vec![
             spec("AdvancedEngineering", "LCH", None, &[]),
             spec("T3Engineering", "LCH", Some("AdvancedEngineering"), &[]),
@@ -1181,25 +1213,7 @@ mod tests {
         assert_eq!(plan_enhancement(&s, &after, "T3Engineering").unwrap(), vec!["T3Engineering"]);
     }
 
-    fn session_with_acu_enhancements() -> (PlaySession, UnitId) {
-        use crate::skirmish::tests::test_catalog;
-        let mut cat = test_catalog();
-        let mut specs = acu_specs();
-        for s in &mut specs {
-            s.cost_mass = 5 * SCALE;
-            s.cost_energy = 50 * SCALE;
-            s.build_work = 400;
-        }
-        cat.types.get_mut("RC").unwrap().ext.enhancements = specs;
-        let grid = crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE);
-        let setups = [
-            crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
-            crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
-        ];
-        let w = Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), vec![], &setups, 100).unwrap();
-        let acu = w.commander_of(0).unwrap().id;
-        (PlaySession::new(w, 0, false, 1), acu)
-    }
+    use super::test_session_with_acu_enhancements as session_with_acu_enhancements;
 
     /// Runs the session until `done` (pumping the queue like the window loop does).
     fn run_until(s: &mut PlaySession, ticks: u32, done: impl Fn(&PlaySession) -> bool) -> Vec<Vec<(String, String)>> {
