@@ -729,6 +729,33 @@ pub const UNIT_TOKENS: [&str; 9] =
 /// Resolves a wave token to a blueprint id of `faction` in `catalog` (falling back to a lower
 /// tier when the faction has no such unit); `None` when nothing fits.
 pub fn resolve_token(catalog: &Catalog, faction: usize, token: &str) -> Option<String> {
+    resolve_token_ex(catalog, faction, token).map(|(id, _)| id)
+}
+
+/// The token's own unit for the faction (`None` when the faction has none; no fallback).
+fn primary_token_unit(catalog: &Catalog, faction: usize, token: &str) -> Option<String> {
+    let f = catalog.factions.get(faction)?;
+    let has = |id: &&String| !id.is_empty() && catalog.get(id).is_some();
+    let pick = |v: &[String], k: usize| v.get(k).filter(has).cloned();
+    match token.to_ascii_lowercase().as_str() {
+        "tank" => pick(&f.land_units, 0),
+        "scout" => pick(&f.land_units, 1),
+        "artillery" => pick(&f.land_units, 2),
+        "t2" => pick(&f.t2_land_units, 0),
+        "t3" => pick(&f.t3_land_units, 0),
+        "interceptor" => pick(&f.air_units, 0),
+        "bomber" => pick(&f.air_units, 1),
+        "gunship" => pick(&f.air_units, 2),
+        "experimental" => Some(f.experimental.clone()).filter(|id| has(&id)),
+        _ => Some(token.to_string()).filter(|id| has(&id)),
+    }
+}
+
+/// `(blueprint, fell back to another unit)`.
+fn resolve_token_ex(catalog: &Catalog, faction: usize, token: &str) -> Option<(String, bool)> {
+    if let Some(id) = primary_token_unit(catalog, faction, token) {
+        return Some((id, false));
+    }
     let f = catalog.factions.get(faction)?;
     let has = |id: &str| !id.is_empty() && catalog.get(id).is_some();
     let first = |v: &[String], k: usize| v.get(k).filter(|id| has(id)).cloned();
@@ -748,6 +775,7 @@ pub fn resolve_token(catalog: &Catalog, faction: usize, token: &str) -> Option<S
         "experimental" => Some(f.experimental.clone()).filter(|id| has(id)).or_else(t3),
         _ => has(token).then(|| token.to_string()),
     }
+    .map(|id| (id, true))
 }
 
 // ---------------------------------------------------------------------------
@@ -852,7 +880,7 @@ impl ModeRuntime {
             mix(&[*t]);
             mix(&s.to_le_bytes());
         }
-        mix(&[self.holder.map_or(255, |t| t), u8::from(self.contested)]);
+        mix(&[self.holder.unwrap_or(255), u8::from(self.contested)]);
         mix(&(self.next_wave as u32).to_le_bytes());
         mix(&self.spawned.to_le_bytes());
         match self.outcome {
@@ -1000,9 +1028,9 @@ impl ModeRuntime {
             a.map(GameResult::Victory)
         };
         let all_spawned = self.next_wave >= self.waves.len();
-        if rule.survive_waves && all_spawned && !w.units().any(|u| u.army == wa && u.alive) {
-            self.outcome = winner();
-        } else if rule.survive_ticks > 0 && tick >= rule.survive_ticks {
+        let cleared = rule.survive_waves && all_spawned && !w.units().any(|u| u.army == wa && u.alive);
+        let held = rule.survive_ticks > 0 && tick >= rule.survive_ticks;
+        if cleared || held {
             self.outcome = winner();
         }
     }
@@ -1128,19 +1156,17 @@ pub fn lint(source: &str, catalog: Option<&Catalog>, map: Option<&MapContext>) -
                 Some(fi) => {
                     for wave in &s.waves {
                         for (tok, _) in &wave.groups {
-                            match resolve_token(cat, fi, tok) {
-                                None => errors.push(format!("line {}: unknown unit '{tok}'", wave.line)),
-                                Some(id) if !UNIT_TOKENS.contains(&tok.to_ascii_lowercase().as_str()) || id == *tok => {
-                                }
-                                Some(id) => {
-                                    let exact = matches!(tok.as_str(), "tank" | "scout" | "artillery");
-                                    if !exact && cat.get(&id).is_some_and(|t| t.tier <= 1) && tok != "interceptor" {
-                                        warnings.push(format!(
-                                            "line {}: '{tok}' falls back to {id} (the faction has no such unit)",
-                                            wave.line
-                                        ));
-                                    }
-                                }
+                            match resolve_token_ex(cat, fi, tok) {
+                                None => errors.push(format!(
+                                    "line {}: unknown unit '{tok}' (a blueprint id or one of {})",
+                                    wave.line,
+                                    UNIT_TOKENS.join(" ")
+                                )),
+                                Some((id, true)) => warnings.push(format!(
+                                    "line {}: '{tok}' falls back to {id} (the faction has no such unit)",
+                                    wave.line
+                                )),
+                                Some(_) => {}
                             }
                         }
                     }

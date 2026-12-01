@@ -1818,6 +1818,7 @@ struct Writer {
     started: bool,
 }
 
+#[allow(clippy::large_enum_variant)] // polled once per frame; `Launch` happens once per match
 pub enum ClientPoll {
     Idle,
     Changed,
