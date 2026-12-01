@@ -4207,6 +4207,7 @@ mod tests {
             mods: vec![],
             rules: crate::skirmish::RULES_VERSION,
             mission: None,
+            mode: None,
         };
     }
 

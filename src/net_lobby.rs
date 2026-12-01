@@ -620,7 +620,7 @@ pub enum LobbyMsg {
     },
 }
 
-fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
+pub(crate) fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
     write_str(out, &s.map_id);
     write_str(out, &s.map_name);
     out.extend_from_slice(&s.seed.to_le_bytes());
@@ -694,7 +694,7 @@ fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
     write_str(out, &s.mode_name);
 }
 
-fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
+pub(crate) fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, String> {
     let map_id = read_str(d, pos)?;
     let map_name = read_str(d, pos)?;
     let seed = read_u64(d, pos)?;

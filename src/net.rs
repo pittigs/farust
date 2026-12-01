@@ -369,7 +369,7 @@ fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-fn encode_handshake(h: &Handshake) -> Vec<u8> {
+pub(crate) fn encode_handshake(h: &Handshake) -> Vec<u8> {
     let mut out = Vec::with_capacity(160);
     out.push(MSG_HANDSHAKE);
     out.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
@@ -420,7 +420,7 @@ fn encode_handshake(h: &Handshake) -> Vec<u8> {
     out
 }
 
-fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
+pub(crate) fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     let mut pos = 0;
     if read_u8(data, &mut pos)? != MSG_HANDSHAKE {
         return Err("expected handshake message".to_string());
