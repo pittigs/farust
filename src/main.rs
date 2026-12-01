@@ -93,6 +93,9 @@ mod skirmish;
 mod skirmish_ai;
 mod spatial;
 mod stats;
+#[cfg(feature = "steam")]
+mod steam_client;
+mod steam_net;
 mod templates;
 mod terrain;
 mod transmission;
@@ -286,7 +289,10 @@ fn print_usage() {
     eprintln!(
         "  farust lobbies [--rendezvous ADDR] [--map M] [--mode 3v3|ffa|..] [--free N] [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]"
     );
-    eprintln!("  global: +connect_lobby <CODE|ADDR:PORT>           (Steam-compatible lobby auto-join arg)");
+    eprintln!(
+        "  farust steam-status | steam-smoke [--public] [--seconds N]   (Phase 86; builds with --features steam)"
+    );
+    eprintln!("  global: +connect_lobby <CODE|ADDR:PORT|STEAM_LOBBY_ID> (Steam-compatible lobby auto-join arg)");
     eprintln!();
     eprintln!("env:");
     eprintln!("  FA_PATH             override for the game install dir");
@@ -532,6 +538,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "desync-bisect" => desync_bisect::cmd_desync_bisect(args),
         "legacy" => legacy::cmd_legacy(args),
         "update-check" => update_check::cmd_update_check(args),
+        "steam-status" | "steam-smoke" => steam_net::cmd_steam(args),
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
         "replay" => cmd_replay(args),
@@ -3172,6 +3179,10 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         connect_lobby: connect_lobby.map(str::to_string),
         options_tab: flag_str(args, "--tab").map(menu::parse_options_tab).transpose()?,
     };
+    // Phase 86: Steam (feature `steam`) for the interactive menu only, never for snapshots.
+    if opts.snapshot.is_none() {
+        steam_net::init_for_menu();
+    }
     menu::run(&game_dir, opts)
 }
 

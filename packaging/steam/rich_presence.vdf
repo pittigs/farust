@@ -1,0 +1,16 @@
+// Phase 86: Steam rich presence localization for farust.
+//
+// Only used with a real App ID (steam_app_id != 480): upload it in the Steamworks partner
+// site under "Community > Rich Presence". With the shared test App ID 480 the tokens
+// belong to Spacewar, so farust sets only the plain "status" key there (see
+// src/steam_net.rs presence_keys).
+"lang"
+{
+	"language"	"english"
+	"tokens"
+	{
+		"#Status_Menu"	"In the main menu"
+		"#Status_Lobby"	"In a lobby: {%map%} ({%players%})"
+		"#Status_Match"	"In a match: {%mode%} - {%minutes%} min"
+	}
+}
