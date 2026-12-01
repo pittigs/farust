@@ -2524,6 +2524,9 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   lobbies, online friends with INVITE while in a lobby), REFRESH, JOIN, STEAM INVITE DIALOG,
   RETURN TO LOBBY; the lobby room gets STEAM INVITE and `STEAM LOBBY <id>, relay N ms` in its
   subtitle; leaving the session leaves the Steam lobby; invites during a match are deferred.
+- Verified: `cargo fmt --check`, clippy `-D warnings` (default, `--features steam`, and the
+  three cross targets on default features), `FA_PATH=/nonexistent cargo test --release`
+  768 passed / 0 failed / 1 ignored.
 - **CI**: the lint job also runs `cargo clippy --features steam` on Linux (SDK bundled by the
   crate; type-check / lint only, never run).
 - **Tested** — mocked (default features, `cargo test`): metadata round trip + filtering,
