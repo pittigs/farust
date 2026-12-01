@@ -30,6 +30,9 @@
 //!   the army, FA's AI build cheat) to its army.
 //! - Mission difficulty scales waves (easy 75 %, hard 125 %), the income and build-rate bonus
 //!   (50 % / 150 %) and the rebuild delay (150 % / 50 %).
+//! - Phase 101 co-op scaling: every co-op partner beyond the first player adds 40 % (easy),
+//!   60 % (normal) or 80 % (hard) to wave sizes, income and the build-rate bonus (see
+//!   [`coop_scale`]); scripted `spawn`s of enemy armies scale the same way.
 
 use std::collections::BTreeSet;
 
@@ -237,13 +240,27 @@ pub fn parse_schedule(t: &[String]) -> Result<WaveSchedule, String> {
     Ok(s)
 }
 
-/// Mission difficulty scaling in percent: (wave size, income, rebuild delay).
-pub fn difficulty_scale(d: MissionDifficulty) -> (i64, i64, i64) {
-    match d {
+/// Phase 101: co-op scaling in percent for `players` human players (100 in single player):
+/// each partner adds 40 % on easy, 60 % on normal and 80 % on hard.
+pub fn coop_scale(players: usize, d: MissionDifficulty) -> i64 {
+    let per = match d {
+        MissionDifficulty::Easy => 40,
+        MissionDifficulty::Normal => 60,
+        MissionDifficulty::Hard => 80,
+    };
+    100 + per * players.saturating_sub(1) as i64
+}
+
+/// Mission difficulty (and Phase 101 co-op) scaling in percent: (wave size, income, rebuild
+/// delay).
+pub fn difficulty_scale(d: MissionDifficulty, players: usize) -> (i64, i64, i64) {
+    let (wave, income, rebuild) = match d {
         MissionDifficulty::Easy => (75, 50, 150),
         MissionDifficulty::Normal => (100, 100, 100),
         MissionDifficulty::Hard => (125, 150, 50),
-    }
+    };
+    let c = coop_scale(players, d);
+    (wave * c / 100, income * c / 100, rebuild)
 }
 
 /// A wave template count scaled by difficulty (rounded, at least one).
@@ -366,9 +383,10 @@ pub fn economy(
     states: &[BaseRuntime],
     w: &Skirmish,
     difficulty: MissionDifficulty,
+    players: usize,
 ) -> Vec<[i64; 5]> {
     let mut out = vec![[0i64; 5]; w.armies().len()];
-    let (_, inc_pct, _) = difficulty_scale(difficulty);
+    let (_, inc_pct, _) = difficulty_scale(difficulty, players);
     for (d, s) in decls.iter().zip(states) {
         if s.active_since.is_none() || w.army(d.army).is_none_or(|a| a.defeated) {
             continue;
@@ -479,6 +497,7 @@ fn nearest_enemy(w: &Skirmish, army: ArmyId, from: (i64, i64)) -> Option<(i64, i
 }
 
 /// One base-manager pass for every declared base (called from the mission runtime each tick).
+#[allow(clippy::too_many_arguments)] // the mission runtime passes its scope: decls, state, waves, world, time, phase, scaling
 pub fn step(
     decls: &[BaseDecl],
     states: &mut [BaseRuntime],
@@ -487,6 +506,7 @@ pub fn step(
     tick: u64,
     phase: Option<&str>,
     difficulty: MissionDifficulty,
+    players: usize,
 ) {
     for (i, (d, s)) in decls.iter().zip(states.iter_mut()).enumerate() {
         if w.army(d.army).is_none_or(|a| a.defeated) {
@@ -506,7 +526,7 @@ pub fn step(
         if !(tick + i as u64).is_multiple_of(THINK_TICKS) {
             continue;
         }
-        think(d, s, waves, w, tick, difficulty);
+        think(d, s, waves, w, tick, difficulty, players);
     }
 }
 
@@ -517,11 +537,12 @@ fn think(
     w: &mut Skirmish,
     tick: u64,
     difficulty: MissionDifficulty,
+    players: usize,
 ) {
     let army = d.army;
     let r = rect_of(d);
     let home = center(r);
-    let (wave_pct, _, rebuild_pct) = difficulty_scale(difficulty);
+    let (wave_pct, _, rebuild_pct) = difficulty_scale(difficulty, players);
     let local = tick - s.active_since.unwrap_or(tick);
 
     // 1. Bookkeeping: drop the dead, adopt newly produced units.

@@ -3263,6 +3263,11 @@ impl PlayApp {
                 self.session.close_ping_wheel(None);
                 ui_changed = true;
             }
+            // Phase 101: Esc closes the transmission log first.
+            KA::CancelOrMenu if self.session.ui.transmission_log.is_some() => {
+                self.session.toggle_transmission_log();
+                ui_changed = true;
+            }
             KA::CancelOrMenu => {
                 if self.session.build_mode.is_some()
                     || self.session.current_order_mode().is_some()
@@ -3410,6 +3415,10 @@ impl PlayApp {
             // Phase 100 interface parity.
             KA::CycleSubgroup => {
                 self.session.cycle_subgroup(shift);
+                ui_changed = true;
+            }
+            KA::TransmissionLog => {
+                self.session.toggle_transmission_log();
                 ui_changed = true;
             }
             KA::EconomyOverlay => {
@@ -4481,7 +4490,11 @@ impl ApplicationHandler for PlayApp {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
                 };
-                if steps.abs() > 0.0 && !self.session.nis_letterbox() {
+                // Phase 101: the open transmission log takes the wheel (up = older lines).
+                if steps.abs() > 0.0 && self.session.ui.transmission_log.is_some() {
+                    self.session.scroll_transmission_log(if steps > 0.0 { 2 } else { -2 });
+                    st.window.request_redraw();
+                } else if steps.abs() > 0.0 && !self.session.nis_letterbox() {
                     self.session
                         .latency_probe
                         .begin_input(crate::pending_orders::ProbeKind::CameraZoom, st.frame_index);

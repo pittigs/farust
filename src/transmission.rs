@@ -286,6 +286,8 @@ pub struct Transmission {
     pub faction: String,
     /// Whether the text came from the FA strings table (it matches the voice).
     pub from_fa: bool,
+    /// Phase 101: mission tick of the `say` (transmission log timestamps; 0 when unknown).
+    pub tick: u64,
 }
 
 impl Transmission {
@@ -299,6 +301,7 @@ impl Transmission {
                 cue: Some(l.cue.clone()),
                 faction: l.faction.clone(),
                 from_fa: true,
+                tick: 0,
             };
         }
         Self {
@@ -307,6 +310,7 @@ impl Transmission {
             cue: cue.map(str::to_string),
             faction: "NONE".into(),
             from_fa: false,
+            tick: 0,
         }
     }
 
@@ -351,7 +355,7 @@ pub struct TransmissionQueue {
 }
 
 impl TransmissionQueue {
-    pub const LOG: usize = 24;
+    pub const LOG: usize = 64;
     /// Lines waiting beyond this are dropped oldest-first (a burst after a long fast-forward).
     pub const MAX_PENDING: usize = 12;
     /// Breath between two lines.
@@ -387,9 +391,9 @@ impl TransmissionQueue {
             return 0;
         }
         let new = log.len() - self.seen;
-        for (_, text) in &log[self.seen..] {
+        for (tick, text) in &log[self.seen..] {
             let cue = voice_of(text);
-            self.push(Transmission::from_say(text, cue.as_deref(), lib));
+            self.push(Transmission { tick: *tick, ..Transmission::from_say(text, cue.as_deref(), lib) });
         }
         self.seen = log.len();
         new
@@ -440,6 +444,15 @@ impl TransmissionQueue {
         if let Some(c) = &mut self.current {
             c.unvoiced = true;
         }
+    }
+
+    /// Phase 101: the transmission log viewer's lines, newest first: every line already
+    /// shown, then the one on screen and the ones still waiting (so nothing said is missing).
+    pub fn history(&self) -> Vec<&Transmission> {
+        let mut out: Vec<&Transmission> = self.pending.iter().rev().collect();
+        out.extend(self.current.as_ref().map(|c| &c.line));
+        out.extend(self.log.iter().rev());
+        out
     }
 
     /// Text of the subtitle on screen.

@@ -413,6 +413,51 @@ pub fn draw_transmission(d: &mut Draw, session: &PlaySession, r: [f32; 4]) {
     }
 }
 
+/// Phase 101: transmission log viewer rect (centred, under the top bar) for a `w` × `h`
+/// logical viewport.
+pub fn transmission_log_rect(w: f32, h: f32) -> [f32; 4] {
+    let bw = (w - 24.0).min(640.0);
+    let bh = (h - 250.0).clamp(160.0, 520.0);
+    [((w - bw) * 0.5).max(12.0), 96.0, bw, bh]
+}
+
+/// Phase 101: the transmission log — every line said so far, newest first, with its mission
+/// time, speaker (faction colour) and words; the wheel scrolls to older lines.
+pub fn draw_transmission_log(d: &mut Draw, session: &PlaySession) {
+    let Some(offset) = session.ui.transmission_log else { return };
+    let r = transmission_log_rect(d.w, d.h);
+    d.panel(r);
+    let title = d.title_col();
+    d.text(r[0] + 12.0, r[1] + 8.0, 14.0, true, "TRANSMISSION LOG", r[2] - 24.0, title);
+    let lines = session.ui.transmissions.history();
+    let hint = format!("{} line(s) · wheel scrolls · Alt+L / Esc closes", lines.len());
+    let hw = d.measure(&hint, 10.5, false);
+    d.text(r[0] + r[2] - hw - 12.0, r[1] + 10.0, 10.5, false, &hint, r[2] * 0.6, [0.62, 0.68, 0.76, 1.0]);
+    if lines.is_empty() {
+        d.text(r[0] + 12.0, r[1] + 40.0, 12.0, false, "No transmissions yet.", r[2] - 24.0, [0.7, 0.74, 0.8, 1.0]);
+        return;
+    }
+    let (x, tw) = (r[0] + 12.0, r[2] - 24.0);
+    let mut y = r[1] + 34.0;
+    for t in lines.iter().skip(offset) {
+        let body_lines = wrap(d, &t.text, 11.5, tw - 70.0, 3);
+        let need = 16.0 + body_lines.len() as f32 * 13.5 + 6.0;
+        if y + need > r[1] + r[3] - 6.0 {
+            break;
+        }
+        let rgb = t.rgb();
+        let secs = t.tick / crate::sim::TICK_HZ;
+        let clock = format!("{:02}:{:02}", secs / 60, secs % 60);
+        d.text(x, y, 11.0, true, &clock, 60.0, [0.62, 0.68, 0.76, 1.0]);
+        let speaker = if t.speaker.is_empty() { "TRANSMISSION".to_string() } else { t.speaker.to_uppercase() };
+        d.text(x + 70.0, y, 12.0, true, &speaker, tw - 70.0, [rgb[0], rgb[1], rgb[2], 1.0]);
+        for (k, l) in body_lines.iter().enumerate() {
+            d.text(x + 70.0, y + 16.0 + k as f32 * 13.5, 11.5, false, l, tw - 70.0, [0.92, 0.94, 0.98, 1.0]);
+        }
+        y += need;
+    }
+}
+
 /// Greedy word wrap into at most `max` lines (the last one ellipsised).
 pub fn wrap(d: &Draw, text: &str, px: f32, width: f32, max: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();

@@ -1808,6 +1808,41 @@ fn snapshot_select_parity(s: &mut PlaySession, what: &str) -> bool {
             s.ui.transmissions.update(0.5, None);
             true
         }
+        // Phase 101: the transmission log viewer with a few lines of Operation Black Day.
+        "tlog" => {
+            let lib = crate::transmission::voice_library(None);
+            let lines = [
+                (
+                    0,
+                    "[HQ]: Like Hall said, your first objective is to assault and destroy the two Order bases located to your north. HQ out.",
+                    "X01_HQ_M01_02881",
+                ),
+                (
+                    100,
+                    "[Fletcher]: You just gated into a hell of a mess, Colonel, but I'm glad you're here.",
+                    "X01_Fletcher_M01_03419",
+                ),
+                (
+                    200,
+                    "[HQ]: We're uploading the Percival schematic to your ACU; it's a siege assault bot modified to cross water. HQ out.",
+                    "X01_HQ_M01_04230",
+                ),
+                (
+                    450,
+                    "[Gari]: On this day, the Coalition will fall. No one will escape our wrath.",
+                    "X01_Gari_M01_04005",
+                ),
+                (3160, "[HQ]: Air defences at the LZ are up. HQ out.", "X01_HQ_M01_05103"),
+            ];
+            for (tick, text, cue) in lines {
+                let t = crate::transmission::Transmission::from_say(text, Some(cue), &lib);
+                s.ui.transmissions.push(crate::transmission::Transmission { tick, ..t });
+                s.ui.transmissions.update(0.1, None);
+                s.ui.transmissions.update(60.0, None);
+            }
+            s.ui.transmission_log = Some(0);
+            true
+        }
         "econ" => {
             let Some(f) = fac else { return false };
             for (i, t) in [&f.generator, &f.generator, &f.factory].iter().enumerate() {

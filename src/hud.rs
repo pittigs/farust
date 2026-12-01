@@ -1270,6 +1270,9 @@ fn build_hud_geometry_impl(
         {
             crate::hud_parity::draw_transmission(&mut d, session, r);
         }
+        if session.ui.transmission_log.is_some() && !session.menu.is_open() && !session.nis_letterbox() {
+            crate::hud_parity::draw_transmission_log(&mut d, session);
+        }
     }
 
     // 3c. Replay timeline (progress, seek, pause, speed, perspective)
