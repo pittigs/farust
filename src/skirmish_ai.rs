@@ -2787,16 +2787,20 @@ impl Smart {
 
     fn pick_factory_upgrade(&self, v: &View) -> Option<(UnitId, String)> {
         let p = v.p;
-        if !p.fac_upgrade || v.factories.iter().any(|f| upgrading(f)) || (v.want.pgens > 0 && !p.tech_push) {
+        // Phase 101b: a water-locked campaign army has nothing to build at T1 (no amphibious
+        // tier-1 units), so its land factories go to T2 / T3 without waiting for the income
+        // thresholds — the normal AI otherwise sat on Op 1's landing zone with a dozen guards.
+        let wl = self.water_locked(v);
+        if !p.fac_upgrade || v.factories.iter().any(|f| upgrading(f)) || (v.want.pgens > 0 && !p.tech_push && !wl) {
             return None;
         }
         let inc = v.inc_m_s();
         let lands: Vec<&&Unit> = v.factories.iter().filter(|f| f.role == Role::Factory).collect();
-        if lands.len() < 2 {
+        if lands.len() < 2 && !wl {
             return None;
         }
         let maxed = v.count(Role::Factory) >= v.want.land;
-        if !(maxed || v.mass_float()) {
+        if !(maxed || v.mass_float() || wl) {
             return None;
         }
         let mut cands: Vec<&&Unit> = v
@@ -2804,8 +2808,8 @@ impl Smart {
             .iter()
             .filter(|f| p.tech_push || (is_idle(f) && f.production.is_empty()))
             .filter(|f| match (f.role, f.tier) {
-                (Role::Factory, 1) => inc >= p.fac_t2_income,
-                (Role::Factory, 2) => inc >= p.fac_t3_income,
+                (Role::Factory, 1) => inc >= p.fac_t2_income || wl,
+                (Role::Factory, 2) => inc >= p.fac_t3_income || (wl && inc >= p.fac_t2_income),
                 (Role::AirFactory, 1) => p.micro && inc >= 30,
                 // Phase 80: destroyers / battleships need upgraded naval factories.
                 (Role::NavalFactory, 1) => p.navy && inc >= p.fac_t2_income + 5,

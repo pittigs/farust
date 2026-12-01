@@ -1809,6 +1809,9 @@ pub fn run_headless_on(
                     g.2 += u.pos.y / crate::sim::SCALE;
                     g.3 += i64::from(u.formation != 0);
                 }
+                for l in w.formation_debug(army) {
+                    out(format!("            A{army} {l}"));
+                }
                 if let Some(ai) = ais.iter().find(|ai| ai.army == army) {
                     out(format!("            A{army} ai: {}", ai.army_status(&w)));
                 }
