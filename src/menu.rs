@@ -8,6 +8,7 @@ mod mod_browser_screen;
 mod options_screen;
 mod patch_notes_screen;
 mod profile_screen;
+mod steam_screen;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -160,6 +161,8 @@ pub enum ScreenId {
     FirstRun(FirstRunStep),
     /// Phase 96: bundled changelog and the latest release's notes.
     PatchNotes,
+    /// Phase 86: Steam lobbies, friends and invites (feature `steam`, Steam running).
+    Steam,
 }
 
 impl FromStr for ScreenId {
@@ -187,8 +190,9 @@ impl FromStr for ScreenId {
             "first-run-language" => Ok(ScreenId::FirstRun(FirstRunStep::Language)),
             "first-run-start" => Ok(ScreenId::FirstRun(FirstRunStep::Start)),
             "patch-notes" | "changelog" | "whats-new" => Ok(ScreenId::PatchNotes),
+            "steam" => Ok(ScreenId::Steam),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes)"
+                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam)"
             )),
         }
     }
@@ -394,6 +398,14 @@ enum Action {
     ModBrowserPage(i8),
     ModBrowserSelect(usize),
     ModBrowserInstall,
+    // Phase 86 Steam
+    SteamTogglePublic,
+    SteamHost,
+    SteamRefresh,
+    SteamSelect(usize),
+    SteamJoin,
+    SteamInviteDialog,
+    SteamInvite(usize),
     // Phase 96 patch notes / update notice
     PatchNotesScroll(i32),
     OpenReleasePage,
@@ -514,6 +526,8 @@ struct MenuState {
     settings_file: Option<PathBuf>,
     /// Phase 96: update check, patch notes scroll and the legacy replay worker.
     update: patch_notes_screen::UpdatePage,
+    /// Phase 86: Steam lobbies / friends / presence (feature `steam`).
+    steam: steam_screen::SteamUi,
 }
 
 impl MenuState {
@@ -603,6 +617,7 @@ impl MenuState {
             options: options_screen::OptionsState::default(),
             settings_file: if cfg!(test) { None } else { settings::settings_path() },
             update: patch_notes_screen::UpdatePage::default(),
+            steam: steam_screen::SteamUi::default(),
         };
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
@@ -659,7 +674,13 @@ impl MenuState {
             st.refresh_mods();
         }
         st.ensure_lobby_preview_image();
-        if let Some(ref target) = opts.connect_lobby {
+        if let Some(lobby) = opts.connect_lobby.as_deref().and_then(crate::steam_net::parse_connect_string) {
+            // Phase 86: `+connect_lobby <Steam lobby id>` (Steam launch / invite).
+            st.join_steam_lobby(lobby);
+            if crate::steam_net::global().is_none() {
+                st.screen = ScreenId::Multiplayer;
+            }
+        } else if let Some(ref target) = opts.connect_lobby {
             st.mp_join_addr = target.clone();
             if let Err(e) = st.start_join_lobby() {
                 st.screen = ScreenId::Multiplayer;
@@ -1167,6 +1188,13 @@ impl MenuState {
                     self.browser.start_fetch(&rv);
                 }
             }
+            ScreenId::Steam => {
+                if let Some(api) = crate::steam_net::global() {
+                    api.request_lobby_list();
+                    api.request_friends();
+                    self.set_status("Steam: friends' lobbies, public farust lobbies and invites", false);
+                }
+            }
             ScreenId::Multiplayer => {
                 self.mp_join_addr = self.settings.last_host.clone();
                 self.mp_rendezvous = settings::effective_rendezvous(Some(&self.settings));
@@ -1222,6 +1250,7 @@ impl MenuState {
             ScreenId::ModBrowser => self.draw_mod_browser(c),
             ScreenId::FirstRun(_) => self.draw_first_run(c),
             ScreenId::PatchNotes => self.draw_patch_notes(c),
+            ScreenId::Steam => self.draw_steam(c),
         }
     }
 
@@ -1243,6 +1272,7 @@ impl MenuState {
             ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
             ScreenId::FirstRun(_) => self.first_run_widgets(w, h),
             ScreenId::PatchNotes => self.patch_notes_widgets(w, h),
+            ScreenId::Steam => self.steam_widgets(w, h),
         }
     }
 
@@ -1500,6 +1530,10 @@ impl MenuState {
             (Rect::new(right_x + 24.0, py + ph - 58.0, col_w - 48.0, 40.0), Action::JoinLobby),
             (f.footer_button(0, false, 160.0), Action::BackToMain),
         ]
+        .into_iter()
+        // Phase 86: STEAM only in steam builds with Steam running.
+        .chain(crate::steam_net::global().map(|_| (f.footer_button(1, false, 160.0), Action::Go(ScreenId::Steam))))
+        .collect()
     }
 
     fn draw_mp_hub(&self, c: &mut Canvas) {
@@ -1589,6 +1623,7 @@ impl MenuState {
                     c.text_field(r, &shown, self.focus == FocusField::MpPassword, "no password", st);
                 }
                 Action::Go(ScreenId::LobbyBrowser) => c.button(r, "BROWSE PUBLIC LOBBIES", st),
+                Action::Go(ScreenId::Steam) => c.button(r, "STEAM", WState { primary: true, ..st }),
                 Action::BackToMain => c.button(r, "BACK", st),
                 _ => {}
             }
@@ -1612,6 +1647,8 @@ impl MenuState {
                 let mw = left_w - 24.0;
                 if host.invite_code.is_some() {
                     out.push((Rect::new(c.x + left_w - 134.0, c.y + 8.0, 122.0, 24.0), Action::MpCopyInviteCode));
+                } else if self.steam.lobby.is_some() {
+                    out.push((Rect::new(c.x + left_w - 134.0, c.y + 8.0, 122.0, 24.0), Action::Go(ScreenId::Steam)));
                 }
                 // Phase 70: a co-op lobby plays the host's briefed operation (no map choice).
                 if st.coop.is_none() {
@@ -1676,6 +1713,10 @@ impl MenuState {
                 None => format!("Connecting to {}", cl.addr),
             },
             MpSession::None => "Disconnected".to_string(),
+        };
+        let subtitle = match self.steam_lobby_suffix() {
+            Some(s) => format!("{s}  |  {subtitle}"),
+            None => subtitle,
         };
         c.chrome(&f, "MULTIPLAYER LOBBY", &subtitle);
 
@@ -1840,6 +1881,7 @@ impl MenuState {
             match act {
                 Action::LeaveMpLobby => c.button(r, "LEAVE", st),
                 Action::MpCopyInviteCode => c.button(r, "COPY CODE", WState { primary: true, ..st }),
+                Action::Go(ScreenId::Steam) => c.button(r, "STEAM INVITE", WState { primary: true, ..st }),
                 Action::MpHostNextMap => {
                     let lbl = lobby_state.map(|s| format!("Map: {}", s.map_name)).unwrap_or_default();
                     c.cycler(r, &lbl, st);
@@ -2617,6 +2659,13 @@ impl MenuState {
             | Action::ModBrowserSelect(_)
             | Action::ModBrowserInstall => self.mod_browser_click(act),
             Action::PatchNotesScroll(_) | Action::OpenReleasePage => self.patch_notes_click(act),
+            Action::SteamTogglePublic
+            | Action::SteamHost
+            | Action::SteamRefresh
+            | Action::SteamSelect(_)
+            | Action::SteamJoin
+            | Action::SteamInviteDialog
+            | Action::SteamInvite(_) => self.steam_click(act),
             Action::CampaignSelect(_)
             | Action::CampaignDifficulty
             | Action::CampaignBriefing
@@ -3650,6 +3699,8 @@ impl ApplicationHandler for ShellApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let ActiveMode::Match(ref mut play) = self.active {
+            // Phase 86: rich presence while playing (and Steam invites queue a notice).
+            self.state.poll_steam(true);
             play.about_to_wait(event_loop);
             if let Some(exit) = play.take_exit() {
                 self.handle_play_exit(event_loop, exit);
@@ -3659,6 +3710,8 @@ impl ApplicationHandler for ShellApp {
 
         self.sync_menu_voice();
         let mp_dirty = self.poll_mp(event_loop);
+        // `poll_mp` may just have entered a match (session handed over): keep the Steam lobby.
+        let steam_dirty = self.state.poll_steam(matches!(self.active, ActiveMode::Match(_)));
         let profile_dirty = self.state.poll_profile();
         let browser_dirty = self.state.poll_browser();
         let mod_browser_dirty = self.state.poll_mod_browser();
@@ -3672,6 +3725,7 @@ impl ApplicationHandler for ShellApp {
         }
         if let ActiveMode::Menu(Some(ref gpu)) = self.active {
             if mp_dirty
+                || steam_dirty
                 || profile_dirty
                 || browser_dirty
                 || mod_browser_dirty

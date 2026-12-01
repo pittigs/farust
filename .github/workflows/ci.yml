@@ -3,6 +3,7 @@
 # that need the game skip themselves, everything else uses the built-in test catalog.
 # Phase 58: clippy denies warnings (host + Windows / macOS targets) and rustfmt is checked.
 # macos-13 is retired; macos-15-intel is the x86_64 macOS runner.
+# Phase 86: the lint job also clippies `--features steam` (Steamworks, off by default).
 # Phase 91: perf gate - the head's sim ticks/s (synthetic battle, `farust sim-profile`) must
 # stay within 10 % of the base commit's, both built and measured in the same job.
 name: CI
@@ -53,6 +54,11 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy (warnings are errors)
         run: cargo clippy --release --all-targets --locked -- -D warnings
+      # Phase 86: the optional Steamworks binding. steamworks-sys bundles the SDK headers and
+      # libsteam_api, so this needs no download; it is only type-checked / linted, never run
+      # (and never part of a release artifact - see docs/STEAM.md, licensing).
+      - name: Clippy with the steam feature
+        run: cargo clippy --release --all-targets --locked --features steam -- -D warnings
       - name: Cross-target clippy (Windows, macOS arm64 / x86_64; type-checks tests too)
         run: |
           for target in x86_64-pc-windows-gnu aarch64-apple-darwin x86_64-apple-darwin; do

@@ -91,7 +91,7 @@ impl OptTab {
             Self::Audio => &[R::Master, R::Music, R::Sfx, R::Voice, R::Ambient, R::UiSound],
             Self::Camera => &[R::ScrollSpeed, R::ZoomSpeed, R::EdgeScroll],
             Self::Controls => &[R::KeyBindings, R::CardHotkeys, R::Gamepad, R::PadDeadzone, R::PadSpeed, R::PadInvert],
-            Self::Network => &[R::PlayerName, R::LastHost, R::Rendezvous, R::ForceRelay],
+            Self::Network => &[R::PlayerName, R::LastHost, R::Rendezvous, R::ForceRelay, R::SteamAppId],
             Self::Accessibility => &[R::Colorblind, R::Subtitles, R::UiScale, R::MouseSwap],
             Self::Interface => &[
                 R::UiTheme,
@@ -152,6 +152,8 @@ pub enum OptRow {
     LastHost,
     Rendezvous,
     ForceRelay,
+    /// Phase 86: Steam App ID of `steam` builds (480 / off / a custom id from the file).
+    SteamAppId,
     Colorblind,
     Subtitles,
     UiScale,
@@ -230,6 +232,7 @@ impl OptRow {
             R::LastHost => "last_host",
             R::Rendezvous => "rendezvous_server",
             R::ForceRelay => "force_relay",
+            R::SteamAppId => "steam_app_id",
             R::Colorblind => "colorblind",
             R::Subtitles => "subtitles",
             R::UiScale => "ui_scale",
@@ -273,6 +276,7 @@ impl OptRow {
             | R::Aa
             | R::RenderScale
             | R::BatteryCap
+            | R::SteamAppId
             | R::UiScale
             | R::UiTheme
             | R::Language
@@ -296,7 +300,9 @@ impl OptRow {
     pub fn apply(self) -> Apply {
         use OptRow as R;
         match self {
-            R::Resolution | R::Fullscreen | R::Vsync | R::MapsDir | R::ModsDir | R::UpdateCheck => Apply::OnSave,
+            R::Resolution | R::Fullscreen | R::Vsync | R::MapsDir | R::ModsDir | R::UpdateCheck | R::SteamAppId => {
+                Apply::OnSave
+            }
             R::Preset
             | R::Shadows
             | R::Water
@@ -352,6 +358,7 @@ impl OptRow {
             R::LastHost => ("ui.default_host", "Default Host"),
             R::Rendezvous => ("ui.opt.rendezvous", "Rendezvous Server"),
             R::ForceRelay => ("ui.opt.force_relay", "Always Use Relay"),
+            R::SteamAppId => ("ui.opt.steam_app_id", "Steam App ID"),
             R::Colorblind => ("ui.colorblind", "Colour-blind Mode"),
             R::Subtitles => ("ui.subtitles", "Subtitles"),
             R::UiScale => ("ui.ui_scale", "UI Scale"),
@@ -599,6 +606,7 @@ impl MenuState {
             OptRow::Gamepad => d.gamepad = !d.gamepad,
             OptRow::PadInvert => d.pad_invert_y = !d.pad_invert_y,
             OptRow::ForceRelay => d.force_relay = !d.force_relay,
+            OptRow::SteamAppId => d.steam_app_id = crate::steam_net::next_app_id_choice(d.steam_app_id),
             OptRow::Colorblind => d.colorblind = !d.colorblind,
             OptRow::Subtitles => d.subtitles = !d.subtitles,
             OptRow::MouseSwap => d.mouse_swap = !d.mouse_swap,
@@ -884,6 +892,13 @@ impl MenuState {
                     OptRow::BatteryCap => match d.battery_fps_cap {
                         0 => tr("ui.off", "OFF"),
                         c => format!("{c} FPS"),
+                    },
+                    OptRow::SteamAppId => match d.steam_app_id {
+                        0 => tr("ui.off", "OFF"),
+                        crate::steam_net::DEFAULT_APP_ID => {
+                            format!("480 ({})", tr("ui.opt.steam_test_app", "SPACEWAR TEST APP"))
+                        }
+                        id => id.to_string(),
                     },
                     OptRow::UiTheme => d.ui_theme.label().to_string(),
                     OptRow::Language => crate::loc::language_display_name(lang),

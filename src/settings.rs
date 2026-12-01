@@ -270,6 +270,10 @@ pub struct Settings {
     /// Phase 96: check GitHub once a day for a newer release (opt-in, default off; asked on the
     /// first-run wizard's last page; `FARUST_UPDATE_CHECK`). See [`crate::update_check`].
     pub update_check: bool,
+    /// Phase 86: Steam App ID the `steam` build initialises with (`FARUST_STEAM_APP_ID`;
+    /// default 480 = Valve's public "Spacewar" test app, `0` = Steam off). Ignored by builds
+    /// without the `steam` feature. See [`crate::steam_net`].
+    pub steam_app_id: u32,
     /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
     /// a key binding for an action that no longer exists), kept verbatim and written back.
     pub unknown: Vec<(String, String)>,
@@ -406,6 +410,7 @@ impl Default for Settings {
             low_end: false,
             battery_fps_cap: BATTERY_CAP_DEFAULT,
             update_check: false,
+            steam_app_id: crate::steam_net::DEFAULT_APP_ID,
             unknown: Vec::new(),
         }
     }
@@ -487,7 +492,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 47] = [
+pub const KEYS: [&str; 48] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -535,6 +540,7 @@ pub const KEYS: [&str; 47] = [
     "low_end",
     "battery_fps_cap",
     "update_check",
+    "steam_app_id",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -736,6 +742,7 @@ impl Settings {
             "low_end" => self.low_end = parse_bool(v)?,
             "battery_fps_cap" => self.battery_fps_cap = parse_battery_cap(v)?,
             "update_check" => self.update_check = parse_bool(v)?,
+            "steam_app_id" => self.steam_app_id = crate::steam_net::parse_app_id(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -800,6 +807,7 @@ impl Settings {
             "low_end" => b(self.low_end),
             "battery_fps_cap" => self.battery_fps_cap.to_string(),
             "update_check" => b(self.update_check),
+            "steam_app_id" => self.steam_app_id.to_string(),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -1059,6 +1067,7 @@ pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String
     env("FARUST_LOW_END", &mut |v| parse_bool(v).map(|b| s.low_end = b).is_ok());
     env("FARUST_BATTERY_CAP", &mut |v| parse_battery_cap(v).map(|c| s.battery_fps_cap = c).is_ok());
     env("FARUST_UPDATE_CHECK", &mut |v| parse_bool(v).map(|b| s.update_check = b).is_ok());
+    env("FARUST_STEAM_APP_ID", &mut |v| crate::steam_net::parse_app_id(v).map(|id| s.steam_app_id = id).is_ok());
     // Multipliers (`1.5`) map onto the percentage settings, clamped to the menu's range.
     env("FARUST_FX_DENSITY", &mut |v| {
         let pct = |f: f32| (f * 100.0).round().clamp(EFFECT_DENSITY_RANGE.0 as f32, EFFECT_DENSITY_RANGE.1 as f32);
@@ -1240,6 +1249,12 @@ pub fn force_relay() -> bool {
 /// `FARUST_PROFILE=overlay`).
 pub fn perf_overlay() -> bool {
     effective().perf_overlay
+}
+
+/// Phase 86: the Steam App ID in effect (`steam_app_id`, `FARUST_STEAM_APP_ID`; `0` = off).
+#[cfg_attr(not(feature = "steam"), allow(dead_code))]
+pub fn steam_app_id() -> u32 {
+    effective().steam_app_id
 }
 
 /// Phase 96: the opt-in update check is on (`update_check`, `FARUST_UPDATE_CHECK`).
@@ -1552,6 +1567,7 @@ mod tests {
             low_end: true,
             battery_fps_cap: 45,
             update_check: true,
+            steam_app_id: 2_000_000,
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();

@@ -40,6 +40,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_LOW_END` | `low_end` | Graphics → Low-End Mode | `1` → `true` | low-end mode: half-rate shadows / water, frame-time effect budgets, 4 threads |
 | `FARUST_BATTERY_CAP` | `battery_fps_cap` | Graphics → Battery Frame Cap | `45` → `45` | frame cap on battery power (0 = off) |
 | `FARUST_UPDATE_CHECK` | `update_check` | Interface → Check for Updates | `1` → `true` | check GitHub once a day for a newer release (opt-in; one plain GET, nothing else sent) |
+| `FARUST_STEAM_APP_ID` | `steam_app_id` | Network → Steam App ID | `2000000` → `2000000` | Steam App ID of `steam` builds (default 480 = Valve's Spacewar test app; 0 = Steam off) |
 
 ### Developer / debugging (env-only)
 
@@ -149,6 +150,16 @@ verbatim and reported. Fixtures of every earlier format live in `tests/fixtures/
 | 11 | 93 | schema, voice_volume, ambient_volume, ui_volume, effect_density, lod_detail, perf_overlay, scroll_speed, zoom_speed, force_relay, record_replays, crash_reports, maps_dir, mods_dir | `music_volume=80` (the old default, which never reached the mixer) → `100`; graphics matching the Phase 92 LOW / MEDIUM preset gain that preset's effect density and detail distance |
 | 12 | 94 | render_scale, low_end, battery_fps_cap | |
 | 13 | 96 | update_check | |
+| 14 | 86 | steam_app_id | |
+
+## Steam App ID (Phase 86)
+
+**Steam App ID** (`steam_app_id`, default **480**, Options → Network, `FARUST_STEAM_APP_ID`)
+is only read by builds made with `--features steam` (see `docs/STEAM.md`). 480 is Valve's
+public test app "Spacewar": friends see you as playing *Spacewar*, and its lobby list is
+shared with every other developer testing on 480 (farust filters by its own lobby metadata
+and protocol version). `0` turns Steam off in a steam build; a real App ID can be dropped in
+here once the project has one. A change takes effect on the next start.
 
 ## Update check (Phase 96)
 

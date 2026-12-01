@@ -556,7 +556,35 @@ The update check is **off** by default (first-run wizard / Options → Interface
 Updates); when on, the menu asks GitHub at most once a day and sends nothing but the request.
 The PATCH NOTES screen shows `docs/CHANGELOG.md` and the newest release's notes.
 
+## Step 86 — Steam (optional `steam` build feature)
+
+Steam lobbies, friend invites, rich presence and the Steam Datagram Relay, so friends play
+without open ports or a rendezvous server. **Off by default** — default builds and CI
+artifacts contain no Steam code. Details: [docs/STEAM.md](docs/STEAM.md).
+
+```sh
+cargo build --release --features steam      # libsteam_api is copied next to the binary
+./target/release/farust                     # MULTIPLAYER -> STEAM: host / join / invite
+./target/release/farust steam-smoke --public
+```
+
+- farust uses Valve's public test **App ID 480 ("Spacewar")**: friends see you playing
+  *Spacewar*, **everyone needs the Steam client running and logged in**, and accepting an
+  invite needs farust already running. 480 is shared with every Steamworks developer, so
+  lobby lists are filtered by farust's lobby metadata and protocol version. 480 is not for
+  store releases; a real App ID goes into Options → Network → Steam App ID
+  (`steam_app_id`, `FARUST_STEAM_APP_ID`; `0` = off).
+- The farust lobby and lockstep protocols run unchanged through an SDR tunnel (no protocol
+  change; the same hashes as direct TCP).
+- **Licensing:** a binary built with `--features steam` links Valve's proprietary
+  `libsteam_api`. Building it for yourself is fine; *distributing* such a binary needs a GPL
+  linking exception from the copyright holder — a proposed text is in
+  [docs/STEAM.md](docs/STEAM.md#licensing--read-before-distributing-a-steam-build) (not in
+  effect).
+
 ## License
 
 FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).
 It contains no Forged Alliance assets; an installed copy of the game is required and is only read.
+The optional `steam` build feature links the proprietary Steamworks SDK; see
+[docs/STEAM.md](docs/STEAM.md) before distributing such a build.

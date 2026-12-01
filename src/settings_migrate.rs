@@ -23,12 +23,13 @@
 //! | 11 | 93 | schema, voice/ambient/ui volume, effect_density, lod_detail, perf_overlay, scroll/zoom speed, force_relay, record_replays, crash_reports, maps_dir, mods_dir | `music_volume=80` → `100`; LOW / MEDIUM preset graphics gain the preset's effect density and detail |
 //! | 12 | 94 | render_scale, low_end, battery_fps_cap | |
 //! | 13 | 96 | update_check | |
+//! | 14 | 86 | steam_app_id | |
 //!
 //! Unknown keys are not dropped here: [`crate::settings::Settings::parse`] keeps them verbatim
 //! (and reports them), so a file from a newer version survives a save by this one.
 
 /// The current settings format.
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// One settings format: the keys its options screen introduced.
 #[derive(Debug, Clone, Copy)]
@@ -39,7 +40,7 @@ pub struct Format {
     pub added: &'static [&'static str],
 }
 
-pub const FORMATS: [Format; 13] = [
+pub const FORMATS: [Format; 14] = [
     Format {
         schema: 1,
         phase: "20",
@@ -93,6 +94,7 @@ pub const FORMATS: [Format; 13] = [
     },
     Format { schema: 12, phase: "94", added: &["render_scale", "low_end", "battery_fps_cap"] },
     Format { schema: 13, phase: "96", added: &["update_check"] },
+    Format { schema: 14, phase: "86", added: &["steam_app_id"] },
 ];
 
 /// One `key=value` line of the file.
@@ -397,6 +399,15 @@ mod tests {
                     assert!(s.low_end);
                     assert_eq!(s.battery_fps_cap, 45);
                     assert!(!s.update_check);
+                }),
+            ),
+            (
+                "v13_phase96.ini",
+                13,
+                Box::new(|s: &Settings| {
+                    // The Phase 96 opt-in survives; the Phase 86 Steam App ID gets its default.
+                    assert!(s.update_check);
+                    assert_eq!(s.steam_app_id, crate::steam_net::DEFAULT_APP_ID);
                 }),
             ),
         ]

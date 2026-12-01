@@ -5,11 +5,22 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/pittigs/farust"
 
+[features]
+default = []
+# Phase 86: Steamworks (Steam lobbies, friend invites, rich presence, Steam Datagram Relay).
+# OFF by default: it links Valve's proprietary libsteam_api (shipped inside steamworks-sys),
+# which a GPL binary may only be distributed with under a linking exception - see
+# docs/STEAM.md. Default builds and CI artifacts never contain it.
+steam = ["dep:steamworks"]
+
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
 # Phase 123: Ogg Vorbis decoding for `farust asset import` sound import (pure Rust).
 lewton = "=0.10.2"
 png = "0.17"
+# Phase 86 (feature `steam` only): steamworks-rs, pinned (0.13.1, May 2026). steamworks-sys
+# 0.13.0 bundles the Steamworks SDK headers and the libsteam_api redistributables.
+steamworks = { version = "=0.13.1", optional = true }
 pollster = "0.4"
 wgpu = "24"
 winit = "0.30"

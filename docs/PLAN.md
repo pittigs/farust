@@ -2462,9 +2462,96 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   lobby-only (in-game chat moderation is Phase 110); no server-side abuse limits on publish
   rate; still no ranked-queue button in the menu (Phase 84 leftover).
 
-### Phase 86 — Steamworks (in progress — claimed by the "Continue Phased Work Plan" session; App ID 480 workaround approved by the user)
+### Phase 86 — Steamworks (done, optional `steam` feature on test App ID 480; two-machine SDR play not yet tested live)
 - Steam lobbies, friend invites, rich presence, Steam Datagram Relay transport.
-- Blocked until a Steam App ID exists.
+- Was blocked on a Steam App ID; the user approved Valve's public test App ID **480
+  ("Spacewar")** as a workaround (the project is for the user and friends, no store release).
+  Consequences, documented in `docs/STEAM.md` and the README: players show as *Spacewar*,
+  everyone needs Steam running and logged in, accepting an invite needs farust already
+  running (Steam would launch Spacewar), 480's lobby list is shared with every Steamworks
+  developer (always filtered by farust metadata + protocol), and 480 is not for public store
+  releases. The App ID is a setting: `steam_app_id` (default 480, `0` = Steam off; Options →
+  Network → Steam App ID; `FARUST_STEAM_APP_ID`, a player variable in the Phase 93 inventory;
+  settings schema 14 with a v13 fixture).
+- **Licensing / build**: all Steam code is behind the cargo feature `steam`, **off by
+  default** — default builds, tests and CI artifacts contain no SDK. `steamworks` (steamworks-rs)
+  pinned `=0.13.1` (May 2026, MIT/Apache); `steamworks-sys` 0.13.0 bundles the SDK headers and
+  the redistributables (`libsteam_api.so` x86-64 / arm64, `steam_api64.dll`,
+  `libsteam_api.dylib`), so no download is needed. `build.rs` (steam only) links with
+  `rpath $ORIGIN` / `@executable_path` and copies the redistributable next to the binary.
+  Distributing a steam binary links a proprietary library and needs a GPL linking exception
+  from the copyright holder: a proposed GPLv3 section 7 additional permission is in
+  `docs/STEAM.md` (`LICENSE` unchanged).
+- **Runtime**: Steam starts only for the interactive menu and `farust steam-status` /
+  `steam-smoke` (never for snapshots, tools, tests, `host` / `join`). `Client::init_app(id)`
+  sets `SteamAppId` / `SteamGameId` (no `steam_appid.txt` needed); no
+  `RestartAppIfNecessary` (with 480 it would start Spacewar). Steam not running / not logged in
+  / App ID 0 → one clear line (`steam: Steam is not available (...) - continuing without
+  Steam`) and the game runs without the STEAM screen. A missing `libsteam_api` next to a
+  steam binary is refused by the OS loader before `main` (load-time linking; documented). One
+  service thread owns the client (callbacks, commands, tunnels); a clean `SteamAPI_Shutdown`
+  on exit (without it Steam's socket thread asserted at process exit in the first live run).
+- **Design** (`src/steam_net.rs`, always compiled and tested; `src/steam_client.rs`, feature
+  only): the Steam lobby is the discovery / invite layer, the farust lobby (Phase 20/85: slots,
+  votes, balance, password, bans, map + mod sync, chat) and the lockstep turn stream run
+  unchanged over TCP through an **SDR tunnel**: on the host every accepted Steam networking
+  socket (P2P by SteamID, virtual port 86) is bridged to the lobby's `127.0.0.1` port; on a
+  client a `127.0.0.1` listener bridges each local connection to the host's SteamID (so Phase
+  64 rejoins reconnect through a fresh SDR connection). Tunnel framing: `Hello{tunnel v1,
+  farust protocol}` → `Welcome` / `Reject(reason)`, then `Data` chunks ≤ 60 KiB verbatim,
+  `Ping`/`Pong` each second (smoothed RTT + Steam's own ping, shown in the lobby subtitle),
+  `Close`; back-pressure both ways (Steam `LimitExceeded` → queue, TCP `WouldBlock` →
+  buffer). The bytes are untouched, so the wire is unchanged: **PROTOCOL_VERSION stays 26,
+  RULES_VERSION 20, golden hashes unchanged**. The SDR side is a trait pair (`SdrBackend` /
+  `SdrLink`) with a mock in the tests. Steam-hosted farust lobbies bind `127.0.0.1` only
+  (no open port, no rendezvous).
+- **Lobbies**: metadata `farust_game=farust`, `farust_proto`, `farust_build`, `farust_host`
+  (SteamID), `farust_port`, `name`, `map`, `players`, `max_players`, `mode`, `password`,
+  `state`; friends-only or public; kept in step with the farust lobby (`state=playing` at
+  START). The public list is filtered on Steam's side (string + numeric filter, worldwide,
+  50) and again by `parse_lobby` (foreign / other-protocol / host-less lobbies dropped). A
+  joined lobby that fails the filter is left with a reason.
+- **Invites / presence**: STEAM INVITE DIALOG (overlay — only when launched through Steam),
+  per-friend INVITE (`InviteUserToGame` with the connect string), `GameLobbyJoinRequested` /
+  `GameRichPresenceJoinRequested` and the launch argument `+connect_lobby <lobby id>` join the
+  lobby (the existing `+connect_lobby <code | host:port>` keeps working). Rich presence:
+  `status` ("In the main menu" / "In a lobby: MAP (n/max)" / "In a match: MODE - N min"),
+  `connect`, `steam_player_group(_size)`, `farust_proto` / `farust_lobby` (friends' lobbies
+  are discovered from these); `steam_display` `#Status_*` tokens only for a real App ID
+  (template `packaging/steam/rich_presence.vdf`; 480's tokens are Spacewar's).
+- **Menu**: MULTIPLAYER → **STEAM** (footer button, only in a steam build with Steam up):
+  HOST STEAM LOBBY (+ PUBLIC checkbox), FRIENDS & LOBBIES (friends' lobbies, public farust
+  lobbies, online friends with INVITE while in a lobby), REFRESH, JOIN, STEAM INVITE DIALOG,
+  RETURN TO LOBBY; the lobby room gets STEAM INVITE and `STEAM LOBBY <id>, relay N ms` in its
+  subtitle; leaving the session leaves the Steam lobby; invites during a match are deferred.
+- Verified: `cargo fmt --check`, clippy `-D warnings` (default, `--features steam`, and the
+  three cross targets on default features), `FA_PATH=/nonexistent cargo test --release`
+  768 passed / 0 failed / 1 ignored.
+- **CI**: the lint job also runs `cargo clippy --features steam` on Linux (SDK bundled by the
+  crate; type-check / lint only, never run).
+- **Tested** — mocked (default features, `cargo test`): metadata round trip + filtering,
+  connect strings, presence keys (480 vs own App ID, VDF tokens), tunnel codec, 3 MB echoed
+  byte-exact through the tunnel with a 4-message send queue (back-pressure), protocol-mismatch
+  rejection, the Phase 85 lobby (join, ready, chat, START, handover, a turn) over the tunnel,
+  a 2-player 600-tick lockstep match over the tunnel ending on the **same hash as direct TCP**
+  with the tunnel RTT measured, STEAM screen rows / metadata / no-Steam fallback.
+  **Live** on this machine (Steam running, one account), `farust steam-smoke --public`: init
+  as App ID 480, public lobby created with farust metadata + SDR listen socket, the filtered
+  public 480 list returned exactly our lobby (no foreign lobbies leaked), rich presence set
+  with the connect string, an SDR tunnel to our own SteamID echoed through the local lobby
+  stand-in (~20 ms, tunnel RTT ~1.8 ms — a self-connection, so Steam likely short-circuited
+  it locally rather than via a relay), clean shutdown (exit 0); `steam-status` OK; the STEAM
+  screen rendered with live Steam data (one-off snapshot). **Not tested live**: two machines /
+  accounts over real SDR relays, invites and "Join game" between real friends, the overlay
+  dialog (no overlay outside a Steam launch), Windows / macOS steam builds (not even
+  type-checked: cross clippy runs default features).
+- Leftovers: host migration (Phase 65) is not available over Steam (peers are reachable only
+  through the host's SteamID); a steam binary missing `libsteam_api` fails at load time (true
+  lazy loading would need replacing steamworks-rs's link-time binding); no Steam auth tickets
+  (the farust lobby's password / bans / install id still apply; any Steam user who knows a
+  public lobby can connect); friends' lobbies need their rich presence (same App ID);
+  `RestartAppIfNecessary` / own App ID setup for a store build; the linking exception is a
+  proposal until the copyright holder adopts it.
 
 ### Arc O — Modding II (87–89)
 

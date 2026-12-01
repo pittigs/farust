@@ -93,6 +93,12 @@ pub const ENV_VARS: &[EnvVar] = &[
         ("1", "true"),
         "check GitHub once a day for a newer release (opt-in; one plain GET, nothing else sent)",
     ),
+    player(
+        "FARUST_STEAM_APP_ID",
+        "steam_app_id",
+        ("2000000", "2000000"),
+        "Steam App ID of `steam` builds (default 480 = Valve's Spacewar test app; 0 = Steam off)",
+    ),
     // --- developer / benchmarking ------------------------------------------------------
     env("FARUST_PROFILE_EXIT", Class::Dev, "print the profiler span table on exit"),
     env("FARUST_PARTICLES", Class::Dev, "=cpu forces the CPU particle fallback"),
