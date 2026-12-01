@@ -14,11 +14,11 @@
 //!   army, trade, territory, tech, APM): the economy decides long games, while army value and
 //!   trade swing with every engagement.
 //! - **Controller** ([`Cfg`]): a velocity-form PI on the lead with a dead-band (±60) and hard
-//!   bounds `0..=1000`. Rate limit: 50 per evaluation (100 per minute) either way; while the
-//!   lead is clear (≥ 150) the gains double and falling may go 150 per evaluation (300 per
-//!   minute). Below level 500 the target lead shifts in the player's favour (`mercy`, up to
-//!   +300 at level 0). It starts at 800 (between `normal` and `hard`); nothing moves before
-//!   the 1-minute warm-up.
+//!   bounds `0..=1000`. Rate limits per 30 s evaluation: rising 50 (100 per minute), falling
+//!   25 (50 per minute); in the first 6 minutes, while the lead is clear (≥ 150), the gains
+//!   double and falling may go 150 (300 per minute) — the calibration phase. Below level 500
+//!   the target lead shifts in the player's favour (`mercy`, up to +350 at level 0). It starts
+//!   at 800 (between `normal` and `hard`); nothing moves before the 1-minute warm-up.
 //! - **Mapping** ([`profile_at`]): the level picks a point on a piecewise-linear path of
 //!   profiles — 0 the soft `data/ai/adaptive-floor.profile`, 500 `normal`, 1000 the tuned
 //!   `hard` — interpolating every knob (switches flip half-way), so eco build rate, decision
@@ -94,10 +94,12 @@ impl Default for Cfg {
         // army is no progress while the other side out-ecos it 2:1; who techs first says
         // little); a start near hard, because a good player's economy only pulls away after
         // 5–8 minutes and a late climb never catches up, while a beginner's is obvious after
-        // one minute (warm-up) and the fast fall gets there within ~3 minutes; a fast rate only
-        // while the lead is clear, rising more slowly than falling (an economy answers late, so a
-        // fast climb overshoots); and mercy, because at equal income a weaker player still
-        // loses the fights.
+        // one minute (warm-up) and the fast fall gets there within ~3 minutes; the fast fall
+        // only in the first 6 minutes and only while the lead is clear, and a slow fall later
+        // (a mid-game army lead over a booming player is temporary — cutting the economy then
+        // loses the late game); rising at 100 / min at most (an economy answers late, so a fast
+        // climb overshoots); and mercy, because at equal income a weaker player still loses the
+        // fights.
         Self {
             start: 800,
             warmup: 600,
@@ -105,12 +107,12 @@ impl Default for Cfg {
             kp: 600,
             ki: 300,
             up: 50,
-            down: 50,
-            fast_until: u64::MAX,
+            down: 25,
+            fast_until: 3_600,
             fast: 150,
             fast_lead: 150,
             fast_up: 50,
-            mercy: 300,
+            mercy: 350,
             weights: [10, 2, 1, 2, 0, 1],
             floor: *floor(),
             mid: Profile::of(Difficulty::Normal),

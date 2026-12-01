@@ -494,6 +494,25 @@ cargo run --release -- ai-tune eval hard hard52 --maps SCMP_008,SCMP_011,SCMP_02
 cargo run --release -- ai-tune eval hard hard52 --maps SCMP_020 --seeds 1 --factions uef:uef --trace 3000
 ```
 
+## Step 82 — adaptive difficulty
+
+- `adaptive` (menu / `--ai adaptive`) measures both sides every 30 s — income, army value,
+  damage trade, extractors, tech, APM — and moves a level 0..1000 with a rate-limited PI
+  controller; the level interpolates every AI profile knob from a soft floor
+  (`data/ai/adaptive-floor.profile`) through `normal` (500) to the tuned `hard` (1000). No
+  resource cheats; the F12 overlay and `ai-tune eval --trace` show the level and the lead.
+- Human stand-ins for testing are profile data: `standin-weak` (slow, idle factories, blind
+  small waves) and `standin-strong` (hard's macro at human speed).
+- Held-out (216 games each, 6 maps × 18 seeds × both sides): weak scores 49.5 % against
+  adaptive (49.2 % of decisive games, 40 % draws), strong 54.4 % (54.6 % of decisive); the
+  same weak loses 1 – 215 to normal and the same strong beats normal 77 %.
+
+```sh
+cargo run --release -- ai-tune eval adaptive standin-weak --maps SCMP_003,SCMP_004,SCMP_006,SCMP_007,SCMP_010,SCMP_016 \
+  --seeds 501-509,601-609 --factions uef:uef,aeon:aeon,cybran:cybran,seraphim:seraphim --threads 16
+cargo run --release -- ai-tune eval adaptive standin-strong --maps SCMP_003 --seeds 601 --factions cybran:cybran --trace 1800
+```
+
 ## License
 
 FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).

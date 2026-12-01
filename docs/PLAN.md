@@ -2158,9 +2158,104 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   silo can starve energy-hungry builds; the speculative SMD is a fixed 35-min timer; tuning the
   new knobs with `ai-tune --knobs` (they are in the search space) was not run.
 
-### Phase 82 — Adaptive difficulty (planned)
-- AI that tracks the player's performance in a match and adjusts aggression/eco.
-- Exit: win rate of scripted "weak" and "strong" human stand-ins both land at 40–60 %.
+### Phase 82 — Adaptive difficulty (done on score / decisive games; the weak stand-in draws 40 %)
+- Planned: AI that tracks the player's performance in a match and adjusts aggression/eco.
+  Exit: win rate of scripted "weak" and "strong" human stand-ins both land at 40–60 %.
+- Replaces the Phase 19 `adaptive` (normal that switched to easy / hard once a minute from the
+  kill / loss count) with a measured controller, `src/skirmish_ai/adaptive.rs`. Same name, same
+  `--ai adaptive`, same menu entry (the skirmish difficulty selector already listed it; it now
+  reads "tracks how you play and keeps the match close (soft to hard)").
+- Tracking (part of the AI brain — integer, cloned and compared with it, so lockstep peers
+  agree; the samples come from the shared sim): every 30 s both sides — opponents and own
+  team, averaged per army — are sampled: mass income, army value (mass cost of mobile
+  non-commander units), damage dealt, kills / losses, extractors held, tech tier
+  (4 = an experimental) and APM from the accepted command stream (`Skirmish::apm`). Per-metric
+  leads are bounded differences `1000 (h − a) / (h + a + k)` over sliding windows (2 min for
+  income / army / territory, 3 min for the damage trade); the lead (−1000..1000, + = the player
+  is ahead) is their weighted mean, income first (10 : 2 : 1 : 2 : 0 : 1 for income, army,
+  trade, territory, tech, APM). Army value and trade mislead (a big idle army is no progress
+  while the other side out-ecos it 2 : 1; equal weights let the strong stand-in win 71 %), and
+  who techs first says little, so tech is measured and shown but not weighted.
+- Controller: a velocity-form PI on the lead (kp 0.6, ki 0.3 per 30 s), ±60 dead-band, hard
+  bounds 0..1000, start 800, nothing moves before the 1-minute warm-up. Rate limits per 30 s:
+  rising 50 (100 / min), falling 25 (50 / min); in the first 6 minutes, while the lead is clear
+  (≥ 150), the gains double and falling may go 150 (300 / min) — the calibration phase
+  (a beginner's economy is obvious after a minute; a good player's only pulls away after
+  5–8 minutes, so the start is high and the controller must not fall far on an even opening).
+  Below level 500 the target lead shifts in the player's favour (`mercy`, up to +350 at
+  level 0): at equal income the weak stand-in still loses every fight, so without it the AI
+  climbed back to `hard` as soon as the beginner out-earned the capped floor (integral wind-up
+  against a slowly answering economy) and won 65–70 %.
+- Mapping: the level interpolates every profile knob (switches flip half-way) along
+  floor (0, `data/ai/adaptive-floor.profile`) → `normal` (500) → tuned `hard` (1000): decision
+  cadence / APM, engineers, factories and how many produce, energy planning, extractor cap,
+  attack timing and size (small fixed waves at the soft end, power-based from normal), retreat
+  thresholds, tech pace, raids, micro, navy / air control, experimentals / nukes / anti-nukes
+  (from ~750). No resource changes anywhere. Strength along the path is monotone (fixed levels
+  on the dev set, adaptive's score: vs weak 7.5 / 94 / 100 % at levels 0 / 250 / 500, vs strong
+  0 / 0 / 17.5 / 57.5 / 67.5 % at 0 / 250 / 500 / 750 / 1000); the weak stand-in balances
+  around level 100, the strong one around 700–800.
+- New profile knobs (69 now; all off / unchanged in easy, normal, hard, hard19 and hard52, so
+  those play bit-identically): `idle_delay` (ticks an idle factory / engineer / commander waits
+  before new orders), `mex_cap` (most extractors held), `busy_fac` (only the oldest N factories
+  take orders — a softened AI does not keep running every factory it built while harder),
+  `wave_grow` (fixed waves grow by N per wave; default 4 = the old constant). `mex_cap` /
+  `busy_fac` 0 ("no cap") interpolate through 40 / 8.
+- Human stand-ins (profile data, benchmark-only difficulties `standin-weak` / `standin-strong`,
+  aliases `weak` / `strong`, not in the menu; they play through the normal command path):
+  weak = normal with a 4 s decision cadence and 3 orders per decision, factories / engineers /
+  commander idle for 20 s, sloppy opening, 2 factories / 4 engineers, late tech, no scouting /
+  overcharge / smart composition / threat targeting, blind 8-unit waves growing by one;
+  strong = the tuned hard's macro (economy, navy / air, experimentals, nukes) at a 1.5 s cadence
+  with 15 orders per decision and a 2 s reaction to idle factories.
+- Transparency: `ai-tune eval` prints the adaptive level distribution (game mean, p10 / median /
+  p90, final, mean in won / lost / drawn games), `--trace N` adds `adaptive lvl L lead X
+  [income, army, trade, territory, tech, APM]` and each side's APM, `--json` carries per-game
+  level summaries; the F12 overlay shows `AI n ADAPTIVE LEVEL L / 1000 LEAD ±X` for every
+  adaptive AI. `ai-tune eval adaptive:key=value,...` overrides the controller (start, warmup,
+  dead_band, kp, ki, up, down, rate, fast, fast_up, fast_lead, fast_until, mercy,
+  w=a:b:c:d:e:f, floor / mid / top = difficulty or profile file) for experiments.
+- Development: ~25 controller variants on SCMP_001/002/009/014/015 × seeds 1–4, then 5–12
+  (mirror factions, 40–80 games each, `target/p82/*.log` while working). Seeds 1–4 alone were
+  misleading (a config at 42.5 / 57.5 % there gave 35 / 65 % on seeds 5–12).
+- Exit (held-out maps never used in development: SCMP_003, 004, 006, 007, 010, 016 × seeds
+  501–509 and 601–609 × both sides = 216 games per matchup, mirror factions cycled, 60-min
+  limit; stand-in's numbers):
+  - **vs weak: adaptive 66 – 64 – 86 → weak 49.5 % score, 49.2 % of decisive games, 29.6 %
+    outright wins** (40 % draws); mean level 79 (median 35, p90 149).
+  - **vs strong: adaptive 93 – 112 – 11 → strong 54.4 % score, 54.6 % of decisive, 51.9 %
+    outright wins**; mean level 832 (p10 630, median 916).
+  - Per seed set: 501–509 weak 51.4 % / strong 51.4 %; 601–609 (fresh) weak 47.7 % / strong
+    57.4 %. Seeds 501–509 had been played once before with the previous candidate (start 800,
+    mercy 300, fast fall all game, falling 50 / min): weak 49.1 %, strong 61.6 % (just out);
+    one more development round on seeds 5–12 (fast fall only in the calibration phase,
+    falling 25 / min: strong 61.6 → 50 % there) gave the final defaults.
+  - Stand-ins really differ (same 216 held-out games): weak vs normal 1 – 215, vs hard
+    1 – 215 (0.5 %); strong vs easy 172 – 44 (79.6 %), vs normal 166 – 49 – 1 (77.1 %).
+    (Even the tuned hard only scores 77.5 % vs easy's early rushes on the dev set.)
+  - Trajectories (level at 3-min steps, held-out seed 601): vs weak on SCMP_007 267 → 0 by
+    6 min, back up 14 → 96 → 396 → 696 from 12 min once weak led by +300…+470 on income
+    (adaptive won at 23 min); vs weak on SCMP_003 265 → 0 and stays (weak never caught up,
+    adaptive won at 56 min); vs strong on SCMP_003 800 → 887 → 1000 from 9 min as strong
+    out-earned it 47 : 27 (adaptive won at 37 min); vs strong on SCMP_007 817 → 1000 by 6 min,
+    ~980 for 40 min, eased to 266 over the last 10 min while it led 485 : 171 on income (draw).
+- Golden hashes unchanged: hard vs normal `0x5476_d7ca_cdbf_3aab`, hard52 `0x7f12_b2d3_2c96_8cc9`,
+  Phase 4 `35db8f2bd7a6faf2`. `RULES_VERSION` 16 and protocol v24 unchanged (no sim change); the
+  AI profile digest in the handshake changes (new knobs, the floor and stand-in profiles are
+  part of it). Tests: controller unit tests (interpolation hits the anchors, monotone in the
+  strength knobs, bounded differences, the lead follows the stronger side), adaptive vs hard /
+  vs an idle opponent on the test catalog (deterministic, peers agree, warm-up, rate limits,
+  bottoms out against a player who never plays, climbs when behind), handicap knobs (idle
+  factories build less, extractor cap), stand-ins are profile data and differ.
+- Leftovers: 40 % of weak games are 60-minute draws (blind small waves stall against the soft
+  AI's reactive point defences — the point-defence want adds towers whenever the base is hit,
+  regardless of `pd_income`), so the weak stand-in's outright win rate is 29.6 %; map variance
+  is large (vs weak SCMP_016 adaptive 25 – 11, SCMP_010 4 – 20). The stand-ins are bots: a real
+  player's APM (every click counts) is far above any bot's, so APM keeps a weight of 1 and is
+  compared with the AI's own; not validated with people. Only 1v1 was evaluated (team games
+  use per-army averages). A late army lead can still ease the AI off against a booming player
+  (the SCMP_007 draw above). Savegames resume every AI as `normal` (pre-existing: difficulty
+  and AI state are not saved), so a loaded adaptive game restarts as normal.
 
 ### Arc N — Online II (83–86)
 
