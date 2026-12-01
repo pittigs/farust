@@ -959,6 +959,27 @@ impl PlaySession {
     }
 
     /// Advances the transmission queue by the real time since the last call.
+    /// Phase 101: opens / closes the transmission log viewer (with the transmission chirp).
+    pub fn toggle_transmission_log(&mut self) {
+        let open = self.ui.transmission_log.is_none();
+        self.ui.transmission_log = open.then_some(0);
+        let n = self.ui.transmissions.history().len();
+        self.status_banner = if open {
+            format!("Transmission log: {n} line(s) (Alt+L / Esc closes, mouse wheel scrolls)")
+        } else {
+            "Transmission log closed".into()
+        };
+        self.ui_sound(if open { UiSound::CommIn(None) } else { UiSound::CommOut(None) });
+    }
+
+    /// Phase 101: scrolls the open transmission log by `lines` (positive = older).
+    pub fn scroll_transmission_log(&mut self, lines: i32) -> bool {
+        let n = self.ui.transmissions.history().len();
+        let Some(off) = self.ui.transmission_log.as_mut() else { return false };
+        *off = (*off as i64 + i64::from(lines)).clamp(0, n.saturating_sub(1) as i64) as usize;
+        true
+    }
+
     pub fn step_transmissions(&mut self, voice_playing: Option<bool>) {
         let now = std::time::Instant::now();
         let dt = self.ui.transmissions_at.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.5);
@@ -1378,6 +1399,42 @@ mod tests {
         assert!(!v.econ_line().is_empty());
         assert_eq!(v.vet_frac(), 0.0);
         assert_eq!(v.vet_next, Some(w.catalog().get(&v.type_id).unwrap().vet_thresholds[0]));
+    }
+
+    /// Phase 101: the transmission log viewer lists every line said (shown, on screen,
+    /// waiting) newest first with its mission time; the wheel scrolls within it.
+    #[test]
+    fn phase101_transmission_log_lists_lines_newest_first_and_scrolls() {
+        use crate::transmission::{Transmission, VoiceLibrary};
+        let mut s = PlaySession::new(crate::skirmish::tests::test_world(3), 0, false, 1);
+        assert!(!s.scroll_transmission_log(1), "closed log does not take the wheel");
+        let lib = VoiceLibrary::default();
+        let log: Vec<(u64, String)> = (0..5).map(|i| (i * 100, format!("[HQ]: line {i}"))).collect();
+        s.ui.transmissions.sync_mission_log(&log, |_| None, &lib);
+        // Show two lines fully, the third is on screen, two wait.
+        for _ in 0..2 {
+            s.ui.transmissions.update(0.1, None);
+            s.ui.transmissions.update(60.0, None);
+        }
+        s.ui.transmissions.update(0.1, None);
+        let h: Vec<(u64, String)> = s.ui.transmissions.history().iter().map(|t| (t.tick, t.text.clone())).collect();
+        assert_eq!(h.len(), 5);
+        assert_eq!(h[0], (400, "line 4".to_string()), "newest (still waiting) first");
+        assert_eq!(h[2], (200, "line 2".to_string()), "the one on screen");
+        assert_eq!(h[4], (0, "line 0".to_string()));
+        assert_eq!(Transmission::from_say("[HQ]: x", None, &lib).speaker, "HQ");
+        s.toggle_transmission_log();
+        assert_eq!(s.ui.transmission_log, Some(0));
+        assert!(s.scroll_transmission_log(3));
+        assert_eq!(s.ui.transmission_log, Some(3));
+        s.scroll_transmission_log(10);
+        assert_eq!(s.ui.transmission_log, Some(4), "clamped to the oldest line");
+        s.scroll_transmission_log(-10);
+        assert_eq!(s.ui.transmission_log, Some(0));
+        s.toggle_transmission_log();
+        assert_eq!(s.ui.transmission_log, None);
+        let r = crate::hud_parity::transmission_log_rect(1280.0, 720.0);
+        assert!(r[0] >= 0.0 && r[0] + r[2] <= 1280.0 && r[1] + r[3] <= 720.0 - 150.0, "{r:?}");
     }
 
     #[test]

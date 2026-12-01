@@ -93,6 +93,8 @@ pub enum Action {
     CycleSubgroup,
     EconomyOverlay,
     PingWheel,
+    /// Phase 101: campaign transmission log viewer.
+    TransmissionLog,
     /// Control group `0..=9`.
     Group(u8),
     /// Camera bookmark `0..4` (save / recall).
@@ -235,6 +237,7 @@ fn build_table() -> Vec<ActionInfo> {
         (A::CycleSubgroup, "cycle_subgroup", "Cycle selection sub-groups (Shift: back)", Shift, "Ctrl+Tab"),
         (A::EconomyOverlay, "econ_overlay", "Toggle economy overlay", Exact, "Ctrl+Shift+E"),
         (A::PingWheel, "ping_wheel", "Ping / marker wheel", Exact, "Alt+Q"),
+        (A::TransmissionLog, "transmission_log", "Transmission log", Exact, "Alt+L"),
     ];
     let mut out: Vec<ActionInfo> = fixed
         .iter()
@@ -858,6 +861,7 @@ mod tests {
             A::CycleSubgroup,
             A::EconomyOverlay,
             A::PingWheel,
+            A::TransmissionLog,
         ];
         v.extend((0..=9).map(A::Group));
         v.extend((0..BOOKMARKS as u8).map(A::BookmarkSave));
@@ -880,7 +884,7 @@ mod tests {
                 A::HotbuildDefense | A::HotbuildEconomy | A::HotbuildIntel | A::TemplateSave => {}
                 A::TemplateCycle | A::CasterGraphs | A::CasterGraphSeries | A::CasterPip | A::CasterFollow => {}
                 A::CasterFollowNext | A::Group(_) | A::BookmarkSave(_) | A::BookmarkRecall(_) | A::CardSlot(_) => {}
-                A::CycleSubgroup | A::EconomyOverlay | A::PingWheel => {}
+                A::CycleSubgroup | A::EconomyOverlay | A::PingWheel | A::TransmissionLog => {}
             }
         }
         v

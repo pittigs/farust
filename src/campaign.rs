@@ -17,7 +17,13 @@
 //! victories = 1
 //! last_result = victory
 //! coop_victories = 1     # Phase 70: wins in co-op (only written when > 0)
+//! medals = swift,thorough  # Phase 101: earned medals (only written when any)
 //! ```
+//!
+//! Phase 101 medals, per operation: a service star for the best difficulty won (bronze =
+//! easy, silver = normal, gold = hard; derived from `completed`), **Swift** for a victory
+//! within the operation's `par` time and **Thorough** for a victory with every secondary
+//! objective complete. Medals are never taken away.
 //!
 //! An operation is unlocked when it is the first one or the previous one is completed.
 //!
@@ -110,6 +116,85 @@ pub struct OpProgress {
     pub last_result: Option<Outcome>,
     /// Phase 70: victories in co-op operations (also counted in `victories`).
     pub coop_victories: u32,
+    /// Phase 101: the Swift medal (a victory within the par time).
+    pub swift: bool,
+    /// Phase 101: the Thorough medal (a victory with every secondary objective complete).
+    pub thorough: bool,
+}
+
+impl OpProgress {
+    /// Phase 101: medals earned on this operation (service star first).
+    pub fn medals(&self) -> Vec<Medal> {
+        let mut out: Vec<Medal> = self.completed.map(Medal::Service).into_iter().collect();
+        if self.swift {
+            out.push(Medal::Swift);
+        }
+        if self.thorough {
+            out.push(Medal::Thorough);
+        }
+        out
+    }
+}
+
+/// Phase 101: a per-operation medal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Medal {
+    /// Won on this difficulty (bronze / silver / gold star).
+    Service(MissionDifficulty),
+    /// Won within the operation's par time.
+    Swift,
+    /// Won with every secondary objective complete.
+    Thorough,
+}
+
+impl Medal {
+    pub fn name(self) -> &'static str {
+        match self {
+            Medal::Service(MissionDifficulty::Easy) => "Bronze Star",
+            Medal::Service(MissionDifficulty::Normal) => "Silver Star",
+            Medal::Service(MissionDifficulty::Hard) => "Gold Star",
+            Medal::Swift => "Swift",
+            Medal::Thorough => "Thorough",
+        }
+    }
+
+    /// One-letter badge drawn inside the medal.
+    pub fn badge(self) -> &'static str {
+        match self {
+            Medal::Service(MissionDifficulty::Easy) => "I",
+            Medal::Service(MissionDifficulty::Normal) => "II",
+            Medal::Service(MissionDifficulty::Hard) => "III",
+            Medal::Swift => "S",
+            Medal::Thorough => "T",
+        }
+    }
+
+    pub fn color(self) -> [f32; 4] {
+        match self {
+            Medal::Service(MissionDifficulty::Easy) => [0.80, 0.52, 0.30, 1.0],
+            Medal::Service(MissionDifficulty::Normal) => [0.78, 0.80, 0.84, 1.0],
+            Medal::Service(MissionDifficulty::Hard) => [1.0, 0.80, 0.28, 1.0],
+            Medal::Swift => [0.42, 0.78, 1.0, 1.0],
+            Medal::Thorough => [0.52, 0.90, 0.52, 1.0],
+        }
+    }
+
+    /// What earns it (`par` = the operation's par time, if any).
+    pub fn requirement(self, par: Option<u64>) -> String {
+        match self {
+            Medal::Service(d) => format!("Win on {} or harder", d.label()),
+            Medal::Swift => match par {
+                Some(p) => format!("Win within {}", fmt_ticks(p)),
+                None => "No par time for this operation".into(),
+            },
+            Medal::Thorough => "Win with every secondary objective complete".into(),
+        }
+    }
+}
+
+/// Phase 101: the medals an operation offers (`Service` at `d`).
+pub fn medal_slots(d: MissionDifficulty) -> [Medal; 3] {
+    [Medal::Service(d), Medal::Swift, Medal::Thorough]
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -150,6 +235,15 @@ impl Progress {
                 "victories" => op.victories = v.parse().unwrap_or(0),
                 "last_result" => op.last_result = Outcome::parse(v),
                 "coop_victories" => op.coop_victories = v.parse().unwrap_or(0),
+                "medals" => {
+                    for m in v.split(',').map(str::trim) {
+                        match m {
+                            "swift" => op.swift = true,
+                            "thorough" => op.thorough = true,
+                            _ => {}
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -172,6 +266,11 @@ impl Progress {
             }
             if op.coop_victories > 0 {
                 s.push_str(&format!("coop_victories = {}\n", op.coop_victories));
+            }
+            let medals: Vec<&str> =
+                [(op.swift, "swift"), (op.thorough, "thorough")].iter().filter(|m| m.0).map(|m| m.1).collect();
+            if !medals.is_empty() {
+                s.push_str(&format!("medals = {}\n", medals.join(",")));
             }
         }
         s
@@ -211,6 +310,13 @@ impl Progress {
         }
         op.completed = Some(op.completed.map_or(report.difficulty, |c| c.max(report.difficulty)));
         op.best_ticks = Some(op.best_ticks.map_or(report.ticks, |b| b.min(report.ticks)));
+        for m in report.medals() {
+            match m {
+                Medal::Swift => op.swift = true,
+                Medal::Thorough => op.thorough = true,
+                Medal::Service(_) => {}
+            }
+        }
         first
     }
 }
@@ -296,6 +402,10 @@ pub struct MatchReport {
     pub text: Option<String>,
     /// Phase 70: human players (`> 1` = a co-op operation).
     pub players: usize,
+    /// Phase 101: secondary objectives complete / declared (all phases, revealed or not).
+    pub secondaries: (usize, usize),
+    /// Phase 101: the operation's par time (Swift medal).
+    pub par: Option<u64>,
 }
 
 impl MatchReport {
@@ -334,6 +444,11 @@ impl MatchReport {
             .map(|a| a.units_lost)
             .sum();
         let mission = rt.map(|rt| rt.mission.as_ref());
+        let secondaries = rt.map_or((0, 0), |rt| {
+            let sec = rt.mission.objectives.iter().filter(|o| !o.primary);
+            let done = sec.clone().filter(|o| rt.objectives.get(&o.id) == Some(&ObjectiveState::Complete)).count();
+            (done, sec.count())
+        });
         let text = mission.and_then(|m| match outcome {
             Outcome::Victory => m.debrief_win.clone(),
             Outcome::Defeat => m.debrief_lose.clone(),
@@ -348,7 +463,24 @@ impl MatchReport {
             phase: rt.and_then(|rt| rt.current_phase().map(|p| p.title.clone())),
             text,
             players: mission.map_or(1, |m| m.players),
+            secondaries,
+            par: mission.and_then(|m| m.par),
         }
+    }
+
+    /// Phase 101: medals this attempt earns (none unless it is a victory).
+    pub fn medals(&self) -> Vec<Medal> {
+        if self.outcome != Outcome::Victory {
+            return Vec::new();
+        }
+        let mut out = vec![Medal::Service(self.difficulty)];
+        if self.par.is_some_and(|p| self.ticks <= p) {
+            out.push(Medal::Swift);
+        }
+        if self.secondaries.1 > 0 && self.secondaries.0 == self.secondaries.1 {
+            out.push(Medal::Thorough);
+        }
+        out
     }
 
     pub fn time_label(&self) -> String {
@@ -390,6 +522,10 @@ pub struct BriefingView {
     pub markers: Vec<BriefMarker>,
     pub area: Option<[f32; 4]>,
     pub classified: usize,
+    /// Phase 101: intel — enemy base-manager areas active in the opening phase.
+    pub bases: Vec<[f32; 4]>,
+    /// Phase 101: the player's gate-in point.
+    pub start: Option<(f32, f32)>,
 }
 
 type Rect4 = (i64, i64, i64, i64);
@@ -437,6 +573,27 @@ pub fn briefing_view(
         }
         v.objectives.push((number, o.text.clone(), o.primary, pos.is_some()));
     }
+    // Phase 101: enemy bases known at the start (unscoped or first-phase base managers).
+    let human = m.human_army();
+    let human_team = human.and_then(|h| m.armies.iter().find(|a| a.index == h)).and_then(|a| a.team);
+    for b in &m.bases {
+        let hostile = m
+            .armies
+            .iter()
+            .find(|a| a.index == usize::from(b.army))
+            .is_some_and(|a| human_team.is_none() || a.team != human_team);
+        if hostile
+            && b.phase.as_deref().is_none_or(|p| Some(p) == first)
+            && let Some(r) = area_rect(&b.area)
+        {
+            v.bases.push(norm_rect(r));
+        }
+    }
+    v.start = human.and_then(|h| m.armies.iter().find(|a| a.index == h)).and_then(|a| match &a.at {
+        Some(Place::Pos(p)) => Some(norm(*p)),
+        Some(Place::Marker(n)) => markers.get(n).map(|p| norm(*p)),
+        None => None,
+    });
     v
 }
 
@@ -469,6 +626,8 @@ pub struct Debrief {
     pub op_title: String,
     pub report: MatchReport,
     pub first_completion: bool,
+    /// Phase 101: medals this attempt earned for the first time on this operation.
+    pub new_medals: Vec<Medal>,
     /// Where progress was written, or why it could not be.
     pub saved: Result<PathBuf, String>,
 }
@@ -634,10 +793,18 @@ impl CampaignFlow {
         }
         let op = self.op().ok_or("no operation selected")?;
         let (op_id, op_title) = (op.id.clone(), op.title().to_string());
+        let before = self.progress.op(&op_id).medals();
         let first_completion = self.progress.record(&op_id, &report);
+        let new_medals: Vec<Medal> = self
+            .progress
+            .op(&op_id)
+            .medals()
+            .into_iter()
+            .filter(|m| !before.contains(m) && report.medals().contains(m))
+            .collect();
         let saved = self.save();
         self.stage = Stage::Debrief;
-        self.debrief = Some(Debrief { op_id, op_title, report, first_completion, saved });
+        self.debrief = Some(Debrief { op_id, op_title, report, first_completion, new_medals, saved });
         Ok(self.debrief.as_ref().expect("just set"))
     }
 
@@ -677,6 +844,8 @@ mod tests {
             stats: DebriefStats::default(),
             phase: None,
             text: None,
+            secondaries: (0, 0),
+            par: None,
         }
     }
 
@@ -866,5 +1035,66 @@ mod tests {
         assert_eq!(r.phase.as_deref(), Some("Act B"));
         assert_eq!(r.text.as_deref(), Some("Well done"));
         assert_eq!(fmt_ticks(r.ticks), format!("0:{:02}", r.ticks / 10));
+    }
+
+    /// Phase 101: medals — service star by difficulty, Swift within par, Thorough with every
+    /// secondary objective; kept in the progress file and never taken away.
+    #[test]
+    fn phase101_medals_are_earned_saved_and_kept() {
+        let src = "mission \"M\"\nmap OP_M\npar 10:00\narmy 0 faction uef human\narmy 1 faction aeon ai none\n\
+                   objective win primary \"Win\"\nobjective side secondary \"Side\"\n";
+        let m = Mission::parse(src).unwrap();
+        assert_eq!(m.par, Some(600 * TICK_HZ));
+        assert!(Mission::parse("map X\npar soon\narmy 0\narmy 1").is_err());
+        let ops = vec![Operation::from_source(src).unwrap()];
+        let path = tmp_file("medals");
+        let mut flow = CampaignFlow::new(ops.clone(), Some(path.clone()));
+        let win = |d, ticks, sec: usize| MatchReport {
+            par: m.par,
+            secondaries: (sec, 1),
+            ..report(Outcome::Victory, d, ticks)
+        };
+        // A loss earns nothing.
+        let lost =
+            MatchReport { par: m.par, secondaries: (1, 1), ..report(Outcome::Defeat, MissionDifficulty::Hard, 10) };
+        assert!(lost.medals().is_empty());
+        // Slow normal win, secondary missed: silver star only.
+        let r = win(MissionDifficulty::Normal, 700 * TICK_HZ, 0);
+        assert_eq!(r.medals(), vec![Medal::Service(MissionDifficulty::Normal)]);
+        flow.open_briefing().unwrap();
+        flow.launch().unwrap();
+        assert_eq!(flow.finish(r).unwrap().new_medals, vec![Medal::Service(MissionDifficulty::Normal)]);
+        flow.back();
+        // Fast easy win with the secondary: Swift + Thorough are new, the bronze star is not.
+        let r = win(MissionDifficulty::Easy, 500 * TICK_HZ, 1);
+        assert_eq!(r.medals(), vec![Medal::Service(MissionDifficulty::Easy), Medal::Swift, Medal::Thorough]);
+        flow.open_briefing().unwrap();
+        flow.launch().unwrap();
+        assert_eq!(flow.finish(r).unwrap().new_medals, vec![Medal::Swift, Medal::Thorough]);
+        flow.back();
+        let op = flow.progress.op("OP_M");
+        assert_eq!(op.medals(), vec![Medal::Service(MissionDifficulty::Normal), Medal::Swift, Medal::Thorough]);
+        // Saved and reloaded; a later slow defeat keeps them.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("medals = swift,thorough"), "{text}");
+        let mut again = CampaignFlow::new(ops, Some(path.clone()));
+        again.open_briefing().unwrap();
+        again.launch().unwrap();
+        assert!(again.finish(lost).unwrap().new_medals.is_empty());
+        assert_eq!(again.progress.op("OP_M").medals().len(), 3);
+        // Gold star replaces silver when won on hard.
+        again.back();
+        again.open_briefing().unwrap();
+        again.launch().unwrap();
+        let d = again.finish(win(MissionDifficulty::Hard, 900 * TICK_HZ, 0)).unwrap();
+        assert_eq!(d.new_medals, vec![Medal::Service(MissionDifficulty::Hard)]);
+        assert_eq!(Medal::Service(MissionDifficulty::Hard).name(), "Gold Star");
+        // No par time: no Swift medal; files without medals do not mention them.
+        let r = MatchReport { par: None, ..win(MissionDifficulty::Hard, 1, 0) };
+        assert!(!r.medals().contains(&Medal::Swift));
+        let mut p = Progress::default();
+        p.record("X", &r);
+        assert!(!p.to_text().contains("medals"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 }

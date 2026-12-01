@@ -989,6 +989,13 @@ fn build_hud_geometry_impl(
         f.set_raster_scale(layout.scale);
     }
 
+    // Phase 67 / 101: a scripted cinematic (NIS) shows only the letterbox and its subtitle — the
+    // HUD is hidden like in FA (Esc / Space skips).
+    if session.nis_letterbox() {
+        push_letterbox(&mut fg_v, &mut fg_i, session, w, h);
+        return HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i, dots };
+    }
+
     let pal = layout.classic.then(|| faction_palette(session));
     let (brd_default, hdr_bg_default, title_gold, panel_bg_default) = match pal {
         Some(p) => (p.border_outer, p.header_bg, p.title_gold, p.panel_bot),
@@ -1829,31 +1836,57 @@ fn build_hud_geometry_impl(
         }
     }
 
-    // Phase 67: NIS letterbox (scripted cinematic; Esc / Space skips).
-    if session.nis_letterbox() {
-        let bar = (h * 0.11).round();
-        push_rect(&mut fg_v, &mut fg_i, 0.0, 0.0, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
-        push_rect(&mut fg_v, &mut fg_i, 0.0, h - bar, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
-        let caption = session.ui.transmissions.subtitle().map(|t| t.caption()).unwrap_or_default();
-        if !caption.is_empty() {
-            let t: String = caption.chars().take(110).collect();
-            draw_text(
-                &mut fg_v,
-                &mut fg_i,
-                (w - text_w(&t, 1.6)) * 0.5,
-                h - bar * 0.62,
-                1.6,
-                &t,
-                [0.95, 0.95, 0.90, 1.0],
-                w,
-                h,
-            );
-        }
-        let hint = "ESC / SPACE: SKIP";
-        draw_text(&mut fg_v, &mut fg_i, w - text_w(hint, 1.3) - 16.0, h - 18.0, 1.3, hint, [0.6, 0.6, 0.6, 1.0], w, h);
+    // 6c. Phase 101 transmission log: drawn last, on top of every panel (their text under it is
+    // dropped, its opaque backdrop covers the rest).
+    if session.ui.transmission_log.is_some() && !session.menu.is_open() {
+        let r = crate::hud_parity::transmission_log_rect(w, h);
+        drop_quads_inside(&ttf_v, &mut ttf_i, r, w, h);
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        crate::hud_parity::draw_transmission_log(&mut d, session);
     }
 
     HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i, dots }
+}
+
+/// Phase 67: NIS letterbox bars, the current subtitle and the skip hint.
+fn push_letterbox(fg_v: &mut Vec<HudVertex>, fg_i: &mut Vec<u32>, session: &PlaySession, w: f32, h: f32) {
+    let bar = (h * 0.11).round();
+    push_rect(fg_v, fg_i, 0.0, 0.0, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
+    push_rect(fg_v, fg_i, 0.0, h - bar, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
+    let caption = session.ui.transmissions.subtitle().map(|t| t.caption()).unwrap_or_default();
+    if !caption.is_empty() {
+        let t: String = caption.chars().take(110).collect();
+        draw_text(fg_v, fg_i, (w - text_w(&t, 1.6)) * 0.5, h - bar * 0.62, 1.6, &t, [0.95, 0.95, 0.90, 1.0], w, h);
+    }
+    let hint = "ESC / SPACE: SKIP";
+    draw_text(fg_v, fg_i, w - text_w(hint, 1.3) - 16.0, h - 18.0, 1.3, hint, [0.6, 0.6, 0.6, 1.0], w, h);
+}
+
+/// Phase 101: drops the indexed quads whose four corners all lie inside `r` (logical pixels) —
+/// text glyphs under a window drawn on top of them.
+fn drop_quads_inside(verts: &[HudVertex], idx: &mut Vec<u32>, r: [f32; 4], w: f32, h: f32) {
+    let (a, b) = (to_ndc(r[0], r[1], w, h), to_ndc(r[0] + r[2], r[1] + r[3], w, h));
+    let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+    let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+    let inside = |k: u32| {
+        verts.get(k as usize).is_some_and(|v| v.pos[0] >= x0 && v.pos[0] <= x1 && v.pos[1] >= y0 && v.pos[1] <= y1)
+    };
+    let kept: Vec<u32> =
+        idx.chunks(6).filter(|q| q.len() < 6 || !q.iter().all(|k| inside(*k))).flatten().copied().collect();
+    *idx = kept;
 }
 
 /// Mass points and (fog-filtered) unit dots on a minimap rectangle; `dot_scale` enlarges the

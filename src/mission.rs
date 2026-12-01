@@ -420,8 +420,12 @@ pub enum Action {
     },
     /// Phase 67: letterboxed cinematic for `ticks` (render-side only).
     Nis(u64),
+    /// Phase 101: `camera hold m:ss` — the camera track rests on its last key for `ticks`
+    /// (render-side only, like every camera key).
+    CameraHold(u64),
     /// Phase 69: `order A TYPE|any|experimental attack|move|patrol P` — re-tasks the army's
-    /// existing mobile units of that type (commanders excluded), e.g. a scripted escort.
+    /// existing mobile units of that type (commanders only when named by type, Phase 101), e.g.
+    /// a scripted escort.
     Order {
         army: ArmyId,
         filter: UnitFilter,
@@ -492,6 +496,8 @@ pub struct Mission {
     pub waves: Vec<crate::base_manager::WaveTemplate>,
     /// Phase 71: AI base managers (`base ID army A area AREA ...`, `base ID waves ...`).
     pub bases: Vec<crate::base_manager::BaseDecl>,
+    /// Phase 101: `par m:ss` — winning within this time earns the operation's "Swift" medal.
+    pub par: Option<u64>,
     /// The exact source text (stored in replays).
     pub source: String,
 }
@@ -825,6 +831,13 @@ fn parse_action(t: &[String]) -> Result<Action, String> {
         "defeat" => Ok(Action::Defeat(parse_army(w(1)?)?)),
         "win" => Ok(Action::Win(parse_army(w(1)?)?)),
         "lose" => Ok(Action::Lose(parse_army(w(1)?)?)),
+        // Phase 101: `camera hold m:ss` keeps the camera on the last key (a beat in a cinematic).
+        "camera" if w(1)? == "hold" => {
+            if t.len() != 3 {
+                return Err("camera hold: expected 'camera hold m:ss'".into());
+            }
+            Ok(Action::CameraHold(parse_time(w(2)?)?.max(1)))
+        }
         "camera" => {
             let at = parse_place(w(1)?)?;
             let (mut zoom, mut over) = (None, None);
@@ -950,6 +963,7 @@ impl Mission {
             coop_group: Vec::new(),
             waves: Vec::new(),
             bases: Vec::new(),
+            par: None,
             source: source.to_string(),
         };
         let mut coop_factions: Vec<String> = Vec::new();
@@ -1095,6 +1109,11 @@ impl Mission {
                 "coop_start" => {
                     let p = t.get(1).ok_or_else(|| err("coop_start needs a marker or X,Z".into()))?;
                     m.coop_starts.push(parse_place(p).map_err(err)?);
+                }
+                // Phase 101: par time for the Swift medal.
+                "par" => {
+                    let v = t.get(1).ok_or_else(|| err("par needs a time m:ss".into()))?;
+                    m.par = Some(parse_time(v).map_err(err)?);
                 }
                 "difficulty" => {
                     m.difficulty = t
@@ -1652,9 +1671,36 @@ pub fn run_headless_on(
             for a in w.armies() {
                 let (mobile, structs, value) = w.army_summary(a.id);
                 // Phase 69: the commander's position (where an ACU walks to its death).
-                let acu = w.commander_of(a.id).map_or(String::new(), |c| {
+                let mut acu = w.commander_of(a.id).map_or(String::new(), |c| {
                     format!("+acu@{},{}", c.pos.x / crate::sim::SCALE, c.pos.y / crate::sim::SCALE)
                 });
+                // Phase 101: where the army's mobile force is (mean position of its mobile units).
+                let (mut n, mut sx, mut sz) = (0i64, 0i64, 0i64);
+                for u in w.units().filter(|u| u.alive && u.army == a.id && !u.role.is_structure()) {
+                    n += 1;
+                    sx += u.pos.x / crate::sim::SCALE;
+                    sz += u.pos.y / crate::sim::SCALE;
+                }
+                if n > 0 {
+                    acu.push_str(&format!(" mob@{},{}", sx / n, sz / n));
+                }
+                // Phase 101: hostile units within 90 m of the human commander (what kills it).
+                if Some(a.id as usize) == m.human_army()
+                    && let Some(c) = w.commander_of(a.id)
+                {
+                    let mut near: BTreeMap<String, u32> = BTreeMap::new();
+                    for u in w.units().filter(|u| u.alive && u.army != a.id && !w.are_allies(u.army, a.id)) {
+                        let (dx, dz) =
+                            ((u.pos.x - c.pos.x) / crate::sim::SCALE, (u.pos.y - c.pos.y) / crate::sim::SCALE);
+                        if dx * dx + dz * dz <= 90 * 90 {
+                            *near.entry(u.type_id.clone()).or_default() += 1;
+                        }
+                    }
+                    if !near.is_empty() {
+                        let list: Vec<String> = near.iter().map(|(t, n)| format!("{t}x{n}")).collect();
+                        acu.push_str(&format!(" near[{}] hp{}", list.join(","), c.hp / crate::sim::SCALE));
+                    }
+                }
                 line.push_str(&format!(
                     " | A{} m{:.0} e{:.0}/{:.0} u{mobile} s{structs} v{value}{acu}{}",
                     a.id,
@@ -1816,6 +1862,7 @@ pub struct SuiteRun {
 
 /// Phase 69: runs every built-in campaign operation headless on each seed (in parallel) and
 /// returns the runs in campaign order, then seed order.
+#[allow(clippy::too_many_arguments)] // suite knobs: seeds, limit, AI, difficulty, co-op, threads, op filter
 pub fn run_campaign_suite(
     game_dir: &Path,
     seeds: &[u64],
@@ -1823,12 +1870,23 @@ pub fn run_campaign_suite(
     human_ai: Option<&str>,
     difficulty: Option<MissionDifficulty>,
     coop: usize,
+    threads: Option<usize>,
+    only: &[String],
 ) -> Result<Vec<SuiteRun>, String> {
-    let ops = crate::campaign::builtin_operations();
+    // Phase 101: `--ops ID,ID` restricts the suite to some operations.
+    let ops: Vec<_> = crate::campaign::builtin_operations()
+        .into_iter()
+        .filter(|o| only.is_empty() || only.iter().any(|x| x.eq_ignore_ascii_case(&o.id)))
+        .collect();
+    if ops.is_empty() {
+        return Err(format!("--ops: no built-in operation matches {}", only.join(",")));
+    }
     let jobs: Vec<(usize, u64)> = (0..ops.len()).flat_map(|i| seeds.iter().map(move |s| (i, *s))).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(vec![None; jobs.len()]);
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(jobs.len()).max(1);
+    // Phase 101: `--threads N` leaves cores free for other work.
+    let workers =
+        threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).min(jobs.len()).max(1);
     std::thread::scope(|sc| {
         for _ in 0..workers {
             sc.spawn(|| {
@@ -1879,7 +1937,7 @@ pub fn run_campaign_suite(
 /// results (Phase 69).
 fn cmd_mission_suite(args: &[String]) -> Result<(), String> {
     let usage = "usage: farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] \
-                 [--difficulty D] [--coop N] [--max-ticks N]";
+                 [--difficulty D] [--coop N] [--max-ticks N] [--threads N] [--ops ID,ID]";
     if args.get(3).map(String::as_str) != Some("campaign") {
         return Err(usage.into());
     }
@@ -1904,7 +1962,10 @@ fn cmd_mission_suite(args: &[String]) -> Result<(), String> {
         .transpose()?;
     let human_ai = flag("--human-ai");
     let coop = flag("--coop").map(|n| n.parse::<usize>().map_err(|_| "bad --coop")).transpose()?.unwrap_or(1);
-    let runs = run_campaign_suite(&game_dir, &seeds, max_ticks, human_ai.as_deref(), difficulty, coop)?;
+    let threads = flag("--threads").map(|n| n.parse::<usize>().map_err(|_| "bad --threads")).transpose()?;
+    let only: Vec<String> =
+        flag("--ops").map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_default();
+    let runs = run_campaign_suite(&game_dir, &seeds, max_ticks, human_ai.as_deref(), difficulty, coop, threads, &only)?;
     let clock = |t: u64| format!("{}:{:02}", t / TICK_HZ / 60, t / TICK_HZ % 60);
     println!(
         "campaign suite: {} operation(s) x {} seed(s), {coop} player(s), human army {}, mission difficulty {}",
@@ -2108,6 +2169,17 @@ impl MissionRuntime {
         }
     }
 
+    /// Phase 101: `n` scaled by [`crate::base_manager::coop_scale`] when `army` is hostile to
+    /// the co-op players (unchanged in single player and for allies).
+    fn coop_count(&self, w: &Skirmish, army: ArmyId, n: u32) -> u32 {
+        let m = &self.mission;
+        let Some(&human) = m.coop_group.first() else { return n };
+        if m.players <= 1 || army == human || w.are_allies(army, human) {
+            return n;
+        }
+        crate::base_manager::scaled_count(n, crate::base_manager::coop_scale(m.players, m.difficulty))
+    }
+
     /// Phase 67: true while a `nis` cinematic covers `tick`.
     pub fn nis_active(&self, tick: u64) -> bool {
         self.nis.is_some_and(|(a, b)| tick >= a && tick < b)
@@ -2198,8 +2270,17 @@ impl MissionRuntime {
         if !self.mission.bases.is_empty() {
             let phase = self.current_phase().map(|p| p.id.clone());
             let m = Arc::clone(&self.mission);
-            crate::base_manager::step(&m.bases, &mut self.bases, &m.waves, w, tick, phase.as_deref(), m.difficulty);
-            w.set_mission_eco(crate::base_manager::economy(&m.bases, &self.bases, w, m.difficulty));
+            crate::base_manager::step(
+                &m.bases,
+                &mut self.bases,
+                &m.waves,
+                w,
+                tick,
+                phase.as_deref(),
+                m.difficulty,
+                m.players,
+            );
+            w.set_mission_eco(crate::base_manager::economy(&m.bases, &self.bases, w, m.difficulty, m.players));
         }
         let phase_tick = tick.saturating_sub(self.phase_start.unwrap_or(0));
         for i in 0..self.mission.triggers.len() {
@@ -2246,6 +2327,13 @@ impl MissionRuntime {
                 self.camera_track.push(CameraKey { start, ticks, at: at.as_pos(), zoom });
             }
             Action::Nis(ticks) => self.nis = Some((tick, tick + ticks)),
+            Action::CameraHold(ticks) => {
+                let last = self.camera_track.last().map(|k| (k.start + k.ticks, k.at, k.zoom));
+                let fallback = self.camera.map(|(_, at, zoom)| (tick, at, zoom));
+                if let Some((end, at, zoom)) = last.or(fallback) {
+                    self.camera_track.push(CameraKey { start: end.max(tick), ticks, at, zoom });
+                }
+            }
             Action::Phase(id) => {
                 if let Some(p) = self.mission.phases.iter().position(|ph| ph.id == id)
                     && self.phase != Some(p)
@@ -2285,6 +2373,8 @@ impl MissionRuntime {
                 self.outcome = Some(winner.map_or(GameResult::Draw, GameResult::Victory));
             }
             Action::Spawn { army, unit_type, count, at, goal } => {
+                // Phase 101: enemy set pieces scale with the co-op players (difficulty-balanced).
+                let count = self.coop_count(w, army, count);
                 spawn_batch(w, army, &unit_type, count, at.as_pos(), None, goal.as_ref());
             }
             Action::Order { army, filter, goal } => {
@@ -2294,7 +2384,8 @@ impl MissionRuntime {
                         u.alive
                             && u.army == army
                             && !u.role.is_structure()
-                            && u.role != Role::Commander
+                            // Phase 101: an explicit type may name a commander (Fletcher falls back).
+                            && (u.role != Role::Commander || matches!(filter, UnitFilter::Type(_)))
                             && match &filter {
                                 UnitFilter::Type(t) => u.type_id.eq_ignore_ascii_case(t),
                                 UnitFilter::Experimental => u.role == Role::Experimental || u.tier >= 4,
@@ -2717,7 +2808,7 @@ when all primary complete do win 0
 
     #[test]
     fn campaign_suite_reports_missing_game_data_as_an_error() {
-        let r = run_campaign_suite(Path::new("/nonexistent/farust-suite"), &[1], 10, None, None, 1);
+        let r = run_campaign_suite(Path::new("/nonexistent/farust-suite"), &[1], 10, None, None, 1, Some(1), &[]);
         assert!(r.is_err());
     }
 
@@ -3050,6 +3141,121 @@ when at 10:00 do win 0
             .filter(|id| matches!(w.unit(**id).and_then(|u| u.orders.front()), Some(UnitOrder::AttackMove { .. })))
             .count();
         assert!(defending >= 1, "the garrison reacts to the intruder");
+    }
+
+    /// Phase 101: `camera hold`, `par`, `order` of a commander by type.
+    #[test]
+    fn phase101_camera_hold_par_and_commander_orders() {
+        let src = r#"
+mission "Hold"
+map TEST_MAP
+victory sandbox
+par 12:30
+army 0 faction red team 0 human at 40,40
+army 1 faction blue team 1 ai none at 200,200 no_acu
+when at 0:00 do nis 0:06; camera 80,80 zoom 90 over 0:02; camera hold 0:02; camera 20,20 over 0:01
+when at 0:01 do order 0 RC move 60,60
+"#;
+        let m = Mission::parse(src).unwrap();
+        assert_eq!(m.par, Some(750 * TICK_HZ));
+        assert!(m.triggers[0].actions.contains(&Action::CameraHold(20)));
+        for bad in ["camera hold", "camera hold 0:02 0:03", "camera hold soon"] {
+            let e = Mission::parse(&format!("map X\narmy 0\narmy 1\nwhen at 0:01 do {bad}")).unwrap_err();
+            assert!(e.contains("camera hold") || e.contains("time"), "{bad}: {e}");
+        }
+        let mut w = base_test_world(src);
+        let h0 = {
+            let mut c = base_test_world(src.replace("camera hold 0:02; ", "").as_str());
+            c.run(30);
+            c.state_hash()
+        };
+        w.run(30);
+        let rt = w.mission().unwrap();
+        assert_eq!(
+            rt.camera_track,
+            vec![
+                CameraKey { start: 1, ticks: 20, at: (80_000, 80_000), zoom: Some(90) },
+                CameraKey { start: 21, ticks: 20, at: (80_000, 80_000), zoom: Some(90) },
+                CameraKey { start: 41, ticks: 10, at: (20_000, 20_000), zoom: None },
+            ],
+            "the hold rests on the previous key and delays the next one"
+        );
+        assert_eq!(camera_track_at(&rt.camera_track, 31), Some((1, 0.5)));
+        assert_eq!(w.state_hash(), h0, "camera keys are render-side: a hold never changes the hash");
+        let acu = w.commander_of(0).unwrap();
+        assert!(
+            matches!(acu.orders.front(), Some(UnitOrder::Move { x, y }) if *x == 60 * SCALE && *y == 60 * SCALE)
+                || (acu.pos.x, acu.pos.y) != (40 * SCALE, 40 * SCALE),
+            "a commander named by type takes the scripted order: {:?}",
+            acu.orders
+        );
+        // `order 0 any` still leaves commanders alone.
+        let any = base_test_world(&src.replace("order 0 RC", "order 0 any"));
+        let mut any = any;
+        any.run(30);
+        assert!(any.commander_of(0).unwrap().orders.is_empty());
+    }
+
+    /// Phase 101: co-op scaling — each partner adds 40 / 60 / 80 % (easy / normal / hard) to
+    /// enemy spawns, base waves and base income; single player and allied spawns are unchanged.
+    #[test]
+    fn phase101_coop_scaling_by_difficulty() {
+        use crate::base_manager::{coop_scale, difficulty_scale};
+        assert_eq!(coop_scale(1, MissionDifficulty::Hard), 100);
+        assert_eq!(
+            [MissionDifficulty::Easy, MissionDifficulty::Normal, MissionDifficulty::Hard].map(|d| coop_scale(2, d)),
+            [140, 160, 180]
+        );
+        assert_eq!(coop_scale(4, MissionDifficulty::Normal), 280);
+        assert_eq!(difficulty_scale(MissionDifficulty::Normal, 1), (100, 100, 100));
+        assert_eq!(difficulty_scale(MissionDifficulty::Hard, 2), (225, 270, 50));
+        assert_eq!(difficulty_scale(MissionDifficulty::Easy, 3), (135, 90, 150));
+        let src = r#"
+mission "Scale"
+map TEST_MAP
+victory sandbox
+army 0 faction red team 0 human at 40,40
+army 1 faction blue team 1 ai none at 200,200 no_acu
+when at 0:01 do spawn 1 BT x4 at 210,210; spawn 0 RT x4 at 50,50
+when at 10:00 do win 0
+"#;
+        let count = |src: &str, army: ArmyId, ty: &str| {
+            let mut w = base_test_world(src);
+            w.run(15);
+            w.units().filter(|u| u.alive && u.army == army && u.type_id == ty).count()
+        };
+        assert_eq!(count(src, 1, "BT"), 4, "single player: as scripted");
+        let coop = |n: usize, d: &str| format!("{}\ndifficulty {d}\n", source_with_coop(src, n, &[]));
+        // With a partner the enemy is army 2 (partners are inserted after the human army).
+        assert_eq!(count(&coop(2, "easy"), 2, "BT"), 6, "4 x 140 %");
+        assert_eq!(count(&coop(2, "hard"), 2, "BT"), 7, "4 x 180 %");
+        assert_eq!(count(&coop(3, "hard"), 3, "BT"), 10, "4 x 260 %");
+        assert_eq!(count(&coop(2, "hard"), 0, "RT"), 4, "the players' own spawns do not scale");
+        // Base waves and income scale too.
+        let base_src = format!("{}\ndifficulty hard\n", source_with_coop(BASE_TEST_MISSION, 2, &[]));
+        let mut w = base_test_world(&base_src);
+        w.run(20);
+        let eco = w.mission_eco()[2];
+        let mut solo = base_test_world(&format!("{BASE_TEST_MISSION}\ndifficulty hard\n"));
+        solo.run(20);
+        assert!(eco[0] > solo.mission_eco()[1][0], "co-op income {} > solo {}", eco[0], solo.mission_eco()[1][0]);
+    }
+
+    /// Phase 101: a unit a base does not build (a scripted guard dropped into it) is left to its
+    /// script instead of leaving with the base's next wave.
+    #[test]
+    fn phase101_base_manager_leaves_scripted_units_it_does_not_build_alone() {
+        let src = format!("{BASE_TEST_MISSION}\nwhen at 0:02 do spawn 1 BT2 x1 at 205,205\n");
+        let mut w = base_test_world(&src);
+        w.run(60);
+        let rt = w.mission().unwrap();
+        let bt2 = w.units().find(|u| u.army == 1 && u.type_id == "BT2").expect("spawned guard").id;
+        assert!(!rt.bases[0].garrison.contains(&bt2) && !rt.bases[0].pool.contains(&bt2), "left alone");
+        let u = w.unit(bt2).unwrap();
+        assert!(
+            u.orders.is_empty() && (u.pos.x, u.pos.y) == (205 * SCALE, 205 * SCALE),
+            "still idle where it was dropped"
+        );
     }
 
     #[test]

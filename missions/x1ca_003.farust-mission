@@ -11,6 +11,8 @@
 mission "Operation: Red Flag"
 map X1CA_003
 victory sandbox
+# Phase 101: winning within the par time earns the operation's Swift medal
+par 45:00
 
 # --- Briefing & debriefing ---
 briefing "[Date]: 02-September-3847" voice X03_B01
@@ -382,6 +384,29 @@ start 7 UAB2301 x1 at 1843.5,654.5
 start 7 UAB5202 x1 at 1843.5,664.5
 
 # ==============================================================================
+# Base managers (Phase 101; Phase 71 machinery): the naval base's air wing (m1), the northern
+# Seraphim commander's main base (m3) and the western commander's air base (m3) build their raids
+# in their own factories — wave size scales with difficulty and co-op players, and a base whose
+# factories are gone stops sending. The hovercraft raids stay scripted (these islands have no land
+# factories that could build them); the bomber yard is left alone (its engineer crews are the m2
+# objective).
+# ==============================================================================
+wave m1_naval_air XSA0203 x2
+during m1
+base m1_naval army 2 area 150,85,390,255 income 10 build 200%
+base m1_naval waves m1_naval_air every 2:30 from 3:00 attack 255.5,912.5
+wave m3_north_raid XSL0202 x3 XSL0303 x1
+wave m3_north_hard XSL0303 x2
+wave m3_west_air XSA0203 x2
+during m3
+base m3_north army 5 area 1780,125,1930,255 income 15 build 200%
+base m3_north waves m3_north_raid every 2:00 from 1:30 attack 1818.5,777.5
+base m3_north waves m3_north_hard every 2:00 from 2:00 attack 1818.5,777.5 difficulty hard
+base m3_west army 6 area 1318,540,1492,800 income 10 build 200%
+base m3_west waves m3_west_air every 2:30 from 2:00 attack 1818.5,777.5
+during all
+
+# ==============================================================================
 # Mission triggers
 # ==============================================================================
 
@@ -397,7 +422,7 @@ when at 30:00 do say "[HQ]: Intelligence reports the Seraphim are assembling som
 
 # Seraphim pressure on the beachhead (stops once the naval base falls): hovercraft and gunships
 when every 2:00 from 2:00 do spawn 2 XSL0203 x3 at 300.5,250.5 attack 255.5,912.5
-when every 2:30 from 3:00 do spawn 2 XSA0203 x2 at 290.5,140.5 attack 255.5,912.5
+# (the gunships come from the m1_naval base manager)
 when difficulty hard and every 2:00 from 2:45 do spawn 2 XSL0303 x2 at 300.5,250.5 attack 255.5,912.5
 when difficulty easy and at 1:00 do say "[Rhiza]: Take some of my hover tanks, Commander." voice X03_Rhiza_M01_04915; reinforce 0 UEL0203 x4 at 300.5,960.5 move 280.5,880.5 in 0:30
 # Rhiza's gunships harass the naval base
@@ -446,9 +471,8 @@ during m3
 when at 0:00 do nis 0:09; camera Cam_3_1 zoom 120 over 0:03; camera Cam_3_3 zoom 130 over 0:03; camera Cam_3_4 zoom 110 over 0:03; say "[Princess]: Commander, the Seraphim are at my walls. Two of their commanders lead the assault -- one from the north, one from the west." voice X03_HQ_M03_03335; spawn 5 XSL0202 x4 at 1850.5,440.5 attack 1818.5,777.5; spawn 5 XSL0303 x2 at 1870.5,420.5 attack 1818.5,777.5
 when at 0:02 do say "[HQ]: Whatever is left of the southern base is pulling out to join the siege. Forget it -- the palace comes first. HQ out." voice X03_HQ_M03_04870; defeat 3
 when at 0:05 do say "[HQ]: Percivals are gating in at the palace in forty seconds. Hold that line. HQ out." voice X03_HQ_M03_04872; reinforce 0 XEL0305 x8 at 1780.5,810.5 move 1818.5,700.5 in 0:40
-when every 2:00 from 1:30 do spawn 5 XSL0202 x3 at 1850.5,440.5 attack 1818.5,777.5; spawn 5 XSL0303 x1 at 1870.5,420.5 attack 1818.5,777.5
-when every 2:30 from 2:00 do spawn 6 XSL0203 x3 at 1460.5,700.5 attack 1818.5,777.5; spawn 6 XSA0203 x2 at 1440.5,680.5 attack 1818.5,777.5
-when difficulty hard and every 2:00 from 2:00 do spawn 5 XSL0303 x2 at 1850.5,440.5 attack 1818.5,777.5
+# (the northern land raids and the western gunships come from the m3_north / m3_west base managers)
+when every 2:30 from 2:00 do spawn 6 XSL0203 x3 at 1460.5,700.5 attack 1818.5,777.5
 when at 4:00 do say "[Rhiza]: I am bringing what is left of my hover squadrons around the southern cape. Hold on, Princess." voice X03_HQ_M03_03340; spawn 1 XAL0203 x6 at 1700.5,880.5 attack 1407.5,693.5
 when dead commander 5 do objective m3_north complete; defeat 5; say "[HQ]: The northern commander is down! HQ out." voice X03_Princess_M03_03349
 when dead commander 6 do objective m3_west complete; defeat 6; say "[HQ]: The western commander is finished! HQ out." voice X03_HQ_M03_03344

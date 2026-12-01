@@ -6,7 +6,7 @@ economy bar, minimap, avatars, objectives, transmissions, chat / pings, score, t
 hotkeys) and the matching farust implementation. Every row is either **done** (with a
 pointer to the code and the test that covers it) or **waived** with a reason.
 
-Status: **62 / 62 rows resolved — 56 done, 6 waived.**
+Status: **62 / 62 rows resolved — 57 done, 5 waived.**
 
 Legend: ✅ done · ⚪ waived (reason given).
 
@@ -86,7 +86,7 @@ Legend: ✅ done · ⚪ waived (reason given).
 | 45 | Transmission open / close chirps by faction | ✅ | `UiSound::CommIn/CommOut` (`UI_Comm_<FACTION>_In/Out`) |
 | 46 | NIS letterbox with subtitles | ✅ | Phase 67 letterbox, caption from the transmission queue |
 | 47 | Briefing voice and debrief voice | ✅ | `Op_Briefing/X0N_B01` on the briefing screen, `Briefings/X0N_*_DB01_*` on the debrief (`MenuAudio::set_voice`, `MenuState::screen_voice`); DSL `debrief victory\|defeat "TEXT" voice CUE` |
-| 48 | Transmission log window (scroll back through past messages) | ⚪ | The queue keeps the last 24 lines (`TransmissionQueue::log`) but there is no viewer yet; the chat log shows system lines. Left for Phase 101 (campaign polish) |
+| 48 | Transmission log window (scroll back through past messages) | ✅ | Phase 101: `Alt+L` (`transmission_log`, rebindable) opens `hud_parity::draw_transmission_log` — every line said so far, newest first, with mission time, speaker colour and FA words (`TransmissionQueue::history`, last 64); the wheel scrolls, Esc / `Alt+L` closes. Test `phase101_transmission_log_lists_lines_newest_first_and_scrolls` |
 
 ## Avatars, alerts & sounds
 

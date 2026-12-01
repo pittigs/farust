@@ -1,7 +1,7 @@
 //! Phase 67: campaign shell screens — operation select, briefing and debrief.
 
 use super::*;
-use crate::campaign::{self, BriefingView, MatchReport, Outcome, Stage};
+use crate::campaign::{self, BriefingView, MatchReport, Medal, Outcome, Stage};
 use crate::mission::{MissionDifficulty, ObjectiveState};
 
 /// Greedy word wrap to `max_w` pixels (at most `max_lines`, the last one ellipsized).
@@ -41,6 +41,37 @@ fn state_label(s: ObjectiveState) -> (&'static str, [f32; 4]) {
         ObjectiveState::Failed => ("FAILED", theme::bad()),
         ObjectiveState::Active => ("INCOMPLETE", theme::DIM),
     }
+}
+
+/// Phase 101: one medal — ribbon, disc and badge; unearned medals are drawn as faint outlines.
+pub(super) fn draw_medal(c: &mut Canvas, x: f32, y: f32, size: f32, m: Medal, earned: bool) {
+    let col = m.color();
+    let rw = size * 0.5;
+    let ribbon = Rect::new(x + (size - rw) * 0.5, y, rw, size * 0.36);
+    let disc = Rect::new(x, y + size * 0.3, size, size * 0.7);
+    if earned {
+        c.rect(Rect::new(ribbon.x, ribbon.y, rw * 0.5, ribbon.h), [0.70, 0.16, 0.16, 1.0]);
+        c.rect(Rect::new(ribbon.x + rw * 0.5, ribbon.y, rw * 0.5, ribbon.h), [0.16, 0.26, 0.62, 1.0]);
+        c.rect(disc, [col[0] * 0.55, col[1] * 0.55, col[2] * 0.55, 1.0]);
+        c.rect(disc.inset(2.0), col);
+        c.text_in(disc, bold(size * 0.42), m.badge(), [0.08, 0.08, 0.10, 1.0], Align::Center);
+    } else {
+        c.outline(ribbon, 1.0, [0.5, 0.55, 0.6, 0.35]);
+        c.outline(disc, 1.0, [0.5, 0.55, 0.6, 0.5]);
+        c.text_in(disc, bold(size * 0.42), m.badge(), [0.5, 0.55, 0.6, 0.5], Align::Center);
+    }
+}
+
+/// Phase 101: the three medal slots of an operation (service star at the best difficulty won,
+/// else the selected one) left to right from `x`; returns the right edge.
+fn draw_medal_row(c: &mut Canvas, x: f32, y: f32, size: f32, pr: &campaign::OpProgress, d: MissionDifficulty) -> f32 {
+    let earned = pr.medals();
+    let mut x = x;
+    for slot in campaign::medal_slots(pr.completed.unwrap_or(d)) {
+        draw_medal(c, x, y, size, slot, earned.contains(&slot));
+        x += size + 6.0;
+    }
+    x
 }
 
 fn difficulty_color(d: MissionDifficulty) -> [f32; 4] {
@@ -218,6 +249,11 @@ impl MenuState {
                 None => op.id.clone(),
             };
             c.text(r.x + 12.0, r.y + 36.0, body(13.0), &format!("{what} · {status}"), scol);
+            // Phase 101: medal slots on the right of the row.
+            if op.custom.is_none() && unlocked {
+                let ms = 18.0;
+                draw_medal_row(c, r.right() - 3.0 * (ms + 6.0) - 6.0, r.y + 6.0, ms, &pr, pr.difficulty);
+            }
         }
 
         let d = self.campaign_detail(cnt);
@@ -261,6 +297,17 @@ impl MenuState {
                 c.text(inner.x, y, bold(14.0), k, theme::DIM);
                 c.text(inner.x + 140.0, y, body(15.0), &v, theme::TEXT);
                 y += 26.0;
+            }
+            // Phase 101: medals with what earns them.
+            c.text(inner.x, y + 4.0, bold(14.0), "Medals", theme::DIM);
+            let earned = pr.medals();
+            for slot in campaign::medal_slots(pr.completed.unwrap_or(pr.difficulty)) {
+                let have = earned.contains(&slot);
+                draw_medal(c, inner.x + 140.0, y, 22.0, slot, have);
+                let label = format!("{} — {}", slot.name(), slot.requirement(op.mission.par));
+                let col = if have { theme::TEXT } else { theme::FAINT };
+                c.text(inner.x + 170.0, y + 4.0, body(13.0), &c.fonts.fit(body(13.0), &label, inner.w - 170.0), col);
+                y += 28.0;
             }
             y += 10.0;
             if let Some(b) = op.mission.briefing.first() {
@@ -336,6 +383,21 @@ impl MenuState {
             c.rect(Rect::new(x1, y0, map.right() - x1, y1 - y0), shade);
             c.outline(Rect::new(x0, y0, x1 - x0, y1 - y0), 1.5, theme::ACCENT);
         }
+        // Phase 101: intel — enemy bases active at the start (red), the player's gate-in (blue).
+        for &[rx, ry, rw, rh] in &view.bases {
+            let (x0, y0) = to_px(rx, ry);
+            let br = Rect::new(x0, y0, (rw * map.w).max(6.0), (rh * map.h).max(6.0));
+            c.rect(br, [0.85, 0.15, 0.12, 0.22]);
+            c.outline(br, 1.5, [1.0, 0.30, 0.25, 0.95]);
+            c.text(br.x + 2.0, br.y - 14.0, bold(10.0), "ENEMY BASE", [1.0, 0.45, 0.40, 1.0]);
+        }
+        if let Some((sx, sy)) = view.start {
+            let (px, py) = to_px(sx, sy);
+            let r = Rect::new(px - 7.0, py - 7.0, 14.0, 14.0);
+            c.rect(r, [0.0, 0.0, 0.0, 0.85]);
+            c.rect(r.inset(2.0), [0.35, 0.62, 1.0, 1.0]);
+            c.text(r.right() + 4.0, r.y, bold(10.0), "LZ", [0.55, 0.75, 1.0, 1.0]);
+        }
         for m in &view.markers {
             let col = if m.primary { theme::GOLD } else { [0.78, 0.82, 0.86, 1.0] };
             if let Some([rx, ry, rw, rh]) = m.rect {
@@ -378,6 +440,26 @@ impl MenuState {
                 &format!("+ {} further objective(s) classified until later phases", view.classified),
                 theme::FAINT,
             );
+            y += 24.0;
+        }
+        // Phase 101: the medals on offer at this difficulty (earned ones lit).
+        if y + 34.0 <= inner.bottom() {
+            let pr = self.campaign.op_progress(self.campaign.selected);
+            let mut x = inner.x;
+            let earned = pr.medals();
+            for slot in campaign::medal_slots(diff) {
+                let have =
+                    earned.contains(&slot) || matches!(slot, Medal::Service(d) if pr.completed.is_some_and(|c| c >= d));
+                draw_medal(c, x, y + 4.0, 22.0, slot, have);
+                let label = match slot {
+                    Medal::Swift => {
+                        op.mission.par.map_or("Swift".to_string(), |p| format!("Swift {}", campaign::fmt_ticks(p)))
+                    }
+                    m => m.name().to_string(),
+                };
+                c.text(x + 28.0, y + 10.0, body(12.0), &label, if have { theme::TEXT } else { theme::DIM });
+                x += 28.0 + c.measure(body(12.0), &label) + 18.0;
+            }
         }
 
         // Voice-line captions.
@@ -493,6 +575,27 @@ impl MenuState {
         }
         if d.first_completion && y + 40.0 < inner.bottom() {
             c.text(inner.x, y + 12.0, bold(14.0), "Operation completed for the first time", theme::good());
+            y += 30.0;
+        }
+        // Phase 101: medals this attempt earned (NEW = first time on this operation).
+        let medals = rep.medals();
+        if y + 60.0 < inner.bottom() {
+            c.text(inner.x, y + 10.0, bold(14.0), "MEDALS", theme::DIM);
+            y += 30.0;
+            if medals.is_empty() {
+                c.text(inner.x, y, body(13.0), "None this time", theme::FAINT);
+            }
+            for m in medals {
+                if y + 30.0 > inner.bottom() {
+                    break;
+                }
+                draw_medal(c, inner.x, y - 4.0, 24.0, m, true);
+                c.text(inner.x + 34.0, y, body(14.0), m.name(), theme::TEXT);
+                if d.new_medals.contains(&m) {
+                    c.text_in(Rect::new(inner.x, y, inner.w, 18.0), bold(13.0), "NEW", theme::GOLD, Align::Right);
+                }
+                y += 30.0;
+            }
         }
         for (r, _) in self.debrief_widgets(c.w, c.h) {
             c.button(r, "CONTINUE", WState { hover: c.is_hover(r), primary: true, ..Default::default() });

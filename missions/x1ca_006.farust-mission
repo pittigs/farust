@@ -12,6 +12,8 @@
 mission "Operation: Overlord"
 map X1CA_006
 victory sandbox
+# Phase 101: winning within the par time earns the operation's Swift medal
+par 55:00
 
 # --- Briefing & debriefing ---
 briefing "[Date]: 03-October-3847" voice X06_B01
@@ -608,14 +610,56 @@ start 6 XSL0401 x1 at 518.5,824.5
 # ------------------------------------------------------------------------------
 # Phase m1 — the coastal Seraphim base
 # ------------------------------------------------------------------------------
+# ==============================================================================
+# Base managers (Phase 101; Phase 71 machinery): the Seraphim coastal base (m1), Fletcher's and
+# Vedetta's bases and the Seraphim forward base (m2) and the Arch stronghold (m3) build their raids
+# in their own factories — wave size scales with difficulty and co-op players, and a base whose
+# factories are gone stops sending. None of them rebuild (every one is an objective target).
+# ==============================================================================
+wave m1_coast_raid XSL0303 x2 XSL0202 x3
+wave m1_coast_air XSA0203 x3
+wave m1_coast_hard XSL0303 x2
+during m1
+base m1_coast army 4 area M1_Seraphim_Base_Area income 15 build 200%
+base m1_coast waves m1_coast_raid every 2:30 from 2:00 attack 791.5,269.5
+base m1_coast waves m1_coast_air every 3:00 from 3:00 attack 791.5,269.5
+base m1_coast waves m1_coast_hard every 2:30 from 3:15 attack 791.5,269.5 difficulty hard
+wave m2_fletcher_raid UEL0303 x3 UEL0202 x4
+wave m2_fletcher_air UEA0203 x4
+wave m2_fletcher_hard XEL0305 x2
+wave m2_vedetta_raid UAL0303 x3
+wave m2_vedetta_air UAA0203 x3
+wave m2_fwd_raid XSL0303 x2
+wave m2_fwd_air XSA0203 x3
+during m2
+base m2_fletcher army 2 area 900,8,1006,146 income 15 build 200%
+base m2_fletcher waves m2_fletcher_raid every 2:30 from 1:00 attack 791.5,269.5
+# easy: no gunship raids from Fletcher (they killed the normal AI's commander at home)
+base m2_fletcher waves m2_fletcher_air every 3:00 from 2:00 attack 791.5,269.5 difficulty >= normal
+base m2_fletcher waves m2_fletcher_hard every 2:30 from 2:00 attack 791.5,269.5 difficulty hard
+base m2_vedetta army 3 area 64,330,232,514 income 15 build 200%
+base m2_vedetta waves m2_vedetta_raid every 3:00 from 1:30 attack 116.5,107.5
+base m2_vedetta waves m2_vedetta_air every 3:00 from 1:30 attack 791.5,269.5
+base m2_forward army 5 area 338,536,492,670 income 10 build 200%
+base m2_forward waves m2_fwd_raid every 3:00 from 2:30 attack 791.5,269.5
+base m2_forward waves m2_fwd_air every 3:00 from 2:30 attack 116.5,107.5
+wave m3_arch_heavy XSL0303 x3
+wave m3_arch_raid XSL0202 x4
+wave m3_arch_air XSA0203 x4 XSA0303 x2
+wave m3_arch_hard XSL0303 x3
+during m3
+base m3_arch army 6 area 324,762,590,952 income 20 build 200%
+base m3_arch waves m3_arch_heavy,m3_arch_raid every 1:15 from 1:30 until 30:00 attack 791.5,269.5
+base m3_arch waves m3_arch_air every 3:00 from 2:00 until 30:00 attack 791.5,269.5
+base m3_arch waves m3_arch_hard every 2:30 from 2:00 until 30:00 attack 791.5,269.5 difficulty hard
+during all
+
 during m1
 when at 0:00 do camera Cam_1_1 zoom 120; nis 0:10; camera Cam_1_2 zoom 120 over 0:03; camera Cam_1_4 zoom 110 over 0:04; camera Cam_1_6 zoom 90 over 0:03; say "[HQ]: Welcome home, Commander. That Seraphim base south of Fletcher's camp has to go before we can move on the Arch. HQ out." voice X06_HQ_M01_03903
 when at 0:12 do say "[Fletcher]: Camp's yours, along with a Fatboy and my best sub-commander. Don't scratch the paint." voice X06_Fletcher_M01_03904
 when at 0:20 do say "[Rhiza]: And a Colossus from the Princess, with her blessing. I hold the northwest." voice X06_Rhiza_M01_03909
 when at 1:00 do say "[HQ]: They have two Ythothas sitting in that base. Don't walk into them piecemeal. HQ out." voice X06_HQ_M01_04959
-when every 2:30 from 2:00 do spawn 4 XSL0303 x2 at 552.5,478.5 attack 791.5,269.5; spawn 4 XSL0202 x3 at 552.5,478.5 attack 791.5,269.5
-when every 3:00 from 3:00 do spawn 4 XSA0203 x3 at 580.5,460.5 attack 791.5,269.5
-when difficulty hard and every 2:30 from 3:15 do spawn 4 XSL0303 x2 at 683.5,477.5 attack 791.5,269.5
+# (the coastal base's raids come from the m1_coast base manager)
 when difficulty hard and at 0:01 do spawn 4 XSL0401 x1 at 623.5,435.5
 when difficulty easy and at 1:00 do say "[Fletcher]: Some extra muscle, on the house." voice X06_HQ_M01_04470; reinforce 0 UEL0303 x4 at 820.5,250.5 move 790.5,300.5 in 0:30
 when count 4 XSB0301 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0302 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0303 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0201 in area M1_Seraphim_Base_Area == 0 and count 4 XSB0202 in area M1_Seraphim_Base_Area == 0 and count 4 XSB1303 in area M1_Seraphim_Base_Area == 0 and count 4 XSB1301 in area M1_Seraphim_Base_Area == 0 do objective m1_base complete; defeat 4; say "[HQ]: The coastal base is finished. Commander, stand by -- something's wrong with Fletcher's signal. HQ out." voice X06_Hall_M01_03915; phase m2
@@ -629,14 +673,18 @@ during m2
 when at 0:00 do nis 0:12; camera Cam_2_1 zoom 140 over 0:04; camera Cam_2_3 zoom 120 over 0:04; camera Cam_2_4 zoom 110 over 0:04; say "[Fletcher]: Sorry, Commander. I've done the math. Nobody beats them. The ones who survive this are the ones who make a deal." voice X06_Fletcher_M02_04482
 when at 0:08 do say "[HQ]: Fletcher has gone over! He's turning his base on you -- and the Order's Vedetta is with him. Both commanders have to die. HQ out." voice X06_HQ_M02_04483
 when at 0:20 do say "[Rhiza]: I will keep the Order busy from the north. Do not trust anything Fletcher gave you, Commander. Except the Fatboy. The Fatboy is ours now." voice X06_Rhiza_M02_04485
-when every 2:30 from 1:00 do spawn 2 UEL0303 x3 at 930.5,95.5 attack 791.5,269.5; spawn 2 UEL0202 x4 at 930.5,95.5 attack 791.5,269.5
-when every 3:00 from 2:00 do spawn 2 UEA0203 x4 at 900.5,95.5 attack 791.5,269.5
-when every 3:00 from 1:30 do spawn 3 UAL0303 x3 at 190.5,382.5 attack 116.5,107.5; spawn 3 UAA0203 x3 at 140.5,440.5 attack 791.5,269.5
-when every 3:00 from 2:30 do spawn 5 XSL0303 x2 at 404.5,648.5 attack 791.5,269.5; spawn 5 XSA0203 x3 at 494.5,643.5 attack 116.5,107.5
-when difficulty hard and every 2:30 from 2:00 do spawn 2 XEL0305 x2 at 930.5,95.5 attack 791.5,269.5
+# (Fletcher's, Vedetta's and the forward base's raids come from the m2_* base managers)
 when every 3:00 from 2:00 do spawn 1 UAL0303 x4 at 150.5,150.5 attack 143.5,424.5
-when at 9:00 do say "[HQ]: Fletcher's eastern Fatboy is on the move! HQ out." voice X06_HQ_M02_04490; spawn 2 UEL0401 x1 at 949.0,79.0 attack 791.5,269.5
+# Phase 101: easy is spared Fletcher's Fatboy (it walked into the player's base and killed the
+# normal AI's commander on 6 of 10 seeds)
+when difficulty >= normal and at 9:00 do say "[HQ]: Fletcher's eastern Fatboy is on the move! HQ out." voice X06_HQ_M02_04490; spawn 2 UEL0401 x1 at 949.0,79.0 attack 791.5,269.5
 when difficulty hard and at 6:00 do say "[HQ]: The Order is sending its Colossus!" voice X06_Hall_M02_03953; spawn 3 UAL0401 x1 at 185.5,394.5 attack 791.5,269.5
+# Phase 101: Fletcher leaves his base to go after Rhiza himself (sooner on easier difficulties)
+# — a short mid-mission cinematic shows him leaving. Behind its walls the AI rarely reached him
+# before the 55:00 deadline.
+when difficulty easy and at 12:00 do nis 0:05; camera 915,110 zoom 110 over 0:02; camera hold 0:03; say "[Fletcher]: Rhiza first, then you. There is no stopping me!" voice X06_Fletcher_T01_03047; order 2 UEL0001 attack 116.5,107.5
+when difficulty normal and at 18:00 do nis 0:05; camera 915,110 zoom 110 over 0:02; camera hold 0:03; say "[Fletcher]: Rhiza first, then you. There is no stopping me!" voice X06_Fletcher_T01_03047; order 2 UEL0001 attack 116.5,107.5
+when difficulty hard and at 24:00 do nis 0:05; camera 915,110 zoom 110 over 0:02; camera hold 0:03; say "[Fletcher]: Rhiza first, then you. There is no stopping me!" voice X06_Fletcher_T01_03047; order 2 UEL0001 attack 116.5,107.5
 when dead commander 2 do objective m2_fletcher complete; defeat 2; say "[HQ]: Fletcher is dead. ... He was a good officer, once. HQ out." voice X06_Hall_M02_03956
 when dead commander 3 do objective m2_vedetta complete; defeat 3; say "[Rhiza]: Vedetta has fallen. The Order is broken." voice X06_HQ_M02_03958
 when count 5 XSB0301 == 0 and count 5 XSB0302 == 0 and count 5 XSB0303 == 0 do objective m2_forward complete; defeat 5; say "[HQ]: The Seraphim forward base is down. The road south is open. HQ out." voice X06_HQ_M02_03957
@@ -653,20 +701,22 @@ when at 0:00 do nis 0:12; camera Cam_3_1 zoom 150 over 0:04; camera Cam_3_2 zoom
 when at 0:14 do say "[Seraphim]: You are small, and you are late." voice X06_Seth-iavow_M03_03997
 when at 0:30 do say "[HQ]: Everything we have left is gating to you. HQ out." voice X06_Hall_M03_03972; reinforce 0 XEL0305 x8 at 600.5,500.5 move 560.5,620.5 in 0:40; reinforce 0 UEL0401 x1 at 620.5,500.5 move 580.5,620.5 in 0:50
 when at 1:00 do say "[Rhiza]: My fleet sails south with you, Commander." voice X06_Rhiza_M01_03923; spawn 1 UAS0302 x2 at 300.5,200.5 attack 216.5,843.5; spawn 1 UAS0201 x4 at 300.5,220.5 attack 216.5,843.5
-when every 2:30 from 1:30 until 30:00 do spawn 6 XSL0303 x3 at 452.5,754.5 attack 791.5,269.5; spawn 6 XSL0202 x4 at 352.5,760.5 attack 791.5,269.5
-when every 3:00 from 2:00 until 30:00 do spawn 6 XSA0203 x4 at 440.5,762.5 attack 791.5,269.5; spawn 6 XSA0303 x2 at 570.5,812.5 attack 791.5,269.5
-when difficulty hard and every 2:30 from 2:00 until 30:00 do spawn 6 XSL0303 x3 at 470.5,770.5 attack 791.5,269.5
+# (the stronghold's raids come from the m3_arch base manager until 30:00)
 when at 4:00 do say "[HQ]: Seraphim sub-commander coming through the Arch! HQ out." voice X06_Thel-Uuthow_M03_03998; spawn 6 XSL0301 x1 at 424.6,854.6 attack 452.5,754.5
 when at 6:00 do say "[HQ]: The Arch is rifting in an experimental!" voice X06_HQ_M03_03987; spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
-when at 13:00 do say "[HQ]: Another Ythotha through the Arch!" voice X06_HQ_M03_04000; spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
+# Phase 101: easy fields one Ythotha (normal AI lost 2 of 5 seeds to the Arch deadline)
+when difficulty >= normal and at 13:00 do say "[HQ]: Another Ythotha through the Arch!" voice X06_HQ_M03_04000; spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
 when difficulty hard and every 5:00 from 9:30 until 30:00 do spawn 6 XSL0401 x1 at 424.6,854.8 patrol 452.5,754.5
 when at 9:00 do say "[HQ]: Experimental bomber coming off the Arch -- it's heading for Rhiza's base!" voice X06_HQ_M03_03975; say "[Rhiza]: Let it come. My sky is full of guns." voice X06_Rhiza_M03_03976; spawn 6 XSA0402 x1 at 424.5,855.5 attack 116.5,107.5
 when difficulty hard and at 16:00 do say "[HQ]: Second experimental bomber, heading north!" voice X06_Rhiza_M02_04474; spawn 6 XSA0402 x1 at 424.5,855.5 attack 116.5,107.5
 when at 8:00 do say "[Rhiza]: Gunships of the Princess, Commander. Make them count." voice X06_Rhiza_M01_04468; spawn 1 UAA0203 x8 at 300.5,400.5 attack 424.5,855.5
 when count 6 XSC1901 == 0 do objective m3_arch complete; say "[HQ]: The Arch is down! Repeat, the Arch is down!" voice X06_Hall_M03_04503
 when dead commander 6 do objective m3_tau complete; say "[HQ]: The Seraphim commander is dead. HQ out." voice X06_HQ_M03_04002
-when at 65:00 do say "[Seraphim]: It is nearly time." voice X06_Seth-iavow_M03_04500; say "[HQ]: The Arch is about to fully open. Five minutes!" voice X06_Hall_M03_03989
-when at 70:00 and objective m3_arch active do objective m3_arch fail; say "[HQ]: The Arch is open. God help us." voice X06_Rhiza_M02_05599; lose 0
+when difficulty >= normal and at 65:00 do say "[Seraphim]: It is nearly time." voice X06_Seth-iavow_M03_04500; say "[HQ]: The Arch is about to fully open. Five minutes!" voice X06_Hall_M03_03989
+when difficulty >= normal and at 70:00 and objective m3_arch active do objective m3_arch fail; say "[HQ]: The Arch is open. God help us." voice X06_Rhiza_M02_05599; lose 0
+# Phase 101: easy gives the Arch ten more minutes
+when difficulty easy and at 75:00 do say "[Seraphim]: It is nearly time." voice X06_Seth-iavow_M03_04500; say "[HQ]: The Arch is about to fully open. Five minutes!" voice X06_Hall_M03_03989
+when difficulty easy and at 80:00 and objective m3_arch active do objective m3_arch fail; say "[HQ]: The Arch is open. God help us." voice X06_Rhiza_M02_05599; lose 0
 
 # ------------------------------------------------------------------------------
 # Victory & defeat (any phase)

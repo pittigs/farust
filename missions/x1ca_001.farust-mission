@@ -9,6 +9,8 @@
 mission "Operation: Black Day"
 map X1CA_001
 victory sandbox
+# Phase 101: winning within the par time earns the operation's Swift medal
+par 30:00
 
 # --- Briefing (X01_B01) & debriefing (X01_DB01) ---
 briefing "[Date]: 29-July-3847" voice X01_B01
@@ -157,8 +159,12 @@ start 6 XSL0303 x3 at 915.5,95.5
 # Base managers (Phase 71): the Order bases keep their layouts, rebuild what the player
 # destroys and send their raids from their own factories (wave size scales with difficulty)
 # ==============================================================================
-wave m1_south_raid UAA0203 x3 XAL0203 x3
-wave m1_north_raid UAA0203 x3 UAL0201 x4
+# Phase 101: rules v17 (Phase 97 fire-cycle fixes) roughly doubled the Order gunships' damage;
+# the raids carry two gunships instead of three and the first ones leave a little later, so the
+# LZ can raise its anti-air before the first strike (the hard AI's commander was killed at the
+# LZ around 4:30-6:00 on 4 of 10 seeds on hard)
+wave m1_south_raid UAA0203 x2 XAL0203 x3
+wave m1_north_raid UAA0203 x2 UAL0201 x4
 wave m1_hard_raid UAL0201 x4
 wave m2_assault UAL0202 x3
 wave m2_hard_assault UAL0201 x3
@@ -166,14 +172,32 @@ wave m1_guard UAL0202 x6 UAA0203 x3
 wave m2_guard UAL0202 x4
 
 base m1_south army 2 area M1_South_Base_Area engineers UAL0208 x2 income 25 rebuild 0:15 build 250% guard m1_guard
-base m1_south waves m1_south_raid every 1:10 from 0:50 attack CDRWarp
-base m1_south waves m1_hard_raid every 2:00 from 2:30 attack CDRWarp difficulty hard
+base m1_south waves m1_south_raid every 1:10 from 1:30 attack CDRWarp
+# Phase 101: the hard-only third raid group starts once the LZ has had time to build its first
+# defences (was from 2:30 every 2:00; under rules v17 it caught the ACU in the open at ~5:40)
+base m1_south waves m1_hard_raid every 2:30 from 4:30 attack CDRWarp difficulty hard
 base m1_north army 3 area M1_North_Base_Area engineers UAL0208 x2 income 25 rebuild 0:15 build 250% guard m1_guard
-base m1_north waves m1_north_raid every 1:25 from 1:15 attack CDRWarp
+base m1_north waves m1_north_raid every 1:25 from 2:00 attack CDRWarp
 during m2
 base m2_assault army 4 area M2_OrderBase_Area engineers UAL0208 x2 income 25 rebuild 0:15 build 250% guard m2_guard
 base m2_assault waves m2_assault every 1:30 from 0:45 attack 194.5,375.5
 base m2_assault waves m2_hard_assault every 2:00 from 1:30 attack 194.5,375.5 difficulty hard
+
+# Phase 101 (Phase 71 leftovers): Order Commander Gari's main base and the Seraphim main base are
+# base managers too — Gari sends sniper / heavy-assault raids at the player, the Seraphim base
+# builds the raids on Fort Clarke's eastern gun line in its own factories (they stop when its
+# factories are gone)
+wave m3_gari_raid UAL0303 x2 XAL0305 x2
+wave m3_gari_guard UAL0303 x3
+wave m4_seraphim_raid XSL0202 x3
+wave m4_seraphim_guard XSL0303 x3
+during m3
+base m3_gari army 5 area M3_Order_Base_Area engineers UAL0208 x2 income 20 rebuild 0:30 build 200% guard m3_gari_guard
+base m3_gari waves m3_gari_raid every 2:30 from 1:30 attack player
+during m4
+base m4_seraphim army 6 area 860,30,975,125 engineers XSL0208 x2 income 20 rebuild 0:30 build 200% guard m4_seraphim_guard
+base m4_seraphim waves m4_seraphim_raid every 2:00 from 1:00 attack 195.5,110.5
+base m4_seraphim waves m4_seraphim_raid every 2:30 from 1:30 attack 195.5,110.5 difficulty hard
 during all
 
 # ==============================================================================
@@ -225,11 +249,15 @@ when dead commander 5 do objective m2_gari complete; defeat 5; say "[Gari]: The 
 # Phase m4 — break the siege of Fort Clarke, kill the Ythotha and Shun-Ullevash (full map)
 # ------------------------------------------------------------------------------
 during m4
-when at 0:00 do nis 0:08; camera Cam_4_4 zoom 110 over 0:03; camera Cam_4_6 zoom 120 over 0:03; camera Cam_4_Final zoom 100 over 0:02; say "[HQ]: That sure was a pretty sight. Fort Clarke is to the northwest, and the Seraphim commander is to the northeast. HQ out." voice X01_HQ_M02_03675; say "[Fletcher]: That alien freak is due east of my location, and it's got an experimental stomping around! Assault from the south and I'll push in from the west!" voice X01_Fletcher_M03_04694; say "[HQ]: Fletcher, a Seraphim Ythotha experimental is approaching Fort Clarke! Intercept it!" voice X01_HQ_M03_03715; spawn 6 XSL0401 x1 at 820.5,120.5 attack 140.5,115.5; spawn 1 UEL0303 x8 at 195.5,110.5 attack 880.5,95.5; spawn 0 XEL0305 x8 at 660.5,360.5 attack 944.5,87.5
+when at 0:00 do nis 0:10; camera Cam_4_4 zoom 110 over 0:03; camera Cam_4_6 zoom 120 over 0:03; camera hold 0:02; camera Cam_4_Final zoom 100 over 0:02; say "[HQ]: That sure was a pretty sight. Fort Clarke is to the northwest, and the Seraphim commander is to the northeast. HQ out." voice X01_HQ_M02_03675; say "[Fletcher]: That alien freak is due east of my location, and it's got an experimental stomping around! Assault from the south and I'll push in from the west!" voice X01_Fletcher_M03_04694; say "[HQ]: Fletcher, a Seraphim Ythotha experimental is approaching Fort Clarke! Intercept it!" voice X01_HQ_M03_03715; spawn 6 XSL0401 x1 at 820.5,120.5 attack 195.5,110.5; order 1 UEL0001 move 112.5,72.5; spawn 1 UEL0303 x8 at 195.5,110.5 attack 880.5,95.5; spawn 0 XEL0305 x8 at 660.5,360.5 attack 944.5,87.5
 when at 0:03 do say "[HQ]: A Fatboy is being gated to Gari's old base, ETA one minute. HQ out." voice X01_HQ_M03_03683; reinforce 0 UEL0401 x1 at 650.5,370.5 attack 944.5,87.5 in 1:00
 when every 1:45 from 0:30 do spawn 1 UEL0303 x4 at 195.5,110.5 attack 944.5,87.5
-when every 2:00 from 1:00 do spawn 6 XSL0202 x3 at 860.5,110.5 attack 140.5,115.5
-when difficulty hard and every 2:30 from 1:30 do spawn 6 XSL0202 x3 at 860.5,110.5 attack 140.5,115.5
+# Phase 101 op 1 hard fix: the Ythotha and the Seraphim raids used to attack-move onto Fletcher's
+# own position, so on hard Fletcher (a lose condition) fought the experimental in person while the
+# player was still crossing the map. As in FA, Fletcher now holds the rear of the fort (by its AA
+# park) and the Ythotha marches on the fort's eastern gun line: the player gets the walk time to
+# intercept it, and losing Fort Clarke itself still fails the operation.
+when at 0:20 do say "[Fletcher]: I'm pulling back behind the fort's guns. I see it coming -- hit that thing with whatever you've got, Colonel!" voice X01_Fletcher_M03_04256
 when count 6 XSL0401 == 0 do objective m3_exp complete; say "[HQ]: The Seraphim experimental is down! Maybe they'll think twice before attacking like that again. HQ out." voice X01_HQ_M03_04255
 when dead commander 6 do objective m3_seraphim complete; defeat 6; say "[Shun-Ullevash]: [Language Not Recognized]" voice X01_Shun-Ullevash-M03-4257
 when objective m3_exp complete and objective m3_seraphim complete do objective m3_clarke complete

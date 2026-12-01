@@ -743,7 +743,10 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      hill scoring, survival waves; scripted wave armies skip the supremacy / annihilation
 ///      check) and share conditions on defeat (full share, share until death, to the killer).
 ///      Default options without a mode simulate exactly as rules 18.
-pub const RULES_VERSION: u32 = 19;
+/// 20 = Phase 101 campaign polish: co-op scaling of enemy script spawns and base-manager
+///      waves / income by difficulty, base managers garrison scripted units they do not build,
+///      `order` may name a commander by type (old co-op campaign replays would diverge).
+pub const RULES_VERSION: u32 = 20;
 
 /// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
 /// operations that already declare 8 armies).

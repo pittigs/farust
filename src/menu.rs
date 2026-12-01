@@ -4095,6 +4095,8 @@ pub fn cmd_campaign(args: &[String]) -> Result<(), String> {
     snap(&st, "debrief.png")?;
     click_where(&mut st, size, "CONTINUE", |a| *a == Action::CampaignBack)?;
     println!("[menu] debrief -> {:?} (stage {:?})", st.screen, st.campaign.stage);
+    // Phase 101: the operation select again, with the medals just earned.
+    snap(&st, "campaign_after.png")?;
     let text = std::fs::read_to_string(&progress).map_err(|e| format!("{}: {e}", progress.display()))?;
     println!("--- {} ---\n{}", progress.display(), text.trim_end());
     Ok(())

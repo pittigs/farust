@@ -229,6 +229,8 @@ pub struct UiState {
     pub ping_wheel: Option<crate::ui_parity::PingWheel>,
     /// Economy overlay (per-unit income / drain over own units).
     pub econ_overlay: bool,
+    /// Phase 101: transmission log viewer open (scroll offset in lines from the newest).
+    pub transmission_log: Option<usize>,
 }
 
 impl UiState {
