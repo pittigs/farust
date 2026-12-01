@@ -1684,6 +1684,22 @@ pub fn run_headless_on(
                 if n > 0 {
                     acu.push_str(&format!(" mob@{},{}", sx / n, sz / n));
                 }
+                // Phase 101: hostile units within 90 m of the human commander (what kills it).
+                if Some(a.id as usize) == m.human_army()
+                    && let Some(c) = w.commander_of(a.id)
+                {
+                    let mut near: BTreeMap<String, u32> = BTreeMap::new();
+                    for u in w.units().filter(|u| u.alive && u.army != a.id && !w.are_allies(u.army, a.id)) {
+                        let (dx, dz) = ((u.pos.x - c.pos.x) / crate::sim::SCALE, (u.pos.y - c.pos.y) / crate::sim::SCALE);
+                        if dx * dx + dz * dz <= 90 * 90 {
+                            *near.entry(u.type_id.clone()).or_default() += 1;
+                        }
+                    }
+                    if !near.is_empty() {
+                        let list: Vec<String> = near.iter().map(|(t, n)| format!("{t}x{n}")).collect();
+                        acu.push_str(&format!(" near[{}] hp{}", list.join(","), c.hp / crate::sim::SCALE));
+                    }
+                }
                 line.push_str(&format!(
                     " | A{} m{:.0} e{:.0}/{:.0} u{mobile} s{structs} v{value}{acu}{}",
                     a.id,

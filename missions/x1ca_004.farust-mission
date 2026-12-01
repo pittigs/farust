@@ -634,6 +634,49 @@ start 4 XSB2301 x1 at 281.5,831.5
 start 4 XSB2101 x1 at 261.5,822.5
 
 # ==============================================================================
+# Base managers (Phase 101; Phase 71 machinery): the Seraphim forward base (m1), the two western
+# bases (m2) and the six ring bases around the plateau (m3) build their raids in their own
+# factories — wave size scales with difficulty and co-op players, and a base whose factories are
+# gone stops sending. The forward base keeps two engineers that rebuild what is destroyed; the
+# western bases (the jammer) and the ring bases do not rebuild.
+# ==============================================================================
+wave m1_fwd_raid XSL0201 x4 XSL0103 x2
+wave m1_fwd_air XSA0203 x2
+wave m1_fwd_hard XSL0202 x3
+during m1
+base m1_forward army 2 area 270,516,372,612 engineers XSL0208 x2 income 15 rebuild 1:00 build 200%
+base m1_forward waves m1_fwd_raid every 2:30 from 2:00 attack 469.5,618.5
+base m1_forward waves m1_fwd_air every 3:00 from 4:00 attack 469.5,618.5
+base m1_forward waves m1_fwd_hard every 2:30 from 3:15 attack 469.5,618.5 difficulty hard
+wave m2_west_raid XSL0202 x3 XSL0303 x1
+wave m2_west_air XSA0203 x3
+wave m2_west_hard XSL0303 x2
+during m2
+base m2_west army 3 area 70,420,275,630 income 15 build 200%
+base m2_west waves m2_west_raid every 2:00 from 1:00 attack 340.5,580.5
+base m2_west waves m2_west_air every 2:30 from 1:30 attack 340.5,580.5
+base m2_west waves m2_west_hard every 2:00 from 2:00 attack 340.5,580.5 difficulty hard
+wave m3_ring_heavy XSL0303 x2
+wave m3_ring_raid XSL0202 x3
+wave m3_ring_air XSA0203 x3
+wave m3_ring_hard XSL0303 x3
+wave m3_ring_hard_air XSA0203 x2
+during m3
+base m3_ring_east army 4 area 650,524,742,608 income 10 build 200%
+base m3_ring_east waves m3_ring_heavy every 2:00 from 1:00 attack 469.5,618.5
+base m3_ring_north army 4 area 360,156,432,286 income 10 build 200%
+base m3_ring_north waves m3_ring_raid every 2:00 from 1:00 attack 469.5,618.5
+base m3_ring_southwest army 4 area 164,788,308,884 income 10 build 200%
+base m3_ring_southwest waves m3_ring_heavy every 2:30 from 1:30 attack 469.5,618.5
+base m3_ring_south army 4 area 448,812,558,900 income 10 build 200%
+base m3_ring_south waves m3_ring_air every 2:30 from 1:30 attack 469.5,618.5
+base m3_ring_northeast army 4 area 740,164,820,276 income 10 build 200%
+base m3_ring_northeast waves m3_ring_hard every 2:00 from 2:00 attack 469.5,618.5 difficulty hard
+base m3_ring_west army 4 area 60,294,138,368 income 10 build 200%
+base m3_ring_west waves m3_ring_hard_air every 2:00 from 2:00 attack 469.5,618.5 difficulty hard
+during all
+
+# ==============================================================================
 # Mission triggers
 # ==============================================================================
 
@@ -645,9 +688,7 @@ when at 0:00 do camera Cam_1_1 zoom 120; nis 0:10; camera Cam_1_2 zoom 120 over 
 when at 0:12 do say "[Dostya]: I am on the ridge to your north. My base is holding. Clear your rim and we will compare notes." voice X04_Dostya_M01_03595
 when at 0:40 do say "[HQ]: Their factories are the target. Without them they cannot hold the rim. HQ out." voice X04_HQ_M01_04876
 when at 2:30 do say "[Seraphim]: [A long, low tone. Then silence.]" voice X04_Oum-Eoshi_M03_04402
-when every 2:30 from 2:00 do spawn 2 XSL0201 x4 at 340.5,560.5 attack 469.5,618.5; spawn 2 XSL0103 x2 at 340.5,560.5 attack 469.5,618.5
-when every 3:00 from 4:00 do spawn 2 XSA0203 x2 at 300.5,560.5 attack 469.5,618.5
-when difficulty hard and every 2:30 from 3:15 do spawn 2 XSL0202 x3 at 340.5,560.5 attack 469.5,618.5
+# (the forward base's raids come from the m1_forward base manager)
 when difficulty easy and at 1:00 do say "[Dostya]: Take these, Commander. I can spare them." voice X04_Dostya_M01_04392; reinforce 0 URL0107 x6 at 520.5,520.5 move 470.5,600.5 in 0:30
 # Dostya's bricks harass the forward base
 when every 3:00 from 3:00 do spawn 1 URL0303 x4 at 486.5,525.5 attack 330.5,560.5
@@ -662,9 +703,7 @@ during m2
 when at 0:00 do nis 0:08; camera Cam_2_1 zoom 120 over 0:03; camera Cam_2_2 zoom 120 over 0:03; camera Cam_2_3 zoom 100 over 0:02; say "[HQ]: There. Two Seraphim bases, and a captured Cybran jammer in the northern one hiding everything behind it. Take the jammer out and we can see what we are dealing with. HQ out." voice X04_Dostya_M01_03736
 when at 0:15 do say "[Dostya]: That jammer is one of ours -- stolen from QAI's stock. Hex5 has been here. I do not like this." voice X04_Dostya_M02_03741
 when at 0:30 do say "[HQ]: Percivals inbound to the rim. HQ out." voice X04_HQ_M01_04877; reinforce 0 XEL0305 x4 at 340.5,600.5 move 300.5,560.5 in 0:40
-when every 2:00 from 1:00 do spawn 3 XSL0202 x3 at 210.5,520.5 attack 340.5,580.5; spawn 3 XSL0303 x1 at 210.5,520.5 attack 340.5,580.5
-when every 2:30 from 1:30 do spawn 3 XSA0203 x3 at 140.5,470.5 attack 340.5,580.5
-when difficulty hard and every 2:00 from 2:00 do spawn 3 XSL0303 x2 at 210.5,520.5 attack 340.5,580.5
+# (the western bases' raids come from the m2_west base manager)
 when every 3:00 from 2:00 do spawn 1 URA0203 x4 at 560.5,380.5 attack 190.5,520.5
 when count 3 XSB0301 == 0 and count 3 XSB0201 == 0 and count 3 XSB0302 == 0 and count 3 XSB0202 == 0 do objective m2_bases complete; say "[HQ]: Both western bases are down. HQ out." voice X04_HQ_M01_04394
 when count 3 XRC1101 == 0 do objective m2_jammer complete; say "[HQ]: Jammer's gone and ... Commander, the scans are lighting up. There are Seraphim bases all around the plateau. Dozens. HQ out." voice X04_HQ_M02_03745; phase m2b
@@ -689,15 +728,16 @@ during m3
 when at 0:00 do nis 0:09; camera Cam_3_5 zoom 160 over 0:03; camera Cam_3_7 zoom 150 over 0:03; camera Cam_3_9 zoom 120 over 0:03; say "[HQ]: Commander, it will take us twenty minutes to bring a recall gate to bear on Hades. Hold the plateau until then. HQ out." voice X04_HQ_M03_03757; spawn 4 XSL0202 x6 at 506.5,504.5 attack 469.5,618.5; spawn 4 XSA0203 x4 at 784.5,756.5 attack 469.5,618.5
 when at 0:03 do say "[HQ]: We are dropping two recall pylons on the rim. The gate needs both of them to lock on -- a guard detachment comes with each. HQ out." voice X04_HQ_M03_04935; spawn 5 UEB0304 x1 at 558.5,518.5; spawn 5 UEB0304 x1 at 346.5,678.5; spawn 5 UEB4301 x1 at 566.5,526.5; spawn 5 UEB4301 x1 at 338.5,686.5; spawn 5 UEL0401 x1 at 548.5,532.5; spawn 5 UEL0401 x1 at 356.5,664.5; spawn 5 XEL0305 x4 at 550.5,526.5; spawn 5 XEL0305 x4 at 354.5,670.5; spawn 5 UEB2301 x1 at 568.5,510.5; spawn 5 UEB2301 x1 at 552.5,512.5; spawn 5 UEB2301 x1 at 336.5,672.5; spawn 5 UEB2301 x1 at 352.5,688.5
 when at 0:05 do say "[HQ]: Percivals and a Fatboy are gating onto the plateau. HQ out." voice X04_HQ_M03_03759; reinforce 0 XEL0305 x6 at 470.5,640.5 move 470.5,600.5 in 0:30; reinforce 0 UEL0401 x1 at 450.5,650.5 move 460.5,610.5 in 0:45
-when every 2:00 from 1:00 do spawn 4 XSL0303 x2 at 672.5,564.5 attack 469.5,618.5; spawn 4 XSL0202 x3 at 410.5,212.5 attack 469.5,618.5
-when every 2:30 from 1:30 do spawn 4 XSL0303 x2 at 300.5,806.5 attack 469.5,618.5; spawn 4 XSA0203 x3 at 480.5,876.5 attack 469.5,618.5
-when difficulty hard and every 2:00 from 2:00 do spawn 4 XSL0303 x3 at 730.5,255.5 attack 469.5,618.5; spawn 4 XSA0203 x2 at 140.5,336.5 attack 469.5,618.5
+# (the ring's raids come from the six m3_ring_* base managers)
 # Experimental set pieces: single Ythothas walk onto the plateau, then the whole ring converges
 when at 5:00 do say "[HQ]: Experimental on the move from the east base! HQ out." voice X04_HQ_M03_03764; spawn 4 XSL0401 x1 at 691.5,575.5 attack 558.5,518.5
-when at 10:00 do say "[HQ]: Another experimental, coming down from the north base. HQ out." voice X04_HQ_M03_03765; spawn 4 XSL0401 x1 at 580.5,163.5 attack 558.5,518.5
+# Phase 101: easy is spared the second Ythotha and two of the three final ones (FA's easy
+# layouts field fewer experimentals); the normal AI lost its commander to them on 4 of 5 seeds
+when difficulty >= normal and at 10:00 do say "[HQ]: Another experimental, coming down from the north base. HQ out." voice X04_HQ_M03_03765; spawn 4 XSL0401 x1 at 580.5,163.5 attack 558.5,518.5
 when difficulty hard and at 12:30 do say "[HQ]: Experimental from the southwest base!" voice X04_HQ_M01_04875; spawn 4 XSL0401 x1 at 292.5,832.5 attack 346.5,678.5
 when at 15:00 do say "[HQ]: Five minutes, Commander." voice X04_HQ_M03_03766
-when at 17:00 do say "[Seraphim]: [Every Seraphim transmitter on Hades speaks at once.]" voice X04_Oum-Eoshi_M03_03767; say "[HQ]: They're throwing everything at you. Hold on!" voice X04_Hall_M03_03761; spawn 4 XSL0401 x1 at 688.5,720.5 attack 558.5,518.5; spawn 4 XSL0401 x1 at 479.5,844.5 attack 346.5,678.5; spawn 4 XSL0401 x1 at 367.5,180.5 attack 558.5,518.5; spawn 4 XSA0203 x6 at 784.5,756.5 attack 469.5,618.5
+when at 17:00 do say "[Seraphim]: [Every Seraphim transmitter on Hades speaks at once.]" voice X04_Oum-Eoshi_M03_03767; say "[HQ]: They're throwing everything at you. Hold on!" voice X04_Hall_M03_03761; spawn 4 XSL0401 x1 at 688.5,720.5 attack 558.5,518.5; spawn 4 XSA0203 x6 at 784.5,756.5 attack 469.5,618.5
+when difficulty >= normal and at 17:00 do spawn 4 XSL0401 x1 at 479.5,844.5 attack 346.5,678.5; spawn 4 XSL0401 x1 at 367.5,180.5 attack 558.5,518.5
 when difficulty hard and at 17:00 do spawn 4 XSL0401 x1 at 106.5,354.5 attack 346.5,678.5; spawn 4 XSL0401 x1 at 670.5,858.5 attack 558.5,518.5
 when at 19:00 do say "[HQ]: Recall gate charging. Sixty seconds. HQ out." voice X04_HQ_M03_04938
 when at 20:00 and count 5 UEB0304 >= 2 do objective m3_pylons complete

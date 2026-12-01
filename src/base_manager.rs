@@ -577,12 +577,27 @@ fn think(
     let garrison_of = |s: &BaseRuntime, w: &Skirmish, ty: &str| {
         s.garrison.iter().filter(|id| w.unit(**id).is_some_and(|u| u.type_id.eq_ignore_ascii_case(ty))).count()
     };
+    // Phase 101: only types this base builds (its wave / guard templates, its engineers) join the
+    // pool; anything else that appears idle in the base (a scripted experimental guard) garrisons.
+    let builds = |ty: &str| {
+        d.engineers.as_ref().is_some_and(|(e, _)| e.eq_ignore_ascii_case(ty))
+            || d.schedules
+                .iter()
+                .flat_map(|sc| sc.templates.iter())
+                .chain(d.guard.iter())
+                .filter_map(|id| waves.iter().find(|t| &t.id == id))
+                .any(|t| t.units.iter().any(|(u, _)| u.eq_ignore_ascii_case(ty)))
+    };
     for (id, adopt) in fresh {
         s.known.insert(id);
         if !adopt {
             continue;
         }
         let Some((is_eng, ty)) = w.unit(id).map(|u| (u.role == Role::Engineer, u.type_id.clone())) else { continue };
+        if !is_eng && !builds(&ty) {
+            s.garrison.push(id);
+            continue;
+        }
         if is_eng {
             s.engineers.push(id);
         } else if guard.iter().any(|(gt, n)| gt.eq_ignore_ascii_case(&ty) && garrison_of(s, w, gt) < *n as usize) {
