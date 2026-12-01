@@ -3479,8 +3479,11 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             }
             // Briefing and debrief voices in the menu.
             let m = &op.mission;
-            for cue in [m.briefing.iter().find_map(|b| b.voice.clone()), m.debrief_win_voice.clone(), m.debrief_lose_voice.clone()]
-            {
+            for cue in [
+                m.briefing.iter().find_map(|b| b.voice.clone()),
+                m.debrief_win_voice.clone(),
+                m.debrief_lose_voice.clone(),
+            ] {
                 let cue = cue.unwrap();
                 assert!(menu.set_voice(Some(&cue)), "{}: {cue}", op.id);
                 assert_eq!(menu.voice(), Some(cue.as_str()));

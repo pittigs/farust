@@ -3064,9 +3064,7 @@ impl MenuState {
     /// briefing, the victory / defeat debrief line on the debrief.
     fn screen_voice(&self) -> Option<String> {
         match self.screen {
-            ScreenId::Briefing => {
-                self.campaign.op()?.mission.briefing.iter().find_map(|b| b.voice.clone())
-            }
+            ScreenId::Briefing => self.campaign.op()?.mission.briefing.iter().find_map(|b| b.voice.clone()),
             ScreenId::Debrief => {
                 let d = self.campaign.debrief.as_ref()?;
                 let op = self.campaign.ops.iter().find(|o| o.id == d.op_id)?;

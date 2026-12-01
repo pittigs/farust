@@ -167,6 +167,7 @@ impl Draw<'_> {
     }
 
     /// Text at `(x, y)` (top-left) fitted into `max_w`.
+    #[allow(clippy::too_many_arguments)] // immediate-mode text: position, size, weight, string, width, colour
     pub fn text(&mut self, x: f32, y: f32, px: f32, strong: bool, s: &str, max_w: f32, c: [f32; 4]) {
         match self.fonts {
             Some(f) => {
@@ -277,7 +278,11 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
             }
             d.text(cx, y, 14.0, true, &head, cw, d.title_col());
             y += 17.0;
-            let sub = if v.description.is_empty() { v.type_id.clone() } else { format!("{}  ({})", v.description, v.type_id) };
+            let sub = if v.description.is_empty() {
+                v.type_id.clone()
+            } else {
+                format!("{}  ({})", v.description, v.type_id)
+            };
             d.text(cx, y, 10.5, false, &sub, cw, faint);
             y += 14.0;
             let frac = v.hp as f32 / v.max_hp.max(1) as f32;
@@ -325,7 +330,8 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                     d.bg(r, if filled { [0.10, 0.26, 0.16, 0.95] } else { [0.07, 0.08, 0.10, 0.9] });
                     let border = if s.queued.is_empty() { [0.25, 0.32, 0.40, 0.9] } else { [1.0, 0.74, 0.20, 0.95] };
                     d.outline(r, 1.0, border);
-                    let mut t = s.installed.clone().unwrap_or_else(|| crate::command_card::localized_slot_label(&s.slot));
+                    let mut t =
+                        s.installed.clone().unwrap_or_else(|| crate::command_card::localized_slot_label(&s.slot));
                     if !s.queued.is_empty() {
                         t = format!("{t} +{}", s.queued.len());
                     }

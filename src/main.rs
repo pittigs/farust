@@ -1086,9 +1086,9 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        other => {
-            Err(format!("unknown audio subcommand '{other}' (expected list|info|export|coverage|cues|voices|render-mix)"))
-        }
+        other => Err(format!(
+            "unknown audio subcommand '{other}' (expected list|info|export|coverage|cues|voices|render-mix)"
+        )),
     }
 }
 

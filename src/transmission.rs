@@ -57,7 +57,9 @@ impl VoiceLibrary {
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| {
-                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with("_strings.lua"))
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.to_ascii_lowercase().ends_with("_strings.lua"))
                 })
                 .collect();
             files.sort();

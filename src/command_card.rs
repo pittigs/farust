@@ -1819,13 +1819,16 @@ fn snapshot_select_parity(s: &mut PlaySession, what: &str) -> bool {
                 let t = f.engineer.clone();
                 s.world.issue(army, Command::Produce { factory: fid, unit_type: t, count: 3 });
             }
-            s.world.issue(army, Command::Build {
-                builder: acu.0,
-                unit_type: f.generator.clone(),
-                x: acu.1 + 14 * SCALE,
-                y: acu.2 + 6 * SCALE,
-                queue: false,
-            });
+            s.world.issue(
+                army,
+                Command::Build {
+                    builder: acu.0,
+                    unit_type: f.generator.clone(),
+                    x: acu.1 + 14 * SCALE,
+                    y: acu.2 + 6 * SCALE,
+                    queue: false,
+                },
+            );
             for _ in 0..25 {
                 s.world.step();
             }

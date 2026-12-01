@@ -1181,7 +1181,6 @@ pub(crate) fn test_session_with_acu_enhancements() -> (PlaySession, UnitId) {
     (PlaySession::new(w, 0, false, 1), acu)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1222,11 +1221,11 @@ mod tests {
             vec!["AdvancedEngineeringRemove", "ResourceAllocation"]
         );
         let t3 = vec![("LCH".to_string(), "T3Engineering".to_string())];
-        assert_eq!(plan_enhancement(&s, &t3, "ResourceAllocation").unwrap(), vec!["T3EngineeringRemove", "ResourceAllocation"]);
         assert_eq!(
-            plan_enhancement(&s, &[], "ShieldGeneratorField").unwrap(),
-            vec!["Shield", "ShieldGeneratorField"]
+            plan_enhancement(&s, &t3, "ResourceAllocation").unwrap(),
+            vec!["T3EngineeringRemove", "ResourceAllocation"]
         );
+        assert_eq!(plan_enhancement(&s, &[], "ShieldGeneratorField").unwrap(), vec!["Shield", "ShieldGeneratorField"]);
         // Projection: queued items count as installed.
         let after = project(&s, &[], ["AdvancedEngineering".to_string(), "Shield".to_string()]);
         assert_eq!(plan_enhancement(&s, &after, "T3Engineering").unwrap(), vec!["T3Engineering"]);
@@ -1267,7 +1266,8 @@ mod tests {
         let history = run_until(&mut s, 6000, |s| s.ui.enh_queue.is_empty());
         assert!(s.ui.enh_queue.is_empty(), "queue drained: {history:?}");
         // Installed in queue order, one at a time.
-        let lch: Vec<Option<String>> = history.iter().map(|h| h.iter().find(|(sl, _)| sl == "LCH").map(|x| x.1.clone())).collect();
+        let lch: Vec<Option<String>> =
+            history.iter().map(|h| h.iter().find(|(sl, _)| sl == "LCH").map(|x| x.1.clone())).collect();
         let first_t3 = lch.iter().position(|n| n.as_deref() == Some("T3Engineering")).unwrap();
         assert!(lch[..first_t3].iter().any(|n| n.as_deref() == Some("AdvancedEngineering")), "{history:?}");
         assert_eq!(slot(&s, acu, "LCH").as_deref(), Some("T3Engineering"));
@@ -1292,7 +1292,9 @@ mod tests {
         // Cancelling AdvancedEngineering (running) also drops T3Engineering (same slot).
         s.step_sim();
         s.step_sim();
-        assert!(matches!(s.world.unit(acu).unwrap().orders.front(), Some(UnitOrder::Enhance(n)) if n == "AdvancedEngineering"));
+        assert!(
+            matches!(s.world.unit(acu).unwrap().orders.front(), Some(UnitOrder::Enhance(n)) if n == "AdvancedEngineering")
+        );
         s.cancel_enhancement(acu, 0);
         assert_eq!(s.ui.enh_queue.queued(acu), vec!["Shield"]);
         run_until(&mut s, 6000, |s| s.ui.enh_queue.is_empty());
@@ -1312,8 +1314,10 @@ mod tests {
     fn selection_grid_narrows_removes_and_cycles_sub_groups() {
         let mut w = crate::skirmish::tests::test_world(5);
         let acu = w.commander_of(0).unwrap().id;
-        let tanks: Vec<UnitId> = (0..3).map(|i| w.spawn_unit(0, "RT", ((60 + i) * SCALE, 60 * SCALE)).unwrap()).collect();
-        let engs: Vec<UnitId> = (0..2).map(|i| w.spawn_unit(0, "RENG", ((60 + i) * SCALE, 70 * SCALE)).unwrap()).collect();
+        let tanks: Vec<UnitId> =
+            (0..3).map(|i| w.spawn_unit(0, "RT", ((60 + i) * SCALE, 60 * SCALE)).unwrap()).collect();
+        let engs: Vec<UnitId> =
+            (0..2).map(|i| w.spawn_unit(0, "RENG", ((60 + i) * SCALE, 70 * SCALE)).unwrap()).collect();
         let mut s = PlaySession::new(w, 0, false, 1);
         let all: Vec<UnitId> = [vec![acu], tanks.clone(), engs.clone()].concat();
         s.selected = all.clone();

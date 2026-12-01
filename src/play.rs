@@ -4595,7 +4595,9 @@ impl ApplicationHandler for PlayApp {
                         if self.session.ui.mission_objectives.get(i).is_some_and(|s| *s != states[i]) {
                             banner = Some(format!("Objective {:?}: {}", states[i], o.text));
                             sounds.push(match states[i] {
-                                crate::mission::ObjectiveState::Complete => crate::ui_parity::UiSound::ObjectiveComplete,
+                                crate::mission::ObjectiveState::Complete => {
+                                    crate::ui_parity::UiSound::ObjectiveComplete
+                                }
                                 crate::mission::ObjectiveState::Failed => crate::ui_parity::UiSound::ObjectiveFailed,
                                 crate::mission::ObjectiveState::Active => crate::ui_parity::UiSound::ObjectiveNew,
                             });

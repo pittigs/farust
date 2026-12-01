@@ -748,7 +748,8 @@ impl HudLayout {
         let uv_rect = crate::hud_parity::unit_view_rect(w, h, classic, minimap, timeline.as_ref().map(|t| t.panel[1]));
         let unit_view = crate::hud_parity::UnitViewLayout::compute(session, uv_rect);
         // The observer panel (spectate sessions) is OBSERVER_COL_X[last] + 34 wide.
-        let observer_w = (session.spectate && !session.menu.is_open()).then_some(OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0);
+        let observer_w =
+            (session.spectate && !session.menu.is_open()).then_some(OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0);
         let transmission = crate::hud_parity::transmission_rect(session, w, classic, &top_panels, observer_w);
         let caster = (session.spectate && !session.menu.is_open()).then(|| {
             let mut top = top_panels.first().map_or(48.0, |p| p[1] + p[3]);
@@ -1030,7 +1031,18 @@ fn build_hud_geometry_impl(
             let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass, ae.mass_out);
             draw_text(&mut fg_v, &mut fg_i, mx0, econ[1] + 27.0, 1.5, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
             if stalling(a.mass, a.mass_cap, a.income_mass, ae.mass_out) {
-                push_rect_outline(&mut fg_v, &mut fg_i, mx0 - 2.0, econ[1] + 8.0, bw + 4.0, 15.0, 2.0, stall_flash(), w, h);
+                push_rect_outline(
+                    &mut fg_v,
+                    &mut fg_i,
+                    mx0 - 2.0,
+                    econ[1] + 8.0,
+                    bw + 4.0,
+                    15.0,
+                    2.0,
+                    stall_flash(),
+                    w,
+                    h,
+                );
             }
 
             let ex0 = div_x + 10.0;
@@ -1050,7 +1062,18 @@ fn build_hud_geometry_impl(
             let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy, ae.energy_out);
             draw_text(&mut fg_v, &mut fg_i, ex0, econ[1] + 27.0, 1.5, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
             if stalling(a.energy, a.energy_cap, a.income_energy, ae.energy_out) {
-                push_rect_outline(&mut fg_v, &mut fg_i, ex0 - 2.0, econ[1] + 8.0, bw + 4.0, 15.0, 2.0, stall_flash(), w, h);
+                push_rect_outline(
+                    &mut fg_v,
+                    &mut fg_i,
+                    ex0 - 2.0,
+                    econ[1] + 8.0,
+                    bw + 4.0,
+                    15.0,
+                    2.0,
+                    stall_flash(),
+                    w,
+                    h,
+                );
             }
         }
 
@@ -1228,9 +1251,16 @@ fn build_hud_geometry_impl(
             pal,
         };
         if session.ui.econ_overlay && !session.menu.is_open() {
-            crate::hud_parity::draw_econ_overlay(&mut d, session, camera, &map.scmap, width, height, layout.scale, |x, y| {
-                layout.over_hud_l(x, y)
-            });
+            crate::hud_parity::draw_econ_overlay(
+                &mut d,
+                session,
+                camera,
+                &map.scmap,
+                width,
+                height,
+                layout.scale,
+                |x, y| layout.over_hud_l(x, y),
+            );
         }
         if let Some(uv) = &layout.unit_view {
             crate::hud_parity::draw_unit_view(&mut d, session, uv);
@@ -2564,7 +2594,10 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
                 .and_then(|t| t.ext.enhancement(name))
                 .map(|s| crate::loc::enhancement_name(&type_id, &s.name, &s.display))
                 .unwrap_or_else(|| name.clone());
-            vec![format!("{}. {disp}", k + 1), crate::loc::tr("tt.enh_queue_hint", "Queued enhancement - click to cancel")]
+            vec![
+                format!("{}. {disp}", k + 1),
+                crate::loc::tr("tt.enh_queue_hint", "Queued enhancement - click to cancel"),
+            ]
         }
         _ => Vec::new(),
     }
@@ -3517,7 +3550,9 @@ mod tests {
             .enumerate()
         {
             for k in 0..(1 + i % 3) {
-                if let Some(id) = grid.world.spawn_unit(0, t, ((60 + i as i64 * 2) * SCALE, (60 + k as i64 * 2) * SCALE)) {
+                if let Some(id) =
+                    grid.world.spawn_unit(0, t, ((60 + i as i64 * 2) * SCALE, (60 + k as i64 * 2) * SCALE))
+                {
                     ids.push(id);
                 }
             }
