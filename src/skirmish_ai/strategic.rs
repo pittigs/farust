@@ -91,6 +91,8 @@ pub(super) struct Strategic {
     /// Statistics: nukes launched, experimentals fielded.
     pub nukes_fired: u32,
     pub exps_fielded: u32,
+    /// Phase 101b (campaign): experimental → (target, closest distance so far, tick reached).
+    pub exp_progress: BTreeMap<UnitId, ((i64, i64), i64, u64)>,
 }
 
 /// Point-to-segment distance² (`a`–`b` segment).
@@ -735,6 +737,26 @@ impl Smart {
                     op.target = self.exp_target(v, ep, power, air);
                     op.picked = tick;
                 }
+                // Phase 101b (campaign): a target the experimental gets no closer to (Op 6: eight
+                // Fatboys and their escorts sat 30 m short of a harbour spot for 40 minutes) is
+                // skipped for a while, like the army's stalled pushes.
+                if let Some(t) = op.target
+                    && campaign(v.w)
+                {
+                    let d = dist(ep, t);
+                    match self.strat.exp_progress.get(&e.id) {
+                        Some(&(pt, best, _)) if pt == t && d + 10 * U >= best => {}
+                        _ => {
+                            self.strat.exp_progress.insert(e.id, (t, d, tick));
+                        }
+                    }
+                    if self.strat.exp_progress.get(&e.id).is_some_and(|&(_, _, since)| tick > since + STALL_TICKS) {
+                        self.unreachable.push((t, tick + 2 * STALL_TICKS));
+                        self.strat.exp_progress.remove(&e.id);
+                        op.target = self.exp_target(v, ep, power, air);
+                        op.picked = tick;
+                    }
+                }
                 match op.target {
                     Some(t) => {
                         if self.needs(e, t, 25 * U, tick, p.reorder) {
@@ -801,6 +823,12 @@ impl Smart {
         }
         for &(_, s) in &v.enemy_starts {
             cands.push((s, 400));
+        }
+        // Phase 101b (campaign): skip targets a push or an experimental could not get closer to.
+        if campaign(v.w) {
+            cands.retain(|(pt, _)| {
+                !self.unreachable.iter().any(|(b, until)| v.tick < *until && d2(*pt, *b) <= sq(40 * U))
+            });
         }
         let mut best: Option<(i64, (i64, i64))> = None;
         for (pt, mut val) in cands {

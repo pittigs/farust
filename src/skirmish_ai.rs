@@ -1389,6 +1389,9 @@ struct Smart {
     progress: Option<((i64, i64), i64, u64)>,
     /// Phase 68: targets a push could not get closer to, ignored until the tick given.
     unreachable: Vec<((i64, i64), u64)>,
+    /// Phase 101b (campaign): the commander's HP at an earlier think `(hp, tick)` — a commander
+    /// shelled by something it cannot see falls back to its army.
+    acu_hp_seen: (i64, u64),
     waves: u32,
     raid_target: Option<(i64, i64)>,
     raid_cursor: usize,
@@ -1445,6 +1448,7 @@ impl Smart {
             attack_power: 0,
             progress: None,
             unreachable: Vec::new(),
+            acu_hp_seen: (0, 0),
             waves: 0,
             raid_target: None,
             raid_cursor: 0,
@@ -2485,13 +2489,18 @@ impl Smart {
     }
 
     /// Something worth assisting near `from`: big builds, factory upgrades, busy factories.
-    fn assist_target(&self, v: &View, from: (i64, i64)) -> Option<UnitId> {
+    /// `near`: only work sites (a builder's job, a factory) within this circle (Phase 101b).
+    fn assist_target(&self, v: &View, from: (i64, i64), near: Option<((i64, i64), i64)>) -> Option<UnitId> {
         if v.mass_stall() {
             return None;
         }
         let w = v.w;
         let mut best: Option<(u8, i128, UnitId)> = None;
         let mut consider = |prio: u8, u: &Unit| {
+            let site = u.build.as_ref().map_or(pos(u), |j| (j.x, j.y));
+            if near.is_some_and(|(c, r)| d2(site, c) > sq(r)) {
+                return;
+            }
             let d = d2(from, pos(u));
             if best.is_none_or(|(bp, bd, bid)| (prio, d, u.id) < (bp, bd, bid)) {
                 best = Some((prio, d, u.id));
@@ -2524,6 +2533,31 @@ impl Smart {
         let busy_oc = matches!(acu.orders.front(), Some(UnitOrder::Overcharge(_)));
         if busy_oc {
             return;
+        }
+        // Phase 101b (campaign): losing HP fast to something out of sight (Op 6's Fatboy
+        // shelled the commander from beyond its base's vision at 100 m) -> fall back to the army.
+        if campaign(v.w) {
+            let (seen_hp, seen_tick) = self.acu_hp_seen;
+            if tick >= seen_tick + 50 || acu.hp > seen_hp {
+                self.acu_hp_seen = (acu.hp, tick);
+            }
+            let shelled = seen_hp - acu.hp >= acu.max_hp / 10 && tick < seen_tick + 60;
+            let unseen = !v.contacts.iter().any(|c| !c.air && d2(c.pos, ap) <= sq(acu.max_range + 15 * U));
+            // ... and an intruder far stronger than the commander (that Fatboy, once in sight)
+            // is left to the army rather than charged.
+            let overmatched = bt.pos.is_some_and(|ip| d2(ip, ap) <= sq(120 * U))
+                && bt.power > 2 * ai_threat::unit_power(acu).surface as i64;
+            if ((shelled && unseen) || overmatched) && !self.recent(acu.id, tick, p.reorder) {
+                let army = self.task_units(v, Task::Army);
+                let dest = centroid(&army).filter(|c| d2(*c, ap) > sq(40 * U)).unwrap_or(v.gather);
+                if d2(dest, ap) > sq(20 * U) {
+                    if out.push(Command::Move { units: vec![acu.id], x: dest.0, y: dest.1, queue: false }) {
+                        self.mark(&[acu.id], tick);
+                        self.acu_hp_seen = (acu.hp, tick);
+                    }
+                    return;
+                }
+            }
         }
         // Overcharge the most valuable enemy in reach.
         let reserve = if p.micro { 0 } else { 1_000 * U };
@@ -2576,6 +2610,16 @@ impl Smart {
             }
             return;
         }
+        // Phase 101b (campaign): an assist order does not drag the commander off its leash (it
+        // followed an engineer that walked to a far build 300 m off Op 4's plateau, into a T3
+        // tank that killed it).
+        let assisting = matches!(acu.orders.front(), Some(UnitOrder::Assist(_) | UnitOrder::Guard(_)));
+        if campaign(v.w) && assisting && d2(ap, v.start) > sq(ACU_LEASH) && !self.recent(acu.id, tick, p.reorder) {
+            if out.push(Command::Move { units: vec![acu.id], x: v.start.0, y: v.start.1, queue: false }) {
+                self.mark(&[acu.id], tick);
+            }
+            return;
+        }
         if !is_idle(acu) || self.recent(acu.id, tick, p.reorder) || !self.idle_ready(acu.id, tick, p.idle_delay) {
             return;
         }
@@ -2608,7 +2652,10 @@ impl Smart {
             self.issue_builds(v, acu.id, items, out);
             return;
         }
-        if let Some(t) = self.assist_target(v, ap)
+        // Phase 101b (campaign): the commander only assists work inside its leash — it followed
+        // an engineer 300 m off Op 4's plateau into a T3 tank that killed it.
+        let near = campaign(v.w).then_some((v.start, ACU_LEASH));
+        if let Some(t) = self.assist_target(v, ap, near)
             && out.push(Command::Assist { units: vec![acu.id], target: t, queue: false })
         {
             self.mark(&[acu.id], tick);
@@ -3036,7 +3083,7 @@ impl Smart {
                     }
                 }
                 None => {
-                    if idle && let Some(t) = self.assist_target(v, pos(e)) {
+                    if idle && let Some(t) = self.assist_target(v, pos(e), None) {
                         assist.entry(t).or_default().push(e.id);
                     }
                 }

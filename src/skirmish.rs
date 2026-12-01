@@ -3206,6 +3206,11 @@ pub struct Unit {
 }
 
 impl Unit {
+    /// Phase 101b (mission traces): the unit that hit this one last.
+    pub fn last_hit_by_unit(&self) -> Option<UnitId> {
+        self.last_hit_by_unit
+    }
+
     #[allow(dead_code)]
     pub fn is_idle(&self) -> bool {
         self.orders.is_empty() && self.build.is_none() && self.production.is_empty()

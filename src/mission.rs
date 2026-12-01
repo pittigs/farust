@@ -1700,6 +1700,23 @@ pub fn run_headless_on(
                         let list: Vec<String> = near.iter().map(|(t, n)| format!("{t}x{n}")).collect();
                         acu.push_str(&format!(" near[{}] hp{}", list.join(","), c.hp / crate::sim::SCALE));
                     }
+                    // Phase 101b: who hit the commander last (long-range fire, splash).
+                    if c.hp < c.max_hp {
+                        let by = match c.last_hit_by_unit() {
+                            None => "?".to_string(),
+                            Some(k) => match w.unit(k) {
+                                Some(k) => format!(
+                                    "A{}:{}@{},{}",
+                                    k.army,
+                                    k.type_id,
+                                    k.pos.x / crate::sim::SCALE,
+                                    k.pos.y / crate::sim::SCALE
+                                ),
+                                None => format!("#{k}(gone)"),
+                            },
+                        };
+                        acu.push_str(&format!(" hp{} hit-by {by}", c.hp / crate::sim::SCALE));
+                    }
                 }
                 line.push_str(&format!(
                     " | A{} m{:.0} e{:.0}/{:.0} u{mobile} s{structs} v{value}{acu}{}",
@@ -1798,6 +1815,17 @@ pub fn run_headless_on(
                                         x / crate::sim::SCALE / 25 * 25,
                                         y / crate::sim::SCALE / 25 * 25
                                     )
+                                }
+                                crate::skirmish::UnitOrder::Assist(t) | crate::skirmish::UnitOrder::Guard(t) => {
+                                    match w.unit(*t) {
+                                        Some(t) => format!(
+                                            "{kind}->{}@{},{}",
+                                            t.type_id,
+                                            t.pos.x / crate::sim::SCALE / 25 * 25,
+                                            t.pos.y / crate::sim::SCALE / 25 * 25
+                                        ),
+                                        None => kind,
+                                    }
                                 }
                                 _ => kind,
                             }
