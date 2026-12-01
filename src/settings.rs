@@ -883,8 +883,17 @@ impl Settings {
     }
 
     pub fn load_from(path: &Path) -> (Self, Vec<String>) {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text),
+        match read_settings_text(path) {
+            Ok((text, lossy)) => {
+                let (s, mut warnings) = Self::parse(&text);
+                if lossy {
+                    warnings.insert(
+                        0,
+                        format!("{} is not valid UTF-8 (damaged?); kept the readable lines", path.display()),
+                    );
+                }
+                (s, warnings)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Self::default(), Vec::new()),
             Err(e) => (Self::default(), vec![format!("cannot read {}: {e}", path.display())]),
         }
@@ -937,10 +946,23 @@ pub fn settings_path() -> Option<PathBuf> {
 /// Phase 93: loads `path` and, when it was written in an earlier format, upgrades the file in
 /// place (the original is kept as `settings.ini.schema<N>.bak`). Prints the warnings and what
 /// the migration changed.
+/// Phase 95: `settings.ini` as text; a damaged file (invalid UTF-8) is decoded lossily
+/// (`true`) so the readable settings survive instead of all falling back to defaults.
+fn read_settings_text(path: &Path) -> std::io::Result<(String, bool)> {
+    let bytes = std::fs::read(path)?;
+    match String::from_utf8(bytes) {
+        Ok(t) => Ok((t, false)),
+        Err(e) => Ok((String::from_utf8_lossy(e.as_bytes()).into_owned(), true)),
+    }
+}
+
 pub fn load_upgrading(path: &Path) -> Settings {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok((text, lossy)) = read_settings_text(path) else {
         return Settings::load_from(path).0;
     };
+    if lossy {
+        eprintln!("settings: {} is not valid UTF-8 (damaged?); kept the readable lines", path.display());
+    }
     let (s, warnings) = Settings::parse(&text);
     for w in &warnings {
         eprintln!("settings: {}: {w}", path.display());

@@ -582,6 +582,30 @@ cargo build --release --features steam      # libsteam_api is copied next to the
   [docs/STEAM.md](docs/STEAM.md#licensing--read-before-distributing-a-steam-build) (not in
   effect).
 
+## Step 95 — stability soak & hardening
+
+- `farust fuzz-net` fuzzes every decoder that reads network or file input (lockstep
+  handshake / turns / bundles / mod sync / rejoin / migration / frames, UDP datagrams and the
+  reliable channel state machine, rendezvous messages of all 59 ids + frames + profiles + a
+  live server session, lobby messages, replays, saves, map / mod bundles, desync dumps, the
+  vault index, chat, mod versions, `settings.ini`, and hostile commands against a live world).
+  In-tree and seeded: mutation, truncation, length-field inflation, splicing, tag swaps and
+  structure-aware generators; panics are minimized, outsized allocations and unstable round
+  trips are failures.
+- `farust soak --hours 8` loops AI 4v4 matches on the eight-spot FA maps (replay + save
+  round trip and reload), 4-player loopback matches with a forced disconnect / rejoin, and
+  seek-heavy replay playback, sampling RSS / open files / threads every minute into
+  `target/soak/soak-*.csv`; it fails on a crash or > 5 % RSS drift after the warm-up.
+- Truncated or corrupted saves, replays, packs, dumps and indexes load with an error message;
+  zip entries, frames and record files are size-capped and read without trusting declared
+  sizes.
+
+```sh
+cargo run --release -- fuzz-net --cases 10M --threads 8
+cargo run --release -- fuzz-net --decoder rv.server,sim.commands --cases 100k
+cargo run --release -- soak --hours 8
+```
+
 ## License
 
 FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).

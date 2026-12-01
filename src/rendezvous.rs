@@ -377,8 +377,11 @@ fn write_addrs(out: &mut Vec<u8>, addrs: &[SocketAddr]) {
 
 fn read_addrs(data: &[u8], pos: &mut usize) -> Result<Vec<SocketAddr>, String> {
     let n = read_u8(data, pos)? as usize;
-    let mut out = Vec::with_capacity(n.min(16));
-    for _ in 0..n.min(16) {
+    if n > 16 {
+        return Err(format!("address list of {n} entries (max 16)"));
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
         out.push(read_addr(data, pos)?);
     }
     Ok(out)
@@ -677,7 +680,7 @@ enum ReadFrameErr {
 /// of the frame arrived is reported as `TimedOut` (the callers' idle signal — the io error's
 /// `Display` text, e.g. "Resource temporarily unavailable", names no kind), and a frame that
 /// already started is read to its end instead of being torn apart by the timeout.
-fn rv_read_exact(stream: &mut TcpStream, buf: &mut [u8], frame_started: bool, what: &str) -> Result<(), String> {
+fn rv_read_exact(stream: &mut impl Read, buf: &mut [u8], frame_started: bool, what: &str) -> Result<(), String> {
     let mut filled = 0;
     let mut stalled_since: Option<Instant> = None;
     while filled < buf.len() {
@@ -700,7 +703,7 @@ fn rv_read_exact(stream: &mut TcpStream, buf: &mut [u8], frame_started: bool, wh
     Ok(())
 }
 
-fn rv_read_frame_checked(stream: &mut TcpStream) -> Result<Vec<u8>, ReadFrameErr> {
+fn rv_read_frame_checked(stream: &mut impl Read) -> Result<Vec<u8>, ReadFrameErr> {
     let mut len_buf = [0u8; 4];
     rv_read_exact(stream, &mut len_buf, false, "len").map_err(ReadFrameErr::Other)?;
     let len = u32::from_le_bytes(len_buf) as usize;
@@ -710,9 +713,27 @@ fn rv_read_frame_checked(stream: &mut TcpStream) -> Result<Vec<u8>, ReadFrameErr
     if len > MAX_RV_FRAME_BYTES {
         return Err(ReadFrameErr::TooLarge(len));
     }
-    let mut buf = vec![0u8; len];
-    rv_read_exact(stream, &mut buf, true, "payload").map_err(ReadFrameErr::Other)?;
+    // Phase 95: grow the buffer as the payload arrives (an announced size costs nothing
+    // up front: a peer that announces 64 MiB and stalls holds at most one chunk).
+    let mut buf = Vec::with_capacity(len.min(RV_READ_CHUNK));
+    while buf.len() < len {
+        let have = buf.len();
+        let take = (len - have).min(RV_READ_CHUNK);
+        buf.resize(have + take, 0);
+        rv_read_exact(stream, &mut buf[have..], true, "payload").map_err(ReadFrameErr::Other)?;
+    }
     Ok(buf)
+}
+
+const RV_READ_CHUNK: usize = 64 * 1024;
+
+/// Phase 95: the frame reader over any byte source (fuzzing).
+fn rv_read_frame_from(stream: &mut impl Read) -> Result<Vec<u8>, String> {
+    match rv_read_frame_checked(stream) {
+        Ok(f) => Ok(f),
+        Err(ReadFrameErr::TooLarge(n)) => Err(format!("frame size {n} exceeds limit")),
+        Err(ReadFrameErr::Other(e)) => Err(e),
+    }
 }
 
 fn send_msg(stream: &mut TcpStream, m: &RvMsg) -> Result<(), String> {
@@ -1228,7 +1249,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             };
             let ctrl_writer = Arc::new(Mutex::new(writer_clone));
             {
-                let mut rooms = state.rooms.lock().unwrap();
+                let mut rooms = state.rooms.lock().unwrap_or_else(|p| p.into_inner());
                 if rooms.contains_key(&norm) {
                     let _ = send_msg(&mut stream, &RvMsg::Error(format!("code {norm} already in use")));
                     return;
@@ -1302,7 +1323,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 let _ = send_msg(&mut stream, &RvMsg::Error(format!("invalid invite code '{code}'")));
                 return;
             };
-            let reply = match state.rooms.lock().unwrap().get(&norm) {
+            let reply = match state.rooms.lock().unwrap_or_else(|p| p.into_inner()).get(&norm) {
                 Some(r) => RvMsg::Found {
                     code: norm,
                     addrs: r.addrs.clone(),
@@ -1319,7 +1340,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             };
             let (token, ctrl_writer, host_addr) = {
-                let rooms = state.rooms.lock().unwrap();
+                let rooms = state.rooms.lock().unwrap_or_else(|p| p.into_inner());
                 let Some(r) = rooms.get(&norm) else {
                     drop(rooms);
                     let _ = send_msg(&mut stream, &RvMsg::Error(format!("unknown or expired invite code '{norm}'")));
@@ -1329,18 +1350,22 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             };
             let tunnel_id = state.next_tunnel.fetch_add(1, Ordering::Relaxed);
             let (tx, rx) = mpsc::sync_channel::<TcpStream>(1);
-            state.tunnels.lock().unwrap().insert((norm.clone(), tunnel_id), PendingTunnel { token, tx });
+            state
+                .tunnels
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert((norm.clone(), tunnel_id), PendingTunnel { token, tx });
             let ask_res = ctrl_writer
                 .lock()
                 .map_err(|_| "host control poisoned".to_string())
                 .and_then(|mut w| send_msg(&mut w, &RvMsg::OpenTunnel { tunnel_id, client_addr: peer }));
             if ask_res.is_err() {
-                state.tunnels.lock().unwrap().remove(&(norm, tunnel_id));
+                state.tunnels.lock().unwrap_or_else(|p| p.into_inner()).remove(&(norm, tunnel_id));
                 let _ = send_msg(&mut stream, &RvMsg::Error("host control connection lost".into()));
                 return;
             }
             let Ok(mut host_stream) = rx.recv_timeout(RELAY_HANDSHAKE_TIMEOUT) else {
-                state.tunnels.lock().unwrap().remove(&(norm, tunnel_id));
+                state.tunnels.lock().unwrap_or_else(|p| p.into_inner()).remove(&(norm, tunnel_id));
                 let _ = send_msg(&mut stream, &RvMsg::Error("host did not respond to relay request".into()));
                 return;
             };
@@ -1368,7 +1393,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             };
             let tx = {
-                let mut tunnels = state.tunnels.lock().unwrap();
+                let mut tunnels = state.tunnels.lock().unwrap_or_else(|p| p.into_inner());
                 match tunnels.get(&(norm.clone(), tunnel_id)) {
                     Some(p) if p.token == token => tunnels.remove(&(norm, tunnel_id)).map(|p| p.tx),
                     _ => None,
@@ -1384,7 +1409,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             };
             let (ctrl_writer, host_targets) = {
-                let rooms = state.rooms.lock().unwrap();
+                let rooms = state.rooms.lock().unwrap_or_else(|p| p.into_inner());
                 let Some(r) = rooms.get(&norm) else {
                     drop(rooms);
                     let _ = send_msg(&mut stream, &RvMsg::Error(format!("unknown or expired invite code '{norm}'")));
@@ -2009,9 +2034,210 @@ pub fn download_replay_into_vault(
     Ok((target, dl))
 }
 
+// ---------------------------------------------------------------------------
+// Phase 95: fuzz targets (`farust fuzz-net`)
+// ---------------------------------------------------------------------------
+
+/// One valid message for every rendezvous id (1–59).
+fn fuzz_samples() -> Vec<RvMsg> {
+    let a4: SocketAddr = "10.0.0.2:15000".parse().expect("addr");
+    let a6: SocketAddr = "[2001:db8::7]:4000".parse().expect("addr");
+    let mut v = vec![
+        RvMsg::Register {
+            code: "ABCD-EFGH".into(),
+            token: 7,
+            listen_port: 15001,
+            local_addrs: vec![a4, a6],
+            host_name: "Ash".into(),
+            map_id: "SCMP_001".into(),
+        },
+        RvMsg::Registered { code: "ABCD-EFGH".into(), addrs: vec![a4] },
+        RvMsg::Ping,
+        RvMsg::Pong,
+        RvMsg::Unregister { code: "ABCD-EFGH".into(), token: 7 },
+        RvMsg::Lookup { code: "ABCD-EFGH".into() },
+        RvMsg::Found { code: "ABCD-EFGH".into(), addrs: vec![a6], host_name: "Ash".into(), map_id: "SCMP_009".into() },
+        RvMsg::ClientRelay { code: "ABCD-EFGH".into() },
+        RvMsg::OpenTunnel { tunnel_id: 99, client_addr: a4 },
+        RvMsg::HostTunnel { code: "ABCD-EFGH".into(), token: 7, tunnel_id: 99 },
+        RvMsg::TunnelGo,
+        RvMsg::RelayReady { host_addr: a6 },
+        RvMsg::Error("no such code".into()),
+        RvMsg::RegisterUdp { code: "ABCD-EFGH".into(), token: 7, udp_local_addrs: vec![a4] },
+        RvMsg::UdpRegistered,
+        RvMsg::ClientPunch { code: "ABCD-EFGH".into(), punch_token: 5, client_udp_addrs: vec![a4, a6] },
+        RvMsg::HostPunch { punch_token: 5, client_udp_addrs: vec![a6] },
+        RvMsg::PunchInfo { host_udp_addrs: vec![a4] },
+        RvMsg::ReplayUpload { data: b"FARPL1\0\0replay".to_vec() },
+        RvMsg::ReplayUploaded { code: "RPL-1234".into(), size: 14, content_hash: 0xdead },
+        RvMsg::ReplayDownload { code: "RPL-1234".into() },
+        RvMsg::ReplayData { code: "RPL-1234".into(), data: vec![1, 2, 3] },
+        RvMsg::BcastOpen { delay_ms: 120_000, label: "SCMP_001".into(), handshake: vec![1, 2, 3] },
+        RvMsg::BcastOpened { code: "ABCD-EFGH".into(), delay_ms: 5 },
+        RvMsg::BcastBundle { turn: 77, data: vec![3; 40] },
+        RvMsg::BcastEnd { turns: 900 },
+        RvMsg::BcastWatch { code: "ABCD-EFGH".into() },
+        RvMsg::BcastInfo {
+            code: "ABCD-EFGH".into(),
+            delay_ms: 1,
+            released: 2,
+            uploaded: 3,
+            label: String::new(),
+            handshake: vec![9],
+        },
+    ];
+    v.extend(matchmaking::fuzz_samples().into_iter().map(RvMsg::Mm));
+    v.extend(lobby_list::fuzz_samples().into_iter().map(RvMsg::Lobby));
+    v.extend(mods_index::fuzz_samples().into_iter().map(RvMsg::Mods));
+    v
+}
+
+/// Client streams: each sample message as one frame, and register / lookup sequences.
+fn session_seeds(msgs: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let frame = |m: &[u8]| {
+        let mut f = (m.len() as u32).to_le_bytes().to_vec();
+        f.extend_from_slice(m);
+        f
+    };
+    let mut out: Vec<Vec<u8>> = msgs.iter().map(|m| frame(m)).collect();
+    let mut reg = frame(&msgs[0]);
+    reg.extend(frame(&encode_msg(&RvMsg::Ping)));
+    reg.extend(frame(&encode_msg(&RvMsg::Unregister { code: "ABCD-EFGH".into(), token: 7 })));
+    out.push(reg);
+    out
+}
+
+struct FuzzServer {
+    srv: RendezvousServer,
+    addr: String,
+    dir: PathBuf,
+    cases: u64,
+}
+
+impl Drop for FuzzServer {
+    fn drop(&mut self) {
+        self.srv.shutdown();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+thread_local! {
+    /// One live rendezvous server per fuzz thread (temp stores, removed with the thread).
+    static FUZZ_SERVER: std::cell::RefCell<Option<FuzzServer>> = const { std::cell::RefCell::new(None) };
+}
+
+fn rendezvous_panics_since(mark: usize) -> Option<String> {
+    let v = crate::fuzz::FOREIGN_PANICS.lock().ok()?;
+    v.iter().skip(mark).find(|p| p.contains("rendezvous")).cloned()
+}
+
+/// Phase 95 stateful protocol fuzzing: the case is the byte stream of one client
+/// connection to a live server (any number of frames). The server must neither panic in its
+/// connection thread nor stop answering (checked every 64 cases with a lookup).
+fn fuzz_server_session(d: &[u8]) -> crate::fuzz_net::Outcome {
+    use crate::fuzz_net::Outcome;
+    FUZZ_SERVER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let dir = std::env::temp_dir().join(format!("farust_fuzz_rv_{}_{}", std::process::id(), generate_token()));
+            let replays = ReplayStoreConfig { dir: dir.join("replays"), ..ReplayStoreConfig::default() };
+            let mm = MatchmakingConfig {
+                ratings_dir: dir.join("ratings"),
+                setup_timeout: Duration::from_millis(500),
+                report_timeout: Duration::from_millis(500),
+                ..MatchmakingConfig::default()
+            };
+            let mods = ModStoreConfig { dir: dir.join("mods"), ..ModStoreConfig::default() };
+            let Ok(srv) = RendezvousServer::bind_full("127.0.0.1:0", replays, mm, mods) else {
+                return Outcome::Rejected;
+            };
+            let addr = srv.local_addr().to_string();
+            *slot = Some(FuzzServer { srv, addr, dir, cases: 0 });
+        }
+        let fs = slot.as_mut().expect("server");
+        let mark = crate::fuzz::FOREIGN_PANICS.lock().map(|v| v.len()).unwrap_or(0);
+        let Ok(mut s) = TcpStream::connect(&fs.addr) else { return Outcome::Rejected };
+        let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
+        let _ = s.set_read_timeout(Some(Duration::from_millis(25)));
+        let _ = s.write_all(d);
+        let _ = s.shutdown(Shutdown::Write);
+        let mut buf = [0u8; 4096];
+        let mut got = 0usize;
+        let t0 = Instant::now();
+        while let Ok(n) = s.read(&mut buf) {
+            if n == 0 || t0.elapsed() > Duration::from_millis(100) {
+                break;
+            }
+            got += n;
+        }
+        drop(s);
+        if let Some(p) = rendezvous_panics_since(mark) {
+            panic!("rendezvous server thread panicked: {p}");
+        }
+        fs.cases += 1;
+        if fs.cases.is_multiple_of(64) {
+            let alive = TcpStream::connect(&fs.addr).map_err(|e| e.to_string()).and_then(|mut c| {
+                let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
+                send_msg(&mut c, &RvMsg::Lookup { code: "ZZZZ-ZZZZ".into() })?;
+                recv_msg(&mut c)
+            });
+            assert!(alive.is_ok(), "rendezvous server stopped answering: {alive:?}");
+        }
+        if got > 0 { Outcome::Accepted } else { Outcome::Rejected }
+    })
+}
+
+/// Rendezvous messages of every id, the frame reader, cached player profiles, and live
+/// server sessions.
+pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
+    use crate::fuzz_net::{Outcome, Target};
+    let msgs: Vec<Vec<u8>> = fuzz_samples().iter().map(encode_msg).collect();
+    let mut frames = Vec::new();
+    for m in msgs.iter().take(6) {
+        let mut f = (m.len() as u32).to_le_bytes().to_vec();
+        f.extend_from_slice(m);
+        frames.push(f);
+    }
+    let profiles: Vec<Vec<u8>> = matchmaking::fuzz_samples()
+        .into_iter()
+        .filter_map(|m| match m {
+            matchmaking::MmMsg::Profile(p) => Some(profile_to_bytes(&p)),
+            _ => None,
+        })
+        .collect();
+    vec![
+        Target::new("rv.msg", msgs.clone(), |d| Outcome::encoded(decode_msg(d), encode_msg)),
+        Target::new("rv.frame", frames, |d| {
+            let mut r = d;
+            let mut n = 0;
+            while let Ok(f) = rv_read_frame_from(&mut r) {
+                n += 1;
+                if decode_msg(&f).is_err() {
+                    break;
+                }
+            }
+            if n > 0 { Outcome::Accepted } else { Outcome::Rejected }
+        }),
+        Target::new("rv.profile", profiles, |d| Outcome::encoded(profile_from_bytes(d), profile_to_bytes)),
+        Target::new("rv.server", session_seeds(&msgs), fuzz_server_session).seeds_may_be_rejected(),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–59), so
+    /// `farust fuzz-net --decoder rv.msg` mutates real encodings of all of them.
+    #[test]
+    fn fuzz_corpus_covers_every_message_id() {
+        let ids: std::collections::BTreeSet<u8> = fuzz_samples().iter().map(|m| encode_msg(m)[2]).collect();
+        let want: std::collections::BTreeSet<u8> = (1..=mods_index::MSG_MOD_DATA).collect();
+        assert_eq!(ids, want);
+        for m in fuzz_samples() {
+            assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);
+        }
+    }
     use crate::net::{lobby_read_frame, lobby_write_frame};
 
     #[test]

@@ -31,6 +31,9 @@ mod first_run;
 mod flowfield;
 mod formation;
 mod fuzz;
+mod fuzz_files;
+mod fuzz_net;
+mod fuzz_sim;
 mod game_mode;
 mod gamepad;
 mod gltf;
@@ -91,6 +94,7 @@ mod sim;
 mod sim_profile;
 mod skirmish;
 mod skirmish_ai;
+mod soak;
 mod spatial;
 mod stats;
 #[cfg(feature = "steam")]
@@ -234,6 +238,10 @@ fn print_usage() {
         "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]"
     );
     eprintln!("  farust fuzz-parsers [GAME_DIR] [--iters N] [--seed S] [--no-real]");
+    eprintln!("  farust fuzz-net [--decoder NAME[,NAME..]|all] [--cases N|10M] [--seed S] [--threads T] [--list]");
+    eprintln!(
+        "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B]"
+    );
     eprintln!(
         "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]"
     );
@@ -531,6 +539,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "env-vars" => env_vars::cmd_env_vars(),
         "latency-probe" => perf_cmds::cmd_latency_probe(args),
         "fuzz-parsers" => perf_cmds::cmd_fuzz_parsers(args),
+        "soak" => soak::cmd_soak(args),
+        "fuzz-net" => fuzz_net::cmd_fuzz_net(args),
         "sim-profile" => sim_profile::cmd_sim_profile(args),
         "choke-bench" => choke_bench::cmd_choke_bench(args),
         "move-soak" => choke_bench::cmd_move_soak(args),

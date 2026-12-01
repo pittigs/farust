@@ -2256,6 +2256,49 @@ pub fn auto_join(stream: &mut TcpStream, first: &[u8]) -> Result<Handshake, Stri
     }
 }
 
+/// Phase 95: lobby messages (fuzz target).
+pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
+    use crate::fuzz_net::{Outcome, Target};
+    let mut st = NetLobbyState::new("SCMP_001", "Burial Mounds", 4, 99, 4, "Host", 2);
+    let _ = st.add_peer(7, "Alice");
+    st.cycle_kind(2);
+    st.set_ready(7, true);
+    st.mod_pool =
+        vec![crate::mods::ModIdentity { name: "M".into(), uid: "m-uid".into(), version: "1".into(), hash: 5 }];
+    st.password = true;
+    st.set_map_vote(7, "SCMP_009");
+    st.map_pool = vec![PoolMap { id: "SCMP_009".into(), name: "Seton's".into(), armies: 8 }];
+    st.coop = Some(CoopLobby {
+        op_id: "X1CA_001".into(),
+        title: "Black Day".into(),
+        difficulty: crate::mission::MissionDifficulty::Hard,
+    });
+    if let Some(p) = st.peers.get_mut(1) {
+        p.rating = Some(-12);
+        p.silenced = true;
+        p.mod_votes = vec!["m-uid".into()];
+        p.map_state = PeerMapState::Missing;
+    }
+    let msgs = [
+        LobbyMsg::Welcome { version: PROTOCOL_VERSION, peer_id: 3, host_name: "Host".into() },
+        LobbyMsg::Hello { version: 3, name: "Bob".into(), install: 0xfeed, password: "pw".into() },
+        LobbyMsg::Request(ClientRequest::VoteMap("SCMP_007".into())),
+        LobbyMsg::Request(ClientRequest::VoteMods(vec!["a".into(), "b".into()])),
+        LobbyMsg::State(st),
+        LobbyMsg::Request(ClientRequest::Ready(true)),
+        LobbyMsg::Request(ClientRequest::Faction(3)),
+        LobbyMsg::Request(ClientRequest::Chat("gl hf".into())),
+        LobbyMsg::Request(ClientRequest::MapStatus(true)),
+        LobbyMsg::Chat(ChatLine { from: String::new(), text: "Alice joined".into() }),
+        LobbyMsg::Start,
+        LobbyMsg::StartAck,
+        LobbyMsg::Bye { reason: "kicked".into() },
+    ];
+    vec![Target::new("lobby.msg", msgs.iter().map(encode_lobby_msg).collect(), |d| {
+        Outcome::encoded(decode_lobby_msg(d), encode_lobby_msg)
+    })]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -225,7 +225,7 @@ pub(super) fn read_profile(data: &[u8], pos: &mut usize) -> Result<Profile, Stri
         });
     }
     let n = read_u16(data, pos)? as usize;
-    let mut history = Vec::with_capacity(n.min(4096));
+    let mut history = Vec::with_capacity(crate::replay::bounded_capacity(n, data, *pos, 32));
     for _ in 0..n {
         let mode = QueueMode::from_byte(read_u8(data, pos)?)?;
         let result = GameResult::from_byte(read_u8(data, pos)?)?;

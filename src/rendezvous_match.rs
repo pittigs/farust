@@ -32,7 +32,6 @@ use std::sync::Condvar;
 /// Phase 84 opt-in profiles (child module: same framing, store directory and key binding).
 #[path = "rendezvous_profile.rs"]
 mod profile;
-#[cfg(test)]
 pub(crate) use profile::FactionStat;
 pub use profile::{
     GameResult, HistoryEntry, Profile, ProfileChoice, ProfileState, profile_from_bytes, profile_to_bytes,
@@ -544,7 +543,7 @@ pub(super) fn decode(id: u8, data: &[u8], pos: &mut usize) -> Result<MmMsg, Stri
         },
         MSG_RATINGS => {
             let n = read_u16(data, pos)? as usize;
-            let mut entries = Vec::with_capacity(n.min(1024));
+            let mut entries = Vec::with_capacity(crate::replay::bounded_capacity(n, data, *pos, 16));
             for _ in 0..n {
                 entries.push(read_entry(data, pos)?);
             }
@@ -1774,6 +1773,109 @@ pub fn export_profile(rendezvous_addr: &str, name: &str, key: u64) -> Result<Str
 }
 
 /// A loopback rendezvous with matchmaking in a fresh temp ratings dir (short timeouts).
+/// Phase 95: one valid message per matchmaking / profile id (fuzz corpus, round-trip tests).
+pub(super) fn fuzz_samples() -> Vec<MmMsg> {
+    let mut v = Vec::new();
+    let r = Rating { mu: 1_234_567, sigma: 321_000 };
+    let seat = MatchSeat { name: "Alice".into(), army: 1, team: 1, faction: 255, rating: r };
+    v.push(MmMsg::QueueJoin {
+        mode: QueueMode::TwoVsTwo,
+        name: "Bob_2".into(),
+        key: 77,
+        faction: 3,
+        profile: ProfileChoice::Keep,
+    });
+    v.push(MmMsg::QueueJoin {
+        mode: QueueMode::OneVsOne,
+        name: "Bob_2".into(),
+        key: 77,
+        faction: 255,
+        profile: ProfileChoice::OptIn,
+    });
+    v.push(MmMsg::QueueStatus(QueueStatus { queued: 3, window: 180, waited_ms: 2500 }));
+    v.push(MmMsg::QueueLeave);
+    v.push(MmMsg::Matched(MatchAssignment {
+        match_id: 9,
+        ticket: 10,
+        mode: QueueMode::OneVsOne,
+        army: 1,
+        map_id: "SCMP_013".into(),
+        seed: 5,
+        ticks: 300,
+        seats: vec![seat.clone(), MatchSeat { army: 0, team: 0, ..seat }],
+    }));
+    v.push(MmMsg::MatchHosted { match_id: 1, ticket: 2, code: "ABCD-EFGH".into() });
+    v.push(MmMsg::MatchCode { match_id: 1, code: "ABCD-EFGH".into() });
+    v.push(MmMsg::MatchJoined { match_id: 1, ticket: 2, army: 3 });
+    let report = MatchReport { army: 2, outcome: MatchOutcome::Draw, final_tick: 300, final_hash: 0xdead };
+    v.push(MmMsg::Report { match_id: 1, ticket: 2, report, factions: Vec::new() });
+    v.push(MmMsg::Report {
+        match_id: 1,
+        ticket: 2,
+        report: MatchReport { outcome: MatchOutcome::Team(1), ..report },
+        factions: vec!["uef".into(), "seraphim".into()],
+    });
+    v.push(MmMsg::Result(MatchResolution {
+        match_id: 1,
+        rated: true,
+        reason: "team 1 won".into(),
+        updates: vec![RatingUpdate { name: "A".into(), army: 0, team: 0, before: r, after: Rating::default() }],
+    }));
+    v.push(MmMsg::RatingsQuery { mode: None, name: String::new(), limit: 10 });
+    v.push(MmMsg::RatingsQuery { mode: Some(QueueMode::OneVsOne), name: "x".into(), limit: 1 });
+    v.push(MmMsg::Ratings(vec![RatingEntry {
+        mode: QueueMode::TwoVsTwo,
+        name: "A".into(),
+        rating: r,
+        games: 4,
+        wins: 3,
+        losses: 1,
+        draws: 0,
+    }]));
+    v.push(MmMsg::ProfileQuery { name: "Ash".into(), history: 50 });
+    v.push(MmMsg::ProfileSet { name: "Ash".into(), key: 5, choice: ProfileChoice::OptOut });
+    v.push(MmMsg::ProfileState(ProfileState { name: "Ash".into(), opted_in: true, since: 9, deleted: 2 }));
+    v.push(MmMsg::ProfileExport { name: "Ash".into(), key: 5 });
+    v.push(MmMsg::ProfileExportData { name: "Ash".into(), json: "{}".into() });
+    v.push(MmMsg::Profile(Profile {
+        name: "Ash".into(),
+        since: 3,
+        ratings: vec![RatingEntry {
+            mode: QueueMode::OneVsOne,
+            name: "Ash".into(),
+            rating: r,
+            games: 1,
+            wins: 1,
+            losses: 0,
+            draws: 0,
+        }],
+        factions: vec![FactionStat {
+            mode: QueueMode::OneVsOne,
+            faction: "uef".into(),
+            games: 1,
+            wins: 1,
+            losses: 0,
+            draws: 0,
+        }],
+        history: vec![HistoryEntry {
+            mode: QueueMode::OneVsOne,
+            time: 4,
+            match_id: 5,
+            result: GameResult::Win,
+            before: Rating::default(),
+            after: r,
+            team: 0,
+            map_id: "SCMP_019".into(),
+            faction: "uef".into(),
+            teammates: Vec::new(),
+            opponents: vec!["Ben".into()],
+        }],
+        stored: vec![(QueueMode::OneVsOne, 1)],
+    }));
+    // Phase 83 ids are unchanged: a Keep join / faction-less report still use 29 / 36.
+    v
+}
+
 #[cfg(test)]
 pub(crate) fn test_server(tag: &str, cfg: impl FnOnce(&mut MatchmakingConfig)) -> (RendezvousServer, PathBuf) {
     let dir = std::env::temp_dir().join(format!("farust_mm_{tag}_{}_{}", std::process::id(), generate_token()));

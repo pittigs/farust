@@ -150,7 +150,8 @@ pub fn decode_punch_packet(buf: &[u8]) -> Option<(bool, u64, u8)> {
 /// Encodes a UDP registration datagram sent to the rendezvous server so it observes our NAT mapping.
 pub fn encode_rv_reg(role: u8, token: u64, code: &str) -> Vec<u8> {
     let cb = code.as_bytes();
-    let clen = cb.len().min(32);
+    // At most 32 bytes, cut on a char boundary (the receiver insists on UTF-8).
+    let clen = (0..=cb.len().min(32)).rev().find(|&n| code.is_char_boundary(n)).unwrap_or(0);
     let mut out = Vec::with_capacity(14 + clen);
     out.extend_from_slice(&UDP_MAGIC);
     out.push(UDP_PROTO_VERSION);
@@ -1670,6 +1671,153 @@ pub fn next_punch_token() -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     (z ^ (z >> 31)) | 1
+}
+
+// ---------------------------------------------------------------------------
+// Phase 95: fuzz targets (`farust fuzz-net`)
+// ---------------------------------------------------------------------------
+
+/// Every datagram the mux decodes: reliable-channel header, punch probes, rendezvous UDP
+/// registration and its reply.
+fn fuzz_datagram(d: &[u8]) -> crate::fuzz_net::Outcome {
+    use crate::fuzz_net::Outcome;
+    if d.len() < 4 {
+        return Outcome::Rejected;
+    }
+    match d[3] {
+        PKT_PUNCH | PKT_PUNCH_ACK => match decode_punch_packet(d) {
+            Some((ack, token, role)) => Outcome::Encoded(encode_punch_packet(ack, token, role)),
+            None => Outcome::Rejected,
+        },
+        PKT_RV_REG => match decode_rv_reg(d) {
+            Some((role, token, code)) => Outcome::Encoded(encode_rv_reg(role, token, &code)),
+            None => Outcome::Rejected,
+        },
+        PKT_RV_ACK => match decode_rv_ack(d) {
+            Some((token, addr)) => Outcome::Encoded(encode_rv_ack(token, addr)),
+            None => Outcome::Rejected,
+        },
+        _ => match decode_chan_header(d) {
+            Some((h, payload)) => Outcome::Encoded(encode_chan_packet(h, payload)),
+            None => Outcome::Rejected,
+        },
+    }
+}
+
+const FUZZ_CONN: u32 = 0x00C0_FFEE;
+
+thread_local! {
+    /// One silent socket per fuzz thread (netem drops every send: no syscalls per case).
+    static FUZZ_SOCK: std::cell::RefCell<Option<NetemSocket>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Feeds a sequence of `u16 len | datagram` records into a fresh established channel and
+/// checks its buffers stay within their limits.
+fn fuzz_channel(d: &[u8]) -> crate::fuzz_net::Outcome {
+    use crate::fuzz_net::Outcome;
+    let remote: SocketAddr = "127.0.0.1:9".parse().expect("addr");
+    FUZZ_SOCK.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let Ok(sock) = UdpSocket::bind("127.0.0.1:0") else { return Outcome::Rejected };
+            let cfg = NetemConfig { loss_pct: 100.0, ..NetemConfig::default() };
+            *slot = Some(NetemSocket::new(sock, cfg, Arc::new(Mutex::new(NetemStats::default()))));
+        }
+        let sock = slot.as_mut().expect("socket");
+        let (_out_tx, out_rx) = mpsc::channel();
+        let (in_tx, in_rx) = mpsc::channel();
+        let mut peer = PeerState::new(
+            FUZZ_CONN,
+            remote,
+            true,
+            None,
+            None,
+            out_rx,
+            in_tx,
+            Arc::new(Mutex::new(ChannelStats::default())),
+            Arc::new(Mutex::new(Some(DEFAULT_IDLE_TIMEOUT))),
+        );
+        // Something to acknowledge: two queued segments.
+        peer.enqueue_frame(vec![1; MAX_UDP_PAYLOAD + 10]);
+        let now = Instant::now();
+        peer.drain_send_window(sock, now);
+        let mut pos = 0;
+        let mut frames = 0usize;
+        while pos + 2 <= d.len() && !peer.closed {
+            let len = u16::from_le_bytes([d[pos], d[pos + 1]]) as usize;
+            pos += 2;
+            let end = (pos + len).min(d.len()).min(pos + MAX_DATAGRAM_BYTES);
+            if let Some((hdr, payload)) = decode_chan_header(&d[pos..end])
+                && hdr.conn_id == FUZZ_CONN
+            {
+                peer.on_packet(hdr, payload, remote, sock, now);
+            }
+            pos = end;
+            assert!(peer.recv_buf.len() <= MAX_RECV_WINDOW as usize, "receive window overrun");
+            assert!(peer.reasm.len() <= MAX_FRAME_BYTES, "reassembly overrun");
+            while let Ok(f) = in_rx.try_recv() {
+                if let Ok(f) = f {
+                    assert!(f.len() <= MAX_FRAME_BYTES);
+                    frames += 1;
+                }
+            }
+        }
+        peer.tick(sock, now + Duration::from_millis(300));
+        if frames > 0 { Outcome::Accepted } else { Outcome::Rejected }
+    })
+}
+
+/// Valid channel traffic: a single-segment frame, a three-fragment frame, an ACK and a FIN.
+fn fuzz_channel_seeds() -> Vec<Vec<u8>> {
+    let pkt = |kind: u8, seq: u32, ack: u32, body: &[u8]| {
+        encode_chan_packet(ChanHeader { kind, conn_id: FUZZ_CONN, seq, ack, ack_bits: 0 }, body)
+    };
+    let data = |seq: u32, flags: u8, payload: &[u8]| {
+        let mut b = vec![flags];
+        b.extend_from_slice(payload);
+        pkt(PKT_DATA, seq, 0, &b)
+    };
+    let records = |dgrams: Vec<Vec<u8>>| {
+        let mut out = Vec::new();
+        for g in dgrams {
+            out.extend_from_slice(&(g.len() as u16).to_le_bytes());
+            out.extend_from_slice(&g);
+        }
+        out
+    };
+    vec![
+        records(vec![data(1, FRAG_START | FRAG_END, b"hello")]),
+        records(vec![
+            data(2, 0, &[2; 100]),
+            data(1, FRAG_START, &[1; 100]),
+            pkt(PKT_ACK, 0, 1, &[]),
+            data(3, FRAG_END, &[3; 50]),
+            data(4, FRAG_START | FRAG_END, b"z"),
+            pkt(PKT_FIN, 4, 2, &[]),
+        ]),
+        records(vec![pkt(PKT_SYN, 0, 0, &[]), data(1, FRAG_START | FRAG_END, b"a"), pkt(PKT_ACK, 0, 2, &[])]),
+    ]
+}
+
+pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
+    use crate::fuzz_net::Target;
+    let h = ChanHeader { kind: PKT_DATA, conn_id: 9, seq: 3, ack: 2, ack_bits: 0xF0 };
+    vec![
+        Target::new(
+            "udp.datagram",
+            vec![
+                encode_chan_packet(h, b"\x03payload"),
+                encode_chan_packet(ChanHeader { kind: PKT_FIN, ..h }, &[]),
+                encode_punch_packet(false, 0xCAFE, ROLE_CLIENT),
+                encode_punch_packet(true, 7, ROLE_HOST),
+                encode_rv_reg(ROLE_HOST, 98765, "ABCD-2345"),
+                encode_rv_ack(5, "10.1.2.3:4567".parse().expect("addr")),
+                encode_rv_ack(5, "[2001:db8::1]:80".parse().expect("addr")),
+            ],
+            fuzz_datagram,
+        ),
+        Target::new("udp.channel", fuzz_channel_seeds(), fuzz_channel),
+    ]
 }
 
 #[cfg(test)]

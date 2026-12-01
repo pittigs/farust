@@ -231,8 +231,9 @@ impl Dependency {
     /// `uid`, `uid REQ` or `uid@REQ`.
     pub fn parse(s: &str) -> Result<Self, String> {
         let t = s.trim();
-        let (uid, req) = match t.find(|c: char| c.is_whitespace() || c == '@') {
-            Some(i) => (&t[..i], &t[i + 1..]),
+        let (uid, req) = match t.char_indices().find(|&(_, c)| c.is_whitespace() || c == '@') {
+            // Phase 95: skip the whole separator (a multi-byte space used to split mid-char).
+            Some((i, c)) => (&t[..i], &t[i + c.len_utf8()..]),
             None => (t, ""),
         };
         if !valid_uid(uid) {

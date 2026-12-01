@@ -3362,12 +3362,103 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   with more room. Power detection on macOS / Windows is untested here. The 5 new strings await
   native review.
 
-### Phase 95 — Stability soak & hardening (planned)
+### Phase 95 — Stability soak & hardening (done)
 - 8-hour soak (AI 4v4 loops, reconnects, seek-heavy replays) watching memory/handles;
   structured fuzzing of every network decoder and the rendezvous protocol
   (`fuzz-net`), save/replay corruption recovery, OOM-safe asset loading.
 - Exit: 8 h soak with flat RSS (< 5 % drift) and 0 crashes; 10M fuzz cases per decoder,
   0 panics; truncated saves/replays give an error message, never a crash.
+- `farust fuzz-net [--decoder NAME[,..]|all] [--cases 10M] [--seed S] [--threads T] [--list]`
+  (`src/fuzz_net.rs`, `src/fuzz_files.rs`, `src/fuzz_sim.rs`; targets registered next to their
+  codecs so private decoders stay private). In-tree and deterministic (xorshift PRNG, cases
+  split across threads by index). Each case comes from the target's valid encodings by one of:
+  byte/bit mutation (the Phase 25 mutator), length-field inflation (u32s that look like length
+  prefixes set to 0, ±1, the remaining length, huge values), splicing two seeds, truncation,
+  tag / message-id swaps, a valid header with a random tail, or a structure-aware generator
+  (random `Command`s of all 31 tags, `NetControl`s, turn packets, bundles, replays, saves,
+  world-aware command batches). A case fails on a panic (`catch_unwind`; the input is
+  minimized by chunk removal + byte zeroing and printed with the panic site), on a single
+  allocation above 1 MiB + 64× the input (the Phase 25 allocation guard is now the allocator
+  of every build: one relaxed atomic load per allocation while nobody measures), or on an
+  unstable round trip (`encode(decode(x))` must decode and re-encode to the same bytes).
+- 24 targets: `net.handshake`, `net.turn`, `net.bundle`, `net.modsync` (request / chunk /
+  ack), `net.rejoin` (+ turn history header), `net.frame` (TCP framing), `net.migrate`
+  (hello / resume), `udp.datagram` (channel header, punch, rendezvous UDP registration +
+  reply), `udp.channel` (datagram sequences through the reliable channel's ACK / SACK /
+  reassembly state machine, asserting window and reassembly limits), `rv.msg` (all 59
+  rendezvous ids; a test pins that the corpus covers 1–59), `rv.frame`, `rv.profile`,
+  `rv.server` (a client connection's byte stream against a live in-process server: no panic
+  in its connection threads, still answering a lookup every 64 cases), `lobby.msg`,
+  `file.replay`, `file.save`, `file.mapbundle` (FARMP1), `file.modbundle`,
+  `file.desyncdump` (hash trail + state dump), `file.vault`, `text.chat` (+ pings),
+  `text.modversion`, `text.settings`, `sim.commands` (hostile command batches — real unit
+  ids, on/off-map coordinates, catalog blueprints and garbage — issued to a clone of an FA
+  4-army SCMP_009 world after a 900-tick AI opening, stepped 4 ticks; synthetic scene without
+  game data).
+- Runs on this machine: **10M cases for each of the 23 decoders** (seed 95, 8 threads,
+  230M cases, 20 min — 1–3 s per byte decoder, 115 s settings, 1,046 s `sim.commands`):
+  0 panics, 0 outsized allocations, 0 round-trip failures; a second pass with **100M cases for
+  each of the 21 byte decoders** (seed 9595, 6 threads, 2.1 billion cases, 418 s): 0
+  failures; `rv.server` **1M sessions** (seed 95, 2,556 s — every session costs a TCP
+  connection and the server's 20 ms accept poll): 0 failures. `fuzz-parsers` (Phase 25,
+  now also XWB / XSB audio banks and the allocation check outside tests) 1M iterations: 0.
+  CI: `every_decoder_survives_a_ci_sized_fuzz_run` (20k cases per decoder, 2k server
+  sessions, ~10 s).
+- Bugs found and fixed: a panic in mod dependency parsing (`Dependency::parse` split a
+  string on a multi-byte whitespace such as U+00A0 mid-character — reachable from mod index
+  data and `mod install`); up-front allocations sized by corrupt counts (replay commands /
+  checkpoints up to 8 MB, save AI events, vault index entries 1.4 MB, turn-packet command
+  lists, ratings / profile history) — now `replay::bounded_capacity` (never more than the rest
+  of the input can hold); lockstep and rendezvous frame readers allocated the announced length
+  (2 MiB / the replay-upload limit) before any byte arrived — now grown as data arrives;
+  rendezvous address lists with more than 16 entries were half-read (the rest misparsed as the
+  next fields) — now rejected; the rendezvous UDP registration encoder could cut an invite code
+  mid-character (its own decoder then refused it); a state dump whose last line ends in `\r`
+  did not round-trip; the rendezvous server used `lock().unwrap()` on its room / tunnel maps,
+  so one panicking connection would have poisoned them for every later client — now
+  poison-tolerant. Valid encodings are unchanged (protocol 23).
+- Corruption recovery (`fuzz_files` tests): every prefix of a save, a replay (also loaded as a
+  save), a map bundle, mod bundles and the vault index fails with a non-empty error message,
+  and 20k (saves / replays) / 5k (packs, index) random corruptions never panic; a truncated
+  save on disk reports "truncated", a desync dump with a cut replay fails to load; a save
+  whose commands were corrupted but still decode loads to its tick (hash mismatch reported,
+  no panic). `settings.ini` with a damaged (non-UTF-8) line used to fall back to all defaults
+  — it is now decoded lossily with a warning and keeps every readable setting.
+- OOM-safe loading: archive entries (`.scd` / zipped maps, `scd::read_entry_bounded`) are
+  refused above 256 MiB or when the declared size exceeds 1100× the compressed size (FA's
+  largest entry is 18 MB), read with a bounded buffer hint and checked against the bytes
+  actually present; replays, saves and the vault index refuse files over 256 MiB
+  (`replay::read_record_file`); XACT sound bank tables are sized by what the file can hold.
+  DDS / SCMAP / SCM / SCA were already bounded in Phase 25.
+- `farust soak [GAME_DIR] [--hours H] [--out DIR] [--sample-secs S] [--warmup-min M]
+  [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--maps A,B]`
+  (`src/soak.rs`): cycles over the 14 FA maps with eight start spots; each cycle plays an
+  AI 4v4 (eight scripted AIs, normal / hard, two teams, 9,000 ticks or a result) recorded as a
+  replay, writes / reads the replay and a save of the end state (truncated copies must fail)
+  and loads the save back by re-simulation to its recorded hash, plays the replay with 12
+  random backward / forward seeks plus seeks onto hash checkpoints (checked) and to the end
+  (final hash checked), then hosts a 4-player + 4-AI lockstep match over loopback TCP with
+  rejoin enabled where the last client drops at a random tick, reconnects through the rejoin
+  path and re-simulates the history (every peer must end on the host's hash, one rejoin). A
+  sampler writes RSS / threads (`/proc/self/status`) and open files (`/proc/self/fd`) every
+  minute to `soak-*.csv`; the verdict compares the median RSS of the first and last 30 minutes
+  after a 30-minute warm-up (fails on > 5 % or any crash / failed check).
+- Soak (`farust soak --hours 8`, binary of `dd1617f`, 2026-12-01 12:31–20:31, sharing the
+  machine with AI evaluations): **8.01 h, 367 cycles, 0 crashes** — 367 AI 4v4 matches
+  (3,303,000 ticks), 367 saves written / read / reloaded to their hash, 9,175 replay seeks
+  (checkpoint and final hashes verified), 367 loopback 4-player matches each with a forced
+  disconnect and rejoin (all peers on the host's hash). RSS median of the first / last 30
+  minutes after the 30-minute warm-up: 1,216 → 1,229 MiB, **drift +1.05 %** (451 samples,
+  peak 1,702 MiB while a 4096-wide map is loaded); open files 6 → 6, threads 2 → 2 between
+  workloads. No leak to fix. An earlier run was killed after 2 h 08 min when the desktop
+  session that launched it quit (systemd stopped its cgroup; 92 cycles, 0 crashes, −0.9 %), so
+  the soak now runs in its own systemd user unit.
+- Sim untouched: rules 15, protocol 23, golden hashes unchanged (626 tests pass with
+  `FA_PATH=/nonexistent`).
+- Leftovers: the soak's network workload is TCP only (UDP / relay rejoins are covered by the
+  existing loopback tests, not soaked); `rv.server` ran 1M sessions, not 10M (each costs a TCP
+  connection and up to the server's 20 ms accept poll — 10M would take ~7 h); the in-match
+  "load save" error is shown through the existing menu / CLI error paths (no new UI).
 
 ### Phase 96 — Updates, patch notes & legacy replays (done; release-asset path untested until a tagged release)
 - Planned: in-app "new version" notice (GitHub releases, opt-in, no data sent beyond the
