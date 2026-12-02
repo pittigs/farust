@@ -75,5 +75,7 @@ FactionBlueprint {
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
         -- Counter-battery: the Slag Mortar is built only when enemy artillery is observed.
         CounterBattery = { MinDps = 25, FullDps = 160, Weight = 120, Units = { 'rustborn_slag_mortar' } },
+        -- Salvage play: share of engineers salvaging first, extra salvage engineers, haulers.
+        Salvage = { ReclaimSharePct = 60, ExtraEngineers = 3, SalvagersPerHauler = 3, MaxHaulers = 8 },
     },
 }

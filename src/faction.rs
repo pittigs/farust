@@ -85,6 +85,19 @@ pub struct CounterBattery {
     pub units: Vec<String>,
 }
 
+/// Phase 125 AI table: salvage economy play (see [`FactionDef::salvage_ai`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SalvageAi {
+    /// Share (percent) of the engineers that salvage before building.
+    pub reclaim_share_pct: u32,
+    /// Engineers kept for salvage on top of the build quota.
+    pub extra_engineers: u32,
+    /// Salvagers per Hauler the land factories keep up with.
+    pub salvagers_per_hauler: u32,
+    /// Most Haulers kept.
+    pub max_haulers: u32,
+}
+
 /// Phase 124 biomass rule (Verdant Bloom): ground layer spread by blueprint
 /// `FactionLayers.BiomassRadius` sources. Own units on it regenerate, enemies are slowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,6 +502,10 @@ pub struct FactionDef {
     /// is not in the regular land lists) with `Weight × min(dps, FullDps) / FullDps`. `None`
     /// (FA factions) = Phase 52 weights only.
     pub counter_battery: Option<CounterBattery>,
+    /// Phase 125: `Ai.Salvage = { ReclaimSharePct, ExtraEngineers, SalvagersPerHauler,
+    /// MaxHaulers }` — how the AI plays a salvage economy (`Mechanics.Salvage`); `None` with a
+    /// salvage rule uses the defaults (60 %, 3, 3, 8), and the table is ignored without one.
+    pub salvage_ai: Option<SalvageAi>,
     /// FNV-1a of the definition's source (and its mod's content hash).
     pub content_hash: u64,
 }
@@ -850,6 +867,24 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         }
         None => base.and_then(|b| b.counter_battery.clone()),
     };
+    let salvage_ai = match ai.and_then(|a| a.get("Salvage")) {
+        Some(c) => {
+            let g = |k: &str, d: f64, hi: f64| -> Result<u32, String> {
+                let v = c.get_f64(k).unwrap_or(d);
+                if !(0.0..=hi).contains(&v) {
+                    return Err(err(format!("Ai.Salvage.{k} must be 0..{hi}")));
+                }
+                Ok(v.round() as u32)
+            };
+            Some(SalvageAi {
+                reclaim_share_pct: g("ReclaimSharePct", 60.0, 100.0)?,
+                extra_engineers: g("ExtraEngineers", 3.0, 40.0)?,
+                salvagers_per_hauler: g("SalvagersPerHauler", 3.0, 20.0)?.max(1),
+                max_haulers: g("MaxHaulers", 8.0, 40.0)?,
+            })
+        }
+        None => base.and_then(|b| b.salvage_ai),
+    };
     let opening_factory = match ai.and_then(|a| a.get("OpeningFactory")) {
         Some(l) => l.string_list().iter().map(|s| parse_factory_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
         None => base.map(|b| b.opening_factory.clone()).unwrap_or_default(),
@@ -888,6 +923,7 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         opening_acu,
         opening_factory,
         counter_battery,
+        salvage_ai,
         content_hash: h,
     })
 }

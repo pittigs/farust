@@ -22,18 +22,23 @@
 use super::*;
 use crate::skirmish::DeployMode;
 
-/// Share (percent) of the engineers that salvage before building.
-const RECLAIM_SHARE: usize = 60;
 /// How far an engineer looks for reclaim (from itself, then from the start).
 const RECLAIM_REACH: i64 = 70 * U;
-/// Salvagers per Hauler, and the most Haulers kept.
-const SALVAGERS_PER_HAULER: usize = 3;
-const MAX_HAULERS: usize = 8;
 /// Hardpoint swaps ordered per think.
 const SWAPS_PER_THINK: usize = 3;
 
 fn salvage_on(v: &View) -> bool {
     v.f.mechanics().salvage.is_some()
+}
+
+/// The faction's `Ai.Salvage` table (defaults when it has a salvage rule but no table).
+fn table(v: &View) -> crate::faction::SalvageAi {
+    v.f.def.as_ref().and_then(|d| d.salvage_ai).unwrap_or(crate::faction::SalvageAi {
+        reclaim_share_pct: 60,
+        extra_engineers: 3,
+        salvagers_per_hauler: 3,
+        max_haulers: 8,
+    })
 }
 
 fn deploy_mode(w: &Skirmish, u: &Unit) -> Option<DeployMode> {
@@ -51,14 +56,51 @@ impl Smart {
             return None;
         }
         let busy = v.engineers.iter().filter(|x| reclaiming(x)).count();
-        let quota = (v.engineers.len() * RECLAIM_SHARE / 100).max(1);
+        // Expansion first: while free extractor spots remain only the extra salvage engineers
+        // reclaim; afterwards the faction's share of all engineers does.
+        let t = table(v);
+        let quota = if self.free_mex_count(v) > 0 {
+            t.extra_engineers as usize
+        } else {
+            (v.engineers.len() * t.reclaim_share_pct as usize / 100).max(t.extra_engineers as usize)
+        }
+        .max(1);
         if busy >= quota {
             return None;
         }
+        self.salvage_target(v, pos(e))
+    }
+
+    /// Extra engineers a salvage faction keeps (on top of the build quota): `Ai.Salvage.
+    /// ExtraEngineers` plus one per 15 mass/s of income.
+    pub(super) fn salvage_extra_engineers(v: &View) -> usize {
+        if !salvage_on(v) { 0 } else { table(v).extra_engineers as usize + (v.inc_m_s() / 15) as usize }
+    }
+
+    /// The most valuable safe reclaim for a salvager at `from`: wrecks (battlefield first —
+    /// anywhere on own half of the map or near the gather point) scored by mass per distance,
+    /// else the nearest mass prop.
+    fn salvage_target(&self, v: &View, from: (i64, i64)) -> Option<(i64, i64)> {
         let w = v.w;
         let tm = self.tm();
-        let safe = |p: (i64, i64)| tm.surface_threat(p, U) <= v.p.mex_danger;
-        w.reclaimable_mass_near(pos(e), RECLAIM_REACH)
+        let safe = |p: (i64, i64)| tm.surface_threat(p, 10 * U) <= v.p.mex_danger;
+        let front = v.focus.map(|(_, p)| p);
+        let ours = |p: (i64, i64)| front.is_none_or(|f| d2(p, v.start) <= d2(p, f)) || d2(p, v.gather) <= sq(50 * U);
+        let mut best: Option<(i128, (i64, i64))> = None;
+        for wr in w.wrecks() {
+            let p = (wr.pos.x, wr.pos.y);
+            if wr.mass_left < 5 * U || !ours(p) || !safe(p) {
+                continue;
+            }
+            let score = (wr.mass_left as i128) * 1000 / (dist(from, p) + 30 * U) as i128;
+            if best.is_none_or(|(b, bp)| score > b || (score == b && p < bp)) {
+                best = Some((score, p));
+            }
+        }
+        if let Some((_, p)) = best {
+            return Some(p);
+        }
+        w.reclaimable_mass_near(from, RECLAIM_REACH)
             .filter(|p| safe(*p))
             .or_else(|| w.reclaimable_mass_near(v.start, RECLAIM_REACH * 2).filter(|p| safe(*p)))
     }
@@ -82,7 +124,8 @@ impl Smart {
         if salvagers == 0 {
             return None;
         }
-        let want = salvagers.div_ceil(SALVAGERS_PER_HAULER).min(MAX_HAULERS);
+        let t = table(v);
+        let want = salvagers.div_ceil(t.salvagers_per_hauler as usize).min(t.max_haulers as usize);
         (self.hauler_count(v) < want).then(|| v.f.hauler.clone())
     }
 
@@ -99,7 +142,8 @@ impl Smart {
         let salvagers = v.engineers.iter().filter(|e| reclaiming(e)).count();
         if b.tier >= 2 && has(w, &f.refinery) && builder_may_build(w, f, b, &f.refinery) {
             let want = 1 + salvagers / 8;
-            if mine(&f.refinery) < want.min(3) {
+            let planned = self.jobs.values().flat_map(|j| &j.items).filter(|(r, _)| *r == Role::MassStorage).count();
+            if mine(&f.refinery) + planned < want.min(3) {
                 let anchor = self.salvage_centroid(v).unwrap_or(v.start);
                 let anchor = toward(anchor, v.start, 15 * U);
                 if let Some(s) = self.find_site(v, &f.refinery, anchor, 10) {
@@ -115,6 +159,8 @@ impl Smart {
         if hardpointed >= 4
             && has(w, &f.field_depot)
             && mine(&f.field_depot) == 0
+            && v.planned[Role::EngStation.code() as usize] == 0
+            && !self.jobs.values().any(|j| j.items.iter().any(|(r, _)| *r == Role::EngStation))
             && builder_may_build(w, f, b, &f.field_depot)
             && let Some(s) = self.find_site(v, &f.field_depot, v.gather, 8)
         {

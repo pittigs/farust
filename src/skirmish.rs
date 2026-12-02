@@ -3554,6 +3554,9 @@ pub struct Army {
     /// Phase 125 telemetry (not hashed): cumulative mass from passive income vs reclaim/salvage (milli).
     pub mass_from_income: i64,
     pub mass_from_reclaim: i64,
+    /// Phase 125 telemetry (not hashed): `[hardpoint swaps, deploys / anchors, scrapyard
+    /// rebuilds, hold-carriers lost with cargo]` completed by this army.
+    pub salvage_events: [u32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4016,6 +4019,7 @@ impl Skirmish {
                 damage_dealt: 0,
                 mass_from_income: 0,
                 mass_from_reclaim: 0,
+                salvage_events: [0; 4],
             });
             w.spawn_unit(i as ArmyId, &faction.commander, s.start)
                 .ok_or_else(|| format!("commander {} missing from catalog", faction.commander))?;
@@ -11190,6 +11194,9 @@ impl Skirmish {
                             pct = pct.max(ut.ext.salv.wreck_pct);
                         }
                         hold_drop = self.units.get(id).map(|u| u.salv.hold).unwrap_or(0);
+                        if hold_drop > 0 {
+                            self.armies[army as usize].salvage_events[3] += 1;
+                        }
                     }
                     let mass_left = (ut.cost_mass * pct) / 100 + hold_drop;
                     if !is_struct {

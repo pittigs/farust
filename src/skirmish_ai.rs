@@ -2122,6 +2122,8 @@ impl Smart {
         }
         let free = self.free_mex_count(v);
         want.eng = (p.eng_base + free.div_ceil(3) + (inc / 10) as usize).clamp(p.eng_base, p.eng_max);
+        // Phase 125: salvage factions keep extra engineers for salvage work.
+        want.eng += Self::salvage_extra_engineers(v);
         v.want = want;
     }
 

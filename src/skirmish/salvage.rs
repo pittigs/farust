@@ -708,6 +708,7 @@ impl Skirmish {
 
     fn step_deploy_timers(&mut self) {
         let mut radar_done: Vec<(UnitId, bool)> = Vec::new();
+        let mut deployed_by: Vec<ArmyId> = Vec::new();
         for u in self.units.values_mut() {
             if !u.alive || u.salv.deploy_timer == 0 {
                 continue;
@@ -716,7 +717,13 @@ impl Skirmish {
             if u.salv.deploy_timer == 0 {
                 u.salv.deployed = u.salv.deploy_target;
                 radar_done.push((u.id, u.salv.deployed));
+                if u.salv.deployed {
+                    deployed_by.push(u.army);
+                }
             }
+        }
+        for a in deployed_by {
+            self.armies[a as usize].salvage_events[1] += 1;
         }
         for (id, deployed) in radar_done {
             if let Some(rad) = self
@@ -804,6 +811,7 @@ impl Skirmish {
                     (sw.option, (u.pos.x, u.pos.y, u.altitude + 2 * SCALE), u.army)
                 };
                 let _ = option;
+                self.armies[army as usize].salvage_events[0] += 1;
                 self.refresh_abilities(id);
                 self.emit_event(SimEvent::UpgradeComplete { pos: ev, army });
             }
@@ -1354,6 +1362,7 @@ impl Skirmish {
                         nu.pos = Vec2 { x: free.0, y: free.1 };
                     }
                     self.armies[army as usize].units_built += 1;
+                    self.armies[army as usize].salvage_events[2] += 1;
                     self.emit_event(SimEvent::BuildSpark { pos: (free.0, free.1, 2 * SCALE), army });
                 }
                 let tick = self.tick;
