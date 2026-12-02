@@ -623,6 +623,7 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
         for f in 0..frames + warm {
             let mut sim_this_frame = 0.0;
             if sim_each_frame && (f == 0 || (f as f64 / sim_every).floor() > ((f - 1) as f64 / sim_every).floor()) {
+                session.interp.borrow_mut().capture_before_step(&session.world);
                 let _p = profiler::scope("bench.sim_step");
                 let ts = Instant::now();
                 session.world.step();
@@ -630,6 +631,9 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
                 if f >= warm {
                     row.sim_ms.push(sim_this_frame);
                 }
+            }
+            if sim_each_frame && sim_every > 1.0 {
+                session.interp.borrow_mut().set_alpha((f as f64 / sim_every).fract() as f32);
             }
             let t0 = Instant::now();
             play::upload_frame_resources(

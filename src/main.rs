@@ -51,6 +51,7 @@ mod http_fetch;
 mod hud;
 mod hud_parity;
 mod install_check;
+mod interp;
 mod jobs;
 mod keymap;
 mod legacy;
@@ -1533,6 +1534,7 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--max-ticks"
             || a == "--speed"
             || a == "--snapshot-ticks"
+            || a == "--snapshot-alpha"
             || a == "--caster"
             || a == "--record"
             || a == "--load"
@@ -1953,6 +1955,13 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
     let (width, height) = parse_size_flag(args).unwrap_or((1280, 800));
     let snapshot_out = flag_str(args, "--snapshot").map(PathBuf::from);
     let snapshot_ticks = flag_usize(args, "--snapshot-ticks").unwrap_or(5400) as u64;
+    let snapshot_alpha = flag_str(args, "--snapshot-alpha")
+        .map(|s| {
+            s.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("invalid --snapshot-alpha '{s}'"))
+        })
+        .transpose()?
+        .map(|a| a.clamp(0.0, 1.0));
+    let snapshot_select = has_flag(args, "--snapshot-select");
     if has_flag(args, "--lobby") {
         return lobby::run_lobby(
             &game_dir,
@@ -2041,7 +2050,22 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
                 );
             }
         }
-        let cam = play::battle_snapshot_camera(&session.world, &map.scmap, width as f32 / height as f32);
+        if let Some(alpha) = snapshot_alpha {
+            session.interp.borrow_mut().set_alpha(alpha);
+        }
+        if snapshot_select {
+            session.selected = session
+                .world
+                .units()
+                .filter(|u| u.alive && u.carried_by.is_none() && (u.moving || !u.orders.is_empty()))
+                .take(24)
+                .map(|u| u.id)
+                .collect();
+        }
+        let mut cam = play::battle_snapshot_camera(&session.world, &map.scmap, width as f32 / height as f32);
+        if let Some(d) = flag_str(args, "--camera-dist").and_then(|s| s.parse::<f32>().ok()).filter(|v| *v > 5.0) {
+            cam.distance = d;
+        }
         let adapter = play::render_skirmish_snapshot(
             Some(&game_dir),
             &session,

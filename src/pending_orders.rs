@@ -1063,6 +1063,7 @@ impl PendingOrderTracker {
 
     /// Computes the effective visible order path waypoints `((x, y), color)` for unit `u`,
     /// merging committed `u.orders` with any in-flight pending orders targeting `u.id`.
+    #[cfg(test)]
     fn effective_unit_path(&self, world: &Skirmish, u: &crate::skirmish::Unit, out: &mut Vec<((i64, i64), [f32; 4])>) {
         out.clear();
         // Check whether any in-flight order clears existing committed orders for `u.id`.
@@ -1112,6 +1113,71 @@ impl PendingOrderTracker {
                         slot.0 = (x, y);
                     } else {
                         out.push(((x, y), o.kind.color()));
+                    }
+                }
+                PendingTarget::Rally { .. } | PendingTarget::Stop => {}
+            }
+        }
+    }
+
+    /// Render-frame order path waypoints `((x_m, z_m), color)` with unit-targeted endpoints
+    /// resolved through [`crate::interp::RenderInterp`].
+    fn effective_unit_path_visual(
+        &self,
+        world: &Skirmish,
+        interp: &crate::interp::RenderInterp,
+        u: &crate::skirmish::Unit,
+        out: &mut Vec<((f32, f32), [f32; 4])>,
+    ) {
+        let scale = SCALE as f32;
+        let pt = |x: i64, y: i64| (x as f32 / scale, y as f32 / scale);
+        out.clear();
+        let mut cleared_by_pending = false;
+        let mut pending_for_unit: Vec<&InFlightOrder> = Vec::new();
+        for o in &self.in_flight_orders {
+            if o.contains_unit(u.id) {
+                if !o.queue && !matches!(o.target, PendingTarget::Rally { .. }) {
+                    cleared_by_pending = true;
+                    pending_for_unit.clear();
+                }
+                if !matches!(o.target, PendingTarget::Stop | PendingTarget::Rally { .. }) {
+                    pending_for_unit.push(o);
+                }
+            }
+        }
+
+        if !cleared_by_pending {
+            for ord in &u.orders {
+                if let Some(seg) = unit_order_dest_visual(world, interp, u, ord) {
+                    out.push(seg);
+                }
+            }
+        }
+
+        for o in pending_for_unit {
+            match o.target {
+                PendingTarget::Point(x, y) => {
+                    out.push((pt(x, y), o.kind.color()));
+                }
+                PendingTarget::Formation(ref pts) => {
+                    if let Ok(i) = o.units.binary_search(&u.id) {
+                        out.push((pt(pts[i].0, pts[i].1), o.kind.color()));
+                    }
+                }
+                PendingTarget::Unit(tid) => {
+                    if let Some(t) = world.unit(tid) {
+                        out.push((interp.unit_visual_xz(t), o.kind.color()));
+                    }
+                }
+                PendingTarget::Ferry { from, to } => {
+                    out.push((pt(from.0, from.1), o.kind.color()));
+                    out.push((pt(to.0, to.1), o.kind.color()));
+                }
+                PendingTarget::MoveWaypoint { index, x, y } => {
+                    if let Some(slot) = out.get_mut(index as usize) {
+                        slot.0 = pt(x, y);
+                    } else {
+                        out.push((pt(x, y), o.kind.color()));
                     }
                 }
                 PendingTarget::Rally { .. } | PendingTarget::Stop => {}
@@ -1195,6 +1261,7 @@ fn order_reflected_in_world(world: &Skirmish, o: &InFlightOrder) -> bool {
     }
 }
 
+#[cfg(test)]
 fn unit_order_dest(world: &Skirmish, u: &crate::skirmish::Unit, ord: &UnitOrder) -> Option<((i64, i64), [f32; 4])> {
     match ord {
         UnitOrder::Move { x, y } => Some(((*x, *y), [0.25, 0.95, 0.45, 0.28])),
@@ -1224,6 +1291,49 @@ fn unit_order_dest(world: &Skirmish, u: &crate::skirmish::Unit, ord: &UnitOrder)
             world.unit(*tid).map(|t| ((t.pos.x, t.pos.y), [0.30, 0.75, 1.0, 0.28]))
         }
         UnitOrder::Board(tid) => world.unit(*tid).map(|t| ((t.pos.x, t.pos.y), [0.85, 0.80, 0.30, 0.28])),
+        UnitOrder::Upgrade(_) | UnitOrder::Enhance(_) => None,
+    }
+}
+
+fn unit_order_dest_visual(
+    world: &Skirmish,
+    interp: &crate::interp::RenderInterp,
+    u: &crate::skirmish::Unit,
+    ord: &UnitOrder,
+) -> Option<((f32, f32), [f32; 4])> {
+    let scale = SCALE as f32;
+    let pt = |x: i64, y: i64| (x as f32 / scale, y as f32 / scale);
+    match ord {
+        UnitOrder::Move { x, y } => Some((pt(*x, *y), [0.25, 0.95, 0.45, 0.28])),
+        UnitOrder::AttackMove { x, y } => Some((pt(*x, *y), [1.0, 0.55, 0.15, 0.28])),
+        UnitOrder::Patrol { x, y } => Some((pt(*x, *y), [0.40, 0.70, 1.0, 0.28])),
+        UnitOrder::LaunchMissile { x, y } => Some((pt(*x, *y), [1.0, 0.35, 0.20, 0.28])),
+        UnitOrder::Teleport { x, y } => Some((pt(*x, *y), [0.72, 0.45, 1.0, 0.28])),
+        UnitOrder::GateTransit { from_gate, to_gate } => world
+            .unit(*to_gate)
+            .or_else(|| world.unit(*from_gate))
+            .map(|g| (interp.unit_visual_xz(g), [0.65, 0.55, 1.0, 0.35])),
+        UnitOrder::SwapHardpoint { .. } => None,
+        UnitOrder::DeliverHold { target } => {
+            world.unit(*target).map(|t| (interp.unit_visual_xz(t), [0.95, 0.72, 0.24, 0.28]))
+        }
+        UnitOrder::Build { x, y, .. } => Some((pt(*x, *y), [1.0, 0.88, 0.25, 0.28])),
+        UnitOrder::Reclaim { x, y } => Some((pt(*x, *y), [0.25, 0.90, 0.78, 0.28])),
+        UnitOrder::Unload { x, y } => Some((pt(*x, *y), [0.85, 0.80, 0.30, 0.28])),
+        UnitOrder::AttackGround { x, y } => Some((pt(*x, *y), [1.0, 0.45, 0.10, 0.28])),
+        UnitOrder::Ferry { from, to } => {
+            let p = if u.cargo.is_empty() { *from } else { *to };
+            Some((pt(p.0, p.1), [0.85, 0.80, 0.30, 0.28]))
+        }
+        UnitOrder::Guard(tid) => world.unit(*tid).map(|t| (interp.unit_visual_xz(t), [0.45, 1.0, 0.55, 0.28])),
+        UnitOrder::Dock(tid) => world.unit(*tid).map(|t| (interp.unit_visual_xz(t), [0.40, 0.85, 1.0, 0.28])),
+        UnitOrder::Attack(tid) | UnitOrder::Overcharge(tid) => {
+            world.unit(*tid).map(|t| (interp.unit_visual_xz(t), [1.0, 0.22, 0.22, 0.32]))
+        }
+        UnitOrder::Repair(tid) | UnitOrder::Assist(tid) => {
+            world.unit(*tid).map(|t| (interp.unit_visual_xz(t), [0.30, 0.75, 1.0, 0.28]))
+        }
+        UnitOrder::Board(tid) => world.unit(*tid).map(|t| (interp.unit_visual_xz(t), [0.85, 0.80, 0.30, 0.28])),
         UnitOrder::Upgrade(_) | UnitOrder::Enhance(_) => None,
     }
 }
@@ -1276,33 +1386,31 @@ pub fn append_pending_overlays(
     let scale = SCALE as f32;
     let zb_sqrt = zoom_boost.sqrt();
     let world = &session.world;
+    let interp = session.interp.borrow();
     let now = session.ui.peek_now_secs();
 
     // 1. Queued-order paths for selected units (strided to at most MAX_PATH_UNITS for O(1) cost).
     let sel_len = session.selected.len();
     if sel_len > 0 {
         let stride = (sel_len / MAX_PATH_UNITS).max(1);
-        let mut path_buf: Vec<((i64, i64), [f32; 4])> = Vec::with_capacity(8);
-        let mut drawn_nodes: BTreeSet<(i64, i64)> = BTreeSet::new();
+        let mut path_buf: Vec<((f32, f32), [f32; 4])> = Vec::with_capacity(8);
+        let mut drawn_nodes: BTreeSet<(i32, i32)> = BTreeSet::new();
         for &uid in session.selected.iter().step_by(stride).take(MAX_PATH_UNITS) {
             let Some(u) = world.unit(uid) else { continue };
             if !u.alive {
                 continue;
             }
-            let wx = u.pos.x as f32 / scale;
-            let wz = u.pos.y as f32 / scale;
+            let (wx, wz) = interp.unit_visual_xz(u);
             let wy = sample_terrain_y(scmap, wx, wz) + 0.35;
 
-            session.pending.effective_unit_path(world, u, &mut path_buf);
+            session.pending.effective_unit_path_visual(world, &interp, u, &mut path_buf);
             let mut prev = [wx, wy, wz];
-            for (idx, &((tx, ty), col)) in path_buf.iter().enumerate() {
-                let dx = tx as f32 / scale;
-                let dz = ty as f32 / scale;
+            for (idx, &((dx, dz), col)) in path_buf.iter().enumerate() {
                 let dy = sample_terrain_y(scmap, dx, dz) + 0.35;
                 let next = [dx, dy, dz];
                 append_beam(verts, indices, prev, next, 0.22 * zb_sqrt, col);
                 // Waypoint pip at each queued node (deduplicated to 1 m grid for group orders).
-                let key = (tx / SCALE, ty / SCALE);
+                let key = (dx.floor() as i32, dz.floor() as i32);
                 if (path_buf.len() > 1 || idx == 0) && drawn_nodes.insert(key) {
                     let r = (0.55 + if idx == 0 { 0.15 } else { 0.0 }) * zb_sqrt;
                     append_ring(verts, indices, [dx, dy + 0.04, dz], r, 0.22 * zb_sqrt, col, 8);
@@ -1318,7 +1426,7 @@ pub fn append_pending_overlays(
                 let dy = sample_terrain_y(scmap, dx, dz) + 0.35;
                 let col = OrderFeedbackKind::Rally.color();
                 append_beam(verts, indices, [wx, wy, wz], [dx, dy, dz], 0.22 * zb_sqrt, col);
-                if drawn_nodes.insert((rx / SCALE, ry / SCALE)) {
+                if drawn_nodes.insert((dx.floor() as i32, dz.floor() as i32)) {
                     append_ring(verts, indices, [dx, dy + 0.04, dz], 0.85 * zb_sqrt, 0.25 * zb_sqrt, col, 10);
                 }
             }
@@ -1339,8 +1447,7 @@ pub fn append_pending_overlays(
         if let Some(b) = world.unit(ghost.builder)
             && !session.selected.contains(&ghost.builder)
         {
-            let bx = b.pos.x as f32 / scale;
-            let bz = b.pos.y as f32 / scale;
+            let (bx, bz) = interp.unit_visual_xz(b);
             let by = sample_terrain_y(scmap, bx, bz) + 0.35;
             append_beam(
                 verts,
@@ -1355,9 +1462,11 @@ pub fn append_pending_overlays(
 
     // 3. Animated order confirmation markers (contracting ring + target ticks).
     for (m, frac) in session.pending.active_markers(now) {
-        let (mx, my) = m.target_unit.and_then(|tid| world.unit(tid)).map(|u| (u.pos.x, u.pos.y)).unwrap_or((m.x, m.y));
-        let cx = mx as f32 / scale;
-        let cz = my as f32 / scale;
+        let (cx, cz) = m
+            .target_unit
+            .and_then(|tid| world.unit(tid))
+            .map(|u| interp.unit_visual_xz(u))
+            .unwrap_or((m.x as f32 / scale, m.y as f32 / scale));
         let cy = sample_terrain_y(scmap, cx, cz) + 0.32;
         let fade = (1.0 - frac).clamp(0.0, 1.0);
         let base_col = m.kind.color();

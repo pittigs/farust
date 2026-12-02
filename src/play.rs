@@ -33,9 +33,7 @@ use crate::scene::{self, GpuVertex, LoadedScene};
 use crate::scm::ScmMesh;
 use crate::scmap::ScMap;
 use crate::sim::{SCALE, TICK_HZ};
-use crate::skirmish::{
-    ArmyId, Catalog, Command, GameResult, IntelVisibility, MapContext, Role, Skirmish, UnitId, UnitOrder,
-};
+use crate::skirmish::{ArmyId, Catalog, Command, GameResult, IntelVisibility, MapContext, Role, Skirmish, UnitId};
 use crate::skirmish_ai::ScriptedAi;
 use crate::viewer::{self, GpuMeshTemplate, GpuSceneResources, GpuUnitInstance};
 
@@ -684,6 +682,8 @@ pub struct PlaySession {
     pub decals: std::cell::RefCell<crate::decals::DecalTracker>,
     /// Phase 76: render-only naval wake trails (sampled per sim tick from unit motion).
     pub wakes: std::cell::RefCell<crate::water::WakeTracker>,
+    /// Render-only inter-tick interpolation state (previous/current tick snapshots & sub-tick alpha).
+    pub interp: std::cell::RefCell<crate::interp::RenderInterp>,
     /// Phase 62: client-side pending orders, animated markers, persistent build ghosts & acks.
     pub pending: crate::pending_orders::PendingOrderTracker,
     /// Phase 62: `--latency-probe` input→screen latency tracker (zero overhead when disabled).
@@ -768,6 +768,7 @@ impl PlaySession {
             auto_record: !crate::savegame::recording_disabled(),
             decals: Default::default(),
             wakes: Default::default(),
+            interp: Default::default(),
             pending: Default::default(),
             latency_probe: Default::default(),
             caster: Default::default(),
@@ -816,11 +817,18 @@ impl PlaySession {
             auto_record: false,
             decals: Default::default(),
             wakes: Default::default(),
+            interp: Default::default(),
             pending: Default::default(),
             latency_probe: Default::default(),
             caster: Default::default(),
             hud_cache: Default::default(),
         }
+    }
+
+    /// Interpolated horizontal world position `(x, z)` in meters for unit `u` on this render frame.
+    #[inline]
+    pub fn unit_visual_xz(&self, u: &crate::skirmish::Unit) -> (f32, f32) {
+        self.interp.borrow().unit_visual_xz(u)
     }
 
     /// Issues a local human player command into the simulation while synchronously recording
@@ -1447,54 +1455,6 @@ fn army_color(world: &Skirmish, army: ArmyId) -> [f32; 4] {
     [c[0], c[1], c[2], 0.45]
 }
 
-fn unit_yaw(world: &Skirmish, u: &crate::skirmish::Unit) -> f32 {
-    // Walking units face their path; turrets (GPU-skinned) track the target independently.
-    if u.moving
-        && let Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y } | UnitOrder::Patrol { x, y }) =
-            u.orders.front()
-        && (*x != u.pos.x || *y != u.pos.y)
-    {
-        return ((x - u.pos.x) as f32).atan2((y - u.pos.y) as f32);
-    }
-    if let Some((tid, _)) = u.last_shot
-        && let Some(t) = world.unit(tid)
-    {
-        return ((t.pos.x - u.pos.x) as f32).atan2((t.pos.y - u.pos.y) as f32);
-    }
-    match u.orders.front() {
-        Some(UnitOrder::Move { x, y })
-        | Some(UnitOrder::AttackMove { x, y })
-        | Some(UnitOrder::Patrol { x, y })
-        | Some(UnitOrder::LaunchMissile { x, y })
-        | Some(UnitOrder::Build { x, y, .. })
-        | Some(UnitOrder::Reclaim { x, y }) => ((x - u.pos.x) as f32).atan2((y - u.pos.y) as f32),
-        Some(UnitOrder::Attack(tid))
-        | Some(UnitOrder::Repair(tid))
-        | Some(UnitOrder::Assist(tid))
-        | Some(UnitOrder::Overcharge(tid)) => {
-            world.unit(*tid).map(|t| ((t.pos.x - u.pos.x) as f32).atan2((t.pos.y - u.pos.y) as f32)).unwrap_or(0.0)
-        }
-        Some(UnitOrder::Unload { x, y }) => ((x - u.pos.x) as f32).atan2((y - u.pos.y) as f32),
-        Some(
-            UnitOrder::Board(_)
-            | UnitOrder::Enhance(_)
-            | UnitOrder::Teleport { .. }
-            | UnitOrder::SwapHardpoint { .. }
-            | UnitOrder::DeliverHold { .. }
-            | UnitOrder::GateTransit { .. },
-        ) => 0.0,
-        Some(UnitOrder::AttackGround { x, y }) => ((x - u.pos.x) as f32).atan2((y - u.pos.y) as f32),
-        Some(UnitOrder::Ferry { from, to }) => {
-            let g = if u.cargo.is_empty() { *from } else { *to };
-            ((g.0 - u.pos.x) as f32).atan2((g.1 - u.pos.y) as f32)
-        }
-        Some(UnitOrder::Guard(tid)) | Some(UnitOrder::Dock(tid)) => {
-            world.unit(*tid).map(|t| ((t.pos.x - u.pos.x) as f32).atan2((t.pos.y - u.pos.y) as f32)).unwrap_or(0.0)
-        }
-        Some(UnitOrder::Upgrade(_)) | None => 0.0,
-    }
-}
-
 pub(crate) fn build_skirmish_render_frame(
     session: &PlaySession,
     scmap: &ScMap,
@@ -1530,9 +1490,11 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let selected_set = &session.selected;
     let fow_viewer = session.fog_viewer();
     let alive: Vec<&crate::skirmish::Unit> = world.units().collect();
+    session.interp.borrow_mut().sync_world_with_alive(world, &alive);
+    let interp = session.interp.borrow();
     {
         let _p = crate::profiler::scope("render.begin_frame");
-        meshes.living.begin_frame(world, &alive, scmap, fow_viewer, zoom_boost);
+        meshes.living.begin_frame(world, &alive, &interp, scmap, fow_viewer, zoom_boost);
     }
     let frame_time = meshes.living.frame_time();
     // CPU frustum culling of unit/wreck mesh instances, bone poses and bars (generous margin so
@@ -1718,12 +1680,12 @@ pub(crate) fn build_skirmish_render_frame_ex(
         if vis == IntelVisibility::Hidden {
             return;
         }
-        let (lift, pos_ovr, yaw_ovr) = slot.pose_override(u, frame_time);
+        let uvis = view.unit_visual(i, u);
+        let (lift, pos_ovr, yaw_ovr) = slot.pose_override(u, uvis, frame_time);
         let (wx, wy, wz) = match pos_ovr {
             Some(p) => (p[0], p[1], p[2]),
             None => {
-                let wx = u.pos.x as f32 / scale;
-                let wz = u.pos.y as f32 / scale;
+                let (wx, wz) = (uvis.xz[0], uvis.xz[1]);
                 (wx, sample_terrain_y(scmap, wx, wz) + lift, wz)
             }
         };
@@ -1764,7 +1726,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
             }
         }
         if !strategic_zoom {
-            let yaw = yaw_ovr.unwrap_or_else(|| if u.role.is_structure() { 0.0 } else { unit_yaw(world, u) });
+            let yaw = yaw_ovr.unwrap_or_else(|| if u.is_immobile_structure() { 0.0 } else { uvis.heading });
             let tb = out.type_batch(&u.type_id, || {
                 let use_tex = if tex_lookup.has_albedo(&u.type_id, u.role) { 1.0 } else { 0.0 };
                 let levels =
@@ -1843,8 +1805,11 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 [0.20, 0.85, 1.0, 0.15],
             );
             if (u.role.is_builder() || u.role.is_factory()) && !view.has_effect_library() {
-                let bx = job.x as f32 / scale;
-                let bz = job.y as f32 / scale;
+                let (bx, bz) = if u.role.is_factory() && u.speed > 0 {
+                    (wx, wz)
+                } else {
+                    (job.x as f32 / scale, job.y as f32 / scale)
+                };
                 let by = sample_terrain_y(scmap, bx, bz) + 1.2;
                 let origins = view.builder_beam_origins(u.id);
                 if origins.is_empty() {
@@ -1876,18 +1841,18 @@ pub(crate) fn build_skirmish_render_frame_ex(
             && !view.has_weapon_beam(&u.type_id)
             && let Some(t) = world.unit(tid)
         {
-            let tx = t.pos.x as f32 / scale;
-            let tz = t.pos.y as f32 / scale;
+            let tvis = view.unit_visual_by_id(t);
+            let (tx, tz) = (tvis.xz[0], tvis.xz[1]);
             let ty = sample_terrain_y(scmap, tx, tz)
                 + 1.2
-                + crate::render_prep::LivingBattlefield::unit_lift_with_time(t, frame_time);
+                + crate::render_prep::LivingBattlefield::unit_lift_visual(t, tvis, frame_time);
             let is_cybran = army_is_cybran.get(usize::from(u.army)).copied().unwrap_or(false);
             let tracer_col = if is_cybran { [1.0, 0.28, 0.22, 0.95] } else { [0.45, 0.88, 1.0, 0.95] };
             let muzzle = slot.muzzle_pos().unwrap_or([wx, wy + 1.3 * render_scale, wz]);
             append_beam(&mut out.verts, &mut out.indices, muzzle, [tx, ty, tz], 0.28 * zoom_boost.sqrt(), tracer_col);
         }
     };
-    let chunks = meshes.living.par_unit_pass(&alive, &mut batches.records[unit_rec_base..], unit_body);
+    let chunks = meshes.living.par_unit_pass(&alive, &interp, &mut batches.records[unit_rec_base..], unit_body);
     drop(units_span);
 
     let merge_span = crate::profiler::scope("render.units_merge");
@@ -1914,6 +1879,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
     meshes.living.append_frame_instances(
         world,
         &alive,
+        &interp,
         &builders,
         scmap,
         fow_viewer,
@@ -1922,6 +1888,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
         &mut batches,
         &|id| meshes.mesh_for(id, Role::Mobile).albedo.is_some(),
     );
+    drop(interp);
 
     // 5. Phase 60: rectangular build placement ghost (grid-snapped per-cell green/red box,
     //    or flush neighbour ring slots when hovering a compatible mex/fabricator/pgen)
@@ -2523,12 +2490,15 @@ pub(crate) fn upload_frame_resources(
     let (batches, dyn_mesh) = build_skirmish_render_frame_ex(session, &map.scmap, meshes, camera, &pose_views);
     if resources.water2_active() {
         let _p = crate::profiler::scope("render.wakes");
+        let alpha = session.interp.borrow().alpha();
+        let alpha_bits = alpha.to_bits();
         let mut w = session.wakes.borrow_mut();
         w.observe(&session.world, session.fog_viewer());
-        if w.revision != resources.wake_rev {
-            let (v, i) = w.geometry(map.scmap.water.elevation);
+        if w.revision != resources.wake_rev || (!w.is_empty() && w.last_alpha_bits != alpha_bits) {
+            let (v, i) = w.geometry_at(map.scmap.water.elevation, alpha);
             resources.set_wakes(device, &v, &i);
             resources.wake_rev = w.revision;
+            w.last_alpha_bits = alpha_bits;
         }
     }
     {
@@ -2545,7 +2515,8 @@ pub(crate) fn upload_frame_resources(
     let fow_viewer = session.fog_viewer();
     {
         let _p = crate::profiler::scope("render.upload_living");
-        meshes.living.upload(device, resources, &session.world, &map.scmap, fow_viewer, camera, width, height);
+        let interp = session.interp.borrow();
+        meshes.living.upload(device, resources, &session.world, &interp, &map.scmap, fow_viewer, camera, width, height);
     }
 
     let _p = crate::profiler::scope("render.hud");
@@ -2878,7 +2849,8 @@ struct PlayGpuState {
     mmb_drag: bool,
     mmb_last_px: Option<(f64, f64)>,
     last_step: Instant,
-    accum_secs: f64,
+    sim_clock: crate::interp::SimClock,
+    net_pause_accum: f64,
     dirty_dynamic: bool,
     /// Phase 23: window focus (edge scrolling) and the OS cursor currently shown.
     focused: bool,
@@ -2968,7 +2940,6 @@ impl PlayApp {
         width: u32,
         height: u32,
     ) -> Self {
-        meshes.living.enable_wall_clock();
         // Phase 93: Options -> Graphics -> Performance overlay shows F12 from the start.
         crate::profiler::apply_settings();
         PlayApp {
@@ -3216,7 +3187,8 @@ impl PlayApp {
             mmb_drag: false,
             mmb_last_px: None,
             last_step: Instant::now(),
-            accum_secs: 0.0,
+            sim_clock: crate::interp::SimClock::new(),
+            net_pause_accum: 0.0,
             dirty_dynamic: false,
             focused: true,
             cursor_icon: winit::window::CursorIcon::Default,
@@ -3230,19 +3202,15 @@ impl PlayApp {
         let Some(st) = self.state.as_mut() else {
             return;
         };
-        let scale = SCALE as f32;
         let sel: Vec<(f32, f32)> = self
             .session
             .selected
             .iter()
             .filter_map(|id| self.session.world.unit(*id))
-            .map(|u| (u.pos.x as f32 / scale, u.pos.y as f32 / scale))
+            .map(|u| self.session.unit_visual_xz(u))
             .collect();
         let pos = if sel.is_empty() {
-            self.session
-                .world
-                .commander_of(self.session.human_army)
-                .map(|u| (u.pos.x as f32 / scale, u.pos.y as f32 / scale))
+            self.session.world.commander_of(self.session.human_army).map(|u| self.session.unit_visual_xz(u))
         } else {
             let n = sel.len() as f32;
             Some((sel.iter().map(|p| p.0).sum::<f32>() / n, sel.iter().map(|p| p.1).sum::<f32>() / n))
@@ -3299,6 +3267,10 @@ impl PlayApp {
                 loaded.muted = self.session.muted;
                 loaded.auto_record = self.session.auto_record;
                 self.session = loaded;
+                if let Some(st) = self.state.as_mut() {
+                    st.sim_clock.reset();
+                    st.net_pause_accum = 0.0;
+                }
             }
             Err(e) => {
                 let msg = format!("LOAD FAILED: {e}");
@@ -3318,6 +3290,10 @@ impl PlayApp {
                 let mut sess = PlaySession::new_replay(origin, rep, 1);
                 sess.muted = muted;
                 self.session = sess;
+                if let Some(st) = self.state.as_mut() {
+                    st.sim_clock.reset();
+                    st.net_pause_accum = 0.0;
+                }
             }
             Err(e) => {
                 self.session.status_banner = format!("REPLAY ERROR: {e}");
@@ -3881,7 +3857,9 @@ impl ApplicationHandler for PlayApp {
 
         if self.session.loading() {
             self.session.pump_load(Duration::from_millis(24));
-            st.accum_secs = 0.0;
+            st.sim_clock.reset();
+            st.net_pause_accum = 0.0;
+            self.session.interp.borrow_mut().reset();
             st.dirty_dynamic = true;
             st.window.set_title(&self.session.window_title(&self.map.map_name));
             st.window.request_redraw();
@@ -3901,7 +3879,9 @@ impl ApplicationHandler for PlayApp {
                 st.smooth_cam.sync_from(&st.camera);
                 st.resources.update_camera(&st.queue, &st.camera);
             }
-            st.accum_secs = 0.0;
+            st.sim_clock.reset();
+            st.net_pause_accum = 0.0;
+            self.session.interp.borrow_mut().reset();
             st.dirty_dynamic = true;
             st.window.set_title(&self.session.window_title(&self.map.map_name));
             st.window.request_redraw();
@@ -3919,43 +3899,71 @@ impl ApplicationHandler for PlayApp {
             st.dirty_dynamic = true;
         }
 
-        if self.session.sim_active() {
-            let step_interval = 1.0 / (TICK_HZ as f64 * self.session.speed as f64);
-            st.accum_secs += dt;
-            let mut stepped = false;
-            let mut steps = 0;
-            while st.accum_secs >= step_interval && steps < 8 {
-                st.accum_secs -= step_interval;
-                {
+        let sim_active = self.session.sim_active();
+        let net_paused = sim_active && self.session.net.as_ref().is_some_and(|n| n.is_paused());
+        let mut animating_sim = false;
+        if sim_active && !net_paused {
+            st.net_pause_accum = 0.0;
+            let adv = st.sim_clock.advance(
+                dt,
+                self.session.speed,
+                true,
+                self.session.world.tick(),
+                |_tick_before, will_be_last| {
+                    if will_be_last {
+                        self.session.interp.borrow_mut().capture_before_step(&self.session.world);
+                    }
                     let _p = crate::profiler::scope("sim.step_sim");
                     self.session.step_sim();
-                }
-                stepped = true;
-                steps += 1;
+                    self.session.world.tick()
+                },
+            );
+            if adv.discontinuity {
+                self.session.interp.borrow_mut().reset();
+            } else {
+                self.session.interp.borrow_mut().set_alpha(st.sim_clock.alpha());
             }
-            if stepped {
+            if adv.steps > 0 {
                 if self.session.end_of_game_due() {
                     self.session.end_shown = true;
                     self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
                     let _ = self.session.write_auto_replay(&self.map.map_id);
                     self.session.finish_achievements(&self.map);
                 }
+                st.window.set_title(&self.session.window_title(&self.map.map_name));
+            }
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+            animating_sim = true;
+        } else if net_paused {
+            // Synchronized multiplayer pause: keep `sim_clock` / `alpha` frozen at the exact
+            // sub-tick instant while still polling the lockstep network core at 10 Hz for unpause.
+            st.net_pause_accum += dt;
+            let step_interval = 1.0 / TICK_HZ as f64;
+            let mut stepped = false;
+            while st.net_pause_accum >= step_interval {
+                st.net_pause_accum -= step_interval;
+                let _p = crate::profiler::scope("sim.step_sim");
+                self.session.step_sim();
+                stepped = true;
+            }
+            if stepped {
                 st.dirty_dynamic = true;
                 st.window.set_title(&self.session.window_title(&self.map.map_name));
                 st.window.request_redraw();
             }
-        } else {
-            st.accum_secs = 0.0;
+        } else if self.session.world.result().is_some() && !self.session.paused && !self.session.menu.blocks_sim() {
+            // Match finished: keep death clips & victory explosion advancing smoothly.
+            self.session.interp.borrow_mut().advance_post_sim(dt as f32);
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+            animating_sim = true;
         }
         if self.session.end_of_game_due() {
             self.session.end_shown = true;
             self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
             let _ = self.session.write_auto_replay(&self.map.map_id);
             self.session.finish_achievements(&self.map);
-            st.dirty_dynamic = true;
-            st.window.request_redraw();
-        }
-        if self.meshes.living.wants_continuous_redraw() {
             st.dirty_dynamic = true;
             st.window.request_redraw();
         }
@@ -4052,7 +4060,7 @@ impl ApplicationHandler for PlayApp {
             st.window.request_redraw();
         }
 
-        let wake_ms = if cam_anim || markers_active || self.meshes.living.wants_continuous_redraw() { 8 } else { 16 };
+        let wake_ms = if animating_sim || cam_anim || markers_active || nis_anim { 4 } else { 16 };
         event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(wake_ms)));
     }
 
@@ -4960,6 +4968,7 @@ mod tests {
 
     use super::*;
     use crate::scmap::{ScMap, WaterInfo};
+    use crate::skirmish::UnitOrder;
     use crate::skirmish::tests::test_world;
 
     fn test_scmap() -> ScMap {
@@ -5198,5 +5207,557 @@ mod tests {
                 p.position[2]
             );
         }
+    }
+
+    fn sloped_scmap() -> ScMap {
+        let mut hm = vec![2000u16; 17 * 17];
+        for z in 0..17usize {
+            for x in 0..17usize {
+                hm[z * 17 + x] = 1500 + (x as u16) * 200;
+            }
+        }
+        ScMap { heightmap: hm, ..test_scmap() }
+    }
+
+    fn unit_instance_for(session: &PlaySession, batches: &UnitDrawList, id: UnitId) -> GpuUnitInstance {
+        let idx = session.world.units().position(|u| u.id == id).unwrap_or_else(|| panic!("unit {id} not alive"));
+        batches.records[idx].inst
+    }
+
+    #[test]
+    fn smooth_movement_60fps_and_144fps_uniform_displacement() {
+        let scmap = sloped_scmap();
+        for fps in [60u32, 144u32] {
+            let mut w = Skirmish::new(
+                crate::skirmish::tests::test_catalog(),
+                crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+                (256 * SCALE, 256 * SCALE),
+                vec![],
+                &[
+                    crate::skirmish::ArmySetup {
+                        name: "A".into(),
+                        faction: 0,
+                        start: (20 * SCALE, 20 * SCALE),
+                        team: 0,
+                    },
+                    crate::skirmish::ArmySetup {
+                        name: "B".into(),
+                        faction: 1,
+                        start: (230 * SCALE, 230 * SCALE),
+                        team: 1,
+                    },
+                ],
+                77,
+            )
+            .unwrap();
+            let tank = w.spawn_unit(0, "RT", (40 * SCALE, 128 * SCALE)).unwrap();
+            w.issue(0, Command::Move { units: vec![tank], x: 220 * SCALE, y: 128 * SCALE, queue: false });
+            let mut sess = PlaySession::new(w, 0, false, 1);
+            let meshes = UnitMeshCache::load(None, sess.world.catalog());
+            let mut cam = OrbitCamera::for_map(256.0, 256.0, 25.0, 16.0 / 9.0);
+            cam.target = [110.0, 25.0, 128.0];
+            cam.distance = 120.0;
+
+            // Warm up to steady cruise speed so per-tick sim speed is constant.
+            for _ in 0..10 {
+                sess.interp.borrow_mut().capture_before_step(&sess.world);
+                sess.world.step();
+                let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+            }
+            let u0 = sess.world.unit(tank).unwrap();
+            assert_eq!(u0.cur_speed, u0.speed, "tank should be at cruise speed");
+
+            let dt = 1.0 / fps as f64;
+            let frames = (fps * 3) as usize;
+            let mut clock = crate::interp::SimClock::new();
+            let mut rendered_xs = Vec::with_capacity(frames);
+            let mut raw_xs = Vec::with_capacity(frames);
+            let mut anim_times = Vec::with_capacity(frames);
+            let mut max_terrain_err = 0.0f32;
+
+            for _ in 0..frames {
+                clock.advance(dt, 1, true, sess.world.tick(), |_, is_last| {
+                    if is_last {
+                        sess.interp.borrow_mut().capture_before_step(&sess.world);
+                    }
+                    sess.world.step();
+                    sess.world.tick()
+                });
+                sess.interp.borrow_mut().set_alpha(clock.alpha());
+                let (batches, _) = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+                let inst = unit_instance_for(&sess, &batches, tank);
+                let (wx, wy, wz) = (inst.row0[3], inst.row1[3], inst.row2[3]);
+                let expected_y = sample_terrain_y(&scmap, wx, wz);
+                max_terrain_err = max_terrain_err.max((wy - expected_y).abs());
+                rendered_xs.push(wx);
+                raw_xs.push(sess.world.unit(tank).unwrap().pos.x as f32 / SCALE as f32);
+                anim_times.push(meshes.living.frame_time());
+            }
+
+            let stats = |xs: &[f32]| {
+                let dxs: Vec<f32> = xs.windows(2).map(|p| p[1] - p[0]).collect();
+                let n = dxs.len() as f32;
+                let mean = dxs.iter().sum::<f32>() / n;
+                let var = dxs.iter().map(|&d| (d - mean) * (d - mean)).sum::<f32>() / n;
+                let cv = var.sqrt() / mean.max(1e-6);
+                let max_d = dxs.iter().copied().fold(0.0f32, f32::max);
+                let zero_pct = dxs.iter().filter(|&&d| d.abs() < 1e-5).count() as f32 * 100.0 / n;
+                (mean, cv, max_d / mean.max(1e-6), zero_pct)
+            };
+
+            let (r_mean, r_cv, r_max_ratio, r_zero_pct) = stats(&rendered_xs);
+            let (_b_mean, b_cv, b_max_ratio, b_zero_pct) = stats(&raw_xs);
+            println!(
+                "smoothness @{fps}fps (3s, {frames} frames): BEFORE zero_frames={b_zero_pct:.1}% max/mean={b_max_ratio:.2}x cv={b_cv:.3} | AFTER zero_frames={r_zero_pct:.1}% max/mean={r_max_ratio:.2}x cv={r_cv:.4} mean_dx={r_mean:.4}m terrain_err={max_terrain_err:.6}m"
+            );
+            assert_eq!(r_zero_pct, 0.0, "@{fps}fps: every frame must move smoothly");
+            assert!(r_cv < 0.02, "@{fps}fps: expected CV < 0.02, got {r_cv:.4}");
+            assert!(r_max_ratio < 1.05, "@{fps}fps: expected max/mean < 1.05, got {r_max_ratio:.3}");
+            assert!(max_terrain_err < 1e-4, "@{fps}fps: unit floated/sank on slope by {max_terrain_err}m");
+            assert!(b_zero_pct > 80.0, "@{fps}fps: raw baseline must show 10 Hz stepping");
+
+            // Animation clock advances uniformly each frame and freezes cleanly when paused.
+            let t_dts: Vec<f32> = anim_times.windows(2).map(|p| p[1] - p[0]).collect();
+            for &tdt in &t_dts {
+                assert!((tdt - dt as f32).abs() < 1e-3, "@{fps}fps: anim clock dt={tdt} vs {dt}");
+            }
+            let paused_t = meshes.living.frame_time();
+            clock.advance(dt, 1, false, sess.world.tick(), |t, _| t + 1);
+            sess.interp.borrow_mut().set_alpha(clock.alpha());
+            let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+            assert_eq!(meshes.living.frame_time(), paused_t, "animation clock must freeze when paused");
+        }
+    }
+
+    #[test]
+    fn attached_elements_stay_locked_on_moving_unit_mid_tick() {
+        let scmap = sloped_scmap();
+        let mut cat = crate::skirmish::tests::test_catalog();
+        if let Some(rt) = cat.types.get_mut("RT") {
+            rt.shield_max_hp = 500;
+            rt.shield_radius = 6 * SCALE;
+            rt.vision_radius = 18 * SCALE;
+        }
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            88,
+        )
+        .unwrap();
+        let tank = w.spawn_unit(0, "RT", (50 * SCALE, 120 * SCALE)).unwrap();
+        w.issue(0, Command::Move { units: vec![tank], x: 210 * SCALE, y: 120 * SCALE, queue: false });
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        sess.selected = vec![tank];
+        let meshes = UnitMeshCache::load(None, sess.world.catalog());
+        let mut cam = OrbitCamera::for_map(256.0, 256.0, 25.0, 16.0 / 9.0);
+        cam.target = [70.0, 25.0, 120.0];
+        cam.distance = 80.0;
+
+        let mut prev_sim_x = 0.0f32;
+        for _ in 0..8 {
+            prev_sim_x = sess.world.unit(tank).unwrap().pos.x as f32 / SCALE as f32;
+            sess.interp.borrow_mut().capture_before_step(&sess.world);
+            sess.world.step();
+            let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+        }
+        let curr_sim_x = sess.world.unit(tank).unwrap().pos.x as f32 / SCALE as f32;
+        assert!(curr_sim_x - prev_sim_x > 0.25, "tank must move significantly per tick");
+        let mid_x = 0.5 * (prev_sim_x + curr_sim_x);
+        let z_expected = 120.0f32;
+
+        // Render exact mid-tick (alpha = 0.5).
+        sess.interp.borrow_mut().set_alpha(0.5);
+        let (batches, dyn_mesh) = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+
+        // 1. Unit mesh instance sits at exact interpolated midpoint + sloped terrain height.
+        let inst = unit_instance_for(&sess, &batches, tank);
+        let expected_y = sample_terrain_y(&scmap, mid_x, z_expected);
+        assert!((inst.row0[3] - mid_x).abs() < 1e-3, "mesh x={} vs mid={mid_x}", inst.row0[3]);
+        assert!((inst.row1[3] - expected_y).abs() < 1e-3, "mesh y={} vs slope={expected_y}", inst.row1[3]);
+        assert!((inst.row2[3] - z_expected).abs() < 1e-3, "mesh z={}", inst.row2[3]);
+
+        // 2. Shield dome sits at exact interpolated midpoint.
+        let shields = meshes.living.debug_shield_centers();
+        assert!(
+            shields.iter().any(|s| (s[0] - mid_x).abs() < 1e-3 && (s[2] - z_expected).abs() < 1e-3),
+            "shield center must match interpolated unit midpoint {mid_x}, got {shields:?}"
+        );
+
+        // 3. Selection ring & health bar vertices (in unit dyn_mesh segments) center on mid_x.
+        //    Selection ring is bright green (color[1] > 0.9, color[0] < 0.4) at y ≈ expected_y + 0.18.
+        let unit_verts: Vec<&GpuVertex> = dyn_mesh
+            .segs
+            .iter()
+            .skip(1)
+            .take(dyn_mesh.segs.len().saturating_sub(2))
+            .flat_map(|(v, _)| v.iter())
+            .collect();
+        let sel_xs: Vec<f32> = unit_verts
+            .iter()
+            .filter(|v| v.color[1] > 0.9 && v.color[0] < 0.4 && (v.position[1] - (expected_y + 0.18)).abs() < 0.05)
+            .map(|v| v.position[0])
+            .collect();
+        assert!(!sel_xs.is_empty(), "selection ring vertices must exist");
+        let sel_cx = 0.5
+            * (sel_xs.iter().copied().fold(f32::INFINITY, f32::min)
+                + sel_xs.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        assert!((sel_cx - mid_x).abs() < 1e-2, "selection ring center {sel_cx} drifted from {mid_x}");
+
+        let hp_xs: Vec<f32> = unit_verts
+            .iter()
+            .filter(|v| v.position[1] > expected_y + 2.5 && (v.position[2] - z_expected).abs() < 1.0)
+            .map(|v| v.position[0])
+            .collect();
+        assert!(!hp_xs.is_empty(), "health bar vertices must exist");
+        let hp_cx = 0.5
+            * (hp_xs.iter().copied().fold(f32::INFINITY, f32::min)
+                + hp_xs.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        assert!((hp_cx - mid_x).abs() < 1e-2, "health bar center {hp_cx} drifted from {mid_x}");
+
+        // 4. Range/vision/shield rings (`controls::append_ui_overlays`) center on mid_x.
+        let (mut rv, mut ri) = (Vec::new(), Vec::new());
+        crate::controls::append_ui_overlays(&sess, &scmap, &mut rv, &mut ri, 1.0);
+        let range_xs: Vec<f32> =
+            rv.iter().filter(|v| v.color[0] > 0.9 && v.color[1] < 0.4).map(|v| v.position[0]).collect();
+        assert!(!range_xs.is_empty(), "weapon range ring must exist");
+        let range_cx = 0.5
+            * (range_xs.iter().copied().fold(f32::INFINITY, f32::min)
+                + range_xs.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        assert!((range_cx - mid_x).abs() < 1e-2, "range ring center {range_cx} drifted from {mid_x}");
+
+        // 5. Order line (`pending_orders::append_pending_overlays`) starts at mid_x (not raw curr_sim_x).
+        let (mut pv, mut pi) = (Vec::new(), Vec::new());
+        crate::pending_orders::append_pending_overlays(&sess, &scmap, &mut pv, &mut pi, 1.0);
+        let min_ox = pv.iter().map(|v| v.position[0]).fold(f32::INFINITY, f32::min);
+        assert!((min_ox - mid_x).abs() < 0.05, "order line start {min_ox} must match mid_x {mid_x} (raw={curr_sim_x})");
+
+        // 6. Strategic zoom fallback icon/box sits at exact interpolated midpoint too.
+        let mut far_cam = cam.clone();
+        far_cam.distance = 620.0;
+        let (_, far_dyn) = build_skirmish_render_frame(&sess, &scmap, &meshes, &far_cam);
+        let far_unit_verts: Vec<&GpuVertex> = far_dyn
+            .segs
+            .iter()
+            .skip(1)
+            .take(far_dyn.segs.len().saturating_sub(2))
+            .flat_map(|(v, _)| v.iter())
+            .collect();
+        let near_tank: Vec<f32> = far_unit_verts
+            .iter()
+            .filter(|v| {
+                (v.position[0] - mid_x).abs() < 8.0
+                    && (v.position[2] - z_expected).abs() < 8.0
+                    && v.position[1] > expected_y + 0.25
+                    && v.position[1] < expected_y + 2.0
+            })
+            .map(|v| v.position[0])
+            .collect();
+        assert!(!near_tank.is_empty(), "strategic zoom box/icon must exist");
+        let icon_cx = 0.5
+            * (near_tank.iter().copied().fold(f32::INFINITY, f32::min)
+                + near_tank.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        assert!((icon_cx - mid_x).abs() < 1e-2, "strategic icon center {icon_cx} drifted from {mid_x}");
+    }
+
+    #[test]
+    fn heading_blends_smoothly_without_order_snap_and_holds_on_arrival() {
+        let scmap = test_scmap();
+        let mut w = Skirmish::new(
+            crate::skirmish::tests::test_catalog(),
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            91,
+        )
+        .unwrap();
+        let tank = w.spawn_unit(0, "RT", (60 * SCALE, 120 * SCALE)).unwrap();
+        w.issue(0, Command::Move { units: vec![tank], x: 75 * SCALE, y: 120 * SCALE, queue: false });
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let meshes = UnitMeshCache::load(None, sess.world.catalog());
+        let cam = OrbitCamera::for_map(256.0, 256.0, 20.0, 16.0 / 9.0);
+
+        // Drive east until arriving at (75, 120).
+        for _ in 0..80 {
+            sess.interp.borrow_mut().capture_before_step(&sess.world);
+            sess.world.step();
+            let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+            if sess.world.unit(tank).unwrap().orders.is_empty() {
+                break;
+            }
+        }
+        assert!(sess.world.unit(tank).unwrap().orders.is_empty(), "tank should have arrived");
+        let (batches, _) = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+        let inst = unit_instance_for(&sess, &batches, tank);
+        let yaw_arrived = inst.row0[2].atan2(inst.row2[2]);
+        assert!(
+            (yaw_arrived - std::f32::consts::FRAC_PI_2).abs() < 0.15,
+            "tank must hold east arrival heading (+pi/2), not snap to 0; got {yaw_arrived}"
+        );
+
+        // Now issue a sharp 180-degree reversal west; on the next tick, yaw must turn smoothly
+        // via sim heading (NOT immediately snap to -pi/2).
+        sess.world.issue(0, Command::Move { units: vec![tank], x: 30 * SCALE, y: 120 * SCALE, queue: false });
+        sess.interp.borrow_mut().capture_before_step(&sess.world);
+        sess.world.step();
+        sess.interp.borrow_mut().set_alpha(0.5);
+        let (batches2, _) = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+        let yaw_mid =
+            unit_instance_for(&sess, &batches2, tank).row0[2].atan2(unit_instance_for(&sess, &batches2, tank).row2[2]);
+        let delta_from_east = crate::interp::shortest_angle_delta(yaw_arrived, yaw_mid).abs();
+        assert!(
+            delta_from_east > 0.01 && delta_from_east < 1.0,
+            "tank should pivot gradually rather than snapping 180 deg to the order; delta={delta_from_east}"
+        );
+    }
+
+    #[test]
+    fn projectile_and_transport_cargo_interpolate_smoothly_mid_tick() {
+        let scmap = test_scmap();
+        let mut cat = crate::skirmish::tests::test_catalog();
+        // Give RT a slow artillery-like projectile so it stays airborne for multiple ticks.
+        if let Some(rt) = cat.types.get_mut("RT") {
+            for w in &mut rt.weapons {
+                w.muzzle_velocity = 10 * SCALE;
+                w.range = 60 * SCALE;
+                w.beam = false;
+            }
+        }
+        // Add a simple air transport to the synthetic catalog.
+        let mut tr_type = cat.types.get("RT").unwrap().clone();
+        tr_type.id = "TR".into();
+        tr_type.domain = crate::flowfield::NavDomain::Air;
+        tr_type.elevation = 12 * SCALE;
+        tr_type.speed_per_tick = 2 * SCALE;
+        tr_type.ext.transport = Some(crate::skirmish::TransportSpec {
+            small: 4,
+            medium: 2,
+            large: 1,
+            class2_size: 2,
+            class3_size: 4,
+            carries_commander: false,
+        });
+        cat.types.insert("TR".into(), tr_type);
+
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            99,
+        )
+        .unwrap();
+        let shooter = w.spawn_unit(0, "RT", (60 * SCALE, 120 * SCALE)).unwrap();
+        let target = w.spawn_unit(1, "RT", (100 * SCALE, 120 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![shooter], target, queue: false });
+
+        let tr = w.spawn_unit(0, "TR", (60 * SCALE, 180 * SCALE)).unwrap();
+        let pax = w.spawn_unit(0, "RT", (60 * SCALE, 180 * SCALE)).unwrap();
+        w.issue(0, Command::Load { units: vec![pax], transport: tr, queue: false });
+
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let meshes = UnitMeshCache::load(None, sess.world.catalog());
+        let cam = OrbitCamera::for_map(256.0, 256.0, 20.0, 16.0 / 9.0);
+
+        let mut checked_proj = false;
+        let mut sent_tr = false;
+        let mut checked_cargo = false;
+        for _ in 0..50 {
+            sess.interp.borrow_mut().capture_before_step(&sess.world);
+            sess.world.step();
+            let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+
+            if !checked_proj
+                && let Some(p) = sess.world.projectiles().next()
+                && p.ticks_lived == 1
+            {
+                sess.interp.borrow_mut().set_alpha(0.0);
+                let p0 = sess.interp.borrow().proj_visual(p);
+                sess.interp.borrow_mut().set_alpha(0.5);
+                let p5 = sess.interp.borrow().proj_visual(p);
+                sess.interp.borrow_mut().set_alpha(1.0);
+                let p1 = sess.interp.borrow().proj_visual(p);
+                assert!(!p5.snapped, "newly fired ticks_lived==1 projectile must interpolate from p.start");
+                assert!((p0.xz[0] - p.start.x as f32 / SCALE as f32).abs() < 1e-3);
+                assert!((p5.xz[0] - 0.5 * (p0.xz[0] + p1.xz[0])).abs() < 1e-3);
+                assert!(p5.t_frac > p0.t_frac && p5.t_frac < p1.t_frac);
+                checked_proj = true;
+            }
+
+            if !sent_tr && sess.world.unit(pax).is_some_and(|u| u.carried_by == Some(tr)) {
+                sess.world.issue(0, Command::Move { units: vec![tr], x: 180 * SCALE, y: 180 * SCALE, queue: false });
+                sent_tr = true;
+            } else if sent_tr && !checked_cargo {
+                let u_tr = sess.world.unit(tr).unwrap();
+                if u_tr.cur_speed >= u_tr.speed / 2 && u_tr.pos.x > 70 * SCALE {
+                    sess.interp.borrow_mut().set_alpha(0.5);
+                    let (batches, _) = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+                    let tr_inst = unit_instance_for(&sess, &batches, tr);
+                    let pax_inst = unit_instance_for(&sess, &batches, pax);
+                    let expected_tr = sess.interp.borrow().unit_visual(u_tr).xz;
+                    assert!((tr_inst.row0[3] - expected_tr[0]).abs() < 1e-2, "transport must interpolate");
+                    assert!(
+                        (pax_inst.row0[3] - tr_inst.row0[3]).abs() < 2.5
+                            && (pax_inst.row2[3] - tr_inst.row2[3]).abs() < 2.5,
+                        "slung passenger ({}, {}) must move in lockstep with transport ({}, {})",
+                        pax_inst.row0[3],
+                        pax_inst.row2[3],
+                        tr_inst.row0[3],
+                        tr_inst.row2[3]
+                    );
+                    // Verify passenger shifted with alpha=0.5 (not stuck at raw curr sim pos of transport).
+                    let raw_tr_x = u_tr.pos.x as f32 / SCALE as f32;
+                    assert!(
+                        (pax_inst.row0[3] - tr_inst.row0[3]).abs() < (pax_inst.row0[3] - raw_tr_x).abs() + 0.5,
+                        "slung passenger must track interpolated transport"
+                    );
+                    checked_cargo = true;
+                }
+            }
+            if checked_proj && checked_cargo {
+                break;
+            }
+        }
+        assert!(checked_proj, "expected to observe a ticks_lived==1 projectile");
+        assert!(checked_cargo, "expected to observe moving air transport with slung passenger");
+    }
+
+    #[test]
+    fn lattice_field_overlays_and_phase_gate_transit_do_not_smear() {
+        let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let md = crate::mods::Mod::load_dir(&content).expect("content package loads");
+        let cat = Catalog::from_roots_with_mods(
+            Path::new("/nonexistent"),
+            crate::faction::tests::synthetic_fa_roots(),
+            &[md],
+        )
+        .expect("catalog with lattice");
+        let li = cat.faction_index("lattice").expect("lattice faction");
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(128, 128, 4 * SCALE),
+            (512 * SCALE, 512 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup {
+                    name: "ARMY_1".into(),
+                    faction: li,
+                    start: (60 * SCALE, 60 * SCALE),
+                    team: 0,
+                },
+                crate::skirmish::ArmySetup {
+                    name: "ARMY_2".into(),
+                    faction: 1,
+                    start: (450 * SCALE, 450 * SCALE),
+                    team: 1,
+                },
+            ],
+            126,
+        )
+        .unwrap();
+        // Build a connected pylon chain linking both Phase Gates in a single field network.
+        let pr = w.catalog().get("LATTICE_NODE_PYLON").unwrap().ext.layer.field.field_radius;
+        let step = (pr * 18 / 10).max(10 * SCALE);
+        let (ax, bx, gy) = (150 * SCALE, 330 * SCALE, 250 * SCALE);
+        let n = ((bx - ax + step - 1) / step).max(1);
+        let mut first_pylon = None;
+        for i in 0..=n {
+            let pid = w.spawn_unit(0, "LATTICE_NODE_PYLON", (ax + (bx - ax) * i / n, gy)).unwrap();
+            if first_pylon.is_none() {
+                first_pylon = Some(pid);
+            }
+        }
+        let pylon = first_pylon.unwrap();
+        let ga = w.spawn_unit(0, "LATTICE_PHASE_GATE", (ax, gy + 8 * SCALE)).unwrap();
+        let gb = w.spawn_unit(0, "LATTICE_PHASE_GATE", (bx, gy + 8 * SCALE)).unwrap();
+        let drone = w.spawn_unit(0, "LATTICE_PRISM_DRONE", (ax, gy + 14 * SCALE)).unwrap();
+        let conduit = w.spawn_unit(0, "LATTICE_CONDUIT", (ax - 10 * SCALE, gy - 30 * SCALE)).unwrap();
+        // Run 60 ticks so the ACU banks enough energy and the field network connects both gates.
+        w.run(60);
+        w.issue(0, Command::GateTransit { units: vec![drone], from_gate: ga, to_gate: gb, queue: false });
+        w.issue(0, Command::TetherNode { unit: conduit, target: pylon });
+
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let mut saw_moving_conduit = false;
+        let mut saw_gate_snap = false;
+        let mut prev_drone_x = sess.world.unit(drone).unwrap().pos.x;
+
+        for k in 0..400u64 {
+            sess.interp.borrow_mut().capture_before_step(&sess.world);
+            sess.world.step();
+            let alive: Vec<&crate::skirmish::Unit> = sess.world.units().collect();
+            sess.interp.borrow_mut().sync_world_with_alive(&sess.world, &alive);
+
+            // Move the conduit once tethered and verify its field ring + tether endpoint interpolate at alpha=0.5.
+            if k == 10 {
+                sess.world.issue(
+                    0,
+                    Command::Move { units: vec![conduit], x: ax + 40 * SCALE, y: gy - 30 * SCALE, queue: false },
+                );
+            }
+            if !saw_moving_conduit
+                && k > 12
+                && let Some(cu) = sess.world.unit(conduit)
+                && cu.moving
+            {
+                sess.interp.borrow_mut().set_alpha(0.0);
+                let c0 = sess.unit_visual_xz(cu);
+                sess.interp.borrow_mut().set_alpha(1.0);
+                let c1 = sess.unit_visual_xz(cu);
+                if (c1.0 - c0.0).hypot(c1.1 - c0.1) > 0.1 {
+                    sess.interp.borrow_mut().set_alpha(0.5);
+                    let cm = sess.unit_visual_xz(cu);
+                    let (rings, lines) = crate::controls::field_overlay(&sess);
+                    assert!(
+                        rings.iter().any(|r| (r.0.0 - cm.0).abs() < 1e-3 && (r.0.1 - cm.1).abs() < 1e-3),
+                        "moving Conduit field ring must follow interpolated position {cm:?}"
+                    );
+                    assert!(!lines.is_empty(), "expected active Conduit tether line while tethered");
+                    assert!(
+                        lines.iter().any(|(a, b)| {
+                            ((a.0 - cm.0).abs() < 1e-3 && (a.1 - cm.1).abs() < 1e-3)
+                                || ((b.0 - cm.0).abs() < 1e-3 && (b.1 - cm.1).abs() < 1e-3)
+                        }),
+                        "Conduit tether endpoint must follow interpolated position {cm:?}, got {lines:?}"
+                    );
+                    saw_moving_conduit = true;
+                }
+            }
+
+            if let Some(du) = sess.world.unit(drone) {
+                if (du.pos.x - prev_drone_x).abs() > 100 * SCALE {
+                    // Exact tick of Phase Gate transit: must SNAP cleanly to exit gate (no mid-map smear)!
+                    sess.interp.borrow_mut().set_alpha(0.5);
+                    let dv = sess.interp.borrow().unit_visual(du);
+                    assert!(dv.snapped, "phase-gate transit must snap");
+                    assert!(
+                        (dv.xz[0] - du.pos.x as f32 / SCALE as f32).abs() < 1e-3,
+                        "transited drone must not smear across map at alpha=0.5: got {} vs {}",
+                        dv.xz[0],
+                        du.pos.x as f32 / SCALE as f32
+                    );
+                    saw_gate_snap = true;
+                }
+                prev_drone_x = du.pos.x;
+            }
+            if saw_moving_conduit && saw_gate_snap {
+                break;
+            }
+        }
+        assert!(saw_moving_conduit, "expected Conduit field ring & tether to move and interpolate");
+        assert!(saw_gate_snap, "expected Drone to complete Phase Gate transit and snap without smearing");
     }
 }
