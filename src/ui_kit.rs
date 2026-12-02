@@ -612,6 +612,33 @@ impl<'a> Canvas<'a> {
         self.rect(Rect::new(r.right() - t, r.y + t, t, r.h - 2.0 * t), color);
     }
 
+    /// Straight line segment in logical pixels (rotated quad using the atlas white pixel).
+    pub fn line(&mut self, a: (f32, f32), b: (f32, f32), thickness: f32, color: [f32; 4]) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = dx.hypot(dy);
+        if len <= 1e-4 {
+            return;
+        }
+        let hw = thickness * 0.5;
+        let (nx, ny) = (-dy / len * hw, dx / len * hw);
+        let uv = self.fonts.white_uv;
+        let p = [
+            self.ndc(a.0 + nx, a.1 + ny),
+            self.ndc(b.0 + nx, b.1 + ny),
+            self.ndc(b.0 - nx, b.1 - ny),
+            self.ndc(a.0 - nx, a.1 - ny),
+        ];
+        let batch = self.batch(Tex::Atlas);
+        let base = batch.verts.len() as u32;
+        batch.verts.extend_from_slice(&[
+            HudVertex { pos: p[0], uv, color },
+            HudVertex { pos: p[1], uv, color },
+            HudVertex { pos: p[2], uv, color },
+            HudVertex { pos: p[3], uv, color },
+        ]);
+        batch.idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
     /// FA-style corner brackets.
     pub fn brackets(&mut self, r: Rect, len: f32, t: f32, color: [f32; 4]) {
         let l = len.min(r.w * 0.5).min(r.h * 0.5);
