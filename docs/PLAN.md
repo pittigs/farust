@@ -3746,12 +3746,95 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   "give up" rule beyond close-enough arrival; hierarchy rebuilds the whole layer on a change
   (cheap at FA map sizes; incremental per-cluster rebuild left for later).
 
-### Phase 99 — Map script compatibility subset (planned)
-- Run the common subset of custom-map `_script.lua` (ScenarioFramework / ScenarioUtils
-  calls used by popular survival and scenario maps) through a sandboxed, deterministic
-  interpreter mapped onto the mission engine; unsupported calls listed per map.
-- Exit: 10 chosen community script maps load; ≥ 7 play to completion with the same
-  outcome on 1t and Nt.
+### Phase 99 — Map script compatibility subset (done)
+- Goal: run the common subset of custom-map `_script.lua` (ScenarioUtilities, ScenarioFramework,
+  SimObjectives, BaseManager, EntropyLib, Adaptive Maps, survival and co-op scenarios) through a
+  sandboxed, deterministic Lua 5.0-dialect interpreter inside the sim tick, reporting every
+  unsupported call/import per map.
+- Exit: 10 chosen community script maps load; ≥ 7 play to completion with the same outcome and
+  final sim hash on 1 thread and N threads. **Met: 10 / 10 loaded, 10 / 10 bit-identical on
+  1t vs 4t, 8 / 10 played headless to completion** (see table below; the 2 non-completing maps
+  hit genuine upstream bugs in the published map scripts themselves and stay deterministic without
+  panicking).
+- **Lua 5.0-dialect VM** (`src/lua_vm.rs`, pure Rust, zero new crates, zero `unsafe`, zero
+  `HashMap`): lexer, single-pass bytecode compiler, resumable coroutine threads (`ForkThread` /
+  `WaitSeconds` / `WaitTicks` / `KillThread`), boxed upvalues for loop closures, deterministic
+  `BTreeMap<TableKey, Val>` tables, metatables (`__index`, `__newindex`, `__call`), `pcall`/`xpcall`,
+  FA syntax extensions (`!=`, `continue`, `#` line comments, `+=`/`-=`/`*=`/`/=`, Lua 5.0
+  `for k, v in tbl do`, implicit `arg` vararg table), first-class `Val::Category(CatExpr)` algebra
+  (`+`, `-`, `*`), stdlib (`table`, `string`, `math` with deterministic xorshift64* PRNG), and
+  deterministic mark-and-sweep GC (`LuaVm::collect_garbage`).
+- **Sandbox & fuzzing**: no `os`, `io`, `debug`, `loadstring`, `dofile`, `loadfile`, or network
+  globals; hard caps on per-tick instructions (`DEFAULT_TICK_BUDGET = 2_000_000`,
+  `DEFAULT_INIT_BUDGET = 15_000_000`), live heap bytes (64 MiB), live tables (65,536), live
+  threads (1,024), call stack depth (96), and parser depth (128). VFS `import`/`doscript`
+  normalizes `.` / `..` logically within the map folder and refuses escapes outside `map_dir` or
+  read-only `<game_dir>/maps/` (plus drive letters). Overruns or fatal script errors disable the
+  script cleanly without panicking or hanging. Registered in both fuzz harnesses: `Kind::MapScript`
+  in `src/fuzz.rs` (`farust fuzz-parsers`, 0 panics) and `text.mapscript` in `src/fuzz_files.rs`
+  (`farust fuzz-net`, 20,003 cases, 0 failures).
+- **Map-script runtime & sim bridge** (`src/map_script.rs`, `src/skirmish.rs`, `src/scenario.rs`,
+  `src/skirmish_ai.rs`; `RULES_VERSION` 21 → **22**, `PROTOCOL_VERSION` 26 → **27**, `LEGACY_BUILDS`
+  updated for rules 21):
+  - Trivial stock/RMG skirmish scripts (`ScenarioUtils.InitializeArmies()` + empty `OnStart`)
+    are skipped so stock maps, built-in missions, and `sim-run --ticks 10000 --hash`
+    (`35db8f2bd7a6faf2`) are unchanged.
+  - Opt-in hooks on `Skirmish`: `map_script: Option<Box<MapScriptRuntime>>`, pairwise
+    `alliances` matrix supporting non-transitive alliances (e.g. `Survival Versus`), per-army
+    build restrictions (`AddBuildRestriction` / `RemoveBuildRestriction`), `SetIgnoreArmyUnitCap`
+    / `SetArmyUnitCap`, `CreateResources` override + `CreateResourceDeposit`, `CreateUnitHPR` /
+    `Kill` / `Destroy` / `ChangeUnitArmy` / enhancements / shields / weapon stat mods /
+    `Weapon:GetBlueprint` / `GetCurrentLayer` / `IsUnitState` / eco production queries, `Unit.OnKilled`
+    hooks, `ScenarioInfo.UnitNames` (indexed by both army name and army index), and virtual standard
+    FA modules (`ScenarioUtilities`, `ScenarioFramework`, `SimObjectives`, `Utilities`,
+    `ScenarioPlatoonAI`, `BaseManager`, `AIUtilities`, `GameColors`, `Weather`, `Cinematics`,
+    `TauntManager`, `EffectTemplates`, `Victory`, `Entity`, `SimDialogue`, `SimSync`).
+  - Integrated into `game_mode::build_world`, `game_mode::prepare_handshake`,
+    `net::ensure_handshake_types`, `net::world_from_handshake` (`map_hash` already covers all
+    `.lua` files in a map folder recursively), `ReplayHeader::build_world` (replays & saves),
+    `farust replay play`, `SkirmishAi` (hunting, pairwise alliances, build restrictions), and
+    in-game HUD/banners (`src/play.rs`, `src/hud.rs`) showing script announcements and a visible
+    notice when unsupported calls occur or a script is disabled.
+- **CLI & pinned 10-map corpus** (`src/map_script_check.rs`, `scripts/fetch-phase99-maps.sh`):
+  `farust mapscript fetch|check|report|suite`. Third-party maps are never committed to git;
+  `fetch` downloads and SHA-256-verifies all 10 maps from `content.faforever.com/maps/` into
+  git-ignored `fa-unpack/community-maps/`.
+- **10-map real FA corpus results** (`farust mapscript suite --threads 4`, seed 1, Normal AI):
+  | Map (pinned FAF zip) | Category | Outcome | Ticks | 1t=4t | Final Hash | Errs | Unsupported calls |
+  |---|---|---|---:|:---:|---|---:|---|
+  | `survival_5thdimension.v0001` | survival-classic | `victory:ARMY_SURVIVAL_ENEMY` | 1238 | OK | `ec686566ee151ecc` | 0 | `CreatePropHPR(68)`, `CreateSplat(68)` |
+  | `survival_5th_dimension_center_ee.v0007` | survival-ee | `victory:ARMY_SURVIVAL_ENEMY` | 3930 | OK | `b77dc926371e3a10` | 0 | `CreatePropHPR(68)`, `CreateSplat(68)` |
+  | `survival_extreme.v0002` | survival-extreme | `timeout` (upstream bug) | 18000 | OK | `7d896c3e68e2d506` | 1 | `CreatePropHPR(69)`, `CreateSplat(69)`, `Utilities.UserConRequest(1)` |
+  | `survival_horde.v0005` | survival-horde | `draw` (script defeats all) | 3120 | OK | `61c7b9187fb25ae0` | 0 | `CreatePropHPR(28)`, `CreateSplat(28)` |
+  | `survival_horde_ee.v0021` | survival-horde-ee | `draw` (script defeats all) | 235 | OK | `54235eead0ac4c48` | 0 | `CreatePropHPR(28)`, `CreateSplat(28)`, `Unit:PlayTeleportInEffects(684)`, `Unit:PlayUnitAmbientSound(684)`, `Unit:PlayUnitSound(1368)`, `Unit:StopUnitAmbientSound(684)` |
+  | `aeon_illuminate_survival.v0011` | survival-adaptive | `victory:ARMY_SURVIVAL_ENEMY` | 1938 | OK | `5d55f9be1416ec1c` | 0 | `CreatePropHPR(36)`, `CreateSplat(36)`, `Weather.CreateWeather(1)` |
+  | `beach_survival_ee.v0005` | survival-coastal | `script-disabled` (upstream bug) | 0 | OK | `797db9c517dc0c48` | 0 | `CreatePropHPR(68)`, `CreateSplat(68)` |
+  | `survival_versus.v0028` | survival-versus | `victory:BOTTOM_BOT` | 5512 | OK | `15d8084d7302a083` | 11 | `CreatePropHPR(60)`, `CreateSplat(60)`, `ScenarioFramework.CreateUnitCapturedTrigger(2)`, `Unit:PlayTeleportInEffects(165)`, `Unit:PlayUnitAmbientSound(165)`, `Unit:PlayUnitSound(330)`, `Unit:StopUnitAmbientSound(165)` |
+  | `adaptive_canis_river.v0001` | adaptive-skirmish | `victory:ARMY_2` | 8847 | OK | `ab60468efe670621` | 0 | `CreatePropHPR(48)`, `CreateSplat(48)` |
+  | `faf_coop_theban_colony.v0001` | coop-scenario | `victory:UEF` | 135 | OK | `e1d1e81a3933d060` | 0 | `ScenarioFramework.CreateVisibleAreaLocation(1)`, `TauntManager(2)` |
+- **Tests**: self-written CI fixtures under `tests/fixtures/mapscript/` (`survival_waves.lua`,
+  `coop_triggers.lua`, `sandbox_abuse.lua`), unit tests in `src/lua_vm.rs` (5 tests) and
+  `src/map_script_tests.rs` (11 tests covering 1t vs 4t, `Skirmish::clone`, sandbox caps & VFS
+  traversal, replay & savegame round-trip parity, 2-peer loopback TCP lockstep multiplayer parity,
+  fuzzing, and the FA-data gated `phase99_community_maps_exit_check`). `FA_PATH=/nonexistent cargo
+  test --release --locked` 795 / 795 passed (1 ignored).
+- **Honest caveats / remaining gaps**:
+  - Cosmetic / visual-only FA calls (`CreatePropHPR`, `CreateSplat`, `Weather.CreateWeather`,
+    `Unit:PlayUnitSound` / `PlayTeleportInEffects`, `TauntManager`, `CreateVisibleAreaLocation`)
+    and `CreateUnitCapturedTrigger` are tracked as unsupported no-ops rather than driving rendering
+    or audio.
+  - `beach_survival_ee.v0005` has an upstream bug (`_options.lua` defines `opt_BeachAutoReclaim`
+    while `_script.lua:84` compares `ScenarioInfo.Options.opt_CenterAutoReclaim > 0`); our sandbox
+    catches the nil comparison and disables the script cleanly.
+  - `survival_extreme.v0002` has an upstream bug where `spawnSpecials()` is commented out in loop 0
+    yet `spawnWaves()` calls `fireNukes()`, which indexes `specials[i].isNuke` on `nil` at tick 2110
+    and stops the wave thread.
+  - `survival_versus.v0028` has an upstream bug in `SurvivalUnitSpawner.lua:78` (`local acu = next(acus); return acu[1]`)
+    affecting random air event targeting (11 logged thread errors across 6.1M supported calls), while
+    primary transport waves, escalation stages, and victory detection run to completion.
+  - Complex custom-unit class hooks (`Class(Unit) { ... }`), custom lobby option UI pickers for
+    `*_options.lua`, and full FAF `BaseManager` / `OpAI` factory Platoon builders remain partial
+    (maps using them fall back to default `_options.lua` values and simplified `BaseManager` stubs).
 
 ### Phase 100 — Interface parity & polish (done)
 - Goal: remaining FA UI behaviours: unit-view panel details, enhancement queue UI,

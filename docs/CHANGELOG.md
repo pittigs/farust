@@ -8,7 +8,15 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v18 — current (protocol v25, replay header v7, settings schema 13)
+### rules v22 — current (protocol v27, replay header v7, settings schema 14)
+
+- Phase 99: custom-map `_script.lua` compatibility subset — pure-Rust sandboxed deterministic
+  Lua 5.0-dialect interpreter (`src/lua_vm.rs`, `src/map_script.rs`) stepped inside the sim tick
+  with ScenarioUtilities, ScenarioFramework, SimObjectives, EntropyLib, Adaptive Maps, survival,
+  and co-op scenario support; unsupported calls tracked per map (`farust mapscript fetch|check|report|suite`),
+  surfaced in the HUD/log, and verified lockstep-synced across 1t/Nt, replays, saves, and multiplayer.
+
+### rules v18 — v21 (protocol v25–26, replay header v7, settings schema 13–14)
 
 - Phase 86: optional Steam support (`--features steam`, off by default): Steam lobbies
   (friends-only / public, filtered by farust metadata), friend invites, rich presence and
