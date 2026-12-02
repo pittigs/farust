@@ -85,6 +85,19 @@ pub struct CounterBattery {
     pub units: Vec<String>,
 }
 
+/// Phase 125 AI table: salvage economy play (see [`FactionDef::salvage_ai`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SalvageAi {
+    /// Share (percent) of the engineers that salvage before building.
+    pub reclaim_share_pct: u32,
+    /// Engineers kept for salvage on top of the build quota.
+    pub extra_engineers: u32,
+    /// Salvagers per Hauler the land factories keep up with.
+    pub salvagers_per_hauler: u32,
+    /// Most Haulers kept.
+    pub max_haulers: u32,
+}
+
 /// Phase 124 biomass rule (Verdant Bloom): ground layer spread by blueprint
 /// `FactionLayers.BiomassRadius` sources. Own units on it regenerate, enemies are slowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +113,29 @@ pub struct BiomassRule {
     /// Radius growth / shrink speed (milli-units per second).
     pub grow_milli_per_sec: i64,
     pub shrink_milli_per_sec: i64,
+}
+
+/// Phase 125 salvage economy rule (Rustborn Salvage Fleets): fast reclaim into unit holds,
+/// delivery to drop-offs (refineries, crawlers, ACU), full wreck retention on kills,
+/// unanchored crawler build rate, wreck-proximity rebuild discount, and on-the-spot scrapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SalvageRule {
+    /// Reclaim rate multiplier (percent of FA rate, e.g. 200 = 2x).
+    pub reclaim_rate_pct: i64,
+    /// Wreck mass retained on kills by this faction (percent of victim mass cost, e.g. 100 vs FA 81).
+    pub wreck_retention_pct: i64,
+    /// Delivery radius around drop-off units (milli, default 15 m).
+    pub delivery_radius: i64,
+    /// Hold-transfer radius between haulers and hold-carriers (milli, default 12 m).
+    pub transfer_radius: i64,
+    /// Build-rate percentage for unanchored mobile factories (default 50).
+    pub mobile_build_pct: i64,
+    /// Mass-cost discount (percent) when starting construction near a wreck (default 15).
+    pub wreck_discount_pct: i64,
+    /// Radius checked for nearby wrecks for the build discount (milli, default 10 m).
+    pub wreck_discount_radius: i64,
+    /// Mass fraction (percent) returned as a wreck when scrapping own units (default 60).
+    pub scrap_return_pct: i64,
 }
 
 /// Phase 126 control-field rule (The Lattice): nodes project control fields; overlapping
@@ -185,12 +221,19 @@ pub struct Mechanics {
     pub biomass: Option<BiomassRule>,
     /// Phase 126: control-field layer (`None` = no control-field network).
     pub control_field: Option<ControlFieldRule>,
+    /// Phase 125: salvage economy (`None` = standard FA direct reclaim).
+    pub salvage: Option<SalvageRule>,
 }
 
 impl Mechanics {
     /// Phase 124 / 126: the faction uses a sim layer (root network, biomass, or control fields).
     pub fn has_layers(&self) -> bool {
         self.construction.is_root_network() || self.biomass.is_some() || self.control_field.is_some()
+    }
+
+    /// Phase 125: the faction uses salvage holds / haulers / mobile crawlers.
+    pub fn has_salvage(&self) -> bool {
+        self.salvage.is_some()
     }
 }
 
@@ -271,6 +314,11 @@ pub struct RosterSlots {
     pub phase_gate: String,
     pub lattice_well: String,
     pub t3_lattice_well: String,
+    /// Phase 125: salvage hauler, mobile refinery, hardpoint field depot and prop-converting junk yard.
+    pub hauler: String,
+    pub refinery: String,
+    pub field_depot: String,
+    pub junk_yard: String,
     pub t2_land_units: Vec<String>,
     pub t3_land_units: Vec<String>,
     pub air_units: Vec<String>,
@@ -338,7 +386,11 @@ macro_rules! single_slots {
             ("T3MobileNode", t3_mobile_node, Mobile, Optional),
             ("PhaseGate", phase_gate, NetworkNode, Optional),
             ("LatticeWell", lattice_well, Generator, Optional),
-            ("T3LatticeWell", t3_lattice_well, Generator, Optional)
+            ("T3LatticeWell", t3_lattice_well, Generator, Optional),
+            ("Hauler", hauler, Mobile, Optional),
+            ("Refinery", refinery, MassStorage, Optional),
+            ("FieldDepot", field_depot, EngStation, Optional),
+            ("JunkYard", junk_yard, MassStorage, Optional)
         )
     };
 }
@@ -514,6 +566,10 @@ pub struct FactionDef {
     /// is not in the regular land lists) with `Weight × min(dps, FullDps) / FullDps`. `None`
     /// (FA factions) = Phase 52 weights only.
     pub counter_battery: Option<CounterBattery>,
+    /// Phase 125: `Ai.Salvage = { ReclaimSharePct, ExtraEngineers, SalvagersPerHauler,
+    /// MaxHaulers }` — how the AI plays a salvage economy (`Mechanics.Salvage`); `None` with a
+    /// salvage rule uses the defaults (60 %, 3, 3, 8), and the table is ignored without one.
+    pub salvage_ai: Option<SalvageAi>,
     /// FNV-1a of the definition's source (and its mod's content hash).
     pub content_hash: u64,
 }
@@ -653,7 +709,48 @@ fn parse_mechanics(v: &Value) -> Result<Mechanics, String> {
         Some(t @ Value::Table { .. }) => Some(parse_control_field(t)?),
         Some(_) => return Err("ControlField must be a table or 'None'".into()),
     };
-    Ok(Mechanics { economy, construction, movement, biomass, control_field })
+    let salvage = match v.get("Salvage") {
+        None => None,
+        Some(Value::Str(s)) if s.eq_ignore_ascii_case("none") => None,
+        Some(t @ Value::Table { .. }) => Some(parse_salvage(t)?),
+        Some(_) => return Err("Salvage must be a table or 'None'".into()),
+    };
+    Ok(Mechanics { economy, construction, movement, biomass, control_field, salvage })
+}
+
+/// Phase 125: `Salvage = { ReclaimRatePct, WreckRetentionPct, DeliveryRadius, TransferRadius,
+/// MobileBuildPct, WreckDiscountPct, WreckDiscountRadius, ScrapReturnPct }`.
+fn parse_salvage(t: &Value) -> Result<SalvageRule, String> {
+    let f = |key: &str, d: f64| t.get_f64(key).unwrap_or(d);
+    let reclaim = f("ReclaimRatePct", 200.0);
+    let wreck = f("WreckRetentionPct", 100.0);
+    let delivery = f("DeliveryRadius", 15.0);
+    let transfer = f("TransferRadius", 12.0);
+    let mob_bld = f("MobileBuildPct", 50.0);
+    let disc = f("WreckDiscountPct", 15.0);
+    let disc_r = f("WreckDiscountRadius", 10.0);
+    let scrap = f("ScrapReturnPct", 60.0);
+    if !(10.0..=1000.0).contains(&reclaim)
+        || !(0.0..=200.0).contains(&wreck)
+        || !(1.0..=100.0).contains(&delivery)
+        || !(1.0..=100.0).contains(&transfer)
+        || !(10.0..=100.0).contains(&mob_bld)
+        || !(0.0..=80.0).contains(&disc)
+        || !(0.0..=100.0).contains(&disc_r)
+        || !(0.0..=100.0).contains(&scrap)
+    {
+        return Err("Salvage rule parameters out of range".into());
+    }
+    Ok(SalvageRule {
+        reclaim_rate_pct: reclaim.round() as i64,
+        wreck_retention_pct: wreck.round() as i64,
+        delivery_radius: (delivery * crate::sim::SCALE as f64).round() as i64,
+        transfer_radius: (transfer * crate::sim::SCALE as f64).round() as i64,
+        mobile_build_pct: mob_bld.round() as i64,
+        wreck_discount_pct: disc.round() as i64,
+        wreck_discount_radius: (disc_r * crate::sim::SCALE as f64).round() as i64,
+        scrap_return_pct: scrap.round() as i64,
+    })
 }
 
 /// Phase 126: `ControlField = { UpdateTicks, DecayPermille, OutsideSpeedPct, OvercapRofPct,
@@ -891,6 +988,24 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         }
         None => base.and_then(|b| b.counter_battery.clone()),
     };
+    let salvage_ai = match ai.and_then(|a| a.get("Salvage")) {
+        Some(c) => {
+            let g = |k: &str, d: f64, hi: f64| -> Result<u32, String> {
+                let v = c.get_f64(k).unwrap_or(d);
+                if !(0.0..=hi).contains(&v) {
+                    return Err(err(format!("Ai.Salvage.{k} must be 0..{hi}")));
+                }
+                Ok(v.round() as u32)
+            };
+            Some(SalvageAi {
+                reclaim_share_pct: g("ReclaimSharePct", 60.0, 100.0)?,
+                extra_engineers: g("ExtraEngineers", 3.0, 40.0)?,
+                salvagers_per_hauler: g("SalvagersPerHauler", 3.0, 20.0)?.max(1),
+                max_haulers: g("MaxHaulers", 8.0, 40.0)?,
+            })
+        }
+        None => base.and_then(|b| b.salvage_ai),
+    };
     let opening_factory = match ai.and_then(|a| a.get("OpeningFactory")) {
         Some(l) => l.string_list().iter().map(|s| parse_factory_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
         None => base.map(|b| b.opening_factory.clone()).unwrap_or_default(),
@@ -929,6 +1044,7 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         opening_acu,
         opening_factory,
         counter_battery,
+        salvage_ai,
         content_hash: h,
     })
 }

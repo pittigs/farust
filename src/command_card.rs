@@ -426,6 +426,38 @@ pub fn item_tooltip(cat: &Catalog, unit_type: &str, build_rate: i64) -> Vec<Stri
             mu.branches.iter().map(|b| cat.get(b).map(|bt| bt.name.clone()).unwrap_or_else(|| b.clone())).collect();
         out.push(format!("{} {}", crate::loc::tr("tt.mutates", "Mutates:"), names.join(" / ")));
     }
+    // Phase 125: salvage, deployable and modular hardpoint lines.
+    let sv = &t.ext.salv;
+    let mut sv_line = Vec::new();
+    if sv.hold_cap > 0 {
+        sv_line.push(format!("{} {}", crate::loc::tr("tt.hold", "Hold"), m(sv.hold_cap)));
+    }
+    if sv.reclaim_mult_pct > 100 {
+        sv_line.push(format!("{} {}%", crate::loc::tr("tt.reclaim_rate", "Reclaim"), sv.reclaim_mult_pct));
+    }
+    if sv.delivery_bonus_pct > 0 {
+        sv_line.push(format!("{} +{}%", crate::loc::tr("tt.delivery_bonus", "Refinery"), sv.delivery_bonus_pct));
+    }
+    if sv.service_radius > 0 {
+        sv_line.push(format!("{} {} m", crate::loc::tr("tt.service_radius", "Depot"), m(sv.service_radius)));
+    }
+    if let Some(d) = &sv.deploy {
+        sv_line.push(format!(
+            "{} {:.1} s",
+            crate::loc::tr("tt.deploy", "Deploy"),
+            d.ticks as f32 / crate::sim::TICK_HZ as f32
+        ));
+    }
+    if !sv_line.is_empty() {
+        out.push(sv_line.join("  "));
+    }
+    if let Some(hp) = &sv.hardpoints {
+        let names: Vec<&str> = hp.options.iter().map(|o| o.name.as_str()).collect();
+        out.push(format!("{} {}", crate::loc::tr("tt.hardpoints", "Hardpoints:"), names.join(" / ")));
+    }
+    if sv.rebuild.is_some() {
+        out.push(crate::loc::tr("tt.scrapyard", "Scrapyard: auto-reclaims & rebuilds T1/T2 wrecks"));
+    }
     if let Some(help) = &t.ext.help {
         for line in crate::loc::word_wrap(&crate::loc::unit_help(&t.id, help), 48).into_iter().take(4) {
             out.push(line);
@@ -677,6 +709,14 @@ pub enum OrderKind {
     Gate,
     /// Phase 126: tether a Conduit to a friendly node (click the node).
     Tether,
+    /// Phase 125: deploy / anchor (or fold / unanchor) crawlers, tripods, reactor trucks, radar masts.
+    Deploy,
+    /// Phase 125: swap modular weapon hardpoint option 0 / 1 / 2 at a Field Depot or Crawler.
+    Hardpoint0,
+    Hardpoint1,
+    Hardpoint2,
+    /// Phase 125: scrap own unit on the spot into a reclaimable wreck (60 % mass).
+    Scrap,
 }
 
 impl OrderKind {
@@ -709,6 +749,11 @@ impl OrderKind {
             OrderKind::MutateB => "MUTATE B",
             OrderKind::Gate => "GATE",
             OrderKind::Tether => "TETHER",
+            OrderKind::Deploy => "DEPLOY",
+            OrderKind::Hardpoint0 => "HP 1",
+            OrderKind::Hardpoint1 => "HP 2",
+            OrderKind::Hardpoint2 => "HP 3",
+            OrderKind::Scrap => "SCRAP",
         }
     }
 
@@ -742,6 +787,11 @@ impl OrderKind {
             OrderKind::MutateB => "mutate_b",
             OrderKind::Gate => "gate_transit",
             OrderKind::Tether => "tether_node",
+            OrderKind::Deploy => "deploy",
+            OrderKind::Hardpoint0 => "hardpoint_0",
+            OrderKind::Hardpoint1 => "hardpoint_1",
+            OrderKind::Hardpoint2 => "hardpoint_2",
+            OrderKind::Scrap => "scrap",
         }
     }
 
@@ -820,6 +870,11 @@ impl OrderKind {
             | OrderKind::Teleport
             | OrderKind::MutateA
             | OrderKind::MutateB
+            | OrderKind::Deploy
+            | OrderKind::Hardpoint0
+            | OrderKind::Hardpoint1
+            | OrderKind::Hardpoint2
+            | OrderKind::Scrap
             | OrderKind::Gate
             | OrderKind::Tether => return None,
         })
@@ -837,6 +892,10 @@ impl OrderKind {
             OrderKind::Reclaim => [1.0, 0.85, 0.35],
             OrderKind::Teleport | OrderKind::Gate | OrderKind::Tether => [0.72, 0.50, 1.0],
             OrderKind::MutateA | OrderKind::MutateB => [1.0, 0.82, 0.25],
+            OrderKind::Deploy | OrderKind::Hardpoint0 | OrderKind::Hardpoint1 | OrderKind::Hardpoint2 => {
+                [0.95, 0.62, 0.20]
+            }
+            OrderKind::Scrap => [0.95, 0.40, 0.25],
             _ => [0.9, 0.92, 0.96],
         }
     }
@@ -1591,6 +1650,45 @@ impl PlaySession {
             push(OrderKind::Gate, !self.selected_gaters().is_empty() && self.own_gates().len() >= 2);
             push(OrderKind::Tether, !self.selected_tethers().is_empty());
             push(OrderKind::AttackGround, has_armed);
+            // Phase 125: deployable units, modular hardpoints, and salvage scrapper.
+            if self.world.salvage_active() {
+                let mut has_deploy = false;
+                let mut any_deployed = false;
+                let mut max_hp_opts = 0usize;
+                let mut active_hp: Option<u8> = None;
+                let mut can_scrap = false;
+                let has_salv_rule = self.world.salvage_rule(self.human_army).is_some();
+                for id in &self.selected {
+                    let Some(u) = self.world.unit(*id).filter(|u| u.army == self.human_army) else {
+                        continue;
+                    };
+                    if self.world.is_deployable(u) {
+                        has_deploy = true;
+                        any_deployed |= u.salv.deployed || (u.salv.deploy_timer > 0 && u.salv.deploy_target);
+                    }
+                    if let Some(hp) = self.world.catalog().get(&u.type_id).and_then(|t| t.ext.salv.hardpoints.as_ref())
+                    {
+                        max_hp_opts = max_hp_opts.max(hp.options.len());
+                        active_hp.get_or_insert(u.salv.hardpoint);
+                    }
+                    if has_salv_rule && u.role != Role::Commander {
+                        can_scrap = true;
+                    }
+                }
+                if has_deploy {
+                    out.push((OrderKind::Deploy, any_deployed));
+                }
+                if max_hp_opts >= 2 {
+                    out.push((OrderKind::Hardpoint0, active_hp == Some(0)));
+                    out.push((OrderKind::Hardpoint1, active_hp == Some(1)));
+                }
+                if max_hp_opts >= 3 {
+                    out.push((OrderKind::Hardpoint2, active_hp == Some(2)));
+                }
+                if can_scrap {
+                    out.push((OrderKind::Scrap, false));
+                }
+            }
             if has_gunners {
                 out.push((OrderKind::FireState, holding_fire));
             }
@@ -1648,6 +1746,63 @@ impl PlaySession {
                     let n = units.len();
                     self.issue_local(Command::Mutate { units, branch });
                     self.status_banner = format!("Mutating {n} unit(s) ({})", if branch == 0 { "A" } else { "B" });
+                }
+            }
+            OrderKind::Deploy => {
+                let units: Vec<_> = self
+                    .selected
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_deployable(u))
+                    })
+                    .collect();
+                if !units.is_empty() {
+                    let any_deployed = units.iter().any(|id| {
+                        self.world
+                            .unit(*id)
+                            .is_some_and(|u| u.salv.deployed || (u.salv.deploy_timer > 0 && u.salv.deploy_target))
+                    });
+                    let deployed = !any_deployed;
+                    let n = units.len();
+                    self.issue_local(Command::Deploy { units, deployed });
+                    self.status_banner = format!("{} {n} unit(s)", if deployed { "Deploying" } else { "Folding" });
+                }
+            }
+            OrderKind::Hardpoint0 | OrderKind::Hardpoint1 | OrderKind::Hardpoint2 => {
+                let option = match kind {
+                    OrderKind::Hardpoint0 => 0,
+                    OrderKind::Hardpoint1 => 1,
+                    _ => 2,
+                };
+                let units: Vec<_> = self
+                    .selected
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        self.world.unit(*id).is_some_and(|u| {
+                            u.army == self.human_army
+                                && self
+                                    .world
+                                    .catalog()
+                                    .get(&u.type_id)
+                                    .and_then(|t| t.ext.salv.hardpoints.as_ref())
+                                    .is_some_and(|hp| (option as usize) < hp.options.len())
+                        })
+                    })
+                    .collect();
+                if !units.is_empty() {
+                    let n = units.len();
+                    self.issue_local(Command::SwapHardpoint { units, option });
+                    self.status_banner = format!("Swapping hardpoint (slot {}) on {n} unit(s)", option + 1);
+                }
+            }
+            OrderKind::Scrap => {
+                let units = self.selected_with(|u| u.role != Role::Commander);
+                if !units.is_empty() {
+                    let n = units.len();
+                    self.issue_local(Command::ScrapUnit { units });
+                    self.status_banner = format!("Scrapped {n} unit(s)");
                 }
             }
             OrderKind::ToggleRepeat => self.trigger_toggle_repeat(),

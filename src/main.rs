@@ -16,6 +16,7 @@ mod challenge;
 mod challenge_solutions;
 mod chat;
 mod choke_bench;
+mod coach;
 mod colorblind;
 mod combat;
 mod command_card;
@@ -131,7 +132,7 @@ fn print_usage() {
     eprintln!("usage:");
     eprintln!("  farust [GAME_DIR]                              (launch graphical front-end menu)");
     eprintln!(
-        "  farust menu [GAME_DIR] [--screen NAME] [--tab OPTIONS_TAB] [--map MAP] [--seed S] [--size WxH] [--snapshot OUT.png]"
+        "  farust menu [GAME_DIR] [--screen NAME] [--tab OPTIONS_TAB] [--replay FILE] [--map MAP] [--seed S] [--size WxH] [--snapshot OUT.png]"
     );
     eprintln!(
         "  farust campaign [GAME_DIR] [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE] [--snapshots DIR]"
@@ -146,6 +147,10 @@ fn print_usage() {
     eprintln!(
         "  farust achievements list|recompute REPLAY...|record REPLAY...|ids [--army N] [--threads N] [--compare]"
     );
+    eprintln!(
+        "  farust coach <REPLAY> [GAME_DIR] [--player N] [--threads N] [--no-reference] [--thresholds FILE] [--json]"
+    );
+    eprintln!("  farust coach suite [GAME_DIR] [--threads N] [--synthetic] [--json]");
     eprintln!("  farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]");
     eprintln!("  farust inventory [GAME_DIR]");
     eprintln!("  farust list <FILE.scd> [--limit N]");
@@ -523,6 +528,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "mission" => mission::cmd_mission(args),
         "challenge" | "challenges" => challenge::cmd_challenge(args),
         "achievements" | "achievement" => achievements::cmd_achievements(args),
+        "coach" => coach::cmd_coach(args),
         "campaign" => menu::cmd_campaign(args),
         "install-check" => install_check::cmd_install_check(args),
         "first-run" => menu::cmd_first_run(args),
@@ -1532,6 +1538,7 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--load"
             || a == "--screen"
             || a == "--tab"
+            || a == "--replay"
             || a == "--map"
             || a == "--maps"
             || a == "--matchups"
@@ -1838,6 +1845,38 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
             a.damage_dealt / sim::SCALE,
             if a.defeated { "  [defeated]" } else { "" }
         );
+    }
+    // Debug aid: `FARUST_DUMP_TYPES=1` lists each army's living units by type.
+    if std::env::var_os("FARUST_DUMP_TYPES").is_some() {
+        for a in world.armies() {
+            let mut by: std::collections::BTreeMap<&str, (u32, u32)> = std::collections::BTreeMap::new();
+            for u in world.units().filter(|u| u.alive && u.army == a.id) {
+                let e = by.entry(u.type_id.as_str()).or_default();
+                e.0 += 1;
+                if !u.orders.is_empty() {
+                    e.1 += 1;
+                }
+            }
+            let list: Vec<String> = by.iter().map(|(k, (n, busy))| format!("{k}x{n}({busy})")).collect();
+            println!("  army {} units: {}", a.id, list.join(" "));
+        }
+    }
+    // Phase 125: salvage economy summary for armies that used it.
+    for a in world.armies() {
+        if a.mass_from_reclaim > 0 || a.salvage_events.iter().any(|&n| n > 0) {
+            let (inc, rec) = (a.mass_from_income / sim::SCALE, a.mass_from_reclaim / sim::SCALE);
+            println!(
+                "  army {} salvage: mass {} income / {} reclaim ({:.1} % reclaim) | swaps={} deploys={} rebuilds={} holds lost={}",
+                a.id,
+                inc,
+                rec,
+                100.0 * rec as f64 / (inc + rec).max(1) as f64,
+                a.salvage_events[0],
+                a.salvage_events[1],
+                a.salvage_events[2],
+                a.salvage_events[3]
+            );
+        }
     }
     for (i, t) in tier_built.iter().enumerate() {
         println!("  army {i} built by tier: T1={} T2={} T3={} T4={}", t[0], t[1], t[2], t[3]);
@@ -3194,6 +3233,7 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         autostart: has_flag(args, "--lobby-autostart"),
         connect_lobby: connect_lobby.map(str::to_string),
         options_tab: flag_str(args, "--tab").map(menu::parse_options_tab).transpose()?,
+        replay: flag_str(args, "--replay").map(PathBuf::from),
     };
     // Phase 86: Steam (feature `steam`) for the interactive menu only, never for snapshots.
     if opts.snapshot.is_none() {

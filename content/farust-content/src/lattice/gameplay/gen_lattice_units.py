@@ -38,6 +38,7 @@ BUILD_TIME_PCT = 100     # build time of mobile combat units
 ARTY_RANGE_ADD = [8.0, 0.0, 0.0]   # metres added to mobile artillery (INDIRECTFIRE) range
 ARTY_DMG = [200, 100, 100]         # mobile artillery damage per shot, per tier (percent)
 RAIDER_SPEED = 100       # T1 raider (Spark) speed, percent
+DRONE_MOTION = "RULEUMT_Hover"   # land drones' motion type
 FIELD_PCT = 150          # control-field radius of every node (mobile, static, commander, experimental)
 
 if os.environ.get("LATTICE_TUNE"):
@@ -579,7 +580,7 @@ def build(u):
         if u.get("weapons") and "ANTIAIR" not in u["cats"] and "INDIRECTFIRE" not in u["cats"]:
             cats.append("DIRECTFIRE")
         spd = round(u["speed"] * (RAIDER_SPEED / 100.0 if uid == "lattice_spark" else 1.0), 3)
-        phys.update(MotionType="RULEUMT_Hover" if not is_node else "RULEUMT_Land",
+        phys.update(MotionType=DRONE_MOTION if not is_node else "RULEUMT_Land",
                     MaxSpeed=spd, MaxAcceleration=spd, TurnRate=110)
         s = {1: 0.7, 2: 1.0, 3: 1.5}[tier]
         bp.update(SizeX=s, SizeY=s * 0.8, SizeZ=s * 1.2, Transport={"TransportClass": tier})
@@ -710,6 +711,10 @@ def build(u):
         lay = dict(u["layers"])
         if "FieldRadius" in lay and FIELD_PCT != 100:
             lay["FieldRadius"] = round(lay["FieldRadius"] * FIELD_PCT / 100.0, 2)
+        if "NetworkTether" in lay and FIELD_PCT != 100:
+            nt = dict(lay["NetworkTether"])
+            nt["Range"] = round(nt["Range"] * FIELD_PCT / 100.0, 2)
+            lay["NetworkTether"] = nt
         if "LatticeWell" in lay and WELL_ECO_PCT != 100:
             lw = dict(lay["LatticeWell"])
             lw["MassPerSec"] = round(lw["MassPerSec"] * WELL_ECO_PCT / 100.0, 3)

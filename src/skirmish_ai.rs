@@ -26,6 +26,7 @@ pub mod adaptive;
 mod air;
 mod fields;
 mod navy;
+mod salvage;
 mod strategic;
 pub use navy::sea_report;
 
@@ -1647,6 +1648,7 @@ impl Smart {
 
         self.plan_acu(&mut v, &bt, &mut out);
         self.plan_mutations(&v, &mut out);
+        self.plan_salvage(&v, &mut out);
         self.answer_pings(&v, &mut out);
         self.plan_army(&v, &bt, &mut out);
         if p.exps {
@@ -2126,6 +2128,8 @@ impl Smart {
         }
         let free = self.free_mex_count(v);
         want.eng = (p.eng_base + free.div_ceil(3) + (inc / 10) as usize).clamp(p.eng_base, p.eng_max);
+        // Phase 125: salvage factions keep extra engineers for salvage work.
+        want.eng += Self::salvage_extra_engineers(v);
         v.want = want;
     }
 
@@ -2468,6 +2472,10 @@ impl Smart {
             return Some(job);
         }
         if !is_acu && let Some(job) = self.grow_roots_job(v) {
+            return Some(job);
+        }
+        // Phase 125: salvage structures (refinery near the salvage work, field depot).
+        if !is_acu && let Some(job) = self.salvage_build_job(v, b) {
             return Some(job);
         }
         // Phase 80: on a sea-lane map the first naval factory goes before further expansion.
@@ -2853,6 +2861,13 @@ impl Smart {
             self.issue_builds(v, acu.id, items, out);
             return;
         }
+        // Phase 125: a salvage faction's commander reclaims nearby (it is its own drop-off).
+        if let Some(wp) = self.salvage_acu_reclaim(v, acu)
+            && out.push(Command::Reclaim { units: vec![acu.id], x: wp.0, y: wp.1, queue: false })
+        {
+            self.mark(&[acu.id], tick);
+            return;
+        }
         // Phase 101b (campaign): the commander only assists work inside its leash — it followed
         // an engineer 300 m off Op 4's plateau into a T3 tank that killed it.
         let near = campaign(v.w).then_some((v.start, ACU_LEASH));
@@ -3183,6 +3198,9 @@ impl Smart {
                     } else if eng_total < v.want.eng && eng_now < p.eng_parallel {
                         is_eng = true;
                         Self::engineer_for(v, fac.tier)
+                    } else if let Some(h) = self.salvage_factory_choice(v) {
+                        // Phase 125: salvage factions keep their haulers up with the salvagers.
+                        Some(h)
                     } else {
                         self.land_choice(v, fac)
                     }
@@ -3298,6 +3316,13 @@ impl Smart {
                 continue;
             }
             if idle && !self.idle_ready(e.id, tick, p.idle_delay) {
+                continue;
+            }
+            // Phase 125: salvage factions reclaim first with a share of their engineers.
+            if idle && let Some(wp) = self.salvage_reclaim_job(v, e) {
+                if out.push(Command::Reclaim { units: vec![e.id], x: wp.0, y: wp.1, queue: false }) {
+                    self.mark(&[e.id], tick);
+                }
                 continue;
             }
             match self.pick_job(v, e, false) {

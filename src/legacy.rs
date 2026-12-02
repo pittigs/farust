@@ -73,6 +73,7 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
     lb(21, "dda023104a7c09d996c42569dce10718ba5b8ddf", "Phase 101b campaign retune"),
     lb(22, "1b57294fead9c551dba8dd9ae023628860c9ad8b", "Phase 104 challenges (replay header v9)"),
     lb(23, "763ada81e61eebee868edd1d9325aa0e4398e0cb", "Phase 124 Verdant Bloom"),
+    lb(24, "3d6f8b1be59839213d3c8b07e213daffc3bf04a2", "Phase 125 Rustborn Salvage Fleets"),
 ];
 
 /// How a replay of `rules` is played.

@@ -349,6 +349,54 @@ largest wreck in the game (worth 80 % of its cost).
 - Counter-play for opponents: deny wrecks (fight on your ground, reclaim fast), snipe haulers,
   kill refineries/crawlers (a lost T3 Crawler is a big setback).
 
+### Implementation status (Phase 125)
+
+Shipped in the `farust-content` package: faction file `factions/rustborn/rustborn_faction.bp`,
+gameplay blueprints `units/rustborn_*/` generated from `src/rustborn/gameplay/gen_rustborn_units.py`,
+art in `factions/rustborn/` (9 hand-authored core units + 32 from the roster kit
+`src/rustborn/kit/author_rustborn_kit.py`), unit strings `loc/us/rustborn_units.lua`. Sim code:
+`src/skirmish/salvage.rs`; AI: `src/skirmish_ai/salvage.rs`. Status: **partial** — the roster,
+mechanics and AI are in; the win-rate band is met for 2 of 4 pairings on the exit sample and the
+reclaim share is 42.7 % (target ≥ 50 %); numbers in `docs/PLAN.md` Phase 125. What differs from
+the design above, and why:
+
+- **Tuned numbers**: reclaim 1.5× (design 2×), extractors 55 % (design 70 %), power 85 %; mobile
+  combat units are cheaper / tougher than FA (cost ×0.75, HP ×1.26, damage ×1.15) and T1
+  direct-fire range +2 m — at design values Rustborn lost every pairing (26–34 %).
+- **Holds** as designed (Picker 200, Hauler 1,500, Big Hauler 6,000, Foreman 1,000 → 3,000 with
+  Cargo Frame), delivered at Refineries, Crawlers, the Foreman, the Junk Yard and the Salvage
+  Carrier within 15 m; deliveries only credit what fits in storage (the rest waits in the hold).
+- **Crawlers** anchor / unanchor in 3 s and build at 50 % while unanchored; a move order
+  unanchors automatically. They are built by engineers at a site (like FA factories) and
+  arrive anchored. The Skyhooks are hovering land units that produce aircraft.
+- **Deployables**: Tripod, Flak Tripod (T1 / T2), Rail Tripod, Radar Mast, Reactor Truck T2 / T3
+  (and the Refinery's bonus) only work deployed; placed by engineers they arrive unfolded,
+  factory-built ones leave folded. The Crawler T2 declares 4 cargo slots (`Transport.CargoSlots`)
+  but carrying folded tripods was not exercised (no test, the AI does not use it).
+- **Hardpoints** (Clanker, Brawler, Rotor, Ironclad) as designed: 5 s, 10 % of the unit's cost,
+  at a Field Depot (20 m), Crawler (15 m) or the Foreman (12 m).
+- **Scrapper** and the 15 % rebuild discount near wrecks as designed (the discount applies to any
+  construction started within 10 m of a wreck).
+- **Scrap Leviathan** as designed (30 m auto-reclaim, 40k hold, T1 / T2 rebuilds at 50 % cost,
+  4 s, 2 per 10 s; foreign or structure wrecks give a Clanker / Brawler; dies into 80 %).
+- **Not built / simplified**: Hopper jump jets (a hover raider instead); Scrap Buggy's 100-mass
+  cargo; Tinker repairing from hold mass (normal repair); Smoke Truck's accuracy debuff (a 16 m
+  radar-stealth field instead); Magnet Truck's projectile pull (a deflector shield bubble);
+  Bulldozer pushing wrecks; Big Hauler and Skyhook Lifter carrying units / wrecks (the Lifter is
+  a normal transport); Junk Bomber leaves 40-mass scrap wrecks (as designed); Dreadnought's
+  turret rebuilding (regeneration instead); Salvage Carrier drones (auto-reclaim + drop-off
+  instead); Launch Rack and Interceptor Battery are static structures, not trucks; the Dirty
+  Bomb's wreck field (FA nuke damage); Foreman: Magnet Arm is a reclaim-rate upgrade (6×) instead
+  of pulling wrecks, Junk Shield and the Arc Weld overcharge are not built, Overclock costs
+  regeneration instead of heat damage. The Junk Yard pulps only mass props (an earlier draft
+  turned energy-only trees into mass; removed).
+- **AI**: generic hard AI through the roster slots plus `Ai.Salvage` (reclaim share, extra
+  salvage engineers, haulers per salvager) and `Ai.CounterBattery` (Slag Mortar against
+  observed enemy artillery): expansion before salvage, battlefield wrecks first, Foreman
+  reclaims at home, hauler retreat, refinery follows the salvagers, crawler fall-back, idle
+  deployables anchor, hardpoints from observed air / subs / short-ranged armies, Field Depot,
+  the Leviathan through the experimental planner (only with a large economy).
+
 ---
 
 ## The Lattice
@@ -490,11 +538,11 @@ Shipped in the `farust-content` package: faction file `factions/lattice/lattice_
   for the stun without failover; static nodes are stunnable (FA stun only hits mobiles).
 - **Phase Gates** as designed (same live network, 2 s charge, 50 % of the unit's energy cost
   paid over the charge, departure gate cools down 3 / 8 / 20 s by tier, experimentals and naval
-  units refused); a residual field does not connect gates. `Command::GateTransit` (tag 33).
+  units refused); a residual field does not connect gates. `Command::GateTransit` (tag 36).
 - **Lattice Wells** run only inside the army's primary network (the Commander's, else the
   largest); T2 120 E/s → 2.4 M/s, T3 1 800 E/s → 24 M/s.
 - **Conduit**: 90 m field, 200 supply, auto-tethers to the nearest own node of another network
-  within 120 m (or the node given by `Command::TetherNode`, tag 34); the 6 m corridor counts as
+  within 120 m (or the node given by `Command::TetherNode`, tag 37); the 6 m corridor counts as
   field; arc lattice chains to 8 enemies in 25 m. Its AA is a weak flak weapon.
 - **Field detection**: live fields (and Listening Array radii 35 / 55 / 80 m) reveal cloaked
   enemies inside them (omni mask).
@@ -585,6 +633,28 @@ Phase 124 additions (generic, for Phases 125–126 too):
 - A mod / content package may ship `loc/<LANG>/*.lua` string tables (loaded like the loose
   `loc/` folders of the game directory).
 
+Phase 125 additions (generic salvage hooks; `src/skirmish/salvage.rs`):
+
+- `Mechanics.Salvage = { ReclaimRatePct, WreckRetentionPct, DeliveryRadius, TransferRadius,
+  MobileBuildPct, WreckDiscountPct, WreckDiscountRadius, ScrapReturnPct }`: the faction's
+  reclaim rate, the wreck value of units it kills (FA 81 %), the radius in which holds are
+  delivered to drop-offs / handed to haulers, the build rate of unanchored mobile factories,
+  the discount for starting construction near a wreck, and what scrapping returns.
+- `Ai.Salvage = { ReclaimSharePct, ExtraEngineers, SalvagersPerHauler, MaxHaulers }`: how the
+  AI plays it (defaults 60 / 3 / 3 / 8).
+- Roster slots `Hauler`, `Refinery` (role `MassStorage`), `FieldDepot` (role `EngStation`),
+  `JunkYard`.
+- Unit blueprints: `Salvage = { HoldCapacity, ReclaimMultPct, DropOff, DeliveryBonusPct,
+  IsHauler, ServiceRadius, PropHarvestRadius, PropHarvestRate, PropHarvestYieldPct,
+  AutoReclaimRadius, AutoReclaimRate, WreckPct, ReclaimHealRadius, AmmoMassPerShot,
+  WreckBombMass, Rebuild = { Radius, CostPct, Seconds, MaxTier, CapPerWindow, WindowSeconds,
+  FallbackT1, FallbackT2 } }`, `Deploy = { Mode = 'Factory' | 'Turret' | 'Power' | 'Radar' |
+  'Refinery', Seconds, StartDeployed, MovingBuildPct }` (category `DEPLOYABLE` + `MOBILE` keeps
+  the structure role of a mobile unit), `Hardpoints = { CostPct, SwapSeconds, Options = { {
+  Name, Weapon = { .. } }, .. } }` (option 0 = default loadout), `Transport.CargoSlots` for land
+  carriers. Enhancement keys `NewHoldCap`, `NewReclaimMultPct`.
+- Commands `Deploy`, `SwapHardpoint`, `ScrapUnit` (replay / net tags 33–35).
+
 Phase 126 additions (control fields, The Lattice):
 
 - `Mechanics.ControlField = { UpdateTicks, DecayPermille, OutsideSpeedPct, OvercapRofPct,
@@ -608,7 +678,7 @@ Roster slots: `Commander Factory Extractor Generator PointDefense Radar Engineer
 (required, directly or through `Base`), `AirFactory NavalFactory Hydro MassStorage EnergyStorage
 Shield AntiAir TacticalMissile StrategicMissile TacticalDefense StrategicDefense Experimental
 T2/T3LandFactory T2/T3AirFactory T2/T3NavalFactory T2/T3Extractor T2/T3Generator T3Shield
-T2AntiAir T2/T3Engineer RootNode T2LandUnits T3LandUnits AirUnits NavalUnits ExtraProducible
+T2AntiAir T2/T3Engineer RootNode Hauler Refinery FieldDepot JunkYard T2LandUnits T3LandUnits AirUnits NavalUnits ExtraProducible
 ExtraBuildable`. Build trees per factory / engineer tier are not listed: they are derived from
 the units' `BuildableCategory` (Phase 24) within the faction's `Category`, so a mod faction's own
 unit blueprints (with Phase 89 buffs, auras, teleport, enhancement weapons) join it through their

@@ -101,6 +101,7 @@ pub const ENV_VARS: &[EnvVar] = &[
     ),
     // --- developer / benchmarking ------------------------------------------------------
     env("FARUST_PROFILE_EXIT", Class::Dev, "print the profiler span table on exit"),
+    env("FARUST_DUMP_TYPES", Class::Dev, "`skirmish` prints each army's living units by type at the end"),
     env("FARUST_PARTICLES", Class::Dev, "=cpu forces the CPU particle fallback"),
     env("FARUST_CPU_PARTICLES", Class::Dev, "slot budget of the CPU particle fallback"),
     env("FARUST_CULL", Class::Dev, "=cpu forces CPU frustum culling"),

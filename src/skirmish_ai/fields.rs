@@ -54,7 +54,7 @@ const LEASH_PCT: i64 = 80;
 /// A destination closer than this share of a source radius counts as inside (percent).
 const INSIDE_PCT: i64 = 85;
 /// Minimum distance (m) a gate jump must save to be worth its energy.
-const GATE_SAVE: i64 = 70;
+const GATE_SAVE: i64 = 50;
 
 fn field_spec<'a>(w: &'a Skirmish, u: &Unit) -> Option<&'a crate::skirmish::fields::FieldUnitSpec> {
     w.catalog().get(&u.type_id).map(|t| &t.ext.layer.field)
@@ -94,17 +94,6 @@ fn offset_side(a: (i64, i64), b: (i64, i64), side: i64) -> (i64, i64) {
 }
 
 impl Smart {
-    /// Tuning override (`FARUST_FIELD_AI=a,b,..` while balancing; index `i`), else `def`.
-    fn field_knob(&self, i: usize, def: i64) -> i64 {
-        static KNOBS: std::sync::OnceLock<Vec<Option<i64>>> = std::sync::OnceLock::new();
-        let k = KNOBS.get_or_init(|| {
-            std::env::var("FARUST_FIELD_AI")
-                .map(|s| s.split(',').map(|x| x.trim().parse().ok()).collect())
-                .unwrap_or_default()
-        });
-        k.get(i).copied().flatten().unwrap_or(def)
-    }
-
     /// Whether this army plays a control-field faction.
     pub(super) fn field_faction(&self, w: &Skirmish) -> bool {
         w.field_rule(self.army).is_some()
@@ -194,7 +183,7 @@ impl Smart {
     /// drain any amount of power and keep every engineer on generators); past that point mass
     /// comes from extractors and Lattice Wells.
     pub(super) fn field_wants(&self, v: &mut View) {
-        if self.field_faction(v.w) && v.inc_e > self.field_knob(4, E_PER_M) * v.inc_m.max(100) {
+        if self.field_faction(v.w) && v.inc_e > E_PER_M * v.inc_m.max(100) {
             v.want.pgens = 0;
         }
     }
@@ -240,6 +229,18 @@ impl Smart {
                 .filter(|m| !self.static_covers(w, pos(m), 2 * U))
                 .min_by_key(|m| (d2(pos(m), pos(b)), m.id))
                 .map(|m| pos(m));
+            // Every extractor covered: extend the commander's network one node towards the
+            // enemy (touching fields join), so gates and drones reach further.
+            let bare = bare.or_else(|| {
+                let acu_net = v.acu.map(|a| a.lay.field.net_id).filter(|n| *n != 0)?;
+                let lead = w
+                    .units()
+                    .filter(|u| u.alive && u.army == me && u.role.is_structure() && u.lay.field.net_id == acu_net)
+                    .filter(|u| w.catalog().get(&u.type_id).is_some_and(|t| field_radius_of(t, u) > 0))
+                    .min_by_key(|u| (d2(pos(u), target), u.id))?;
+                let p = toward(pos(lead), target, r * 17 / 10);
+                (self.tm().surface_threat(p, 30 * U) <= v.p.mex_danger).then_some(toward(p, target, -(r / 3)))
+            });
             if r > 0
                 && statics < 2 + v.mexes.len() / 2
                 && let Some(m) = bare
@@ -272,23 +273,33 @@ impl Smart {
                 }
             }
             let target = v.focus.map(|(_, p)| p).unwrap_or(v.start);
-            let anchor = if gates.is_empty() {
+            // Home gate: the one nearest the start; a second gate in the home gate's current
+            // network (networks split and merge as nodes move and die), at most four in all.
+            let home = gates.iter().copied().min_by_key(|p| (d2(*p, v.start), p.0, p.1));
+            let anchor = match home {
                 // Home gate at the rally point (drones gather there; open ground).
-                Some(v.gather)
-            } else if gates.len() == 1 {
-                // The static node closest to the enemy, far enough from the home gate.
-                w.units()
-                    .filter(|u| {
-                        u.alive
-                            && u.army == me
-                            && u.role.is_structure()
-                            && w.catalog().get(&u.type_id).is_some_and(|t| field_radius_of(t, u) > 0)
-                            && d2(pos(u), gates[0]) >= sq(110 * U)
-                    })
-                    .min_by_key(|u| (d2(pos(u), target), u.id))
-                    .map(pos)
-            } else {
-                None
+                None => Some(v.gather),
+                Some(h) => {
+                    let net = w.field_net_at(me, h);
+                    let in_net = gates.iter().filter(|p| net != 0 && w.field_net_at(me, **p) == net).count();
+                    if in_net >= 2 || gates.len() >= 4 {
+                        None
+                    } else {
+                        // The static node closest to the enemy in that network, away from home.
+                        w.units()
+                            .filter(|u| {
+                                u.alive
+                                    && u.army == me
+                                    && u.role.is_structure()
+                                    && net != 0
+                                    && u.lay.field.net_id == net
+                                    && w.catalog().get(&u.type_id).is_some_and(|t| field_radius_of(t, u) > 0)
+                                    && d2(pos(u), h) >= sq(GATE_SAVE * U)
+                            })
+                            .min_by_key(|u| (d2(pos(u), target), u.id))
+                            .map(pos)
+                    }
+                }
             };
             let site = anchor.and_then(|a| self.find_site(v, &gate, a, 14));
             if let Some(s) = site {
@@ -298,7 +309,7 @@ impl Smart {
         }
         // 3. Lattice Wells: mass from energy once the economy is energy-rich (T3 well with a
         //    T3 builder); the wells' drain lowers the energy income again.
-        let ratio = self.field_knob(4, E_PER_M);
+        let ratio = E_PER_M;
         let wells: [(SlotPick, u8); 2] = [(|r| &r.t3_lattice_well, 3), (|r| &r.lattice_well, 2)];
         for (pick, tier) in wells {
             let Some(ty) = slot(w, f, pick) else { continue };
@@ -361,7 +372,7 @@ impl Smart {
                 nodes += 1;
             }
         }
-        let want = (1 + drones / self.field_knob(3, DRONES_PER_NODE).max(1) as usize).min(8);
+        let want = (1 + drones / DRONES_PER_NODE.max(1) as usize).min(8);
         if nodes < want { Some(pick.clone()) } else { choice }
     }
 
@@ -428,7 +439,7 @@ impl Smart {
                 .min_by_key(|k| (d2(k.pos, c), k.id))
                 .map(|k| k.pos)
                 .unwrap_or(dir_to);
-            toward(c, foe, r_avg * self.field_knob(0, NODE_LEAD_PCT) / 100)
+            toward(c, foe, r_avg * NODE_LEAD_PCT / 100)
         } else {
             v.gather
         };
@@ -456,7 +467,7 @@ impl Smart {
 
         // 2. Leash: drone parts of this think's movement orders go to points inside a field;
         //    nodes are taken out of them.
-        let leash_pct = self.field_knob(1, LEASH_PCT);
+        let leash_pct = LEASH_PCT;
         let inside = |p: (i64, i64)| srcs.iter().any(|s| d2(s.pos, p) <= sq(s.r * INSIDE_PCT / 100));
         let leash = |p: (i64, i64)| -> (i64, i64) {
             if inside(p) || srcs.is_empty() {
@@ -507,8 +518,7 @@ impl Smart {
                 cmds.push(make(plain, (x, y)));
             }
             if !bound.is_empty() {
-                let p = if self.field_knob(2, 1) == 0 { (x, y) } else { leash((x, y)) };
-                cmds.push(make(bound, p));
+                cmds.push(make(bound, leash((x, y))));
             }
         }
         out.cmds = cmds;
@@ -567,13 +577,13 @@ impl Smart {
                             u.tier <= 3
                                 && u.domain != NavDomain::Air
                                 && u.domain != NavDomain::Naval
-                                && d2(pos(u), pos(home)) <= sq(30 * U)
+                                && d2(pos(u), pos(home)) <= sq(40 * U)
                                 && !matches!(u.orders.front(), Some(UnitOrder::GateTransit { .. }))
                         })
                         .map(|u| u.id)
                         .collect();
                     ids.truncate(8);
-                    if ids.len() >= 3 {
+                    if ids.len() >= 2 {
                         out.cmds.push(Command::GateTransit {
                             units: ids.clone(),
                             from_gate: home.id,

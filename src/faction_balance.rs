@@ -9,6 +9,10 @@
 //! a run is reproducible from its flags and its per-game hashes. Mod factions come from the
 //! enabled mods (`--mod DIR`).
 //!
+//! Phase 125: `--reclaim-share MINUTES` instead plays every game only to that minute and
+//! reports which share of the tested faction's credited mass came from reclaim
+//! ([`reclaim_share`]).
+//!
 //! The Phase 124 exit uses it on the five two-player FA maps ([`DEFAULT_MAPS`]) with 5 maps × 20 seeds × 2 sides = 200 hard-AI games per
 //! pairing and a 45–55 % band.
 
@@ -87,6 +91,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let mut threads = jobs::default_thread_count();
     let mut json: Option<PathBuf> = None;
     let mut band = (45.0f64, 55.0f64);
+    let mut reclaim_minutes: Option<u64> = None;
     let mut i = 2;
     while i < args.len() {
         let a = args[i].as_str();
@@ -103,6 +108,9 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                 let v = value(args, &mut i, a)?;
                 let (lo, hi) = v.split_once('-').ok_or("--band expects LO-HI (percent)")?;
                 band = (lo.parse().map_err(|_| "invalid --band")?, hi.parse().map_err(|_| "invalid --band")?);
+            }
+            "--reclaim-share" => {
+                reclaim_minutes = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --reclaim-share")?)
             }
             "--mod" | "--victory" | "--unit-cap" | "--share" | "--mode" => i += 1,
             f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for faction-balance")),
@@ -140,6 +148,9 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
         Ok(Skirmish::on_map(catalog.clone(), &map_ctx[g.map], &[(0, g.factions.0), (1, g.factions.1)], g.seed)?
             .with_options(options))
     };
+    if let Some(minutes) = reclaim_minutes {
+        return reclaim_share(&faction, fi, &opps, &map_ctx, &seed_list, level, minutes, threads, json, &make);
+    }
     println!(
         "faction-balance: {faction} vs {} | {} AI both sides | maps {maps} | seeds {seeds} | 2 sides => {} games per pairing | max {max_ticks} ticks | {threads} threads",
         opps.iter().map(|o| o.0.as_str()).collect::<Vec<_>>().join(","),
@@ -214,6 +225,110 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "{{\"faction\":\"{faction}\",\"ai\":\"{}\",\"maps\":\"{maps}\",\"seeds\":\"{seeds}\",\"max_ticks\":{max_ticks},\"pairings\":[{}],\"games\":[{}]}}",
             level.name(),
             summary.join(","),
+            rows.join(",")
+        )
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Phase 125: plays every pairing game to `minutes` (or its end, if earlier) and reports the
+/// tested faction's mass split: `Army::mass_from_income` (extractors, commander, fabricators;
+/// gross per tick) vs `Army::mass_from_reclaim` (reclaim credited to storage: direct reclaim,
+/// hold deliveries, prop conversion and scrapyard intake). Mass still sitting in holds is not
+/// counted. Same deterministic matches as the win-rate runs.
+#[allow(clippy::too_many_arguments)]
+pub fn reclaim_share(
+    faction: &str,
+    fi: usize,
+    opps: &[(String, usize)],
+    map_ctx: &[MapContext],
+    seeds: &[u64],
+    level: Difficulty,
+    minutes: u64,
+    threads: usize,
+    json: Option<PathBuf>,
+    make: &crate::ai_tune::WorldFn<'_>,
+) -> Result<(), String> {
+    let stop = minutes * 60 * crate::sim::TICK_HZ;
+    let who = Contestant::level(level);
+    println!(
+        "reclaim-share: {faction} vs {} | {} AI both sides | {} maps x {} seeds x 2 sides | to {minutes}:00 | {threads} threads",
+        opps.iter().map(|o| o.0.as_str()).collect::<Vec<_>>().join(","),
+        level.name(),
+        map_ctx.len(),
+        seeds.len()
+    );
+    let mut rows = Vec::new();
+    let mut all = (0i64, 0i64, 0usize, 0usize, 0usize);
+    for (key, oi) in opps {
+        let games = pairing_games(map_ctx.len(), seeds, fi, *oi);
+        let res = jobs::par_map_ordered(&games, threads, |_, g| {
+            let mut w = make(g)?;
+            let mut a0 = who.ai(0);
+            let mut a1 = who.ai(1);
+            while w.tick() < stop && w.result().is_none() {
+                a0.think(&mut w);
+                a1.think(&mut w);
+                w.step();
+            }
+            let side: u8 = if g.factions.0 == fi { 0 } else { 1 };
+            let a = w.army(side).ok_or("army missing")?;
+            Ok::<_, String>((a.mass_from_income, a.mass_from_reclaim, w.tick(), w.state_hash()))
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, String>>()?;
+        let (mut inc, mut rec, mut full, mut over) = (0i64, 0i64, 0usize, 0usize);
+        let mut per_map = vec![(0i64, 0i64); map_ctx.len()];
+        for (g, r) in games.iter().zip(&res) {
+            let (i, rc, ticks, hash) = *r;
+            let share = 100.0 * rc as f64 / (i + rc).max(1) as f64;
+            if ticks >= stop {
+                full += 1;
+                inc += i;
+                rec += rc;
+                per_map[g.map].0 += i;
+                per_map[g.map].1 += rc;
+                if share >= 50.0 {
+                    over += 1;
+                }
+            }
+            rows.push(format!(
+                "{{\"vs\":\"{key}\",\"map\":\"{}\",\"seed\":{},\"side\":{},\"ticks\":{ticks},\"income_mass\":{:.1},\"reclaim_mass\":{:.1},\"reclaim_pct\":{share:.2},\"hash\":\"{hash:016x}\"}}",
+                map_ctx[g.map].map_id,
+                g.seed,
+                if g.factions.0 == fi { 0 } else { 1 },
+                i as f64 / crate::sim::SCALE as f64,
+                rc as f64 / crate::sim::SCALE as f64,
+            ));
+        }
+        let pct = 100.0 * rec as f64 / (inc + rec).max(1) as f64;
+        println!(
+            "{faction} vs {key:<9} {full}/{} games reached {minutes}:00 | mass from reclaim {pct:5.1} % (pooled: {:.0} reclaim / {:.0} income) | games >= 50 %: {over}/{full}",
+            games.len(),
+            rec as f64 / crate::sim::SCALE as f64,
+            inc as f64 / crate::sim::SCALE as f64
+        );
+        for (m, (i, r)) in per_map.iter().enumerate() {
+            println!("    {:<9} {:5.1} %", map_ctx[m].map_id, 100.0 * *r as f64 / (*i + *r).max(1) as f64);
+        }
+        all.0 += inc;
+        all.1 += rec;
+        all.2 += full;
+        all.3 += over;
+        all.4 += games.len();
+    }
+    let pct = 100.0 * all.1 as f64 / (all.0 + all.1).max(1) as f64;
+    println!(
+        "result: {faction} mass from reclaim at {minutes}:00 = {pct:.1} % pooled over {} of {} games; {} games >= 50 %",
+        all.2, all.4, all.3
+    );
+    if let Some(path) = json {
+        let mut f = std::fs::File::create(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
+        writeln!(
+            f,
+            "{{\"faction\":\"{faction}\",\"ai\":\"{}\",\"minutes\":{minutes},\"reclaim_pct\":{pct:.2},\"games\":[{}]}}",
+            level.name(),
             rows.join(",")
         )
         .map_err(|e| format!("write {}: {e}", path.display()))?;

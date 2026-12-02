@@ -1,6 +1,7 @@
 //! Phase 20 front-end shell: Main Menu, Skirmish, Multiplayer (Host/Join/Lobby), Replays,
 //! and Options on a single `winit` event loop that hands over cleanly to `play::PlayApp`.
 
+mod analysis_screen;
 mod campaign_screens;
 mod challenge_screens;
 mod first_run_screens;
@@ -174,6 +175,8 @@ pub enum ScreenId {
     ChallengeResult,
     /// Phase 104: local achievements and their progress.
     Achievements,
+    /// Phase 105: post-game AI coach analysis (eco curves vs reference, leaks, timings, trades).
+    Analysis,
 }
 
 impl FromStr for ScreenId {
@@ -205,8 +208,9 @@ impl FromStr for ScreenId {
             "challenges" | "challenge" => Ok(ScreenId::Challenges),
             "challenge-result" => Ok(ScreenId::ChallengeResult),
             "achievements" => Ok(ScreenId::Achievements),
+            "analysis" | "coach" => Ok(ScreenId::Analysis),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements)"
+                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis)"
             )),
         }
     }
@@ -224,6 +228,8 @@ pub struct MenuOptions {
     pub connect_lobby: Option<String>,
     /// Phase 93: Options tab to open (`--tab graphics|audio|...`).
     pub options_tab: Option<options_screen::OptTab>,
+    /// Phase 105: optional replay file to analyze immediately (`--screen analysis --replay FILE`).
+    pub replay: Option<PathBuf>,
 }
 
 /// Phase 93: parses an Options tab name (`--tab`).
@@ -433,12 +439,23 @@ enum Action {
     // Replays
     SelectReplay(usize),
     VerifyReplay,
+    /// Phase 105: open the AI coach Analysis screen for the selected replay.
+    AnalyzeReplay,
     WatchReplay,
     WatchReplayBookmark(usize),
     RefreshReplays,
     ClearReplaySearch,
     ShareReplay,
     DownloadReplay,
+    // Phase 105 Analysis screen
+    AnalysisPlayer(usize),
+    AnalysisSeries(crate::coach::CoachSeries),
+    AnalysisTab(analysis_screen::AnalysisTab),
+    AnalysisFinding(usize),
+    AnalysisDetailRow(usize),
+    AnalysisScroll(i32),
+    AnalysisWatch,
+    AnalysisBack,
     // Phase 51 Mod Manager
     SelectMod(usize),
     ToggleMod(usize),
@@ -551,6 +568,8 @@ struct MenuState {
     steam: steam_screen::SteamUi,
     /// Phase 104: challenge / achievement screens.
     challenges: challenge_screens::ChallengePage,
+    /// Phase 105: post-game AI coach analysis screen.
+    analysis: analysis_screen::AnalysisPage,
 }
 
 impl MenuState {
@@ -642,6 +661,7 @@ impl MenuState {
             update: patch_notes_screen::UpdatePage::default(),
             steam: steam_screen::SteamUi::default(),
             challenges: challenge_screens::ChallengePage::new(&settings.player_name, !cfg!(test)),
+            analysis: analysis_screen::AnalysisPage::default(),
         };
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
@@ -649,6 +669,29 @@ impl MenuState {
         }
         match st.screen {
             ScreenId::Challenges | ScreenId::Achievements | ScreenId::ChallengeResult => st.navigate(st.screen),
+            ScreenId::Analysis => {
+                if let Some(ref rp) = opts.replay {
+                    if opts.snapshot.is_some() {
+                        match analysis_screen::analyze_replay_sync(game_dir, rp) {
+                            Ok((rep, report)) => st.analysis.set_ready(Some(rep), Vec::new(), report, None),
+                            Err(e) => {
+                                st.analysis.view = analysis_screen::AnalysisView::Error(e.clone());
+                                st.set_status(e, true);
+                            }
+                        }
+                    } else {
+                        match Replay::load(rp) {
+                            Ok(rep) => {
+                                st.analysis.start_async(game_dir.to_path_buf(), rep, Vec::new(), None, ScreenId::Main)
+                            }
+                            Err(e) => {
+                                st.analysis.view = analysis_screen::AnalysisView::Error(e.clone());
+                                st.set_status(e, true);
+                            }
+                        }
+                    }
+                }
+            }
             ScreenId::Briefing => st.navigate(ScreenId::Briefing),
             ScreenId::Campaign => st.navigate(ScreenId::Campaign),
             ScreenId::Profile => {
@@ -1292,6 +1335,7 @@ impl MenuState {
             ScreenId::Challenges => self.draw_challenges(c),
             ScreenId::ChallengeResult => self.draw_challenge_result(c),
             ScreenId::Achievements => self.draw_achievements(c),
+            ScreenId::Analysis => self.draw_analysis(c),
         }
     }
 
@@ -1317,6 +1361,7 @@ impl MenuState {
             ScreenId::Challenges => self.challenge_widgets(w, h),
             ScreenId::ChallengeResult => self.challenge_result_widgets(w, h),
             ScreenId::Achievements => self.achievement_widgets(w, h),
+            ScreenId::Analysis => self.analysis_widgets(w, h),
         }
     }
 
@@ -2125,8 +2170,9 @@ impl MenuState {
         out.push((f.footer_button(0, false, 150.0), Action::BackToMain));
         out.push((f.footer_button(1, false, 150.0), Action::RefreshReplays));
         if has_sel {
-            out.push((f.footer_button(1, true, 180.0), Action::VerifyReplay));
-            out.push((f.footer_button(0, true, 180.0), Action::WatchReplay));
+            out.push((f.footer_button(2, true, 155.0), Action::VerifyReplay));
+            out.push((f.footer_button(1, true, 155.0), Action::AnalyzeReplay));
+            out.push((f.footer_button(0, true, 155.0), Action::WatchReplay));
         }
         out
     }
@@ -2363,11 +2409,13 @@ impl MenuState {
                 Action::BackToMain => c.button(r, "BACK", st),
                 Action::RefreshReplays => c.button(r, "REFRESH", st),
                 // Phase 96: replays of other sim rules run in their archived build.
-                Action::VerifyReplay if legacy_sel => c.button(r, "VERIFY (LEGACY BUILD)", st),
-                Action::WatchReplay if legacy_sel => {
-                    c.button(r, "WATCH (LEGACY BUILD)", WState { primary: true, ..st })
+                Action::VerifyReplay if legacy_sel => c.button(r, "VERIFY (LEGACY)", st),
+                Action::AnalyzeReplay if legacy_sel => {
+                    c.button(r, &crate::loc::tr("coach.btn", "ANALYSIS"), WState { disabled: true, ..st })
                 }
+                Action::WatchReplay if legacy_sel => c.button(r, "WATCH (LEGACY)", WState { primary: true, ..st }),
                 Action::VerifyReplay => c.button(r, "VERIFY HASH", st),
+                Action::AnalyzeReplay => c.button(r, &crate::loc::tr("coach.btn", "ANALYSIS"), st),
                 Action::WatchReplay => c.button(r, "WATCH REPLAY", WState { primary: true, ..st }),
                 _ => {}
             }
@@ -2724,6 +2772,14 @@ impl MenuState {
             | Action::ChallengeWatch
             | Action::ChallengeRetry
             | Action::ChallengeBack => return self.challenge_click(act),
+            Action::AnalysisPlayer(_)
+            | Action::AnalysisSeries(_)
+            | Action::AnalysisTab(_)
+            | Action::AnalysisFinding(_)
+            | Action::AnalysisDetailRow(_)
+            | Action::AnalysisScroll(_)
+            | Action::AnalysisWatch
+            | Action::AnalysisBack => return self.analysis_click(act),
             Action::StartTutorial => return MenuEvent::StartTutorial,
             Action::RunFirstRun => self.start_first_run(true),
             Action::FrNext
@@ -2980,6 +3036,42 @@ impl MenuState {
                     match Replay::load(&it.path) {
                         Ok(rep) => return MenuEvent::StartReplay(Box::new(rep), it.entry.bookmarks, None),
                         Err(e) => self.set_status(format!("Cannot open replay: {e}"), true),
+                    }
+                }
+            }
+            Action::AnalyzeReplay => {
+                if let Some(it) = self.replays.get(self.replay_selected).cloned() {
+                    if let Some(msg) = crate::legacy::refusal(&it.path, it.entry.rules) {
+                        self.set_status(msg, true);
+                    } else {
+                        match Replay::load(&it.path) {
+                            Ok(rep) => {
+                                let focus = crate::achievements::perspective_of(&rep);
+                                self.analysis.start_async(
+                                    self.game_dir.clone(),
+                                    rep,
+                                    it.entry.bookmarks,
+                                    focus,
+                                    ScreenId::Replays,
+                                );
+                                self.navigate(ScreenId::Analysis);
+                                self.set_status(
+                                    format!(
+                                        "{} {}...",
+                                        crate::loc::tr("coach.analyzing", "Analyzing"),
+                                        it.entry.map_id
+                                    ),
+                                    false,
+                                );
+                            }
+                            Err(e) => self.set_status(
+                                crate::coach::fmt_loc(
+                                    &crate::loc::tr("coach.cannot_analyze", "Cannot analyze replay: {e}"),
+                                    &[("e", &e)],
+                                ),
+                                true,
+                            ),
+                        }
                     }
                 }
             }
@@ -3413,6 +3505,14 @@ enum MenuEvent {
     SettingsChanged,
     StartSkirmish(crate::lobby::LobbyLaunch),
     StartReplay(Box<Replay>, Vec<Bookmark>, Option<usize>),
+    /// Phase 105: open a replay seeking directly to `tick` and focusing the camera on `pos`.
+    StartReplayAt {
+        replay: Box<Replay>,
+        bookmarks: Vec<Bookmark>,
+        tick: u64,
+        pos: Option<(i64, i64)>,
+        label: String,
+    },
     /// Phase 67: start the briefed campaign operation.
     StartCampaign(crate::campaign::Launch),
     /// Phase 104: play a challenge (its mission source).
@@ -3520,10 +3620,34 @@ impl ShellApp {
             let unlocked = s.toasts.iter().map(|t| t.name.clone()).collect();
             self.state.finish_challenge(s.challenge_result.clone(), unlocked);
         }
+        let analysis_handoff = if exit == PlayExit::ToAnalysis
+            && let ActiveMode::Match(ref mut play) = self.active
+        {
+            play.take_analysis_replay()
+        } else {
+            None
+        };
         match exit {
             PlayExit::ToMenu => {
                 self.state.close_mp_session();
                 self.state.navigate(self.state.screen);
+                if let Err(e) = self.open_menu_window(event_loop) {
+                    self.init_err = Some(e);
+                    event_loop.exit();
+                }
+            }
+            PlayExit::ToAnalysis => {
+                self.state.close_mp_session();
+                if let Some((rep, focus)) = analysis_handoff {
+                    self.state.analysis.start_async(
+                        self.state.game_dir.clone(),
+                        rep,
+                        Vec::new(),
+                        focus,
+                        ScreenId::Main,
+                    );
+                }
+                self.state.navigate(ScreenId::Analysis);
                 if let Err(e) = self.open_menu_window(event_loop) {
                     self.init_err = Some(e);
                     event_loop.exit();
@@ -3647,6 +3771,16 @@ impl ShellApp {
                 match build_replay_from_menu(&self.state.game_dir, *rep, bookmarks, jump_bm) {
                     Ok((mut sess, map, meshes)) => {
                         sess.muted = self.state.settings.master_volume == 0;
+                        self.enter_match(event_loop, sess, map, meshes);
+                    }
+                    Err(e) => self.state.set_status(format!("Replay failed: {e}"), true),
+                }
+            }
+            MenuEvent::StartReplayAt { replay, bookmarks, tick, pos, label } => {
+                match build_replay_from_menu(&self.state.game_dir, *replay, bookmarks, None) {
+                    Ok((mut sess, map, meshes)) => {
+                        sess.muted = self.state.settings.master_volume == 0;
+                        sess.seek_and_focus(tick, pos, &label);
                         self.enter_match(event_loop, sess, map, meshes);
                     }
                     Err(e) => self.state.set_status(format!("Replay failed: {e}"), true),
@@ -3802,6 +3936,8 @@ impl ApplicationHandler for ShellApp {
         let bench_dirty = self.state.poll_bench();
         // Phase 96: update check / legacy replay worker.
         let update_dirty = self.state.poll_update();
+        // Phase 105: post-game analysis worker.
+        let analysis_dirty = self.state.poll_analysis();
         if !matches!(ev, MenuEvent::None) {
             self.handle_menu_event(event_loop, ev);
         }
@@ -3814,6 +3950,7 @@ impl ApplicationHandler for ShellApp {
                 || first_run_dirty
                 || bench_dirty
                 || update_dirty
+                || analysis_dirty
             {
                 gpu.window.request_redraw();
             }
@@ -3822,7 +3959,8 @@ impl ApplicationHandler for ShellApp {
                 && !self.state.profile.busy()
                 && !self.state.browser.busy()
                 && !self.state.mod_browser.busy()
-                && !self.state.update.busy();
+                && !self.state.update.busy()
+                && !self.state.analysis.busy();
             let wait_ms = if idle { 100 } else { 20 };
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(wait_ms)));
         }
@@ -4563,6 +4701,8 @@ mod tests {
         assert_eq!(ScreenId::from_str("mod-browser").unwrap(), ScreenId::ModBrowser);
         assert_eq!(ScreenId::from_str("first-run").unwrap(), ScreenId::FirstRun(FirstRunStep::Install));
         assert_eq!(ScreenId::from_str("first-run-start").unwrap(), ScreenId::FirstRun(FirstRunStep::Start));
+        assert_eq!(ScreenId::from_str("analysis").unwrap(), ScreenId::Analysis);
+        assert_eq!(ScreenId::from_str("coach").unwrap(), ScreenId::Analysis);
         assert!(ScreenId::from_str("bogus").is_err());
     }
 
@@ -4600,6 +4740,9 @@ mod tests {
         });
         st.recompute_mod_conflicts();
 
+        let (af_rep, af_report) = analysis_screen::analysis_screen_fixture();
+        st.analysis.set_ready(Some(af_rep), Vec::new(), af_report, Some(0));
+
         for screen in [
             ScreenId::Main,
             ScreenId::Skirmish,
@@ -4615,6 +4758,7 @@ mod tests {
             ScreenId::Challenges,
             ScreenId::ChallengeResult,
             ScreenId::Achievements,
+            ScreenId::Analysis,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -4743,6 +4887,8 @@ mod tests {
             0,
         ));
         st.start_host_lobby("127.0.0.1:0").unwrap();
+        let (af_rep, af_report) = analysis_screen::analysis_screen_fixture();
+        st.analysis.set_ready(Some(af_rep), Vec::new(), af_report, Some(0));
         for fidx in 0..FACTION_KEYS.len() {
             st.settings.default_faction = fidx;
             st.draft.default_faction = fidx;
@@ -4761,6 +4907,7 @@ mod tests {
                 ScreenId::Challenges,
                 ScreenId::ChallengeResult,
                 ScreenId::Achievements,
+                ScreenId::Analysis,
             ] {
                 st.screen = screen;
                 let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -5112,6 +5259,7 @@ mod tests {
             ScreenId::Challenges,
             ScreenId::ChallengeResult,
             ScreenId::Achievements,
+            ScreenId::Analysis,
             ScreenId::FirstRun(FirstRunStep::Install),
             ScreenId::FirstRun(FirstRunStep::Browse),
             ScreenId::FirstRun(FirstRunStep::Hardware),
@@ -5151,6 +5299,8 @@ mod tests {
         st.navigate(ScreenId::Replays);
         assert_eq!(st.replays.len(), 20);
         challenge_screen_fixture(&mut st);
+        let (af_rep, af_report) = analysis_screen::analysis_screen_fixture();
+        st.analysis.set_ready(Some(af_rep), Vec::new(), af_report, Some(0));
         let mut errors = Vec::new();
         for screen in screens {
             st.screen = screen;
@@ -5607,5 +5757,74 @@ mod tests {
         let back = st.achievement_widgets(1280.0, 720.0)[0].0;
         st.click(1280.0, 720.0, back.center().0, back.center().1);
         assert_eq!(st.screen, ScreenId::Challenges);
+    }
+
+    #[test]
+    fn analysis_screen_flows_and_jumps_to_replay_finding() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        // Replay Vault exposes the ANALYSIS button when a replay is selected.
+        let entry = sample_vault_entry("match.farust-replay", "SCMP_001");
+        st.vault_index.entries.push(entry.clone());
+        st.replays.push(ReplayItem {
+            path: PathBuf::from("/tmp/match.farust-replay"),
+            thumb_key: "rthumb:1".into(),
+            entry,
+        });
+        st.navigate(ScreenId::Replays);
+        let rws = st.replay_widgets(1280.0, 720.0);
+        assert!(rws.iter().any(|(_, a)| *a == Action::AnalyzeReplay), "Replays screen has ANALYSIS button");
+
+        // Load a real analyzed synthetic replay onto the Analysis screen.
+        let (rep, report) = analysis_screen::analysis_screen_fixture();
+        let expected_tick = report.player(0).unwrap().findings[0].start_tick;
+        st.analysis.return_to = ScreenId::Replays;
+        st.analysis.set_ready(Some(rep.clone()), Vec::new(), report, Some(0));
+        st.navigate(ScreenId::Analysis);
+
+        // Switch series and detail tabs cleanly.
+        let ws = st.analysis_widgets(1280.0, 720.0);
+        let series_btn =
+            ws.iter().find(|(_, a)| *a == Action::AnalysisSeries(crate::coach::CoachSeries::ArmyValue)).unwrap().0;
+        st.click(1280.0, 720.0, series_btn.center().0, series_btn.center().1);
+        assert_eq!(st.analysis.series, crate::coach::CoachSeries::ArmyValue);
+
+        for tab in analysis_screen::AnalysisTab::ALL {
+            let ws = st.analysis_widgets(1280.0, 720.0);
+            let tb = ws.iter().find(|(_, a)| *a == Action::AnalysisTab(tab)).unwrap().0;
+            st.click(1280.0, 720.0, tb.center().0, tb.center().1);
+            assert_eq!(st.analysis.tab, tab);
+            let mut c = Canvas::new(1280.0, 720.0, &st.fonts, &st.images, None);
+            st.draw(&mut c);
+            let idx: usize = c.batches.iter().map(|b| b.idx.len()).sum();
+            assert!(idx > 400, "Analysis {tab:?} drew too few indices ({idx})");
+        }
+
+        // Click the first finding -> opens replay seeking to its start timestamp.
+        let ws = st.analysis_widgets(1280.0, 720.0);
+        let f0 = ws.iter().find(|(_, a)| *a == Action::AnalysisFinding(0)).unwrap().0;
+        let ev = st.click(1280.0, 720.0, f0.center().0, f0.center().1);
+        let MenuEvent::StartReplayAt { replay, bookmarks, tick, pos, label } = ev else {
+            panic!("clicking a finding must emit StartReplayAt");
+        };
+        assert_eq!(tick, expected_tick);
+        assert!(!bookmarks.is_empty());
+
+        // Verify the replay player actually seeks to that timestamp and queues camera focus.
+        let cat = crate::coach::suite::synthetic_catalog();
+        let map = crate::coach::suite::synthetic_map(&replay.header.map_id);
+        let origin = crate::savegame::origin_world(cat, &map, &replay).unwrap();
+        let mut sess = PlaySession::new_replay(origin, *replay, 1);
+        sess.set_replay_bookmarks(bookmarks);
+        sess.seek_and_focus(tick, pos, &label);
+        while sess.seeking() {
+            sess.pump_replay_seek(Duration::from_millis(50));
+        }
+        assert_eq!(sess.world.tick(), expected_tick, "replay seek landed on the finding timestamp");
+
+        // BACK returns to Replays.
+        let ws = st.analysis_widgets(1280.0, 720.0);
+        let back = ws.iter().find(|(_, a)| *a == Action::AnalysisBack).unwrap().0;
+        st.click(1280.0, 720.0, back.center().0, back.center().1);
+        assert_eq!(st.screen, ScreenId::Replays);
     }
 }

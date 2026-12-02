@@ -550,15 +550,29 @@ pub(crate) fn encode_command(out: &mut Vec<u8>, cmd: &Command) {
             write_ids(out, units);
             out.push(*branch);
         }
-        Command::GateTransit { units, from_gate, to_gate, queue } => {
+        Command::Deploy { units, deployed } => {
             out.push(33);
+            write_ids(out, units);
+            out.push(u8::from(*deployed));
+        }
+        Command::SwapHardpoint { units, option } => {
+            out.push(34);
+            write_ids(out, units);
+            out.push(*option);
+        }
+        Command::ScrapUnit { units } => {
+            out.push(35);
+            write_ids(out, units);
+        }
+        Command::GateTransit { units, from_gate, to_gate, queue } => {
+            out.push(36);
             write_ids(out, units);
             out.extend_from_slice(&from_gate.to_le_bytes());
             out.extend_from_slice(&to_gate.to_le_bytes());
             out.push(u8::from(*queue));
         }
         Command::TetherNode { unit, target } => {
-            out.push(34);
+            out.push(37);
             out.extend_from_slice(&unit.to_le_bytes());
             out.extend_from_slice(&target.to_le_bytes());
         }
@@ -707,13 +721,16 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
             Ok(Command::Ferry { transports, from, to, queue: read_u8(data, pos)? != 0 })
         }
         32 => Ok(Command::Mutate { units: read_ids(data, pos)?, branch: read_u8(data, pos)? }),
-        33 => Ok(Command::GateTransit {
+        33 => Ok(Command::Deploy { units: read_ids(data, pos)?, deployed: read_u8(data, pos)? != 0 }),
+        34 => Ok(Command::SwapHardpoint { units: read_ids(data, pos)?, option: read_u8(data, pos)? }),
+        35 => Ok(Command::ScrapUnit { units: read_ids(data, pos)? }),
+        36 => Ok(Command::GateTransit {
             units: read_ids(data, pos)?,
             from_gate: read_u32(data, pos)?,
             to_gate: read_u32(data, pos)?,
             queue: read_u8(data, pos)? != 0,
         }),
-        34 => Ok(Command::TetherNode { unit: read_u32(data, pos)?, target: read_u32(data, pos)? }),
+        37 => Ok(Command::TetherNode { unit: read_u32(data, pos)?, target: read_u32(data, pos)? }),
         31 => Ok(Command::Teleport { units: read_ids(data, pos)?, x: read_i64(data, pos)?, y: read_i64(data, pos)? }),
         18 => Ok(Command::Enhance { unit: read_u32(data, pos)?, name: read_str(data, pos)? }),
         19 => Ok(Command::SetRepeat { factories: read_ids(data, pos)?, enabled: read_u8(data, pos)? != 0 }),
@@ -1068,6 +1085,9 @@ mod tests {
             Command::Mutate { units: vec![2, 5], branch: 1 },
             Command::GateTransit { units: vec![4, 8], from_gate: 20, to_gate: 21, queue: true },
             Command::TetherNode { unit: 30, target: 31 },
+            Command::Deploy { units: vec![3, 6], deployed: true },
+            Command::SwapHardpoint { units: vec![4], option: 2 },
+            Command::ScrapUnit { units: vec![9] },
             Command::SetRepeat { factories: vec![7], enabled: true },
             Command::Dock { units: vec![11, 12], staging: 40, queue: true },
             Command::SetAutoRefuel { units: vec![11], enabled: false },

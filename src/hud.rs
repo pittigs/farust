@@ -134,6 +134,8 @@ pub enum MatchMenuAction {
     LoadSelected(PathBuf),
     SwitchScoreSeries(Series),
     WatchReplay,
+    /// Phase 105: open the post-game AI coach analysis screen for this match.
+    OpenAnalysis,
     ContinueWatching,
     QuitToMenu,
     QuitGame,
@@ -285,34 +287,27 @@ impl MatchMenuLayout {
 
                 let by = py + ph - 48.0;
                 let can_replay = !session.is_replay() && session.recorder.is_some() && session.world.tick() > 0;
-                buttons.push(MatchMenuButton {
-                    rect: [px + 18.0, by, 164.0, 32.0],
-                    label: "CONTINUE WATCHING".to_string(),
-                    action: MatchMenuAction::ContinueWatching,
-                    active: false,
-                    disabled: false,
-                });
-                buttons.push(MatchMenuButton {
-                    rect: [px + 190.0, by, 146.0, 32.0],
-                    label: "WATCH REPLAY".to_string(),
-                    action: MatchMenuAction::WatchReplay,
-                    active: false,
-                    disabled: !can_replay,
-                });
-                buttons.push(MatchMenuButton {
-                    rect: [px + pw - 314.0, by, 144.0, 32.0],
-                    label: "QUIT TO MENU".to_string(),
-                    action: MatchMenuAction::QuitToMenu,
-                    active: true,
-                    disabled: false,
-                });
-                buttons.push(MatchMenuButton {
-                    rect: [px + pw - 162.0, by, 144.0, 32.0],
-                    label: "QUIT GAME".to_string(),
-                    action: MatchMenuAction::QuitGame,
-                    active: false,
-                    disabled: false,
-                });
+                let can_analyze = session.world.tick() > 0 && (session.recorder.is_some() || session.replay.is_some());
+                let bw = ((pw - 36.0 - 4.0 * 8.0) / 5.0).max(90.0);
+                let analysis_label = crate::loc::tr("coach.btn", "ANALYSIS");
+                for (k, (label, action, active, disabled)) in [
+                    ("CONTINUE", MatchMenuAction::ContinueWatching, false, false),
+                    ("WATCH REPLAY", MatchMenuAction::WatchReplay, false, !can_replay),
+                    (analysis_label.as_str(), MatchMenuAction::OpenAnalysis, false, !can_analyze),
+                    ("QUIT TO MENU", MatchMenuAction::QuitToMenu, true, false),
+                    ("QUIT GAME", MatchMenuAction::QuitGame, false, false),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    buttons.push(MatchMenuButton {
+                        rect: [px + 18.0 + k as f32 * (bw + 8.0), by, bw, 32.0],
+                        label: label.to_string(),
+                        action,
+                        active,
+                        disabled,
+                    });
+                }
                 Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph })
             }
         }
@@ -3551,6 +3546,13 @@ mod tests {
         sess.menu = MatchMenu::Score { series: Series::MassIncome };
         let score_lay = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
         assert!(score_lay.graph.is_some());
+        let anal_btn = score_lay
+            .buttons
+            .iter()
+            .find(|b| b.action == MatchMenuAction::OpenAnalysis)
+            .expect("score screen has ANALYSIS button");
+        assert!(!anal_btn.disabled, "ANALYSIS enabled for recorded match");
+        assert_eq!(score_lay.hit(anal_btn.rect[0] + 5.0, anal_btn.rect[1] + 5.0), Some(MatchMenuAction::OpenAnalysis));
         let map = dummy_map();
         let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
         let (_mv, _mi, _bg_v, _bg_i, _ic_v, _ic_i, fg_v, fg_i) = build_hud_geometry(&sess, &map, &cam, 1280, 800);

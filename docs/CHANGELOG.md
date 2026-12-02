@@ -10,20 +10,29 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v24 — current (protocol v29, replay header v9, settings schema 14)
 
-- Phase 126: **The Lattice**, the second original faction (same `farust-content` package):
-  71 playable units — T1–T3 land / air / naval drones, static and mobile nodes per tier, the
-  Kernel ACU with 7 enhancements, the Conduit experimental. New control-field sim layer
-  (hashed, saved through replays, 1 thread == N threads): nodes project fields that power
-  drones (outside they stop within a tick, cannot fire and decay), per-network drone supply
-  (over capacity = half rate of fire), 5 s residual failover, EMP drops fields, Phase Gate
-  transit inside a network (`Command::GateTransit`), Lattice Wells (mass from energy inside the
-  primary network), the Conduit's network tether (`Command::TetherNode`), fields detect cloaked
-  units. Lattice hard AI (field-aware siting, mobile nodes escorting the drone army, gates,
-  wells, counter-battery), field overlay / supply line / GATE and TETHER orders / tooltips.
-  FA-only and Bloom games simulate exactly as rules 23.
+- Phase 125: **Rustborn Salvage Fleets**, the second original faction (same `farust-content`
+  package): 57 playable units — T1–T3 land (incl. a hover raider), limited air, strong naval,
+  the Foreman ACU with 6 enhancements, the Scrap Leviathan experimental (a moving scrapyard
+  that reclaims wrecks around it and rebuilds destroyed T1 / T2 units). New generic salvage
+  layer (hashed, saved through replays, 1 thread == N threads, only active when a salvage
+  faction or unit is in play): reclaim goes into unit holds and is credited when delivered to
+  a drop-off (Refinery, Crawler, the Foreman), Haulers ferry it and drop it as a wreck when
+  killed, Rustborn kills leave full-value wrecks, mobile Crawler factories anchor / unanchor
+  (50 % build rate while moving), deployable turrets / radar masts / reactor trucks
+  (`Command::Deploy`), modular weapon hardpoints swapped at Field Depots and Crawlers
+  (`Command::SwapHardpoint`), on-the-spot scrapping (`Command::ScrapUnit`), the Junk Yard's
+  prop conversion. Rustborn hard AI (reclaim-first engineers, haulers, mobile base, hardpoint
+  choices, counter-battery), `faction-balance --reclaim-share`, DEPLOY / HP / SCRAP orders,
+  hold bars and rings, tooltips. FA-only and Bloom games simulate exactly as rules 23.
 
 ### rules v23 (protocol v28, replay header v9, settings schema 14)
 
+- Phase 105: MATCH ANALYSIS (AI coach) — after a match (score screen) or from the Replay
+  Vault: economy curves against the hard AI playing the same setup, idle factories and
+  engineers, overflow / unspent / stalled resources, army trades per engagement, build timings
+  and the three biggest leaks; click any finding to open the replay at that moment. Headless
+  `farust coach REPLAY [--json]` and the `farust coach suite` exit check (20 games, injected
+  mistakes found within 2 s, no false positives). Read-only: no sim or protocol change.
 - Phase 124: **The Verdant Bloom**, the first original faction (content package
   `farust-content`, enabled like a mod): 62 playable units + 4 mutation branches — T1–T3
   land / air, light naval, the Gardener ACU with 6 enhancements, the Wandering Grove

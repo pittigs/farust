@@ -43,14 +43,13 @@ SPACE = {
     "ARTY_RANGE.0": (0, 14, 1), "ARTY_RANGE.1": (0, 16, 2),
     "DECAY": (0, 30, 2),            # ControlField.DecayPermille
     "CB_FULL": (25, 200, 5),        # Ai.CounterBattery.FullDps
-    "CB_WEIGHT": (40, 300, 10),     # Ai.CounterBattery.Weight
-    "AI_LEAD": (-40, 90, 10),       # FARUST_FIELD_AI[0]: node lead (% of radius)
-    "AI_PER_NODE": (4, 30, 2),      # FARUST_FIELD_AI[3]: drones per mobile node
+    "CB_WEIGHT": (20, 300, 10),     # Ai.CounterBattery.Weight
+    "CB_MIN": (10, 40, 1),          # Ai.CounterBattery.MinDps
 }
 
 DEFAULT = {k: 100 for k in SPACE}
 DEFAULT.update({"T1_RANGE_ADD": 0, "ARTY_RANGE.0": 0, "ARTY_RANGE.1": 0, "DECAY": 10, "CB_FULL": 170,
-                "CB_WEIGHT": 120, "AI_LEAD": 50, "AI_PER_NODE": 8})
+                "CB_WEIGHT": 120, "CB_MIN": 25})
 
 
 def to_tune(p):
@@ -65,14 +64,11 @@ def to_tune(p):
     return t
 
 
-def ai_env(p):
-    return "%d,80,1,%d" % (p["AI_LEAD"], p["AI_PER_NODE"])
-
-
 def apply(p, faction_src):
     env = dict(os.environ, LATTICE_TUNE=json.dumps(to_tune(p)))
     subprocess.run([sys.executable, GEN, WORK], check=True, env=env, stdout=subprocess.DEVNULL)
     txt = re.sub(r"DecayPermille = [0-9.]+", "DecayPermille = %d" % p["DECAY"], faction_src)
+    txt = re.sub(r"MinDps = [0-9.]+", "MinDps = %d" % p["CB_MIN"], txt)
     txt = re.sub(r"FullDps = [0-9.]+", "FullDps = %d" % p["CB_FULL"], txt)
     txt = re.sub(r"Weight = [0-9.]+", "Weight = %d" % p["CB_WEIGHT"], txt)
     with open(os.path.join(WORK, "factions", "lattice", "lattice_faction.bp"), "w", newline="\n") as f:
@@ -82,9 +78,8 @@ def apply(p, faction_src):
 def evaluate(bin_, seeds, p):
     fd, path = tempfile.mkstemp(suffix=".json")
     os.close(fd)
-    env = dict(os.environ, FARUST_FIELD_AI=ai_env(p))
     subprocess.run([bin_, "faction-balance", "--mod", WORK, "--faction", "lattice", "--seeds", seeds, "--json", path],
-                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     d = json.load(open(path))
     os.remove(path)
     rates = {x["vs"]: x["win_pct"] for x in d["pairings"]}

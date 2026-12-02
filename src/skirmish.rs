@@ -44,12 +44,16 @@ mod layer_tests;
 pub mod layers;
 #[cfg(test)]
 mod movement_tests;
+pub mod salvage;
+#[cfg(test)]
+mod salvage_tests;
 mod state_dump;
 pub use abilities::{
     ActiveBuff, AuraSpec, BuffAffect, BuffDef, BuffMod, BuffRef, BuffStacks, MissileSpec, ShieldSpec, ShieldTiming,
     TeleportSpec, buff_calc,
 };
 pub use layers::{EnhLayers, LayerSpec, LayerState, UnitLayers};
+pub use salvage::{DeployMode, EnhSalvage, SalvageSpec, UnitSalvage};
 #[cfg(test)]
 pub use state_dump::DebugPerturb;
 pub use state_dump::{FieldDiff, StateDump};
@@ -303,6 +307,8 @@ pub struct EnhancementSpec {
     pub auras: Vec<AuraSpec>,
     /// Phase 124: root reach / biomass / spore cloud / build range granted.
     pub layer: EnhLayers,
+    /// Phase 125: salvage hold capacity / reclaim rate granted.
+    pub salv: EnhSalvage,
 }
 
 impl EnhancementSpec {
@@ -379,6 +385,8 @@ pub struct UnitTypeExt {
     pub missile_projectiles: Vec<(String, String)>,
     /// Phase 124: faction-layer data (`FactionLayers`, `Mutation`).
     pub layer: LayerSpec,
+    /// Phase 125: salvage economy, deployable, hardpoint and scrapyard specs.
+    pub salv: SalvageSpec,
     /// Phase 124: content-package art unit (`Display.ContentUnit`), e.g. `bloom_thornback`.
     pub content_art: Option<String>,
     /// Phase 124: rollover help of content units (blueprint `Help`, localized as `<id>_help`).
@@ -431,6 +439,8 @@ pub struct EnhancementState {
     pub auras: Vec<AuraSpec>,
     /// Phase 124: layer values of the installed enhancements.
     pub layer: EnhLayers,
+    /// Phase 125: salvage values of the installed enhancements.
+    pub salv: EnhSalvage,
 }
 
 /// Strips a `<LOC key>` prefix from a blueprint display string.
@@ -778,11 +788,16 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// 23 = Phase 124 faction sim layers (Verdant Bloom): root network gating construction and
 ///      severing structures, biomass regeneration / enemy slow, mutation (`Command::Mutate`)
 ///      and spore clouds. Games without layered factions or units simulate as rules 22.
-/// 24 = Phase 126 control-field sim layer (The Lattice): node control fields, out-of-field
+/// 24 = Phase 125 salvage economy & deployables (Rustborn Salvage Fleets): mobile crawler
+///      anchoring, deployable turrets/power/radar (`Command::Deploy`), modular hardpoints
+///      (`Command::SwapHardpoint`), on-the-spot scrapping (`Command::ScrapUnit`), salvage
+///      holds/haulers/refineries and moving scrapyard rebuilding. Games without salvage
+///      factions or units simulate as rules 23.
+/// 25 = Phase 126 control-field sim layer (The Lattice): node control fields, out-of-field
 ///      drone stop / decay, supply capacity, residual failover, Phase Gates
 ///      (`Command::GateTransit`), Lattice Wells, Conduit network tether (`Command::TetherNode`).
-///      FA-only and Bloom-only games simulate identically to rules 23.
-pub const RULES_VERSION: u32 = 24;
+///      FA-only, Bloom-only and Rustborn-only games simulate identically to rules 24.
+pub const RULES_VERSION: u32 = 25;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -1870,6 +1885,17 @@ impl UnitTypeExt {
                 class3_size: t_f("Class3AttachSize").unwrap_or(4.0).clamp(1.0, 16.0) as u8,
                 carries_commander: has_cat("CANTRANSPORTCOMMANDER"),
             });
+        } else if has_cat("TRANSPORTATION") && t_f("CargoSlots").is_some_and(|s| s >= 1.0) {
+            // Phase 125: land carriers (Crawler T2 carrying folded tripods, Big Hauler).
+            let slots = t_f("CargoSlots").unwrap_or(4.0).clamp(1.0, 16.0).round() as u8;
+            out.transport = Some(TransportSpec {
+                small: slots,
+                medium: 0,
+                large: 0,
+                class2_size: 2,
+                class3_size: 4,
+                carries_commander: false,
+            });
         }
         if domain == NavDomain::Air && !role.is_structure() {
             let fuel = root.get("Physics").and_then(|p| p.get_f64("FuelUseTime")).unwrap_or(0.0);
@@ -1935,7 +1961,7 @@ impl UnitTypeExt {
             });
         }
         if matches!(domain, NavDomain::Land | NavDomain::Amphibious)
-            && !role.is_structure()
+            && (!role.is_structure() || has_cat("DEPLOYABLE"))
             && role != Role::Experimental
             && !has_cat("EXPERIMENTAL")
             && !has_cat("CANNOTBETRANSPORTED")
@@ -1979,6 +2005,9 @@ impl UnitTypeExt {
 
         // Phase 124: faction layers and mutation; content-package art.
         out.layer = LayerSpec::from_blueprint(root);
+        // Phase 125: salvage economy, deployable, hardpoint and scrapyard specs.
+        let is_winged = domain == NavDomain::Air && root.get("Air").and_then(|a| a.get_bool("Winged")).unwrap_or(false);
+        out.salv = SalvageSpec::from_blueprint(root, role, tier, is_winged);
         out.content_art = root.get("Display").and_then(|d| d.get_str("ContentUnit")).map(str::to_string);
         out.help = root.get_str("Help").map(str::to_string);
 
@@ -2138,6 +2167,7 @@ impl UnitTypeExt {
                     teleport,
                     auras,
                     layer: EnhLayers::from_enhancement(e),
+                    salv: EnhSalvage::from_enhancement(e),
                 });
             }
         }
@@ -2207,6 +2237,11 @@ pub struct Faction {
     pub t3_engineer: String,
     /// Phase 124: network node the AI plants (empty: none).
     pub root_node: String,
+    /// Phase 125: salvage hauler, mobile refinery, field depot and junk yard (empty: none).
+    pub hauler: String,
+    pub refinery: String,
+    pub field_depot: String,
+    pub junk_yard: String,
     pub t2_land_units: Vec<String>,
     pub t3_land_units: Vec<String>,
     pub air_units: Vec<String>,
@@ -2254,6 +2289,10 @@ impl Faction {
             t2_engineer: r.t2_engineer.clone(),
             t3_engineer: r.t3_engineer.clone(),
             root_node: r.root_node.clone(),
+            hauler: r.hauler.clone(),
+            refinery: r.refinery.clone(),
+            field_depot: r.field_depot.clone(),
+            junk_yard: r.junk_yard.clone(),
             t2_land_units: r.t2_land_units.clone(),
             t3_land_units: r.t3_land_units.clone(),
             air_units: r.air_units.clone(),
@@ -2872,6 +2911,14 @@ pub enum UnitOrder {
         x: i64,
         y: i64,
     },
+    /// Phase 125: move into service range of a friendly Field Depot / Crawler and swap hardpoint.
+    SwapHardpoint {
+        option: u8,
+    },
+    /// Phase 125: carry reclaimed hold mass to drop-off `target` (or nearest drop-off).
+    DeliverHold {
+        target: UnitId,
+    },
     /// Phase 126: move to `from_gate`, charge in-network, and warp to `to_gate`.
     GateTransit {
         from_gate: UnitId,
@@ -3081,6 +3128,21 @@ pub enum Command {
     Mutate {
         units: Vec<UnitId>,
         branch: u8,
+    },
+    /// Phase 125: deploy / anchor (`deployed = true`) or fold / unanchor (`deployed = false`)
+    /// mobile crawlers, deployable turrets, power trucks or radar masts.
+    Deploy {
+        units: Vec<UnitId>,
+        deployed: bool,
+    },
+    /// Phase 125: swap modular hardpoint of `units` to option index `option` at a Field Depot or Crawler.
+    SwapHardpoint {
+        units: Vec<UnitId>,
+        option: u8,
+    },
+    /// Phase 125: scrap own non-commander units on the spot, leaving a reclaimable wreck.
+    ScrapUnit {
+        units: Vec<UnitId>,
     },
     /// Phase 126: in-network Phase Gate transit from `from_gate` to `to_gate`.
     GateTransit {
@@ -3339,6 +3401,8 @@ pub struct Unit {
     pub no_wreck: bool,
     /// Phase 124: root / biomass / mutation state.
     pub lay: UnitLayers,
+    /// Phase 125: salvage hold, deploy/anchor, hardpoint and scrapyard state.
+    pub salv: UnitSalvage,
 }
 
 impl Unit {
@@ -3447,6 +3511,8 @@ pub struct Projectile {
     pub stun_radius: i64,
     /// Phase 126: strategic EMP missile collapses enemy shields in `stun_radius` (Cascade Silo).
     pub emp_shield_break: bool,
+    /// Phase 125: scrap wreck mass dropped on impact (0 = none; Junk Bomber / Dirty Bomb).
+    pub wreck_mass: i64,
 }
 
 /// Visual/audio telemetry emitted during simulation ticks (excluded from `state_hash()`).
@@ -3515,6 +3581,12 @@ pub struct Army {
     pub units_lost: u32,
     pub kills: u32,
     pub damage_dealt: i64,
+    /// Phase 125 telemetry (not hashed): cumulative mass from passive income vs reclaim/salvage (milli).
+    pub mass_from_income: i64,
+    pub mass_from_reclaim: i64,
+    /// Phase 125 telemetry (not hashed): `[hardpoint swaps, deploys / anchors, scrapyard
+    /// rebuilds, hold-carriers lost with cargo]` completed by this army.
+    pub salvage_events: [u32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3834,6 +3906,8 @@ pub struct Skirmish {
     script_unit_deaths: Vec<ScriptUnitDeath>,
     /// Phase 124: faction layer grids (`None` until a layered unit / faction is in play).
     layers: Option<Box<LayerState>>,
+    /// Phase 125: salvage / deploy / hardpoint pass active (false for FA & Bloom games).
+    salvage_active: bool,
 }
 
 /// Phase 38: rolling window of the observer APM readout (one minute).
@@ -3919,6 +3993,7 @@ impl Skirmish {
             script_army_caps: BTreeMap::new(),
             script_unit_deaths: Vec::new(),
             layers: None,
+            salvage_active: false,
             playable: None,
             scripting: false,
             mission_eco: Vec::new(),
@@ -3972,6 +4047,9 @@ impl Skirmish {
                 units_lost: 0,
                 kills: 0,
                 damage_dealt: 0,
+                mass_from_income: 0,
+                mass_from_reclaim: 0,
+                salvage_events: [0; 4],
             });
             w.spawn_unit(i as ArmyId, &faction.commander, s.start)
                 .ok_or_else(|| format!("commander {} missing from catalog", faction.commander))?;
@@ -5356,6 +5434,10 @@ impl Skirmish {
         if p.army != t.army || p.carried_by.is_some() || t.carried_by.is_some() || passenger == transport {
             return false;
         }
+        // Phase 125: deployed or transitioning deployables must fold before boarding.
+        if p.salv.deployed || p.salv.deploy_timer > 0 || p.salv.swap.is_some() {
+            return false;
+        }
         let Some(spec) = self.catalog.get(&t.type_id).and_then(|x| x.ext.transport.as_ref()) else {
             return false;
         };
@@ -5895,6 +5977,8 @@ impl Skirmish {
                 u.path_snap = None;
                 u.formation = 0;
                 u.air_breakoff_ticks = 0;
+                u.salv.ferry_target = None;
+                u.salv.swap = None;
             }
             u.orders.push_back(order);
         }
@@ -6047,6 +6131,8 @@ impl Skirmish {
                             u.path.clear();
                             u.path_goal = None;
                             u.production.clear();
+                            u.salv.ferry_target = None;
+                            u.salv.swap = None;
                         }
                         any = true;
                     }
@@ -6146,7 +6232,24 @@ impl Skirmish {
             }
             Command::Reclaim { units, x, y, queue } => {
                 let p = self.clamp_cmd(x, y);
-                let ids = self.owned_builders(army, &units);
+                let mut ids: Vec<UnitId> = units
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        self.unit(*id).is_some_and(|u| {
+                            u.army == army
+                                && u.carried_by.is_none()
+                                && (u.role.is_builder()
+                                    // Phase 125: salvage units with `RECLAIM` (e.g. the Raft) reclaim too;
+                                    // FA non-builders carrying the category are unaffected.
+                                    || self.catalog.get(&u.type_id).is_some_and(|t| {
+                                        !t.ext.salv.is_empty() && t.ext.categories.iter().any(|c| c == "RECLAIM")
+                                    }))
+                        })
+                    })
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
                 for id in &ids {
                     self.push_order(*id, UnitOrder::Reclaim { x: p.0, y: p.1 }, queue);
                 }
@@ -6245,6 +6348,24 @@ impl Skirmish {
                 self.apply_gate_transit(army, &ids, from_gate, to_gate, queue)
             }
             Command::TetherNode { unit, target } => self.apply_tether_node(army, unit, target),
+            Command::Deploy { units, deployed } => {
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                self.apply_deploy(army, &ids, deployed)
+            }
+            Command::SwapHardpoint { units, option } => {
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                self.apply_swap_hardpoint(army, &ids, option)
+            }
+            Command::ScrapUnit { units } => {
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                self.apply_scrap_units(army, &ids)
+            }
             Command::Teleport { units, x, y } => {
                 let p = self.clamp_cmd(x, y);
                 let mut ids = units;
@@ -6589,6 +6710,13 @@ impl Skirmish {
             self.walls_dirty = true;
         }
         let spawn_pods = t.ext.pods.clone();
+        let start_deployed = t.ext.salv.deploy.as_ref().is_some_and(|d| d.start_deployed);
+        let init_radar = if t.ext.salv.deploy.as_ref().is_some_and(|d| d.mode == DeployMode::Radar && !start_deployed) {
+            0
+        } else {
+            t.radar_radius
+        };
+        let has_salv = !t.ext.salv.is_empty();
         self.units.insert(
             id,
             Unit {
@@ -6611,7 +6739,7 @@ impl Skirmish {
                 can_fire_aa: can_aa,
                 can_fire_surface: can_surf,
                 vision_radius: t.vision_radius,
-                radar_radius: t.radar_radius,
+                radar_radius: init_radar,
                 shield_hp: shield_init,
                 shield_max_hp: t.shield_max_hp,
                 shield_radius: t.shield_radius,
@@ -6681,10 +6809,12 @@ impl Skirmish {
                 invulnerable: false,
                 no_wreck: false,
                 lay: UnitLayers::default(),
+                salv: UnitSalvage { deployed: start_deployed, ..UnitSalvage::default() },
             },
         );
         self.layers_note_spawn(army, !t.ext.layer.is_empty());
         self.fields_note_spawn(army, !t.ext.layer.field.is_empty());
+        self.salvage_note_spawn(army, has_salv);
         // Phase 31: a finished engineering station comes with its pod drones.
         for pod in spawn_pods {
             self.spawn_pod(id, &pod);
@@ -6826,7 +6956,7 @@ impl Skirmish {
                 hx: u.half_extents.0,
                 hz: u.half_extents.1,
                 speed: u.speed,
-                is_struct: u.is_immobile_structure(),
+                is_struct: u.is_immobile_structure() || u.salv.deployed || u.salv.deploy_timer > 0,
                 is_wall: u.role == Role::Wall,
                 height: u.height,
                 untargetable: u.untargetable,
@@ -6834,7 +6964,7 @@ impl Skirmish {
                 can_fire_surface: u.can_fire_surface,
                 surface_naval_only: u.can_fire_surface
                     && u.weapons.iter().filter(|w| w.anti_surface).all(|w| w.naval_only),
-                max_range: u.max_range,
+                max_range: if self.deploy_blocks_fire(u) { 0 } else { u.max_range },
                 cloaked: u.cloaked,
                 omni_mask: u.omni_mask,
                 moving: u.moving,
@@ -6953,6 +7083,7 @@ impl Skirmish {
         {
             let _p = scope("sim.layers");
             self.step_layers();
+            self.step_salvage();
         }
         {
             let _p = scope("sim.spatial");
@@ -7064,7 +7195,9 @@ impl Skirmish {
             if u.eco[0] != 0 || u.eco[1] != 0 {
                 let mult = 100 + u.adjacency_bonus_pct;
                 income[a].0 += u.eco[0] * mult / 100;
-                income[a].1 += u.eco[1] * mult / 100;
+                if !self.deploy_blocks_power(u) {
+                    income[a].1 += u.eco[1] * mult / 100;
+                }
             }
             // Phase 18: Resource Allocation enhancements.
             income[a].0 += u.enh.mass_per_tick;
@@ -7085,6 +7218,7 @@ impl Skirmish {
         for (i, (a, (m, e))) in self.armies.iter_mut().zip(income).enumerate() {
             a.income_mass = m;
             a.income_energy = e;
+            a.mass_from_income += m.max(0);
             let (want_m, want_e) = (a.mass + m, a.energy + e);
             a.mass = (a.mass + m).min(a.mass_cap.max(a.mass));
             a.energy = (a.energy + e).min(a.energy_cap.max(a.energy));
@@ -7238,10 +7372,19 @@ impl Skirmish {
         }
     }
 
-    fn new_job(&mut self, builder_rate: i64, unit_type: &str, x: i64, y: i64, mp: Option<usize>) -> Option<BuildJob> {
+    fn new_job(
+        &mut self,
+        army: ArmyId,
+        builder_rate: i64,
+        unit_type: &str,
+        x: i64,
+        y: i64,
+        mp: Option<usize>,
+    ) -> Option<BuildJob> {
         let t = self.catalog.get(unit_type)?;
+        let cost_mass = self.wreck_discounted_mass(army, (x, y), t.cost_mass);
         let project =
-            ConstructionProject::new(self.next_project, t.cost_mass, t.cost_energy, t.build_work, builder_rate.max(1));
+            ConstructionProject::new(self.next_project, cost_mass, t.cost_energy, t.build_work, builder_rate.max(1));
         self.next_project += 1;
         Some(BuildJob { unit_type: unit_type.to_string(), x, y, project, mass_point: mp })
     }
@@ -7301,6 +7444,18 @@ impl Skirmish {
         }
         u.vision_radius = new_t.vision_radius;
         u.radar_radius = new_t.radar_radius;
+        // Phase 125: clamp carried hold to the upgraded type's capacity and keep valid hardpoints.
+        let new_hold_cap = new_t.ext.salv.hold_cap.max(u.enh.salv.hold_cap);
+        if u.salv.hold > new_hold_cap {
+            u.salv.hold = new_hold_cap;
+        }
+        if new_t.ext.salv.deploy.is_none() {
+            u.salv.deployed = false;
+            u.salv.deploy_timer = 0;
+            u.salv.deploy_target = false;
+        }
+        u.salv.hardpoint = 0;
+        u.salv.swap = None;
         u.weapons = new_t.weapons.iter().map(WeaponState::from_type).collect();
         u.can_fire_aa = u.weapons.iter().any(|w| w.anti_air);
         u.can_fire_surface = u.weapons.iter().any(|w| w.anti_surface);
@@ -7604,6 +7759,7 @@ impl Skirmish {
         st.build_rate = if build_rate != t.build_rate { build_rate.max(0) } else { 0 };
         for s in &specs {
             st.layer = st.layer.max(&s.layer);
+            st.salv = st.salv.max(s.salv);
             st.engineering_tier = st.engineering_tier.max(s.engineering_tier);
             st.upkeep_per_tick += s.upkeep_per_tick;
             st.radar_stealth |= s.radar_stealth;
@@ -7645,13 +7801,28 @@ impl Skirmish {
             / TICK_HZ as i64;
         u.vision_radius = buff_calc(t.vision_radius, of(BuffAffect::VisionRadius)).max(0);
         u.omni_radius = buff_calc(t.ext.intel.omni_radius, of(BuffAffect::OmniRadius)).max(0);
-        u.radar_radius = buff_calc(t.radar_radius, of(BuffAffect::RadarRadius)).max(0);
+        let radar_folded = t
+            .ext
+            .salv
+            .deploy
+            .as_ref()
+            .is_some_and(|d| d.mode == DeployMode::Radar && (!u.salv.deployed || u.salv.deploy_timer > 0));
+        u.radar_radius = if radar_folded { 0 } else { buff_calc(t.radar_radius, of(BuffAffect::RadarRadius)).max(0) };
         let move_mult = buff_calc(SCALE, of(BuffAffect::MoveMult)).max(0);
         u.speed = t.speed_per_tick * move_mult / SCALE;
 
         let old_cd: Vec<u32> = u.weapons.iter().map(|w| w.cooldown).collect();
         let old_yaw: Vec<i64> = u.weapons.iter().map(|w| w.yaw).collect();
-        let enabled = t.weapons.iter().chain(t.ext.enh_weapons.iter().filter(|(e, _)| installed(e)).map(|(_, w)| w));
+        // Phase 125: modular hardpoint loadout replaces the blueprint's base weapons.
+        let base_weapons: &[WeaponType] = t
+            .ext
+            .salv
+            .hardpoints
+            .as_ref()
+            .and_then(|hp| hp.options.get(u.salv.hardpoint as usize))
+            .map(|o| o.weapons.as_slice())
+            .unwrap_or(&t.weapons);
+        let enabled = base_weapons.iter().chain(t.ext.enh_weapons.iter().filter(|(e, _)| installed(e)).map(|(_, w)| w));
         u.weapons = enabled
             .enumerate()
             .map(|(i, w)| {
@@ -7860,7 +8031,7 @@ impl Skirmish {
             {
                 let upg_rate = rate.map(|r| r.0).unwrap_or(15).max(15) + assist_bonus.get(&id).copied().unwrap_or(0);
                 if self.units[&id].build.is_none() {
-                    let job = self.new_job(upg_rate, target_type, pos.0, pos.1, None);
+                    let job = self.new_job(army, upg_rate, target_type, pos.0, pos.1, None);
                     self.units.get_mut(&id).unwrap().build = job;
                 }
                 if let Some(mut job) = self.units.get_mut(&id).unwrap().build.take() {
@@ -7899,11 +8070,18 @@ impl Skirmish {
                     assisted_rate = (assisted_rate * pct / 100).max(1);
                 }
             }
+            // Phase 125: unanchored mobile crawler factories produce at their moving build rate.
+            if self.salvage_active {
+                let pct = self.crawler_build_rate_pct(&self.units[&id]);
+                if pct != 100 {
+                    assisted_rate = (assisted_rate * pct / 100).max(1);
+                }
+            }
             if role.is_factory() || mobile_factory {
                 if self.units[&id].build.is_none() && !capped(&cap_counts, army) {
                     let next = self.units.get_mut(&id).unwrap().production.pop_front();
                     if let Some(tid) = next {
-                        let job = self.new_job(build_rate, &tid, pos.0, pos.1, None);
+                        let job = self.new_job(army, build_rate, &tid, pos.0, pos.1, None);
                         if job.is_some() && cap > 0 {
                             cap_counts[army as usize] += 1;
                         }
@@ -7943,6 +8121,19 @@ impl Skirmish {
                         let spot = self.walkable_near(nid, spot);
                         let spot = self.reachable_goal(nid, spot);
                         let u = self.units.get_mut(&nid).unwrap();
+                        if u.salv.deployed {
+                            // Phase 125: factory-produced deployables roll off folded so they
+                            // reach the rally point before unfolding.
+                            u.salv.deployed = false;
+                            if self
+                                .catalog
+                                .get(&u.type_id)
+                                .and_then(|t| t.ext.salv.deploy.as_ref())
+                                .is_some_and(|d| d.mode == salvage::DeployMode::Radar)
+                            {
+                                u.radar_radius = 0;
+                            }
+                        }
                         u.orders.push_back(UnitOrder::Move { x: spot.0, y: spot.1 });
                     }
                 } else {
@@ -7954,7 +8145,7 @@ impl Skirmish {
             } else if role.is_builder()
                 || role == Role::EngStation
                 || mobile_builder
-                || matches!(head, Some(UnitOrder::Enhance(_)))
+                || matches!(head, Some(UnitOrder::Enhance(_) | UnitOrder::Reclaim { .. }))
             {
                 // Phase 89: any unit with blueprint `Enhancements` installs them in place.
                 match head {
@@ -8021,7 +8212,7 @@ impl Skirmish {
                             if let Some(i) = hp {
                                 self.hydro_claims[i] = Some(id);
                             }
-                            let job = self.new_job(build_rate, &unit_type, x, y, mp);
+                            let job = self.new_job(army, build_rate, &unit_type, x, y, mp);
                             self.units.get_mut(&id).unwrap().build = job;
                         }
                         let Some(mut job) = self.units.get_mut(&id).unwrap().build.take() else {
@@ -8049,18 +8240,25 @@ impl Skirmish {
                     }
                     Some(UnitOrder::Reclaim { x, y }) => {
                         let reach = build_range + 4 * SCALE;
+                        let base_gain = (build_rate.max(1) * 400).max(SCALE / 5);
+                        let gain = if self.salvage_active {
+                            let mult = self.unit_reclaim_mult_pct(&self.units[&id]);
+                            if mult != 100 { (base_gain * mult / 100).max(SCALE / 5) } else { base_gain }
+                        } else {
+                            base_gain
+                        };
                         match self.reclaim_target((x, y)) {
                             Some((ReclaimKind::Wreck, wid, wpos))
                                 if dist_sq(pos, wpos) <= (reach as i128) * (reach as i128) =>
                             {
-                                let gain = (build_rate.max(1) * 400).max(SCALE / 5);
-                                let w = self.wrecks.get_mut(&wid).unwrap();
-                                let harvested = w.mass_left.min(gain);
-                                w.mass_left -= harvested;
-                                let a = &mut self.armies[army as usize];
-                                a.mass = (a.mass + harvested).min(a.mass_cap.max(a.mass));
-                                if w.mass_left <= 0 {
-                                    self.wrecks.remove(&wid);
+                                let avail = self.wrecks[&wid].mass_left;
+                                let harvested = self.harvest_reclaim_mass(id, army, avail, gain);
+                                if harvested > 0 {
+                                    let w = self.wrecks.get_mut(&wid).unwrap();
+                                    w.mass_left -= harvested;
+                                    if w.mass_left <= 0 {
+                                        self.wrecks.remove(&wid);
+                                    }
                                 }
                             }
                             Some((ReclaimKind::Unit, tid, tpos))
@@ -8068,29 +8266,33 @@ impl Skirmish {
                             {
                                 // Phase 34: a live unit drains back into its mass cost; fully
                                 // reclaimed units vanish (no wreck, no kill credit).
-                                let gain = (build_rate.max(1) * 400).max(SCALE / 5);
-                                let cost = self
-                                    .units
-                                    .get(&tid)
-                                    .and_then(|t| self.catalog.get(&t.type_id))
-                                    .map_or(SCALE, |t| t.cost_mass.max(SCALE));
-                                let t = self.units.get_mut(&tid).unwrap();
-                                let hp_loss = ((t.max_hp as i128 * gain as i128) / cost as i128).max(1) as i64;
-                                let taken = hp_loss.min(t.hp);
-                                let value = ((cost as i128 * taken as i128) / t.max_hp.max(1) as i128) as i64;
-                                t.hp -= taken;
-                                let gone = t.hp <= 0;
-                                if gone {
-                                    t.alive = false;
-                                    t.hp = 0;
-                                }
-                                let structure = t.role.is_structure();
-                                let a = &mut self.armies[army as usize];
-                                a.mass = (a.mass + value).min(a.mass_cap.max(a.mass));
-                                if gone {
-                                    self.units.get_mut(&id).unwrap().orders.pop_front();
-                                    if structure {
-                                        self.walls_dirty = true;
+                                let hold_cap = self.unit_hold_cap(&self.units[&id]);
+                                let free_hold =
+                                    if hold_cap > 0 { (hold_cap - self.units[&id].salv.hold).max(0) } else { i64::MAX };
+                                if free_hold > 0 {
+                                    let cost = self
+                                        .units
+                                        .get(&tid)
+                                        .and_then(|t| self.catalog.get(&t.type_id))
+                                        .map_or(SCALE, |t| t.cost_mass.max(SCALE));
+                                    let t = self.units.get_mut(&tid).unwrap();
+                                    let eff_gain = gain.min(free_hold);
+                                    let hp_loss = ((t.max_hp as i128 * eff_gain as i128) / cost as i128).max(1) as i64;
+                                    let taken = hp_loss.min(t.hp);
+                                    let value = ((cost as i128 * taken as i128) / t.max_hp.max(1) as i128) as i64;
+                                    t.hp -= taken;
+                                    let gone = t.hp <= 0;
+                                    if gone {
+                                        t.alive = false;
+                                        t.hp = 0;
+                                    }
+                                    let structure = t.role.is_structure();
+                                    let _ = self.harvest_reclaim_mass(id, army, value, value);
+                                    if gone {
+                                        self.units.get_mut(&id).unwrap().orders.pop_front();
+                                        if structure {
+                                            self.walls_dirty = true;
+                                        }
                                     }
                                 }
                             }
@@ -8099,19 +8301,28 @@ impl Skirmish {
                             {
                                 // Phase 34: props drain mass and energy at the wreck rate
                                 // (energy ten times faster, matching its lower value).
-                                let gain = (build_rate.max(1) * 400).max(SCALE / 5);
-                                let pr = self.props.get_mut(&pid).unwrap();
-                                let (dm, de) = (pr.mass.min(gain), pr.energy.min(gain * 10));
-                                pr.mass -= dm;
-                                pr.energy -= de;
-                                let done = pr.mass <= 0 && pr.energy <= 0;
-                                let src = pr.src_xz;
-                                let a = &mut self.armies[army as usize];
-                                a.mass = (a.mass + dm).min(a.mass_cap.max(a.mass));
-                                a.energy = (a.energy + de).min(a.energy_cap.max(a.energy));
-                                if done {
-                                    self.props.remove(&pid);
-                                    self.props_gone.push(src);
+                                let (avail_m, avail_e) = {
+                                    let pr = &self.props[&pid];
+                                    (pr.mass, pr.energy)
+                                };
+                                let dm = self.harvest_reclaim_mass(id, army, avail_m, gain);
+                                let hold_full = avail_m > 0 && dm == 0;
+                                let de = if hold_full { 0 } else { avail_e.min(gain * 10) };
+                                if dm > 0 || de > 0 {
+                                    let (done, src) = {
+                                        let pr = self.props.get_mut(&pid).unwrap();
+                                        pr.mass -= dm;
+                                        pr.energy -= de;
+                                        (pr.mass <= 0 && pr.energy <= 0, pr.src_xz)
+                                    };
+                                    if de > 0 {
+                                        let a = &mut self.armies[army as usize];
+                                        a.energy = (a.energy + de).min(a.energy_cap.max(a.energy));
+                                    }
+                                    if done {
+                                        self.props.remove(&pid);
+                                        self.props_gone.push(src);
+                                    }
                                 }
                             }
                             Some(_) => {}
@@ -8804,8 +9015,11 @@ impl Skirmish {
         pre_acquired: Option<&BTreeMap<UnitId, Option<UnitId>>>,
     ) -> Option<MoveIntent> {
         for _ in 0..4 {
+            if self.salvage_active {
+                self.salvage_auto_fold(id);
+            }
             let u = self.units.get(&id)?;
-            if !u.alive || u.speed <= 0 || u.carried_by.is_some() || u.stunned > 0 {
+            if !u.alive || u.speed <= 0 || u.carried_by.is_some() || u.stunned > 0 || self.deploy_blocks_move(u) {
                 return None;
             }
             let head = u.orders.front().cloned()?;
@@ -8964,6 +9178,43 @@ impl Skirmish {
                 | UnitOrder::LaunchMissile { .. }
                 | UnitOrder::Enhance(_)
                 | UnitOrder::Teleport { .. } => return None,
+                UnitOrder::SwapHardpoint { .. } => {
+                    let Some((_, sp, sreach)) = self.nearest_service_point(army, pos) else {
+                        self.units.get_mut(&id).unwrap().orders.pop_front();
+                        continue;
+                    };
+                    let reach = (sreach + u.radius) as i128;
+                    if dist_sq(pos, sp) <= reach * reach {
+                        return None;
+                    }
+                    return Some(if domain == NavDomain::Air {
+                        MoveIntent::Land { goal: sp }
+                    } else {
+                        MoveIntent::Waypoint { goal: sp }
+                    });
+                }
+                UnitOrder::DeliverHold { target } => {
+                    let cap = self.unit_hold_cap(u);
+                    if u.salv.hold <= 0 || (cap > 0 && u.salv.hold * 2 < cap) {
+                        self.units.get_mut(&id).unwrap().orders.pop_front();
+                        continue;
+                    }
+                    let drop = self
+                        .unit(target)
+                        .filter(|t| t.alive && t.army == army && t.carried_by.is_none())
+                        .map(|t| (t.id, (t.pos.x, t.pos.y)))
+                        .or_else(|| self.nearest_drop_off(army, pos, true));
+                    let Some((_, dp)) = drop else {
+                        self.units.get_mut(&id).unwrap().orders.pop_front();
+                        continue;
+                    };
+                    let deliv_r = self.salvage_rule(army).map(|r| r.delivery_radius).unwrap_or(15 * SCALE);
+                    let reach = (deliv_r - 2 * SCALE).max(2 * SCALE) as i128;
+                    if dist_sq(pos, dp) <= reach * reach {
+                        return None;
+                    }
+                    return Some(MoveIntent::Waypoint { goal: dp });
+                }
                 UnitOrder::Board(tid) => {
                     if !self.can_board(id, tid) {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
@@ -10067,6 +10318,7 @@ impl Skirmish {
                 stun_ticks: 0,
                 stun_radius: 0,
                 emp_shield_break: false,
+                wreck_mass: 0,
             },
         );
     }
@@ -10317,7 +10569,7 @@ impl Skirmish {
                 }
             }
 
-            if !has_guns {
+            if !has_guns || self.deploy_blocks_fire(&self.units[&id]) {
                 continue;
             }
             // Phase 35: ground fire — shoot at the position (splash shells, direct shells into
@@ -10416,6 +10668,9 @@ impl Skirmish {
                 let reach = isqrt(w.range_sq) + tr;
                 let reach_sq = (reach as i128) * (reach as i128);
                 if combat::can_fire(0, alive, Some(reach_sq), dist_sq(pos, tp), Some(w.damage)) {
+                    if !self.try_pay_scrap_ammo(id) {
+                        continue;
+                    }
                     let tick = self.tick;
                     let yaw_mrad = w.yaw;
                     // Phase 97: the next event of the fire cycle (salvo / rack timing); all
@@ -10515,6 +10770,13 @@ impl Skirmish {
                             if let Some((ticks, radius)) = stun {
                                 p.stun_ticks = ticks;
                                 p.stun_radius = radius;
+                            }
+                            if self.salvage_active {
+                                p.wreck_mass = self
+                                    .catalog
+                                    .get(&self.units[&id].type_id)
+                                    .map(|t| t.ext.salv.wreck_bomb_mass)
+                                    .unwrap_or(0);
                             }
                         }
                     } else if t_air {
@@ -10714,6 +10976,7 @@ impl Skirmish {
                 stun_ticks: 0,
                 stun_radius: 0,
                 emp_shield_break: false,
+                wreck_mass: 0,
             },
         );
     }
@@ -10956,6 +11219,19 @@ impl Skirmish {
                         }
                     }
                 }
+            }
+            if p.wreck_mass > 0 {
+                let wid = self.next_id;
+                self.next_id += 1;
+                self.wrecks.insert(
+                    wid,
+                    Wreck {
+                        id: wid,
+                        type_id: salvage::SCRAP_WRECK_TYPE.into(),
+                        pos: p.target,
+                        mass_left: p.wreck_mass,
+                    },
+                );
             }
         }
     }
@@ -11224,7 +11500,23 @@ impl Skirmish {
                 } else if let Some(ut) = self.catalog.get(&type_id) {
                     let is_struct = ut.role.is_structure();
                     let ev_rad = (ut.radius * 2).max(2 * SCALE);
-                    let mass_left = (ut.cost_mass * 81) / 100;
+                    let mut pct = 81i64;
+                    let mut hold_drop = 0i64;
+                    if self.salvage_active {
+                        if let Some(k) = killer
+                            && let Some(r) = self.salvage_rule(k)
+                        {
+                            pct = pct.max(r.wreck_retention_pct);
+                        }
+                        if ut.ext.salv.wreck_pct > 0 {
+                            pct = pct.max(ut.ext.salv.wreck_pct);
+                        }
+                        hold_drop = self.units.get(id).map(|u| u.salv.hold).unwrap_or(0);
+                        if hold_drop > 0 {
+                            self.armies[army as usize].salvage_events[3] += 1;
+                        }
+                    }
+                    let mass_left = (ut.cost_mass * pct) / 100 + hold_drop;
                     if !is_struct {
                         self.emit_event(SimEvent::Explosion {
                             pos: (pos.x, pos.y, SCALE),
@@ -11534,6 +11826,8 @@ impl Skirmish {
             }
             // Phase 124 layer state, mixed only when non-default (FA games keep their hashes).
             layers::mix_unit(&mut h, &u.lay);
+            // Phase 125 salvage state, mixed only when non-default (FA & Bloom hashes unchanged).
+            salvage::mix_unit(&mut h, &u.salv);
         }
         if let Some(l) = &self.layers {
             l.mix_patches(&mut h);

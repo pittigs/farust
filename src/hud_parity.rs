@@ -298,6 +298,12 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 d.bar([cx, y, cw, 10.0], fr, [0.85, 0.65, 0.25, 0.92], &format!("FUEL {:.0}%", fr * 100.0));
                 y += 12.0;
             }
+            if let Some((h, cap)) = v.hold {
+                let fr = h as f32 / cap.max(1) as f32;
+                let col = if fr >= 0.6 { [0.98, 0.62, 0.18, 0.95] } else { [0.84, 0.56, 0.20, 0.92] };
+                d.bar([cx, y, cw, 10.0], fr, col, &format!("HOLD {} / {}", fmt_k(h), fmt_k(cap)));
+                y += 12.0;
+            }
             let stats = v.stat_line();
             if !stats.is_empty() {
                 d.text(cx, y, 11.0, false, &stats, cw, white);

@@ -454,7 +454,8 @@ fn phase_gate_transit_charges_pays_and_cools_down() {
     assert_eq!(w.unit(ga).unwrap().lay.field.gate_cooldown, rule.gate_cooldown_ticks[0], "T1 cooldown at {t}");
     assert!(w.unit(d).unwrap().orders.is_empty() && w.unit(d).unwrap().lay.field.gate_charge == 0);
     // Experimentals cannot gate.
-    let exp = spawn(&mut w, 0, CONDUIT, (360 * U, 290 * U));
+    // (Far from the pylon line: its tether would bridge the split below.)
+    let exp = spawn(&mut w, 0, CONDUIT, (420 * U, 500 * U));
     assert!(
         !w.apply_command_direct(0, Command::GateTransit { units: vec![exp], from_gate: gb, to_gate: ga, queue: false })
     );
@@ -462,10 +463,16 @@ fn phase_gate_transit_charges_pays_and_cools_down() {
     for &p in &pylons[2..4] {
         w.units.get_mut(&p).unwrap().hp = 0;
     }
-    w.units.get_mut(&exp).unwrap().hp = 0;
     run(&mut w, u64::from(rule.residual_ticks) + 12);
     let (na, nb) = (w.unit(ga).unwrap().lay.field.net_id, w.unit(gb).unwrap().lay.field.net_id);
-    assert!(na != nb, "network still connected");
+    assert!(
+        na != nb,
+        "network still connected: {:?}",
+        w.units()
+            .filter(|u| u.alive && u.army == 0)
+            .map(|u| (u.id, u.type_id.clone(), u.pos.x / U, u.lay.field.net_id))
+            .collect::<Vec<_>>()
+    );
     w.issue(0, Command::GateTransit { units: vec![d], from_gate: gb, to_gate: ga, queue: false });
     run(&mut w, 60);
     assert!(d2(at(&w, d), at(&w, gb)) < (20 * U) as i128 * (20 * U) as i128, "transited across a split network");
@@ -703,6 +710,18 @@ fn hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it() {
         "conduit at {conduit:?}, tethered {tethered}, gates {gates}, units sent through gates {transits}, wells {wells} by tick {}",
         w.tick()
     );
+    for u in w.units().filter(|u| u.alive && u.army == 0) {
+        if w.catalog().get(&u.type_id).is_some_and(|t| t.ext.layer.field.phase_gate) {
+            eprintln!(
+                "gate {} at ({}, {}) net {} cd {}",
+                u.id,
+                u.pos.x / U,
+                u.pos.y / U,
+                u.lay.field.net_id,
+                u.lay.field.gate_cooldown
+            );
+        }
+    }
     assert!(conduit.is_some() && tethered, "no (tethered) Conduit in {} ticks", w.tick());
     assert!(gates >= 2 && wells >= 1 && transits >= 1, "gates {gates} wells {wells} transits {transits}");
 }

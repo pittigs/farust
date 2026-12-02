@@ -209,6 +209,27 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
         w.put(f("lay.slow_pct"), l.slow_pct);
         w.put(f("lay.on_biomass"), l.on_biomass);
     }
+    // Phase 125 salvage state (only for units that have any, so FA & Bloom dumps are unchanged).
+    let s = &u.salv;
+    if s.is_active() {
+        w.put(f("salv.hold"), s.hold);
+        w.put(f("salv.deployed"), s.deployed);
+        w.put(f("salv.deploy_timer"), s.deploy_timer);
+        w.put(f("salv.deploy_target"), s.deploy_target);
+        w.put(f("salv.hardpoint"), s.hardpoint);
+        w.put(
+            f("salv.swap"),
+            s.swap
+                .as_ref()
+                .map(|sw| format!("opt={} {}/{}", sw.option, sw.project.progress, sw.project.work_total))
+                .unwrap_or_default(),
+        );
+        w.put(
+            f("salv.rebuild"),
+            s.rebuild.as_ref().map(|r| format!("{} left={}", r.unit_type, r.ticks_left)).unwrap_or_default(),
+        );
+        w.put(f("salv.ferry_target"), s.ferry_target.unwrap_or(0));
+    }
     // Phase 126 control-field state (only when active, so FA / Bloom dumps are unchanged).
     let lf = &u.lay.field;
     if lf.is_active() {

@@ -309,7 +309,9 @@ fn order_cue(cmd: &Command) -> &'static str {
         Command::SetRepeat { .. } | Command::CancelProduce { .. } => UI_ORDER_PRODUCE,
         Command::GiveUnits { .. } => UI_ORDER_STOP,
         Command::Teleport { .. } => UI_ORDER_MOVE,
-        Command::Mutate { .. } => UI_ORDER_MOVE,
+        Command::Mutate { .. } | Command::Deploy { .. } | Command::SwapHardpoint { .. } | Command::ScrapUnit { .. } => {
+            UI_ORDER_MOVE
+        }
         Command::GateTransit { .. } | Command::TetherNode { .. } => UI_ORDER_MOVE,
     }
 }
