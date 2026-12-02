@@ -57,6 +57,8 @@ pub struct LayerSpec {
     /// Permanent biomass patch (radius milli) and `nodes` × `unit` left on death.
     pub death_grove: Option<(i64, u32, String)>,
     pub mutation: Option<MutationSpec>,
+    /// Phase 126: control-field / phase-gate / lattice-well spec.
+    pub field: super::fields::FieldUnitSpec,
 }
 
 impl LayerSpec {
@@ -98,6 +100,7 @@ impl LayerSpec {
                     out.death_grove = Some((r, n, unit));
                 }
             }
+            out.field = super::fields::FieldUnitSpec::from_layers_table(l);
         }
         if let Some(m) = root.get("Mutation") {
             let branches: Vec<String> = m
@@ -164,6 +167,8 @@ pub struct UnitLayers {
     pub slow_pct: i64,
     /// On own / allied biomass at the last pass (presentation).
     pub on_biomass: bool,
+    /// Phase 126: control-field / phase-gate / tether / well state.
+    pub field: super::fields::FieldUnitState,
 }
 
 impl UnitLayers {
@@ -215,6 +220,8 @@ pub struct LayerState {
     /// Army bitmask per cell: biomass.
     pub bio: Vec<u16>,
     pub patches: Vec<Patch>,
+    /// Phase 126: control-field grids, residual failovers, tethers (None without field units/factions).
+    pub fields: Option<super::fields::FieldLayerState>,
 }
 
 impl LayerState {
@@ -224,7 +231,7 @@ impl LayerState {
         let cell = (2 * SCALE).max((longest + 511) / 512);
         let w = ((size.0 + cell - 1) / cell).max(1) as usize;
         let h = ((size.1 + cell - 1) / cell).max(1) as usize;
-        Self { cell, w, h, root: vec![0; w * h], bio: vec![0; w * h], patches: Vec::new() }
+        Self { cell, w, h, root: vec![0; w * h], bio: vec![0; w * h], patches: Vec::new(), fields: None }
     }
 
     fn idx(&self, p: (i64, i64)) -> Option<usize> {
@@ -272,41 +279,43 @@ impl LayerState {
 
     /// Mixes the patches into a state hash.
     pub fn mix_patches(&self, h: &mut u64) {
-        if self.patches.is_empty() {
-            return;
-        }
-        Skirmish::mix(h, b"P124P");
-        for p in &self.patches {
-            Skirmish::mix(h, &[p.army]);
-            for v in [p.pos.0, p.pos.1, p.r, i64::from(p.hold), p.shrink] {
-                Skirmish::mix(h, &v.to_le_bytes());
+        if !self.patches.is_empty() {
+            Skirmish::mix(h, b"P124P");
+            for p in &self.patches {
+                Skirmish::mix(h, &[p.army]);
+                for v in [p.pos.0, p.pos.1, p.r, i64::from(p.hold), p.shrink] {
+                    Skirmish::mix(h, &v.to_le_bytes());
+                }
             }
+        }
+        if let Some(fl) = &self.fields {
+            super::fields::mix_fields(h, fl);
         }
     }
 }
 
 /// Mixes one unit's layer state into a state hash (only when non-default).
 pub fn mix_unit(h: &mut u64, l: &UnitLayers) {
-    if !l.is_active() {
-        return;
-    }
-    Skirmish::mix(h, b"P124U");
-    for v in [l.root_r, l.bio_r, i64::from(l.severed_ticks), l.charge_dmg] {
-        Skirmish::mix(h, &v.to_le_bytes());
-    }
-    if let Some(c) = &l.cocoon {
-        Skirmish::mix(h, c.into.as_bytes());
-        for v in [c.project.progress, c.project.work_total, c.project.total_mass, c.project.total_energy] {
+    if l.is_active() {
+        Skirmish::mix(h, b"P124U");
+        for v in [l.root_r, l.bio_r, i64::from(l.severed_ticks), l.charge_dmg] {
             Skirmish::mix(h, &v.to_le_bytes());
         }
+        if let Some(c) = &l.cocoon {
+            Skirmish::mix(h, c.into.as_bytes());
+            for v in [c.project.progress, c.project.work_total, c.project.total_mass, c.project.total_energy] {
+                Skirmish::mix(h, &v.to_le_bytes());
+            }
+        }
+        if let Some(p) = l.plant_from {
+            Skirmish::mix(h, &p.0.to_le_bytes());
+            Skirmish::mix(h, &p.1.to_le_bytes());
+        }
+        for id in &l.planted {
+            Skirmish::mix(h, &id.to_le_bytes());
+        }
     }
-    if let Some(p) = l.plant_from {
-        Skirmish::mix(h, &p.0.to_le_bytes());
-        Skirmish::mix(h, &p.1.to_le_bytes());
-    }
-    for id in &l.planted {
-        Skirmish::mix(h, &id.to_le_bytes());
-    }
+    super::fields::mix_unit(h, &l.field);
 }
 
 /// A unit's root reach right now (type, or a larger enhancement value).
@@ -836,12 +845,13 @@ impl Skirmish {
 /// Layer values an enhancement grants (`NewRootReach`, `NewBiomassRadius`,
 /// `SporeCloudRadius`, `NewBuildRange`; milli, 0 = unchanged). On a unit: the installed
 /// enhancements' maxima.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EnhLayers {
     pub root_reach: i64,
     pub biomass_radius: i64,
     pub spore_radius: i64,
     pub build_range: i64,
+    pub field: super::fields::FieldEnh,
 }
 
 impl EnhLayers {
@@ -852,15 +862,17 @@ impl EnhLayers {
             biomass_radius: q("NewBiomassRadius"),
             spore_radius: q("SporeCloudRadius"),
             build_range: q("NewBuildRange"),
+            field: super::fields::FieldEnh::from_enhancement(e),
         }
     }
 
-    pub fn max(self, o: Self) -> Self {
+    pub fn max(&self, o: &Self) -> Self {
         Self {
             root_reach: self.root_reach.max(o.root_reach),
             biomass_radius: self.biomass_radius.max(o.biomass_radius),
             spore_radius: self.spore_radius.max(o.spore_radius),
             build_range: self.build_range.max(o.build_range),
+            field: self.field.combine(&o.field),
         }
     }
 }

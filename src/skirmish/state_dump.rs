@@ -230,6 +230,21 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
         );
         w.put(f("salv.ferry_target"), s.ferry_target.unwrap_or(0));
     }
+    // Phase 126 control-field state (only when active, so FA / Bloom dumps are unchanged).
+    let lf = &u.lay.field;
+    if lf.is_active() {
+        w.put(f("lay.field.unpowered"), lf.unpowered);
+        w.put(f("lay.field.in_residual"), lf.in_residual);
+        w.put(f("lay.field.net_id"), lf.net_id);
+        w.put(f("lay.field.overcap"), lf.overcap);
+        w.put(f("lay.field.decay_ticks"), lf.decay_ticks);
+        w.put(f("lay.field.gate_cooldown"), lf.gate_cooldown);
+        w.put(f("lay.field.gate_charge"), lf.gate_charge);
+        w.put(f("lay.field.tether_target"), opt(lf.tether_target));
+        w.put(f("lay.field.well_online"), lf.well_online);
+        w.put(f("lay.field.spawn_cd"), lf.spawn_cd);
+        w.put(f("lay.field.spawned"), format!("{:?}", lf.spawned));
+    }
     for (i, b) in u.buffs.iter().enumerate() {
         w.put(f(&format!("buffs[{i}]")), format!("{} until {}", b.def.name, b.expires));
     }

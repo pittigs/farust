@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- lattice_assembler: Lattice land frame, engineer glyph (kit). CC-BY-SA-4.0 -->
+  <path d="M16,2 L27,11.5 L22.5,13.5 L27,15.5 L16,23.5 L5,15.5 L9.5,13.5 L5,11.5 Z" fill="#FFFFFF" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M11.8,8.5 L13.6,8.5 L13.6,13.5 Q13.6,16.0 16,16.0 Q18.4,16.0 18.4,13.5 L18.4,8.5 L20.2,8.5 L20.2,13.6 Q20.2,17.8 16,17.8 Q11.8,17.8 11.8,13.6 Z" fill="#FFE060"/>
+  <rect x="12.5" y="26.5" width="3" height="2" fill="#FFFFFF" stroke="#10141A" stroke-width="1"/>
+  <rect x="16.5" y="26.5" width="3" height="2" fill="#FFFFFF" stroke="#10141A" stroke-width="1"/>
+  <path d="M1,4 V1 H4" stroke="#FFE060" stroke-width="2" fill="none"/>
+  <path d="M28,1 H31 V4" stroke="#FFE060" stroke-width="2" fill="none"/>
+  <path d="M1,28 V31 H4" stroke="#FFE060" stroke-width="2" fill="none"/>
+</svg>

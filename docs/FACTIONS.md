@@ -506,6 +506,64 @@ in 25 m). Counter: kill the tether node, EMP, air (its AA is weak).
   faction (harness check: each faction has ≥ 2 roles that kill a T2 Hub cost-efficiently),
   splash damage vs clumped drones.
 
+### Implementation status (Phase 126)
+
+Shipped in the `farust-content` package: faction file `factions/lattice/lattice_faction.bp`
+(key `lattice`, category `LATTICE`, wire id 5 after the Bloom; Rustborn is 6), 71 gameplay blueprints
+`units/lattice_*/` generated from the stat table in `src/lattice/gameplay/gen_lattice_units.py`
+(balance knobs, tuner `tune_lattice.py`), art in `factions/lattice/` (9 hand-authored core units
++ 47 from the roster kit `src/lattice/kit/author_lattice_kit.py`), unit strings in
+`loc/us/lattice_units.lua`. Sim code: `src/skirmish/fields.rs` (hooks in `skirmish.rs`,
+`layers.rs`); AI: `src/skirmish_ai/fields.rs`. What differs from the design above, and why:
+
+- **Field radii are 1.5× the design table** (`FIELD_PCT` 150: Node Pylon / Walker Node 30 m,
+  Hub 45 m, Nexus 67.5 m, Kernel 37.5 m, Seed 12 m, Sky Node 27 m, Tide Node 45 m, Bastion Hull
+  22.5 m, Conduit 90 m): with the design radii a drone's reach (field edge + weapon) is shorter
+  than FA T1 artillery and Aeon tanks, and the hard AI lost ~100 % of games. Supply values are
+  as designed (30 / 60 / 120 / 40 / 200; T1 drones cost 1, T2 3, T3 8).
+- **Field grid**: one army-owned network grid per Lattice army on the layer cells (2 m),
+  networks are union-find components of overlapping discs (ascending unit id, canonical ids by
+  lowest member id), rebuilt every `UpdateTicks` (5) and right after field events (node spawned /
+  died / stunned / enhanced / warped, tether order, residual expired). Drone power is re-read
+  after movement every tick, so a drone that walks out stops on the next tick.
+- **Drones out of the field** stop, cannot fire or build, decay 1 % max HP/s (`DecayPermille`),
+  accept only move orders that end inside an own field (50 % speed). On attack-move / patrol
+  they do not chase a target standing outside their field (they hold and fire if it comes into
+  range) — otherwise every pursuit ended in a stopped, decaying drone.
+- **Engineers**: the Seed is node-lite as designed (12 m field, 6 supply); the T2 Assembler and
+  T3 Architect carry their own power cell (no field needed) — the AI must reach T2 / T3
+  extractors and sites outside the net; the cheap Builder Swarm stays field-bound.
+- **Node failover** as designed (5 s residual, 15 s with Redundancy within 80 m of the Kernel);
+  EMP / stun (incl. the Kernel's Spike, the Arc Drone, the Cascade Silo) shuts a node's field
+  for the stun without failover; static nodes are stunnable (FA stun only hits mobiles).
+- **Phase Gates** as designed (same live network, 2 s charge, 50 % of the unit's energy cost
+  paid over the charge, departure gate cools down 3 / 8 / 20 s by tier, experimentals and naval
+  units refused); a residual field does not connect gates. `Command::GateTransit` (tag 36).
+- **Lattice Wells** run only inside the army's primary network (the Commander's, else the
+  largest); T2 120 E/s → 2.4 M/s, T3 1 800 E/s → 24 M/s.
+- **Conduit**: 90 m field, 200 supply, auto-tethers to the nearest own node of another network
+  within 180 m (the design's 120 m scaled with the fields) (or the node given by `Command::TetherNode`, tag 37); the 6 m corridor counts as
+  field; arc lattice chains to 8 enemies in 25 m. Its AA is a weak flak weapon.
+- **Field detection**: live fields (and Listening Array radii 35 / 55 / 80 m) reveal cloaked
+  enemies inside them (omni mask).
+- **Roster extras / simplifications**: Focus Drone (T1 counter-battery artillery) added for
+  the `Ai.CounterBattery` lever; T2 / T3 extractors, Cores, factories and Listening Arrays are
+  upgrades scaled from the T1 art; Spike Tower T2 and Flak Spire T2 added; the Pylon Lance is
+  long-range indirect fire without the 4 s telegraphed charge; the Eclipse Bomber drops a
+  heavy bomb rather than a beam run; the Cascade Silo's EMP stuns 40 m for 10 s and zeroes
+  enemy shields, but its blast still uses the sim's strategic-missile floor (FA nuke damage);
+  Core adjacency to nodes is +15 % (design: "bigger"); the Swarm Mother builds up to 6 Sparks
+  (180 E each, 8 s); the Kernel's Swarm Core builds 2.
+- **Balance** (`docs/PLAN.md` Phase 126 has the table): drone HP / damage as in the stat table
+  (×1.0), economy output ×0.87 (in practice: Cores 26 E/s), mobile and static nodes at 60 % of
+  the table cost, Focus Drone +8 m range and ×2 damage, T2 cost ×0.9 / T3 ×1.15, counter-battery
+  `MinDps 13, FullDps 39, Weight 80, RampFromMin`. 3 of 4 pairings are in the 45–55 % band on
+  the exit sample; UEF is 1.5 points over.
+- **AI**: see `docs/PLAN.md` Phase 126 (field-aware siting with Node Pylons in front of
+  field-bound sites, mobile nodes trailing the drone army, drone orders leashed into fields,
+  recall of stranded drones, energy:mass cap, Lattice Wells, gates and transits, net push over
+  extractors, counter-battery Focus Drones).
+
 ---
 
 ## Cross-faction rules & integration
@@ -601,6 +659,28 @@ Phase 125 additions (generic salvage hooks; `src/skirmish/salvage.rs`):
   Name, Weapon = { .. } }, .. } }` (option 0 = default loadout), `Transport.CargoSlots` for land
   carriers. Enhancement keys `NewHoldCap`, `NewReclaimMultPct`.
 - Commands `Deploy`, `SwapHardpoint`, `ScrapUnit` (replay / net tags 33–35).
+
+Phase 126 additions (control fields, The Lattice):
+
+- `Mechanics.ControlField = { UpdateTicks, DecayPermille, OutsideSpeedPct, OvercapRofPct,
+  ResidualSeconds, GateChargeSeconds, GateEnergyPct, GateCooldownSeconds = { t1, t2, t3 },
+  FieldDetect, NodeAdjEnergyPct }` (defaults 5 / 10 / 50 / 50 / 5 / 2 / 50 / {3, 8, 20} / true /
+  20).
+- Roster slots `T2Node`, `T3Node` (static nodes, role `NetworkNode`), `MobileNode`,
+  `T2MobileNode`, `T3MobileNode` (the AI's mobile nodes by factory tier), `PhaseGate`,
+  `LatticeWell`, `T3LatticeWell`; the `RootNode` slot is the static node the AI plants.
+- Unit blueprints, `FactionLayers`: `FieldRadius`, `FieldSupply` (node), `NeedsField`,
+  `FieldDecay`, `SupplyCost` (drone), `FieldBuild` (structure placed inside a field),
+  `RelayExtend`, `PhaseGate`, `LatticeWell = { EnergyPerSec, MassPerSec }`, `NetworkTether =
+  { Range, Width }`, `NodeRedirect = { Radius, Pct }`, `DetectRadius`, `OverchargeStun`
+  (seconds), `EmpShieldBreak`, `DroneSpawner = { Unit, PeriodSeconds, EnergyCost, MaxAlive }`,
+  `BeamRamp = { MaxBonusPct, RampSeconds }`, `ChainArc = { Targets, Radius, StunSeconds }`
+  (beam weapons).
+- Enhancement keys `NewFieldRadius`, `AddFieldSupply`, `NewResidualSeconds`, `DroneSpawner`,
+  `TeleportNeedsField`, `TeleportCooldown`.
+- `Ai.CounterBattery.RampFromMin = true`: the counter-battery weight ramps from (almost) 0 at
+  `MinDps` to `Weight` at `FullDps` instead of `Weight × dps / FullDps` (default false, the
+  Phase 124 formula), so weak artillery barely triggers it.
 
 Roster slots: `Commander Factory Extractor Generator PointDefense Radar Engineer LandUnits`
 (required, directly or through `Base`), `AirFactory NavalFactory Hydro MassStorage EnergyStorage

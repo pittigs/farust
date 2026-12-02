@@ -1754,6 +1754,44 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
     out
 }
 
+/// Phase 126: control-field feedback — own and allied field coverage (violet; orange when
+/// the node's network is over its drone supply), residual failover fields (dim, thin), the
+/// Conduit's tether corridors (violet lines, returned separately) and own drones standing
+/// outside every field (red ring: stopped, decaying). Width and hue differ from the Bloom
+/// rings so both read in colour-blind mode.
+/// Phase 126: one tether corridor line (world metres, end points).
+pub type FieldLine = ((f32, f32), (f32, f32));
+
+pub fn field_overlay(session: &PlaySession) -> (Vec<LayerRing>, Vec<FieldLine>) {
+    let world = &session.world;
+    let mut rings = Vec::new();
+    let mut lines = Vec::new();
+    let Some(fl) = world.fields() else { return (rings, lines) };
+    let scale = SCALE as f32;
+    let me = session.human_army;
+    let m = |p: (i64, i64)| (p.0 as f32 / scale, p.1 as f32 / scale);
+    for u in world.units().filter(|u| u.alive && u.carried_by.is_none() && world.are_allies(me, u.army)) {
+        let Some(t) = world.catalog().get(&u.type_id) else { continue };
+        let c = m((u.pos.x, u.pos.y));
+        let r = crate::skirmish::fields::field_radius_of(t, u);
+        if r > 0 && u.stunned == 0 {
+            let over = fl.grids.get(&u.army).is_some_and(|g| g.is_overcap(u.lay.field.net_id));
+            let col = if over { [1.0, 0.62, 0.20, 0.40] } else { [0.62, 0.48, 1.0, 0.32] };
+            rings.push((c, r as f32 / scale, 0.9, col));
+        }
+        if u.army == me && u.lay.field.unpowered && !u.role.is_structure() {
+            rings.push((c, (u.radius as f32 / scale).max(1.0) * 1.5, 1.3, [1.0, 0.25, 0.25, 0.65]));
+        }
+    }
+    for r in fl.residuals.iter().filter(|r| world.are_allies(me, r.army)) {
+        rings.push((m(r.pos), r.r as f32 / scale, 0.45, [0.62, 0.48, 1.0, 0.18]));
+    }
+    for t in fl.tethers.iter().filter(|t| world.are_allies(me, t.army)) {
+        lines.push((m(t.from_pos), m(t.to_pos)));
+    }
+    (rings, lines)
+}
+
 fn append_layer_overlays(
     session: &PlaySession,
     scmap: &ScMap,
@@ -1763,6 +1801,14 @@ fn append_layer_overlays(
 ) {
     for (c, r, width, col) in layer_overlay_rings(session) {
         terrain_ring(verts, indices, scmap, c, r, w * width, col);
+    }
+    let (rings, lines) = field_overlay(session);
+    for (c, r, width, col) in rings {
+        terrain_ring(verts, indices, scmap, c, r, w * width, col);
+    }
+    for (a, b) in lines {
+        let (ya, yb) = (sample_terrain_y(scmap, a.0, a.1) + 0.6, sample_terrain_y(scmap, b.0, b.1) + 0.6);
+        append_beam(verts, indices, [a.0, ya, a.1], [b.0, yb, b.1], w * 1.6, [0.62, 0.48, 1.0, 0.45]);
     }
 }
 

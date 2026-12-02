@@ -833,6 +833,16 @@ impl PendingOrderTracker {
                 let lead = pick_lead_unit(world, army, units);
                 self.push_ack(army, OrderFeedbackKind::Toggle, lead, None, false);
             }
+            Command::GateTransit { units, to_gate, queue, .. } => {
+                let lead = pick_lead_unit(world, army, units);
+                let target = world.unit(*to_gate).map(|u| (u.pos.x, u.pos.y));
+                self.push_ack(army, OrderFeedbackKind::Move, lead, target, *queue);
+            }
+            Command::TetherNode { unit, target } => {
+                let lead = pick_lead_unit(world, army, &[*unit]);
+                let pos = world.unit(*target).map(|u| (u.pos.x, u.pos.y));
+                self.push_ack(army, OrderFeedbackKind::Toggle, lead, pos, false);
+            }
             Command::Teleport { units, x, y } => {
                 if units.is_empty() {
                     return;
@@ -1192,6 +1202,10 @@ fn unit_order_dest(world: &Skirmish, u: &crate::skirmish::Unit, ord: &UnitOrder)
         UnitOrder::Patrol { x, y } => Some(((*x, *y), [0.40, 0.70, 1.0, 0.28])),
         UnitOrder::LaunchMissile { x, y } => Some(((*x, *y), [1.0, 0.35, 0.20, 0.28])),
         UnitOrder::Teleport { x, y } => Some(((*x, *y), [0.72, 0.45, 1.0, 0.28])),
+        UnitOrder::GateTransit { from_gate, to_gate } => world
+            .unit(*to_gate)
+            .or_else(|| world.unit(*from_gate))
+            .map(|g| ((g.pos.x, g.pos.y), [0.65, 0.55, 1.0, 0.35])),
         UnitOrder::SwapHardpoint { .. } => None,
         UnitOrder::DeliverHold { target } => {
             world.unit(*target).map(|t| ((t.pos.x, t.pos.y), [0.95, 0.72, 0.24, 0.28]))

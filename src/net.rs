@@ -114,7 +114,8 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// Sim rules v22.
 /// v28 (Phase 124): `Command::Mutate` (command tag 32); sim rules v23 (faction layers).
 /// v29 (Phase 125): `Command::Deploy`, `SwapHardpoint`, `ScrapUnit` (tags 33–35); sim rules v24 (salvage economy).
-pub const PROTOCOL_VERSION: u32 = 29;
+/// v30 (Phase 126): `Command::GateTransit` (tag 36) and `Command::TetherNode` (tag 37); sim rules v25.
+pub const PROTOCOL_VERSION: u32 = 30;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).

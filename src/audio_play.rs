@@ -312,6 +312,7 @@ fn order_cue(cmd: &Command) -> &'static str {
         Command::Mutate { .. } | Command::Deploy { .. } | Command::SwapHardpoint { .. } | Command::ScrapUnit { .. } => {
             UI_ORDER_MOVE
         }
+        Command::GateTransit { .. } | Command::TetherNode { .. } => UI_ORDER_MOVE,
     }
 }
 

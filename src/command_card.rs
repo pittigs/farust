@@ -420,6 +420,7 @@ pub fn item_tooltip(cat: &Catalog, unit_type: &str, build_rate: i64) -> Vec<Stri
     if !lay.is_empty() {
         out.push(lay.join("  "));
     }
+    out.extend(field_tooltip_lines(&l.field));
     if let Some(mu) = &l.mutation {
         let names: Vec<String> =
             mu.branches.iter().map(|b| cat.get(b).map(|bt| bt.name.clone()).unwrap_or_else(|| b.clone())).collect();
@@ -465,6 +466,57 @@ pub fn item_tooltip(cat: &Catalog, unit_type: &str, build_rate: i64) -> Vec<Stri
         for line in crate::loc::word_wrap(&desc, 48).into_iter().take(4) {
             out.push(line);
         }
+    }
+    out
+}
+
+/// Phase 126: control-field tooltip lines (field / supply, drone needs, gate, well, tether).
+fn field_tooltip_lines(f: &crate::skirmish::fields::FieldUnitSpec) -> Vec<String> {
+    let tr = crate::loc::tr;
+    let m = |v: i64| v / SCALE;
+    let mut out = Vec::new();
+    let mut a = Vec::new();
+    if f.field_radius > 0 {
+        a.push(format!("{} {} m", tr("tt.field", "Control field"), m(f.field_radius)));
+    }
+    if f.field_supply > 0 {
+        a.push(format!("{} {}", tr("tt.supply", "Drone supply"), f.field_supply));
+    }
+    if f.relay_extend > 0 {
+        a.push(format!("{} +{} m", tr("tt.relay", "Field relay"), m(f.relay_extend)));
+    }
+    if !a.is_empty() {
+        out.push(a.join("  "));
+    }
+    if f.needs_field {
+        let what = if f.supply_cost > 0 {
+            format!(
+                "{} ({} {})",
+                tr("tt.needs_field", "Needs a control field"),
+                tr("tt.supply_cost", "supply"),
+                f.supply_cost
+            )
+        } else {
+            tr("tt.needs_field", "Needs a control field")
+        };
+        out.push(what);
+    } else if f.field_build {
+        out.push(tr("tt.field_build", "Placed inside a control field"));
+    }
+    if f.phase_gate {
+        out.push(tr("tt.phase_gate", "Phase Gate: teleports units within its network"));
+    }
+    if let Some((e, ms)) = f.lattice_well {
+        let per_s = |v: i64| v * crate::sim::TICK_HZ as i64 / SCALE;
+        out.push(format!(
+            "{} {} E/s -> {:.1} M/s",
+            tr("tt.well", "Lattice Well:"),
+            per_s(e),
+            (ms * crate::sim::TICK_HZ as i64) as f64 / SCALE as f64
+        ));
+    }
+    if let Some((r, _)) = f.tether {
+        out.push(format!("{} {} m", tr("tt.tether", "Network tether"), m(r)));
     }
     out
 }
@@ -653,6 +705,10 @@ pub enum OrderKind {
     /// Phase 124: mutate fully charged units into their offensive (A) / defensive (B) branch.
     MutateA,
     MutateB,
+    /// Phase 126: send units through the Phase Gates (click near the destination gate).
+    Gate,
+    /// Phase 126: tether a Conduit to a friendly node (click the node).
+    Tether,
     /// Phase 125: deploy / anchor (or fold / unanchor) crawlers, tripods, reactor trucks, radar masts.
     Deploy,
     /// Phase 125: swap modular weapon hardpoint option 0 / 1 / 2 at a Field Depot or Crawler.
@@ -691,6 +747,8 @@ impl OrderKind {
             OrderKind::Teleport => "TELEPORT",
             OrderKind::MutateA => "MUTATE A",
             OrderKind::MutateB => "MUTATE B",
+            OrderKind::Gate => "GATE",
+            OrderKind::Tether => "TETHER",
             OrderKind::Deploy => "DEPLOY",
             OrderKind::Hardpoint0 => "HP 1",
             OrderKind::Hardpoint1 => "HP 2",
@@ -727,6 +785,8 @@ impl OrderKind {
             OrderKind::Teleport => "teleport",
             OrderKind::MutateA => "mutate_a",
             OrderKind::MutateB => "mutate_b",
+            OrderKind::Gate => "gate_transit",
+            OrderKind::Tether => "tether_node",
             OrderKind::Deploy => "deploy",
             OrderKind::Hardpoint0 => "hardpoint_0",
             OrderKind::Hardpoint1 => "hardpoint_1",
@@ -776,6 +836,8 @@ impl OrderKind {
                 | OrderKind::AttackGround
                 | OrderKind::Ferry
                 | OrderKind::Teleport
+                | OrderKind::Gate
+                | OrderKind::Tether
         )
     }
 
@@ -812,7 +874,9 @@ impl OrderKind {
             | OrderKind::Hardpoint0
             | OrderKind::Hardpoint1
             | OrderKind::Hardpoint2
-            | OrderKind::Scrap => return None,
+            | OrderKind::Scrap
+            | OrderKind::Gate
+            | OrderKind::Tether => return None,
         })
     }
 
@@ -826,7 +890,7 @@ impl OrderKind {
             }
             OrderKind::Assist | OrderKind::Guard | OrderKind::Repair => [0.45, 1.0, 0.55],
             OrderKind::Reclaim => [1.0, 0.85, 0.35],
-            OrderKind::Teleport => [0.72, 0.50, 1.0],
+            OrderKind::Teleport | OrderKind::Gate | OrderKind::Tether => [0.72, 0.50, 1.0],
             OrderKind::MutateA | OrderKind::MutateB => [1.0, 0.82, 0.25],
             OrderKind::Deploy | OrderKind::Hardpoint0 | OrderKind::Hardpoint1 | OrderKind::Hardpoint2 => {
                 [0.95, 0.62, 0.20]
@@ -1399,6 +1463,37 @@ impl PlaySession {
         self.selected_with(|u| self.world.can_teleport(u))
     }
 
+    /// Phase 126: selected units that may use Phase Gates (mobile, T1–T3, not naval).
+    fn selected_gaters(&self) -> Vec<UnitId> {
+        self.selected_with(|u| {
+            u.speed > 0
+                && !u.role.is_structure()
+                && u.role != Role::Experimental
+                && u.tier <= 3
+                && u.domain != crate::flowfield::NavDomain::Naval
+        })
+    }
+
+    /// Phase 126: selected network tether projectors (the Conduit).
+    fn selected_tethers(&self) -> Vec<UnitId> {
+        let cat = self.world.catalog();
+        self.selected_with(|u| cat.get(&u.type_id).is_some_and(|t| t.ext.layer.field.tether.is_some()))
+    }
+
+    /// Phase 126: the player's live Phase Gates `(id, pos, network)`.
+    fn own_gates(&self) -> Vec<(UnitId, (i64, i64), u16)> {
+        let cat = self.world.catalog();
+        self.world
+            .units()
+            .filter(|u| {
+                u.alive
+                    && u.army == self.human_army
+                    && cat.get(&u.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
+            })
+            .map(|u| (u.id, (u.pos.x, u.pos.y), u.lay.field.net_id))
+            .collect()
+    }
+
     fn selected_passengers(&self) -> Vec<UnitId> {
         let cat = self.world.catalog();
         self.selected_with(|u| u.speed > 0 && cat.get(&u.type_id).is_some_and(|t| t.ext.transport_class > 0))
@@ -1551,6 +1646,9 @@ impl PlaySession {
                 .any(|u| u.army == self.human_army && self.world.can_mutate(u));
             push(OrderKind::MutateA, can_mutate);
             push(OrderKind::MutateB, can_mutate);
+            // Phase 126: Phase Gate transit (two own gates) and Conduit tethers.
+            push(OrderKind::Gate, !self.selected_gaters().is_empty() && self.own_gates().len() >= 2);
+            push(OrderKind::Tether, !self.selected_tethers().is_empty());
             push(OrderKind::AttackGround, has_armed);
             // Phase 125: deployable units, modular hardpoints, and salvage scrapper.
             if self.world.salvage_active() {
@@ -1846,6 +1944,63 @@ impl PlaySession {
                     (None, "No unit with a teleporter selected".into())
                 } else {
                     (Some(Command::Teleport { units, x: p.0, y: p.1 }), "Teleporting".into())
+                }
+            }
+            OrderKind::Gate => {
+                // Destination: the own gate nearest the click; departure: the gate of the same
+                // network nearest the selection.
+                let units = self.selected_gaters();
+                let gates = self.own_gates();
+                let d2 = |a: (i64, i64), b: (i64, i64)| {
+                    let (x, y) = ((a.0 - b.0) as i128, (a.1 - b.1) as i128);
+                    x * x + y * y
+                };
+                let to = gates.iter().min_by_key(|g| (d2(g.1, p), g.0)).copied();
+                let centre = {
+                    let ps: Vec<(i64, i64)> =
+                        units.iter().filter_map(|id| self.world.unit(*id)).map(|u| (u.pos.x, u.pos.y)).collect();
+                    let n = ps.len().max(1) as i64;
+                    (ps.iter().map(|q| q.0).sum::<i64>() / n, ps.iter().map(|q| q.1).sum::<i64>() / n)
+                };
+                let from = to.and_then(|t| {
+                    gates
+                        .iter()
+                        .filter(|g| g.0 != t.0 && g.2 != 0 && g.2 == t.2)
+                        .min_by_key(|g| (d2(g.1, centre), g.0))
+                        .copied()
+                });
+                match (units.is_empty(), from, to) {
+                    (false, Some(f), Some(t)) => (
+                        Some(Command::GateTransit { units, from_gate: f.0, to_gate: t.0, queue }),
+                        format!("GATE #{} -> #{}", f.0, t.0),
+                    ),
+                    _ => (None, "Gate: click near a Phase Gate in the same network as another gate".into()),
+                }
+            }
+            OrderKind::Tether => {
+                let cat = self.world.catalog();
+                let node = self
+                    .world
+                    .units()
+                    .filter(|u| {
+                        u.alive
+                            && u.army == self.human_army
+                            && cat.get(&u.type_id).is_some_and(|t| crate::skirmish::fields::field_radius_of(t, u) > 0)
+                    })
+                    .filter(|u| {
+                        let (x, y) = ((u.pos.x - p.0) as i128, (u.pos.y - p.1) as i128);
+                        x * x + y * y <= (12 * SCALE) as i128 * (12 * SCALE) as i128
+                    })
+                    .min_by_key(|u| {
+                        let (x, y) = ((u.pos.x - p.0) as i128, (u.pos.y - p.1) as i128);
+                        (x * x + y * y, u.id)
+                    })
+                    .map(|u| u.id);
+                match (self.selected_tethers().first().copied(), node) {
+                    (Some(unit), Some(target)) if unit != target => {
+                        (Some(Command::TetherNode { unit, target }), format!("TETHER -> #{target}"))
+                    }
+                    _ => (None, "Tether: click a friendly node".into()),
                 }
             }
             _ => (None, String::new()),

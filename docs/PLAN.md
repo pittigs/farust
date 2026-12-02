@@ -5091,7 +5091,7 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
   from nearby wrecks). Exit: as 124, plus ≥ 50 % of a Rustborn AI's mass from reclaim after
   15 min on a standard map.
 - **Content** (`content/farust-content/`, same package as Bloom): faction file
-  `factions/rustborn/rustborn_faction.bp` (key `rustborn`, category `RUSTBORN`, wire id 5 after
+  `factions/rustborn/rustborn_faction.bp` (key `rustborn`, category `RUSTBORN`, wire id 6 — 5 before the Lattice merge — after
   Bloom), 57 gameplay blueprints `units/rustborn_*/rustborn_*_unit.bp` generated from one stat
   table (`src/rustborn/gameplay/gen_rustborn_units.py`, whole-faction / per-tier knobs, tuned
   values committed), unit strings `loc/us/rustborn_units.lua`, art for every unit. Bloom and FA
@@ -5253,15 +5253,150 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
     0–12.5 %, SCMP_023: 85–100 %), so Phase 127's per-map band (35–65 %) fails on three maps.
   - Design simplifications (full list in `docs/FACTIONS.md` "Implementation status").
 
-### Phase 126 — The Lattice (planned)
-- A distributed machine intelligence. Few expensive node units project control fields;
-  cheap drones only act inside a field (outside they idle and decay); phase gates give
-  in-network teleport logistics; energy-heavy economy with mass from fusion "lattice
-  wells". Killing nodes collapses fronts, so play is about protecting and pushing the net.
-- Roster: T1–T3 drones of every layer, nodes per tier, ACU, one experimental (a mobile
-  field projector that can link two separated networks).
-- Exit: as 124; field rules covered by sim tests (drone outside field stops in 1 tick,
-  gate transit deterministic on 1t/Nt).
+### Phase 126 — The Lattice (partial: full roster, field mechanics, AI and field-rule tests done; win rates in band for 3 of 4 pairings on the exit sample — UEF 56.5 %)
+- Planned: a distributed machine intelligence. Few expensive node units project control
+  fields; cheap drones only act inside a field (outside they idle and decay); phase gates give
+  in-network teleport logistics; energy-heavy economy with mass from fusion "lattice wells".
+  Roster: T1–T3 drones of every layer, nodes per tier, ACU, one experimental (a mobile field
+  projector that links two separated networks). Exit: as 124; field rules covered by sim tests
+  (a drone outside a field stops within 1 tick; gate transit deterministic on 1t / Nt).
+- **Content** (`content/farust-content/`, the same package as Bloom and Rustborn): faction file
+  `factions/lattice/lattice_faction.bp` (key `lattice`, category `LATTICE`, wire id 5 — Bloom 4,
+  Rustborn 6; the registry follows the package's file order), 71 gameplay blueprints
+  `units/lattice_*/lattice_*_unit.bp` generated from one stat table
+  (`src/lattice/gameplay/gen_lattice_units.py`; whole-faction / per-tier / node / field knobs,
+  tuned values committed; tuner `tune_lattice.py`), unit strings `loc/us/lattice_units.lua`, art
+  for every unit: the 9 hand-authored core units (merged from `t3/lattice-core-art-roster`) + 47
+  from the roster kit `src/lattice/kit/author_lattice_kit.py` (drone / node / flyer / ship /
+  structure / Conduit archetypes over `lattice_common.py`), all re-imported with `--strict` to
+  byte-identical files (`committed_lattice_roster_matches_a_fresh_import`,
+  `committed_lattice_kit_matches_a_fresh_import`). `CREDITS.toml` lists the kit, blueprints and
+  strings (AI-assisted: Gemini 4 Neon / Claude).
+- **Roster** (71 playable; T2 / T3 extractors, Cores, factories and Listening Arrays are
+  upgrades):
+
+  | | T1 | T2 | T3 / Exp |
+  |---|---|---|---|
+  | Command | The Kernel (ACU: 37.5 m field, 40 supply, pulse beam, Spike overcharge stuns 1 s; Compiler T2 → T3, Swarm Core, Phase Step, Broadcast, Redundancy, Firewall) | | |
+  | Engineers | Seed (node-lite 12 m field), Builder Swarm (field-bound) | Assembler | Architect |
+  | Mobile nodes | Walker Node (30 m, 30 supply) | Hub Crawler (45 m, 60), Sky Node (air, 27 m, 25), Tide Node (naval, 45 m, 60) | Nexus Walker (67.5 m, 120, shield), Bastion Hull (battleship, node-lite 22.5 m) |
+  | Land drones | Ping (scout, works anywhere), Spark (raider), Prism Drone (beam ramp +65 % over 3 s), Flak Drone, Focus Drone (counter-battery artillery) | Lancet, Bastion Drone (takes 25 % of nearby node damage), Arc Drone (chain lightning, 0.5 s stun), Mirror Drone (shield), Relay Drone (+8 m field) | Monolith Drone, Pylon Lance (artillery), Swarm Mother (builds Sparks from energy) |
+  | Air | Glint (scout), Needle, Pulse Bomber, Lift Drone (transport) | Halo (gunship) | Corona, Eclipse Bomber, Choir |
+  | Naval | Skimmer | Shard, Sonar Drone | Bastion Hull |
+  | Structures | Siphon (→ T2 → T3), Core (→ T2 → T3), Node Pylon (→ Hub → Nexus), Land / Air / Naval Matrix (→ T2 → T3), Spike Tower, Flak Spire, Listening Array (→ T2 → T3), Mass Vault, Capacitor | Phase Gate, Lattice Well, Firewall Pylon, Overwatch, Injector, Spike Tower T2, Flak Spire T2 | Lattice Well T3, Null Spire, Cascade Silo (EMP: stuns 40 m for 10 s, zeroes shields) |
+  | Experimental | | | The Conduit (90 m field, 200 supply, 180 m network tether, arc lattice chaining to 8 enemies) |
+
+- **Sim layer** (`src/skirmish/fields.rs`, generic and data-driven — `Mechanics.ControlField`
+  and `FactionLayers` keys, file format in `docs/FACTIONS.md`; hooks in `skirmish.rs` /
+  `layers.rs` only): per army a network grid on the layer cells (army-owned field discs,
+  networks = union-find components of touching discs in ascending unit id, canonical ids by
+  lowest member, relays and tether corridors), rebuilt every `UpdateTicks` (5) and right after
+  field events; drone power re-read after movement every tick. Drones (`NeedsField`) outside
+  every own field stop, cannot fire or build, decay 1 % max HP/s, accept only move orders that
+  end inside a field (50 % speed), and do not chase attack-move targets out of their field.
+  Per-network supply (over capacity = half rate of fire); dead nodes leave a 5 s residual field
+  (15 s with Redundancy), stunned nodes project nothing; Phase Gates (`Command::GateTransit`, tag
+  36): same live network, 2 s charge, 50 % of the unit's energy cost, 3 / 8 / 20 s gate cooldown,
+  no experimentals / ships; Lattice Wells convert energy to mass only in the primary network;
+  the Conduit tethers to a node of another network (`Command::TetherNode`, tag 37) and the 6 m
+  corridor counts as field; live fields detect cloaked units; field-bound structures
+  (`FieldBuild`: factories, gates, wells, defences) are placed only inside a field; unit
+  mechanics (beam ramp, chain arc, node damage redirect, drone spawners, relay, overcharge stun,
+  EMP shield break, Kernel enhancements). State hashed only when present (`P126U` per unit,
+  `P126R` residuals; grids are a pure function of hashed state); the layer is `None` until a
+  field faction / unit spawns, so FA, Bloom and Rustborn games run no new code path. Saves,
+  rejoin and replays carry it through the command stream; `StateDump` walks the unit state.
+- **AI** (`src/skirmish_ai/fields.rs`, one-line hooks in `skirmish_ai.rs`; everything through the
+  faction's data): field-aware `find_site` and a Node Pylon queued in front of any field-bound
+  site the field does not cover; first static node over the factories; a node over the rally
+  point; the net pushed over extractors and grown from the Commander's network towards the
+  enemy; land factories keep one mobile node (best tier) per 10 drones; mobile nodes stay out
+  of attack orders and walk with the drone army (half a radius ahead of its centroid, towards the
+  nearest enemy, drones that ran out first); drone orders are leashed into fields, stranded
+  drones walked back in; an energy:mass cap (no more Cores above 25 E per mass, the T3 drones and
+  Swarm Mothers would otherwise keep every engineer on Cores); Lattice Wells from the energy
+  surplus; two Phase Gates kept in the home network (one gate job at a time) and army units sent
+  through them towards the push; the Conduit through the Phase 81 experimental planner (its
+  tether is automatic, the AI can also order one). Counter-battery: Focus Drones / Lancets with
+  `Ai.CounterBattery = { MinDps 13, FullDps 39, Weight 80, RampFromMin = true }` — new generic
+  option `RampFromMin` (Bloom keeps the Phase 124 formula): the weight ramps from MinDps instead
+  of from 0, because the plain formula could not give Seraphim's weak artillery (15 DPS) a small
+  weight and Cybran's (39) a large one (with any non-trivial Seraphim weight Lattice won ~66 %).
+- **Exit — win rates, hard AI both sides, 200 games per pairing** (5 maps × seeds 1–20 × both
+  sides, 60 min cap, draws count as non-wins; `farust faction-balance --mod
+  content/farust-content --faction lattice`, merged tree with Phase 125):
+
+  | Lattice vs | seeds 1–20 (exit sample, 200 games) | per map 012 / 013 / 016 / 019 / 023 | as army 0 / 1 | held-out seeds 21–40 (200) | all 400 |
+  |---|---|---|---|---|---|
+  | UEF | **113–67–20 = 56.5 %** (out) | 45.0 / 55.0 / 32.5 / 70.0 / 80.0 | 56.0 / 57.0 | 115–71–14 = 57.5 % | 57.0 % |
+  | Cybran | **91–105–4 = 45.5 %** | 20.0 / 37.5 / 25.0 / 45.0 / 100.0 | 47.0 / 44.0 | 91–109–0 = 45.5 % | 45.5 % |
+  | Aeon | **101–94–5 = 50.5 %** | 32.5 / 55.0 / 22.5 / 50.0 / 92.5 | 47.0 / 54.0 | 93–97–10 = 46.5 % | 48.5 % |
+  | Seraphim | **101–88–11 = 50.5 %** | 50.0 / 30.0 / 20.0 / 52.5 / 100.0 | 47.0 / 54.0 | 116–73–11 = 58.0 % (out) | 54.3 % |
+
+  3 of 4 pairings inside 45–55 % on the exit sample (Cybran on the edge, UEF 1.5 points over);
+  on the held-out seeds UEF and Seraphim are out (57.5 / 58.0 %). Per-game results with hashes:
+  `docs/balance/phase126_lattice_seeds1-20.json`, `..._seeds21-40_heldout.json` (~5 min per
+  800 games on 20 threads, bit-for-bit reproducible). First playable version (design stats,
+  before the AI fixes): 0–5 % against everyone. Tuning (hand probes of 100–200 games per pairing,
+  `tune_lattice.py` screens; the exit sample is in-sample, the held-out seeds were never used for
+  a decision): field radii ×1.5 (with the design radii the AI lost every pairing — a drone's
+  reach ended short of FA T1 artillery), nodes at 60 % of the table cost (node cost is the
+  strongest lever: at 100 % Lattice won 11–40 %), Focus Drone +8 m range / ×2 damage, T2 cost
+  ×0.9 / T3 ×1.15, economy ×0.87, drone HP / damage ×1.0. Responses are steep and noisy (±5
+  points between neighbouring settings on 200 games; e.g. counter-battery weight 70 / 80 / 90 gave
+  Cybran 40.0 / 45.5 / 44.0 %); UEF — the weakest FA faction under the hard AI (Phase 124) — was
+  56.5–57 % in the probes that kept the other three in band; weaker settings that brought UEF
+  into the band pushed Cybran / Aeon / Seraphim below 45 % first.
+- **Field-rule tests** (`src/skirmish/field_tests.rs`, synthetic FA catalog + the in-repo
+  package, no FA data): `drone_outside_a_field_stops_within_one_tick_and_decays` (stops on the
+  tick after it leaves, never moves on, decays 10 pulses in 10 s, walks back at 50 % speed),
+  `gate_transit_is_deterministic_on_1_and_n_threads` (12 units through two gates, state hash equal
+  every tick on 1 and 4 threads), `phase_gate_transit_charges_pays_and_cools_down`,
+  `unpowered_drones_hold_fire`, `over_capacity_networks_fire_at_half_rate`,
+  `residual_failover_then_decay_and_emp_drops_a_field`, `lattice_wells_run_only_in_the_primary_network`,
+  `conduit_tether_links_two_networks`, `field_bound_structures_need_a_field_site`,
+  `fields_detect_cloaked_enemies`, `cascade_silo_emp_drops_shields_and_fields`,
+  `roster_mechanics_ramp_chain_redirect_spawn_relay_broadcast`,
+  `field_state_matches_on_1_and_n_threads_mid_game` (hash + grids every 500 ticks),
+  `phase126_lattice_ai_match_is_deterministic_on_1_and_n_threads` (hard Lattice vs easy Cybran:
+  Victory at 15 459, 1 thread == 4), `lattice_save_load_reaches_identical_hash` (gate / tether
+  orders, save, re-simulated load, continue), `fa_and_bloom_matches_ignore_the_lattice`, the codec
+  round trip, `field_ui_shows_coverage_offline_drones_and_gate_orders`,
+  `hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it` (boosted economy: Conduit at
+  tick 5 490, tethered, 2 gates in one network, 8 units sent through, 4 wells, by tick 8 200), and
+  on FA data `phase126_ai_plays_lattice_on_fa_data` (SCMP_019 vs each FA faction: 4–6 static and
+  8–22 mobile nodes per game, 19–68 counter-battery Focus Drones against the artillery factions).
+- **UI**: Lattice in the skirmish / net lobby when the package is enabled (Phase 122 cycler);
+  build cards from the derived trees; terrain rings for own / allied field coverage (violet;
+  orange when that network is over supply), residual fields (dim), tether corridors (violet
+  lines), and a red ring on own drones standing outside every field; HUD line `NET used/cap`
+  (+ `OVERCAP`, `(N NETS)`, `| N OFFLINE`); GATE (click near the destination gate) and TETHER
+  (click a node) orders with loc strings; tooltips show field / supply / supply cost / field
+  build / gate / well / tether and the unit's `<id>_help` text.
+- Versions (after merging Phase 125, which took rules 24 / protocol 29): `RULES_VERSION` 24 → 25
+  (legacy entry rules 24 = 3d6f8b1, the last rules-24 build), `PROTOCOL_VERSION` 29 → 30. FA-only
+  games are bit-identical: `sim-run --ticks 10000` = 35db8f2bd7a6faf2; hard-AI FA skirmishes on
+  SCMP_013 / 019 / 007 / 016 / 002 give the same hashes as builds of 763ada8 and 3d6f8b1, with
+  and without the package; the Bloom table (800 games) and the Rustborn table (800 games) are
+  bit-identical per game (Bloom 48.5 / 55.0 / 52.0 / 54.5 %, Rustborn 53.0 / 58.5 / 51.5 / 44.0 %);
+  `challenge suite` (15 / 15 gold), `mission --suite campaign --human-ai hard` (6 / 6),
+  `balance-parity` (121 / 122) and `mapscript suite` give the same output as the 3d6f8b1 build.
+- Leftovers / caveats:
+  - The win-rate exit is not met (UEF 56.5 % on the exit sample; UEF and Seraphim out on the
+    held-out seeds). Per-map spread is extreme: SCMP_023 80–100 % against everyone, SCMP_016
+    17.5–32.5 % — Phase 127's per-map band (35–65 %) is far off. Not understood yet; making the
+    drones land units instead of hover did not change SCMP_023.
+  - In the four real-map AI games (SCMP_019) the matches end in 19–24 minutes, before Phase
+    Gates, Lattice Wells or the Conduit appear; they are shown with a boosted economy (test
+    above). Gate logistics only fire while two gates share a network.
+  - Design simplifications (full list in `docs/FACTIONS.md` "Implementation status (Phase
+    126)"): field radii ×1.5, Assembler / Architect carry their own power cell, the Pylon Lance
+    has no telegraphed 4 s charge, the Eclipse Bomber drops a heavy bomb, the Cascade Silo's blast
+    uses the sim's strategic-missile floor, Core adjacency +15 %.
+  - Presentation (Phase 128): content units render as static meshes in game; strategic icons
+    fall back to the role icons; no field edge decals (rings instead), no `:off` icon state, no
+    build cards, no voices. The GPU match view with Lattice was not played interactively; the
+    overlay / orders / tooltips are unit-tested through the session paths.
 
 ### Phase 127 — Cross-faction AI & balance (planned)
 - AI build orders, threat evaluation and counter-composition for the new mechanics

@@ -37,6 +37,9 @@ mod abilities;
 #[cfg(test)]
 mod ability_tests;
 #[cfg(test)]
+mod field_tests;
+pub mod fields;
+#[cfg(test)]
 mod layer_tests;
 pub mod layers;
 #[cfg(test)]
@@ -790,7 +793,11 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      (`Command::SwapHardpoint`), on-the-spot scrapping (`Command::ScrapUnit`), salvage
 ///      holds/haulers/refineries and moving scrapyard rebuilding. Games without salvage
 ///      factions or units simulate as rules 23.
-pub const RULES_VERSION: u32 = 24;
+/// 25 = Phase 126 control-field sim layer (The Lattice): node control fields, out-of-field
+///      drone stop / decay, supply capacity, residual failover, Phase Gates
+///      (`Command::GateTransit`), Lattice Wells, Conduit network tether (`Command::TetherNode`).
+///      FA-only, Bloom-only and Rustborn-only games simulate identically to rules 24.
+pub const RULES_VERSION: u32 = 25;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -2638,13 +2645,17 @@ impl Catalog {
                 self.types.insert(id.clone(), UnitType::from_blueprint(&id, role, root));
             }
         }
-        // Phase 124: mutation branches and planted / grove nodes are never built directly.
+        // Phase 124 / 126: mutation branches, planted / grove nodes and spawned drones.
         let mut layer_ids: Vec<String> = Vec::new();
         for t in self.types.values() {
             let l = &t.ext.layer;
             layer_ids.extend(l.mutation.iter().flat_map(|m| m.branches.iter().cloned()));
             layer_ids.extend(l.plant_nodes.iter().map(|p| p.unit.clone()));
             layer_ids.extend(l.death_grove.iter().map(|g| g.2.clone()).filter(|u| !u.is_empty()));
+            layer_ids.extend(l.field.drone_spawner.iter().map(|s| s.unit.clone()));
+            for e in &t.ext.enhancements {
+                layer_ids.extend(e.layer.field.drone_spawner.iter().map(|s| s.unit.clone()));
+            }
         }
         for id in layer_ids {
             if !self.types.contains_key(&id)
@@ -2908,6 +2919,11 @@ pub enum UnitOrder {
     DeliverHold {
         target: UnitId,
     },
+    /// Phase 126: move to `from_gate`, charge in-network, and warp to `to_gate`.
+    GateTransit {
+        from_gate: UnitId,
+        to_gate: UnitId,
+    },
 }
 
 /// Phase 35: automatic engagement rule of a unit (FA `RULEUCC_RetaliateToggle`).
@@ -3127,6 +3143,18 @@ pub enum Command {
     /// Phase 125: scrap own non-commander units on the spot, leaving a reclaimable wreck.
     ScrapUnit {
         units: Vec<UnitId>,
+    },
+    /// Phase 126: in-network Phase Gate transit from `from_gate` to `to_gate`.
+    GateTransit {
+        units: Vec<UnitId>,
+        from_gate: UnitId,
+        to_gate: UnitId,
+        queue: bool,
+    },
+    /// Phase 126: tether a network projector (Conduit) to a friendly node `target`.
+    TetherNode {
+        unit: UnitId,
+        target: UnitId,
     },
     /// Phase 18: `transports` fly to `(x, y)` and drop their cargo.
     Unload {
@@ -3481,6 +3509,8 @@ pub struct Projectile {
     /// Phase 33: EMP stun (ticks, radius) applied around the impact point.
     pub stun_ticks: u32,
     pub stun_radius: i64,
+    /// Phase 126: strategic EMP missile collapses enemy shields in `stun_radius` (Cascade Silo).
+    pub emp_shield_break: bool,
     /// Phase 125: scrap wreck mass dropped on impact (0 = none; Junk Bomber / Dirty Bomb).
     pub wreck_mass: i64,
 }
@@ -5228,6 +5258,10 @@ impl Skirmish {
             return IntelVisibility::Hidden;
         }
         let tp = (target.pos.x, target.pos.y);
+        // Phase 126: live control fields (and Listening Arrays) detect stealthed / cloaked enemies.
+        if self.fields().is_some() && self.field_detects(viewer_army, tp) {
+            return IntelVisibility::Visible;
+        }
         let mut radar_hit = false;
         for u in self.units() {
             if !self.are_allies(viewer_army, u.army) || u.carried_by.is_some() {
@@ -6154,8 +6188,10 @@ impl Skirmish {
                 if self.restricted(x, y) {
                     return false;
                 }
-                // Phase 124: root-network factions build only where roots reach (or will).
-                if !self.root_site_ok(army, Some(builder), &unit_type, x, y, true) {
+                // Phase 124 / 126: root-network and control-field site gates.
+                if !self.root_site_ok(army, Some(builder), &unit_type, x, y, true)
+                    || !self.field_site_ok(army, Some(builder), &unit_type, x, y, true)
+                {
                     return false;
                 }
                 self.push_order(builder, UnitOrder::Build { unit_type, x, y }, queue);
@@ -6305,6 +6341,13 @@ impl Skirmish {
                 ids.dedup();
                 self.apply_mutate(army, &ids, branch)
             }
+            Command::GateTransit { units, from_gate, to_gate, queue } => {
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                self.apply_gate_transit(army, &ids, from_gate, to_gate, queue)
+            }
+            Command::TetherNode { unit, target } => self.apply_tether_node(army, unit, target),
             Command::Deploy { units, deployed } => {
                 let mut ids = units;
                 ids.sort_unstable();
@@ -6334,6 +6377,12 @@ impl Skirmish {
                         continue;
                     };
                     if u.army != army || u.carried_by.is_some() || !self.can_teleport(u) {
+                        continue;
+                    }
+                    if u.enh.layer.field.teleport_needs_field && !self.in_own_field(army, p) {
+                        continue;
+                    }
+                    if u.enh.layer.field.teleport_cooldown > 0 && u.lay.field.gate_cooldown > 0 {
                         continue;
                     }
                     let max = self.catalog.get(&u.type_id).map(|t| t.ext.teleport.max_range).unwrap_or(0);
@@ -6764,6 +6813,7 @@ impl Skirmish {
             },
         );
         self.layers_note_spawn(army, !t.ext.layer.is_empty());
+        self.fields_note_spawn(army, !t.ext.layer.field.is_empty());
         self.salvage_note_spawn(army, has_salv);
         // Phase 31: a finished engineering station comes with its pod drones.
         for pod in spawn_pods {
@@ -6966,6 +7016,20 @@ impl Skirmish {
                     (Role::Factory | Role::AirFactory | Role::NavalFactory, Role::Generator | Role::Hydro) => {
                         bonus += 10;
                     }
+                    // Phase 126: power generators (Cores) gain extra adjacency bonus next to field nodes.
+                    (Role::Generator, Role::NetworkNode) if self.fields().is_some() => {
+                        if let Some(rule) = self.field_rule(*army)
+                            && rule.node_adj_energy_pct > 0
+                            && self.units.get(id).is_some_and(|u| u.eco[1] > 0)
+                            && self
+                                .units
+                                .get(oid)
+                                .and_then(|o| self.catalog.get(&o.type_id).map(|t| fields::field_radius_of(t, o)))
+                                .is_some_and(|r| r > 0)
+                        {
+                            bonus += rule.node_adj_energy_pct;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -7006,6 +7070,11 @@ impl Skirmish {
             self.step_silos();
         }
         {
+            let _p = scope("sim.fields");
+            self.step_fields();
+            self.step_gates();
+        }
+        {
             let _p = scope("sim.construction");
             self.step_eng_stations();
             self.step_construction();
@@ -7043,6 +7112,9 @@ impl Skirmish {
                 u.vel = (u.pos.x - p.0, u.pos.y - p.1);
             }
         }
+        // Phase 126: drones that stepped outside a control field lose power immediately so they
+        // cannot fire a parting shot and stop cleanly within 1 tick.
+        self.refresh_drone_power();
         {
             let _p = scope("sim.intel");
             self.step_intel();
@@ -7155,6 +7227,7 @@ impl Skirmish {
             overflow[i] = ((want_m - a.mass).clamp(0, m.max(0)), (want_e - a.energy).clamp(0, e.max(0)));
         }
         self.share_overflow(&overflow);
+        self.step_wells();
     }
 
     /// Phase 18 team economy: income that did not fit in a full storage flows to allied
@@ -7454,13 +7527,23 @@ impl Skirmish {
             let Some(u) = self.units.get(&id) else { continue };
             let Some(UnitOrder::Teleport { x, y }) = u.orders.front().cloned() else { continue };
             let spec = self.catalog.get(&u.type_id).map(|t| t.ext.teleport).unwrap_or_default();
-            if !self.can_teleport(u) || u.carried_by.is_some() {
+            if !self.can_teleport(u)
+                || u.carried_by.is_some()
+                || (u.enh.layer.field.teleport_needs_field && !self.in_own_field(u.army, (x, y)))
+                || (u.enh.layer.field.teleport_cooldown > 0 && u.lay.field.gate_cooldown > 0)
+            {
                 let u = self.units.get_mut(&id).unwrap();
                 u.orders.pop_front();
                 u.teleport_progress = 0;
                 continue;
             }
-            let (army, p, ticks) = (u.army, u.teleport_progress as i64, spec.ticks.max(1) as i64);
+            let (army, p, ticks, tp_cd, is_node) = (
+                u.army,
+                u.teleport_progress as i64,
+                spec.ticks.max(1) as i64,
+                u.enh.layer.field.teleport_cooldown,
+                self.catalog.get(&u.type_id).is_some_and(|t| fields::field_radius_of(t, u) > 0),
+            );
             let cost = spec.energy * (p + 1) / ticks - spec.energy * p / ticks;
             let a = &mut self.armies[army as usize];
             if a.energy < cost {
@@ -7482,7 +7565,13 @@ impl Skirmish {
             u.path_goal = None;
             u.cur_speed = 0;
             u.moving = false;
+            if tp_cd > 0 {
+                u.lay.field.gate_cooldown = tp_cd;
+            }
             let to = (dest.0, dest.1, u.altitude);
+            if is_node {
+                self.fields_mark_dirty();
+            }
             self.emit_event(SimEvent::Teleported { from, to, army });
         }
 
@@ -7669,7 +7758,7 @@ impl Skirmish {
         let build_rate = (buff_calc(t.build_rate * SCALE, of(BuffAffect::BuildRate)) + SCALE / 2).div_euclid(SCALE);
         st.build_rate = if build_rate != t.build_rate { build_rate.max(0) } else { 0 };
         for s in &specs {
-            st.layer = st.layer.max(s.layer);
+            st.layer = st.layer.max(&s.layer);
             st.salv = st.salv.max(s.salv);
             st.engineering_tier = st.engineering_tier.max(s.engineering_tier);
             st.upkeep_per_tick += s.upkeep_per_tick;
@@ -7806,6 +7895,7 @@ impl Skirmish {
             }
         }
         u.enh = st;
+        self.fields_mark_dirty();
     }
 
     /// `(build_rate, build_range)` of a unit including Phase 18 enhancement overrides.
@@ -7882,7 +7972,11 @@ impl Skirmish {
                 ),
                 None => continue,
             };
-            if !alive || self.units[&id].stunned > 0 || self.units[&id].build_paused {
+            if !alive
+                || self.units[&id].stunned > 0
+                || self.units[&id].build_paused
+                || self.units[&id].lay.field.unpowered
+            {
                 continue;
             }
 
@@ -7895,6 +7989,7 @@ impl Skirmish {
                 if silocnt > 0 {
                     self.units.get_mut(&id).unwrap().silo_missiles -= 1;
                     let ut = self.catalog.get(&type_id);
+                    let emp_break = ut.is_some_and(|t| t.ext.layer.field.emp_shield_break);
                     let (is_nuke, dmg, spl, missile_stun) = match &launcher {
                         Some(m) if role != Role::MissileSilo => (m.nuke, m.damage, m.splash, None),
                         _ => (
@@ -7921,6 +8016,9 @@ impl Skirmish {
                     {
                         p.stun_ticks = ticks;
                         p.stun_radius = radius;
+                        if emp_break {
+                            p.emp_shield_break = true;
+                        }
                     }
                     self.emit_event(SimEvent::MissileLaunched { pos: (pos.0, pos.1, 4 * SCALE), is_nuke });
                 }
@@ -8061,13 +8159,15 @@ impl Skirmish {
                             // Phase 18 unit cap: wait in place until a slot frees up.
                             continue;
                         }
-                        // Phase 124: roots must have grown to the site; wait while they will,
-                        // give the order up when no live source can reach it any more.
+                        // Phase 124 / 126: roots / control field must cover the site.
                         if self.units[&id].build.is_none()
                             && self.layers.is_some()
-                            && !self.root_site_ok(army, Some(id), &unit_type, x, y, false)
+                            && (!self.root_site_ok(army, Some(id), &unit_type, x, y, false)
+                                || !self.field_site_ok(army, Some(id), &unit_type, x, y, false))
                         {
-                            if !self.root_site_ok(army, Some(id), &unit_type, x, y, true) {
+                            if !self.root_site_ok(army, Some(id), &unit_type, x, y, true)
+                                || !self.field_site_ok(army, Some(id), &unit_type, x, y, true)
+                            {
                                 self.units.get_mut(&id).unwrap().orders.pop_front();
                             }
                             continue;
@@ -8407,6 +8507,11 @@ impl Skirmish {
     /// speed matching); true once it stands on `goal`.
     fn advance_along_path(&mut self, id: UnitId, goal: (i64, i64), cap: i64) -> bool {
         let grid = Self::unit_layer(&self.units[&id]).map(|l| Arc::clone(self.layer_grid(l)));
+        let outside_pct = if self.units[&id].lay.field.unpowered {
+            self.field_rule(self.units[&id].army).map(|r| r.outside_speed_pct).unwrap_or(50)
+        } else {
+            100
+        };
         let u = self.units.get_mut(&id).unwrap();
         u.moving = true;
         if (u.pos.x, u.pos.y) == goal {
@@ -8420,6 +8525,10 @@ impl Skirmish {
         // Phase 124: enemy biomass underfoot.
         if u.lay.slow_pct > 0 {
             max_speed = max_speed * (100 - u.lay.slow_pct) / 100;
+        }
+        // Phase 126: unpowered drone returning to a field moves at OutsideSpeedPct (50 %).
+        if outside_pct != 100 {
+            max_speed = (max_speed * outside_pct / 100).max(1);
         }
         if max_speed <= 0 {
             return false;
@@ -8509,8 +8618,13 @@ impl Skirmish {
     /// circles, and hover/VTOL cruise/landing).
     fn advance_air(&mut self, id: UnitId, intent: MoveIntent) {
         let (max_x, max_y) = self.size;
+        let outside_pct = if self.units[&id].lay.field.unpowered {
+            self.field_rule(self.units[&id].army).map(|r| r.outside_speed_pct).unwrap_or(50)
+        } else {
+            100
+        };
         let u = self.units.get_mut(&id).unwrap();
-        let max_v = u.speed;
+        let max_v = if outside_pct != 100 { (u.speed * outside_pct / 100).max(1) } else { u.speed };
         if max_v <= 0 {
             return;
         }
@@ -8910,6 +9024,23 @@ impl Skirmish {
             }
             let head = u.orders.front().cloned()?;
             let army = u.army;
+            // Phase 126: unpowered drones outside a control field stop within 1 tick — only an
+            // explicit Move order whose destination is inside an own field is permitted (at 50 %).
+            if u.lay.field.unpowered {
+                return match head {
+                    UnitOrder::Move { x, y } if self.in_own_field(army, (x, y)) => {
+                        if Self::reached_waypoint(u, (x, y)) {
+                            self.units.get_mut(&id).unwrap().orders.pop_front();
+                            None
+                        } else if u.domain == NavDomain::Air {
+                            Some(MoveIntent::Land { goal: (x, y) })
+                        } else {
+                            Some(MoveIntent::Waypoint { goal: (x, y) })
+                        }
+                    }
+                    _ => None,
+                };
+            }
             let pos = (u.pos.x, u.pos.y);
             let can_aa = u.can_fire_aa;
             let can_surf = u.can_fire_surface;
@@ -8943,6 +9074,17 @@ impl Skirmish {
                             return None;
                         }
                         let t = self.unit(e).unwrap();
+                        // Phase 126: a field-bound drone does not chase out of its own field;
+                        // it holds (and fires once the target comes into range).
+                        if self.fields().is_some()
+                            && !self.in_own_field(army, (t.pos.x, t.pos.y))
+                            && self
+                                .catalog
+                                .get(&self.units[&id].type_id)
+                                .is_some_and(|ut| ut.ext.layer.field.needs_field)
+                        {
+                            return None;
+                        }
                         return Some(MoveIntent::Engage {
                             goal: (t.pos.x, t.pos.y),
                             target_vel: t.vel,
@@ -9152,6 +9294,30 @@ impl Skirmish {
                         return None;
                     }
                     return Some(MoveIntent::Land { goal: sp });
+                }
+                UnitOrder::GateTransit { from_gate, to_gate } => {
+                    let ok = from_gate != to_gate
+                        && self.unit(from_gate).is_some_and(|g| {
+                            g.army == army && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
+                        })
+                        && self.unit(to_gate).is_some_and(|g| {
+                            g.army == army && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
+                        });
+                    if !ok {
+                        self.units.get_mut(&id).unwrap().orders.pop_front();
+                        continue;
+                    }
+                    let g = &self.units[&from_gate];
+                    let gp = (g.pos.x, g.pos.y);
+                    let reach = (g.radius + u.radius + 4 * SCALE) as i128;
+                    if dist_sq(pos, gp) <= reach * reach {
+                        return None;
+                    }
+                    return Some(if domain == NavDomain::Air {
+                        MoveIntent::Land { goal: gp }
+                    } else {
+                        MoveIntent::Waypoint { goal: gp }
+                    });
                 }
             }
         }
@@ -9666,7 +9832,7 @@ impl Skirmish {
             let Some(u) = self.units.get_mut(&id) else {
                 continue;
             };
-            if !u.alive || u.carried_by.is_some() || u.stunned > 0 || u.speed <= 0 {
+            if !u.alive || u.carried_by.is_some() || u.stunned > 0 || u.speed <= 0 || u.lay.field.unpowered {
                 u.cur_speed = 0;
                 u.bank_mrad = 0;
                 u.air_breakoff_ticks = 0;
@@ -10057,14 +10223,18 @@ impl Skirmish {
         }
         let teams: Vec<u8> = self.armies.iter().map(|a| a.team).collect();
         let n_armies = teams.len().min(MAX_ARMIES);
-        for u in self.units.values_mut() {
-            if !u.alive || !u.cloaked {
-                continue;
-            }
+        let has_fields = self.fields().is_some();
+        let cloaked_ids: Vec<(UnitId, ArmyId, (i64, i64), i64)> = self
+            .units
+            .values()
+            .filter(|u| u.alive && u.cloaked)
+            .map(|u| (u.id, u.army, (u.pos.x, u.pos.y), u.radius))
+            .collect();
+        for (uid, uarmy, upos, urad) in cloaked_ids {
             let mut mask = 0u16;
             for &(army, ox, oy, r) in &omni {
-                let reach = (r + u.radius) as i128;
-                if dist_sq((ox, oy), (u.pos.x, u.pos.y)) <= reach * reach {
+                let reach = (r + urad) as i128;
+                if dist_sq((ox, oy), upos) <= reach * reach {
                     let team = teams.get(army as usize).copied().unwrap_or(army);
                     for (a, &t) in teams.iter().enumerate().take(n_armies) {
                         if t == team {
@@ -10073,7 +10243,17 @@ impl Skirmish {
                     }
                 }
             }
-            u.omni_mask = mask;
+            // Phase 126: live control fields (and Listening Arrays) reveal cloaked enemies.
+            if has_fields {
+                for a in 0..n_armies {
+                    if !self.are_allies(a as ArmyId, uarmy) && self.field_detects(a as ArmyId, upos) {
+                        mask |= 1 << a;
+                    }
+                }
+            }
+            if let Some(u) = self.units.get_mut(&uid) {
+                u.omni_mask = mask;
+            }
         }
     }
 
@@ -10137,6 +10317,7 @@ impl Skirmish {
                 target_z: 0,
                 stun_ticks: 0,
                 stun_radius: 0,
+                emp_shield_break: false,
                 wreck_mass: 0,
             },
         );
@@ -10193,6 +10374,21 @@ impl Skirmish {
             let sh_pos = (tx, ty, t_alt + 2 * SCALE);
             self.armies[attacker_army as usize].damage_dealt += absorbed;
             self.emit_event(SimEvent::ShieldHit { pos: sh_pos, army: sh_army });
+        }
+
+        // Phase 126: Bastion Drone redirects a share of unshielded node damage onto itself.
+        if remaining > 0
+            && let Some((protector_id, redir)) = self.node_damage_redirect(target_id, remaining)
+        {
+            remaining -= redir;
+            if let Some(p) = self.units.get_mut(&protector_id) {
+                if !p.invulnerable {
+                    self.armies[attacker_army as usize].damage_dealt += redir;
+                    combat::apply_hit(&mut p.hp, redir);
+                }
+                p.last_hit_by = Some(attacker_army);
+                p.last_hit_by_unit = attacker_unit;
+            }
         }
 
         if remaining > 0
@@ -10304,7 +10500,7 @@ impl Skirmish {
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for id in ids {
             let (army, pos, alt, role, explicit, overcharge, has_guns) = match self.units.get(&id) {
-                Some(u) if u.alive && u.carried_by.is_none() && u.stunned == 0 => (
+                Some(u) if u.alive && u.carried_by.is_none() && u.stunned == 0 && !u.lay.field.unpowered => (
                     u.army,
                     (u.pos.x, u.pos.y),
                     u.altitude,
@@ -10349,6 +10545,19 @@ impl Skirmish {
                         false,
                         false,
                     );
+                    // Phase 126: Kernel Spike Overcharge stuns targets on impact.
+                    let oc_stun = self
+                        .units
+                        .get(&id)
+                        .and_then(|u| self.catalog.get(&u.type_id))
+                        .map(|t| t.ext.layer.field.overcharge_stun)
+                        .unwrap_or(0);
+                    if oc_stun > 0
+                        && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
+                    {
+                        p.stun_ticks = oc_stun;
+                        p.stun_radius = OVERCHARGE_SPLASH;
+                    }
                     self.emit_event(SimEvent::WeaponFired {
                         from: (pos.0, pos.1, alt + 2 * SCALE),
                         to: (tp.0, tp.1, t_alt),
@@ -10466,8 +10675,36 @@ impl Skirmish {
                     let yaw_mrad = w.yaw;
                     // Phase 97: the next event of the fire cycle (salvo / rack timing); all
                     // projectiles of one event land as one hit.
-                    let (shots, next_cd, next_idx) = w.burst_next();
+                    let (shots, mut next_cd, next_idx) = w.burst_next();
+                    // Phase 126: over-capacity network slows drone fire rate (default 50 % => 2x cd).
+                    if self.units[&id].lay.field.overcap {
+                        let rof_pct = self.field_rule(army).map(|r| r.overcap_rof_pct).unwrap_or(50).max(1);
+                        next_cd = ((i64::from(next_cd) * 100 + rof_pct - 1) / rof_pct).max(1) as u32;
+                    }
                     w.damage *= shots;
+                    // Phase 126: Prism Drone same-target beam damage ramp-up.
+                    let (beam_ramp, chain_arc) = self
+                        .catalog
+                        .get(&self.units[&id].type_id)
+                        .map(|t| (t.ext.layer.field.beam_ramp, t.ext.layer.field.chain_arc))
+                        .unwrap_or((None, None));
+                    if let Some((max_bonus_pct, ramp_ticks)) = beam_ramp {
+                        let me = self.units.get_mut(&id).unwrap();
+                        if me.lay.field.ramp_target == Some(tid) {
+                            let step = next_cd.min(u32::from(u16::MAX)) as u16;
+                            me.lay.field.ramp_ticks = me
+                                .lay
+                                .field
+                                .ramp_ticks
+                                .saturating_add(step)
+                                .min(ramp_ticks.min(u32::from(u16::MAX)) as u16);
+                        } else {
+                            me.lay.field.ramp_target = Some(tid);
+                            me.lay.field.ramp_ticks = 0;
+                        }
+                        let bonus = max_bonus_pct * i64::from(me.lay.field.ramp_ticks) / i64::from(ramp_ticks.max(1));
+                        w.damage = w.damage * (100 + bonus) / 100;
+                    }
                     {
                         let me = self.units.get_mut(&id).unwrap();
                         me.weapons[wi].cooldown = next_cd;
@@ -10563,6 +10800,43 @@ impl Skirmish {
                                     self.apply_shield_and_damage(tid, w.damage, army, Some(id), &shield_ids);
                                     if let Some((ticks, radius)) = stun {
                                         self.apply_stun(army, tp, radius, ticks);
+                                    }
+                                    // Phase 126: chain lightning / Conduit arc lattice bounces.
+                                    if let Some((extra_targets, chain_r, chain_stun)) = chain_arc {
+                                        if chain_stun > 0 {
+                                            self.apply_stun(army, tp, SCALE, chain_stun);
+                                        }
+                                        let cr2 = (chain_r as i128) * (chain_r as i128);
+                                        let mut hops: Vec<(i128, UnitId, (i64, i64))> = self
+                                            .units
+                                            .values()
+                                            .filter(|e| {
+                                                e.alive
+                                                    && e.id != tid
+                                                    && e.domain != NavDomain::Air
+                                                    && e.carried_by.is_none()
+                                                    && !self.are_allies(army, e.army)
+                                                    && e.targetable_by(army)
+                                            })
+                                            .filter_map(|e| {
+                                                let d2 = dist_sq(tp, (e.pos.x, e.pos.y));
+                                                (d2 <= cr2).then_some((d2, e.id, (e.pos.x, e.pos.y)))
+                                            })
+                                            .collect();
+                                        hops.sort_unstable_by_key(|&(d2, uid, _)| (d2, uid));
+                                        for &(_, hid, hpos) in hops.iter().take(extra_targets as usize) {
+                                            self.apply_shield_and_damage(hid, w.damage, army, Some(id), &shield_ids);
+                                            if chain_stun > 0 {
+                                                self.apply_stun(army, hpos, SCALE, chain_stun);
+                                            }
+                                            self.emit_event(SimEvent::WeaponFired {
+                                                from: (tp.0, tp.1, t_alt + SCALE / 2),
+                                                to: (hpos.0, hpos.1, SCALE / 2),
+                                                army,
+                                                heavy: false,
+                                                anti_air: false,
+                                            });
+                                        }
                                     }
                                 }
                             }
@@ -10701,6 +10975,7 @@ impl Skirmish {
                 target_z: target.2,
                 stun_ticks: 0,
                 stun_radius: 0,
+                emp_shield_break: false,
                 wreck_mass: 0,
             },
         );
@@ -10921,6 +11196,29 @@ impl Skirmish {
             }
             if p.stun_ticks > 0 {
                 self.apply_stun(p.army, (p.target.x, p.target.y), p.stun_radius, p.stun_ticks);
+                // Phase 126: Cascade Silo EMP missile shuts down enemy shields in stun radius.
+                if p.emp_shield_break {
+                    let lim = (p.stun_radius.max(SCALE) as i128).pow(2);
+                    let targets: Vec<UnitId> = self
+                        .units
+                        .values()
+                        .filter(|u| {
+                            u.alive
+                                && u.shield_max_hp > 0
+                                && !self.are_allies(p.army, u.army)
+                                && dist_sq((p.target.x, p.target.y), (u.pos.x, u.pos.y)) <= lim
+                        })
+                        .map(|u| u.id)
+                        .collect();
+                    for tid in targets {
+                        if let Some(u) = self.units.get_mut(&tid) {
+                            u.shield_hp = 0;
+                            u.shield_recharge_cd =
+                                u.shield_recharge_cd.max(u.shield_timing.recharge_ticks.max(p.stun_ticks));
+                            u.shield_refill = true;
+                        }
+                    }
+                }
             }
             if p.wreck_mass > 0 {
                 let wid = self.next_id;
@@ -10939,31 +11237,40 @@ impl Skirmish {
     }
 
     /// Phase 33: stuns every non-allied mobile surface unit within `radius` of `p` for
-    /// `ticks` (FA `Buffs.Stun`, `TargetAllow = 'MOBILE'`). Ascending id; never shortens.
+    /// `ticks` (FA `Buffs.Stun`, `TargetAllow = 'MOBILE'`). Phase 126: also disrupts enemy
+    /// static field nodes so EMP shuts down their control fields for the stun duration.
     fn apply_stun(&mut self, army: ArmyId, p: (i64, i64), radius: i64, ticks: u32) {
         if ticks == 0 {
             return;
         }
         let lim = (radius.max(SCALE) as i128).pow(2);
+        let has_fields = self.fields().is_some();
         let ids: Vec<UnitId> = self
             .units
             .values()
             .filter(|u| {
+                let mobile_ok = u.speed > 0 && !u.role.is_structure() && u.domain != NavDomain::Air;
+                let node_ok = has_fields
+                    && u.role.is_structure()
+                    && self.catalog.get(&u.type_id).is_some_and(|t| fields::field_radius_of(t, u) > 0);
                 u.alive
-                    && u.speed > 0
-                    && !u.role.is_structure()
-                    && u.domain != NavDomain::Air
+                    && (mobile_ok || node_ok)
                     && u.carried_by.is_none()
                     && !self.are_allies(army, u.army)
                     && dist_sq(p, (u.pos.x, u.pos.y)) <= lim
             })
             .map(|u| u.id)
             .collect();
+        let mut stunned_any = false;
         for id in ids {
             let u = self.units.get_mut(&id).unwrap();
             u.stunned = u.stunned.max(ticks);
             u.path.clear();
             u.path_goal = None;
+            stunned_any = true;
+        }
+        if stunned_any && has_fields {
+            self.fields_mark_dirty();
         }
     }
 
@@ -11096,9 +11403,11 @@ impl Skirmish {
         let mut killed_by: Vec<Option<ArmyId>> = vec![None; self.armies.len()];
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         let track_script_deaths = self.map_script.is_some();
-        // Phase 124: (army, pos, type, grown biomass) of layered deaths.
+        // Phase 124 / 126: layered deaths (biomass / grove / residual field failover).
         let mut layer_deaths: Vec<(ArmyId, (i64, i64), String, i64)> = Vec::new();
+        let mut field_deaths: Vec<(ArmyId, (i64, i64), i64, u32)> = Vec::new();
         let track_layers = self.layers.is_some();
+        let track_fields = self.fields().is_some();
         for id in &ids {
             let (army, killer, killer_unit, role, pos, type_id, died, naval, no_wreck) = {
                 let u = self.units.get_mut(id).unwrap();
@@ -11126,6 +11435,15 @@ impl Skirmish {
                 let bio = self.units.get(id).map(|u| u.lay.bio_r).unwrap_or(0);
                 if bio > 0 || self.catalog.get(&type_id).is_some_and(|t| !t.ext.layer.is_empty()) {
                     layer_deaths.push((army, (pos.x, pos.y), type_id.clone(), bio));
+                }
+            }
+            if died
+                && track_fields
+                && let (Some(u), Some(t)) = (self.units.get(id), self.catalog.get(&type_id))
+            {
+                let fr = fields::field_radius_of(t, u);
+                if fr > 0 {
+                    field_deaths.push((army, (pos.x, pos.y), fr, u.enh.layer.field.residual_ticks));
                 }
             }
             if died && track_script_deaths {
@@ -11213,6 +11531,7 @@ impl Skirmish {
             }
         }
         self.layers_on_deaths(&layer_deaths);
+        self.fields_on_deaths(&field_deaths);
         // Phase 33: death weapons hit everything around the wreck (chain deaths resolve next
         // tick); on-death EMP stuns enemy mobiles.
         if !death_fx.is_empty() {

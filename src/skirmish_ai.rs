@@ -24,6 +24,7 @@ use std::str::FromStr;
 
 pub mod adaptive;
 mod air;
+mod fields;
 mod navy;
 mod salvage;
 mod strategic;
@@ -1448,6 +1449,8 @@ struct Smart {
     air: air::AirOps,
     /// Phase 81: experimental / strategic weapon state.
     strat: strategic::Strategic,
+    /// Phase 126: control-field faction state.
+    fields: fields::FieldAi,
 }
 
 impl Smart {
@@ -1497,6 +1500,7 @@ impl Smart {
             fleet: navy::Fleet::default(),
             air: air::AirOps::default(),
             strat: strategic::Strategic::default(),
+            fields: fields::FieldAi::default(),
         }
     }
 
@@ -1634,6 +1638,7 @@ impl Smart {
             self.strat_intel(&v);
         }
         self.compute_wants(&mut v);
+        self.field_wants(&mut v);
         self.assign_tasks(&v);
         let bt = self.base_threat(&v);
         if Self::strat_on(&p) {
@@ -1663,6 +1668,7 @@ impl Smart {
         if p.arty {
             self.plan_arty(&v, &mut out);
         }
+        self.plan_fields(&v, &mut out);
         out.cmds
     }
 
@@ -2192,7 +2198,7 @@ impl Smart {
     fn find_site(&self, v: &mut View, type_id: &str, anchor: (i64, i64), max_ring: i64) -> Option<(i64, i64)> {
         // Phase 124: a root-network faction prefers sites its roots reach (or will); failing
         // that any free site — `issue_builds` then plants a Root Node in front of it.
-        if v.w.root_rule(self.army).is_some()
+        if (v.w.root_rule(self.army).is_some() || self.field_gated(v.w, type_id))
             && let Some(s) = self.find_site_in(v, type_id, anchor, max_ring, true)
         {
             return Some(s);
@@ -2234,7 +2240,10 @@ impl Smart {
                     if !naval && self.amph.as_ref().is_some_and(|a| !a.near((x, y), 1)) {
                         continue;
                     }
-                    if rooted && !w.root_site_ok(self.army, None, type_id, x, y, true) {
+                    if rooted
+                        && (!w.root_site_ok(self.army, None, type_id, x, y, true)
+                            || !w.field_site_ok(self.army, None, type_id, x, y, true))
+                    {
                         continue;
                     }
                     if v.site_budget == 0 {
@@ -2397,7 +2406,8 @@ impl Smart {
             }
             // Phase 124: a Root Node ahead of the base widens the network.
             Step::RootNode => {
-                let a = self.forward(v, 18 * U);
+                // Phase 126: a control-field faction's first static node powers the base.
+                let a = if self.field_faction(v.w) { self.field_home_anchor(v) } else { self.forward(v, 18 * U) };
                 self.find_site_in(v, &ty, a, 6, false)?
             }
             _ => self.find_site(v, &ty, v.start, 14)?,
@@ -2448,6 +2458,10 @@ impl Smart {
                     return Some(Work::Build(vec![(ty, s)]));
                 }
             }
+        }
+        // Phase 126: control-field economy (rally node, Lattice Wells, Phase Gates).
+        if let Some(job) = self.field_eco_job(v, b, is_acu) {
+            return Some(job);
         }
         // Phase 81: an anti-nuke against a seen nuke goes before expansion.
         if let Some(job) = self.strat_urgent_job(v, b, is_acu) {
@@ -2555,6 +2569,7 @@ impl Smart {
 
     fn issue_builds(&mut self, v: &mut View, builder: UnitId, items: Vec<(String, (i64, i64))>, out: &mut Out) {
         let items = self.with_root_nodes(v, builder, items);
+        let items = self.with_field_nodes(v, builder, items);
         let w = v.w;
         let mut job = Job { tick: v.tick, items: Vec::new() };
         for (k, (ty, (x, y))) in items.into_iter().enumerate() {
@@ -2990,7 +3005,13 @@ impl Smart {
                 if let Some(c) = counter.filter(|c| c.units.contains(*id)) {
                     wgt = if battery {
                         let dps = i64::from(self.enemy_arty_dps.min(c.full_dps));
-                        (i64::from(c.weight) * dps / i64::from(c.full_dps.max(1))) as u32
+                        if c.ramp_from_min {
+                            // Phase 126: from `MinDps` (just above 0) to `FullDps` (full weight).
+                            let (lo, hi) = (i64::from(c.min_dps), i64::from(c.full_dps.max(c.min_dps)));
+                            (i64::from(c.weight) * (dps - lo + 1).max(0) / (hi - lo + 1)) as u32
+                        } else {
+                            (i64::from(c.weight) * dps / i64::from(c.full_dps.max(1))) as u32
+                        }
                     } else {
                         0
                     };
@@ -3196,6 +3217,7 @@ impl Smart {
                 Role::NavalFactory => self.naval_choice(v, fac),
                 _ => None,
             };
+            let choice = if is_eng { choice } else { self.field_production(v, fac, choice) };
             let Some(ty) = choice else {
                 if from_opening {
                     self.fac_open += 1;

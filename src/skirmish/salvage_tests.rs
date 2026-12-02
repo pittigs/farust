@@ -60,7 +60,7 @@ fn rustborn_faction_loads_from_the_content_package() {
     let cat = rb_catalog();
     let ri = rb_index(&cat);
     assert_eq!(cat.faction_index("bloom"), Some(4), "Bloom keeps wire id 4");
-    assert_eq!(ri, 5, "Rustborn is the second mod faction");
+    assert_eq!(ri, 6, "Rustborn follows the Bloom and the Lattice (package file order)");
     let f = &cat.factions[ri];
     assert_eq!(f.commander, "RUSTBORN_FOREMAN");
     assert_eq!(f.factory, "RUSTBORN_LAND_CRAWLER_T1");
