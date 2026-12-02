@@ -124,6 +124,24 @@ impl Challenge {
     }
 }
 
+/// Medal colours (bronze, silver, gold) shared by the HUD and the menu.
+pub fn medal_color(t: MedalTier) -> [f32; 4] {
+    match t {
+        MedalTier::Bronze => [0.80, 0.52, 0.30, 1.0],
+        MedalTier::Silver => [0.78, 0.80, 0.84, 1.0],
+        MedalTier::Gold => [1.0, 0.80, 0.28, 1.0],
+    }
+}
+
+/// A score's bare value (`2:30`, `3`, `85%`) for places that already name the metric.
+pub fn format_value(metric: ScoreMetric, n: i64) -> String {
+    match metric {
+        ScoreMetric::Time => format!("{}:{:02}", n / 60, n % 60),
+        ScoreMetric::Health => format!("{n}%"),
+        _ => n.to_string(),
+    }
+}
+
 /// A score in the metric's unit (`2:30`, `3 lost`, `85%`).
 pub fn format_score(metric: ScoreMetric, n: i64) -> String {
     match metric {
@@ -341,6 +359,22 @@ pub fn verify_replay(
     let won = won(&w, h);
     let s = score(&w, ch.metric(), h);
     Ok((ch.clone(), won, s, ch.medal_for(won, s)))
+}
+
+/// Result of an interactive challenge match (the menu's result screen).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchResult {
+    pub id: String,
+    /// The script ended the match (false = left early).
+    pub finished: bool,
+    pub won: bool,
+    pub score: i64,
+    pub medal: Option<MedalTier>,
+    /// Best result before this attempt.
+    pub previous: Best,
+    pub improved: bool,
+    /// Why the progress file could not be written.
+    pub saved: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -661,7 +695,7 @@ pub fn cmd_challenge(args: &[String]) -> Result<(), String> {
                 "id", "category", "faction", "ticks", "score", "medal", "hash"
             );
             let lines = run_suite(&game_dir, threads, dir.as_deref(), &mut |l| println!("{l}"))?;
-            let gold = lines.iter().filter(|l| l.medal == Some(MedalTier::Gold) && l.verified).count();
+            let gold = lines.iter().filter(|l| l.won && l.medal == Some(MedalTier::Gold) && l.verified).count();
             println!("{gold} of {} solutions reach gold (verified replays)", lines.len());
             if gold == lines.len() { Ok(()) } else { Err(format!("{} solution(s) short of gold", lines.len() - gold)) }
         }

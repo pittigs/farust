@@ -105,8 +105,6 @@ pub(crate) enum Step {
     Produce { factory: String, unit: String, n: u32 },
     /// Upgrade one unit of type `from` to `to`.
     Upgrade { from: String, to: String },
-    /// Wait until the army has at least `n` units of `ty`.
-    WaitFor { ty: String, n: usize },
 }
 
 pub(crate) fn build(ty: &str, at: Site) -> Step {
@@ -133,10 +131,6 @@ pub(crate) struct BuildPlan {
 impl BuildPlan {
     pub fn new(steps: Vec<Step>) -> Self {
         Self { steps, next: 0, assist: true, ..Default::default() }
-    }
-
-    pub fn done(&self) -> bool {
-        self.next >= self.steps.len()
     }
 
     pub fn think(&mut self, w: &Skirmish, me: ArmyId, out: &mut Vec<Command>) {
@@ -202,12 +196,6 @@ impl BuildPlan {
                         break;
                     };
                     out.push(Command::Upgrade { unit: u.id, target_type: to });
-                    self.next += 1;
-                }
-                Step::WaitFor { ty, n } => {
-                    if mine(w, me).filter(|u| u.type_id == ty).count() < n {
-                        break;
-                    }
                     self.next += 1;
                 }
             }

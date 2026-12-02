@@ -141,6 +141,10 @@ fn print_usage() {
     eprintln!(
         "  farust mission FILE [GAME_DIR] [--seed S] [--human-ai DIFF] [--difficulty D] [--trace MIN] [--record OUT]"
     );
+    eprintln!("  farust challenge list|show ID|run ID|solve ID|suite|verify REPLAY|probe MAP X,Z R");
+    eprintln!(
+        "  farust achievements list|recompute REPLAY...|record REPLAY...|ids [--army N] [--threads N] [--compare]"
+    );
     eprintln!("  farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]");
     eprintln!("  farust inventory [GAME_DIR]");
     eprintln!("  farust list <FILE.scd> [--limit N]");

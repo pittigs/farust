@@ -209,11 +209,13 @@ impl Tracker {
             ("allies", allies),
         ];
         debug_assert_eq!(pairs.len(), STATS.len());
+        // Canonical text fields (as the ledger file stores them), so a game read back from
+        // the ledger compares equal to the same game recomputed from its replay.
         GameFacts {
             kind: self.kind,
-            key,
-            map: map_id.to_string(),
-            faction,
+            key: clean(&key),
+            map: clean(map_id),
+            faction: clean(&faction),
             stats: pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
         }
     }
@@ -702,4 +704,37 @@ pub fn cmd_achievements(args: &[String]) -> Result<(), String> {
         }
         _ => Err(USAGE.into()),
     }
+}
+
+/// Phase 104: an "achievement unlocked" notice on the HUD / menu.
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub name: String,
+    pub description: String,
+    pub born: std::time::Instant,
+}
+
+/// How long a toast stays on screen.
+pub const TOAST_SECS: f32 = 8.0;
+
+impl Toast {
+    pub fn new(d: &Def) -> Self {
+        Self { name: name_of(d), description: description_of(d), born: std::time::Instant::now() }
+    }
+
+    /// 0..1 visibility (fades out over the last second).
+    pub fn alpha(&self) -> f32 {
+        let age = self.born.elapsed().as_secs_f32();
+        (TOAST_SECS - age).clamp(0.0, 1.0)
+    }
+}
+
+/// Localized achievement name (`ach.<id>.name`, falling back to the definition).
+pub fn name_of(d: &Def) -> String {
+    crate::loc::tr(&format!("ach.{}.name", d.id), &d.name)
+}
+
+/// Localized achievement description (`ach.<id>.desc`).
+pub fn description_of(d: &Def) -> String {
+    crate::loc::tr(&format!("ach.{}.desc", d.id), &d.description)
 }

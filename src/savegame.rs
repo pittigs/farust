@@ -340,6 +340,8 @@ impl SaveGame {
         s.status_banner = format!("LOADING {}", self.label);
         s.load = Some(Box::new(LoadJob::new(&self, rec.commands.clone())));
         s.recorder = Some(rec);
+        // Phase 104: a loaded game is counted from its replay when it ends.
+        s.achievements = None;
         Ok(s)
     }
 }
@@ -619,10 +621,99 @@ impl PlaySession {
                 data_dir("replays").join(format!("{}-{}.{REPLAY_EXT}", utc_stamp(), map_id.to_lowercase()))
             })
             .clone();
-        let replay = rec.to_replay(map_id, &self.world);
+        let n = rec.commands.len();
+        let replay = self.match_replay(map_id).ok_or("this session is not recorded")?;
         replay.save(&path)?;
-        rec.written = Some((tick, rec.commands.len()));
+        if let Some(rec) = self.recorder.as_mut() {
+            rec.written = Some((tick, n));
+        }
         Ok(Some(path))
+    }
+
+    /// Phase 104: the session kind this match counts as.
+    pub fn session_kind(&self) -> crate::replay::SessionKind {
+        if self.net.is_some() {
+            crate::replay::SessionKind::Multiplayer
+        } else {
+            crate::replay::SessionKind::for_mission(self.world.mission_source().as_deref())
+        }
+    }
+
+    /// Phase 104: the match replay so far, with its session kind and the player's army.
+    pub fn match_replay(&self, map_id: &str) -> Option<Replay> {
+        let rec = self.recorder.as_ref()?;
+        let mut replay = rec.to_replay(map_id, &self.world);
+        replay.header.session = self.session_kind();
+        replay.header.perspective = (!self.spectate).then_some(self.human_army);
+        Some(replay)
+    }
+
+    /// Phase 104: counts the finished (or abandoned) match once: its facts go into the profile's
+    /// achievement ledger (new unlocks become HUD toasts) and a challenge result into the
+    /// profile's best medals. Games without a live tracker are evaluated from their replay.
+    pub fn finish_achievements(&mut self, map: &crate::skirmish::MapContext) {
+        if self.achievements_done || self.is_replay() || self.loading() || self.spectate || self.world.tick() == 0 {
+            return;
+        }
+        self.achievements_done = true;
+        let Some(replay) = self.match_replay(&map.map_id) else {
+            return;
+        };
+        let kind = self.session_kind();
+        let facts = match self.achievements.as_mut() {
+            Some(t) => {
+                t.kind = kind;
+                Ok(t.finish(&self.world, &map.map_id))
+            }
+            None => crate::achievements::facts_from_replay(
+                &replay,
+                self.world.catalog().clone(),
+                map,
+                Some(self.human_army),
+                None,
+            ),
+        };
+        let profile = crate::challenge::current_profile();
+        if let Some(ch) = self.challenge.clone() {
+            let won = crate::challenge::won(&self.world, self.human_army);
+            let score = crate::challenge::score(&self.world, ch.metric(), self.human_army);
+            let path = crate::challenge::progress_path(&profile);
+            let mut prog = crate::challenge::Progress::load(&path);
+            let previous = prog.best(ch.id()).cloned().unwrap_or_default();
+            let improved = prog.record(&ch, won, score);
+            let saved = if cfg!(test) { Ok(()) } else { prog.save(&path) };
+            self.challenge_result = Some(crate::challenge::MatchResult {
+                id: ch.id().to_string(),
+                finished: self.world.result().is_some(),
+                won,
+                score,
+                medal: ch.medal_for(won, score),
+                previous,
+                improved,
+                saved: saved.err(),
+            });
+        }
+        let facts = match facts {
+            Ok(f) => f,
+            Err(e) => {
+                self.chat.system(&format!("ACHIEVEMENTS: GAME NOT COUNTED ({e})").to_uppercase());
+                return;
+            }
+        };
+        let defs = crate::achievements::definitions();
+        let path = crate::achievements::ledger_path(&profile);
+        let mut ledger = crate::achievements::Ledger::load(&path);
+        let new = ledger.record(&crate::achievements::replay_digest(&replay), facts, &defs);
+        if !cfg!(test)
+            && let Err(e) = ledger.save(&path)
+        {
+            eprintln!("achievements: {e}");
+        }
+        for id in new {
+            if let Some(d) = defs.iter().find(|d| d.id == id) {
+                self.toasts.push(crate::achievements::Toast::new(d));
+            }
+        }
     }
 }
 

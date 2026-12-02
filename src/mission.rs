@@ -411,15 +411,6 @@ impl MedalTier {
             _ => None,
         }
     }
-
-    pub fn from_rank(r: u8) -> Option<Self> {
-        match r {
-            1 => Some(MedalTier::Bronze),
-            2 => Some(MedalTier::Silver),
-            3 => Some(MedalTier::Gold),
-            _ => None,
-        }
-    }
 }
 
 /// Phase 104: what a challenge scores (the human army's result when it wins).

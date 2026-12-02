@@ -383,6 +383,9 @@ fn phase104_exit_achievements_recomputed_from_replays_match_live_counters() {
         live_ledger.record(&ach::replay_digest(&g.replay), g.facts.clone(), &defs);
     }
     assert_eq!(live_ledger.games.len(), 4);
+    // What the live game writes to disk reads back as the same games (keys with spaces too).
+    assert_eq!(Ledger::parse(&live_ledger.to_text()), live_ledger);
+    assert_eq!(live[3].facts.key, "Synthetic_Duel");
     // The games produced real counters (not an all-zero comparison).
     let total = |s: &str| live.iter().map(|g| g.facts.stat(s)).sum::<i64>();
     assert!(total("kills") > 0 && total("commands") > 100 && total("built") > 10, "{:?}", live[0].facts);
