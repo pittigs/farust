@@ -1,0 +1,27 @@
+# Phase 104 challenge: target priority. Run headless: farust challenge solve priority_targets
+mission "Priority Targets"
+map SCMP_007
+victory sandbox
+challenge priority_targets micro
+briefing "Cybran artillery is setting up to shell your outpost behind a screen of Hunters. Eight Strikers is all you have, split on both flanks."
+briefing "Kill the artillery first. Medals count the units and structures you lose."
+score lost
+medal bronze 8
+medal silver 5
+medal gold 3
+army 0 faction uef human at 416,226 no_acu
+army 1 faction cybran ai none at 300,226 no_acu
+start 0 UEB1101 x1 at 420,220
+start 0 UEB1101 x1 at 420,232
+start 0 UEB1101 x1 at 426,220
+start 0 UEB1101 x1 at 426,232
+start 0 UEB0101 x1 at 432,226
+start 0 UEB2101 x1 at 408,226
+start 0 UEL0201 x4 at 404,196
+start 0 UEL0201 x4 at 404,256
+start 1 URL0103 x3 at 335,226 attack 420,226
+start 1 URL0106 x8 at 362,226 attack 420,226
+objective clear primary "Destroy the Cybran strike force"
+when no units 1 do objective clear complete; win 0
+when count 0 structures == 0 do objective clear fail; lose 0
+when at 6:00 do objective clear fail; lose 0

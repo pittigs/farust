@@ -1,0 +1,26 @@
+# Phase 104 challenge: air strike. Run headless: farust challenge solve strike_package
+mission "Strike Package"
+map SCMP_007
+victory sandbox
+challenge strike_package air
+briefing "A UEF forward base is protected by anti-air turrets. Its three power generators are your targets."
+briefing "Six bombers, no escort, and the anti-air belt faces the direct route. Find the way around it. Medals count bombers lost."
+score lost
+medal bronze 3
+medal silver 1
+medal gold 0
+army 0 faction seraphim human at 60,60 no_acu
+army 1 faction uef ai none at 377,391 no_acu
+start 0 XSA0103 x6 at 70,70
+start 1 UEB1101 x1 at 395,405
+start 1 UEB1101 x1 at 401,411
+start 1 UEB1101 x1 at 407,405
+start 1 UEB2104 x1 at 330,360
+start 1 UEB2104 x1 at 350,345
+start 1 UEB2104 x1 at 325,385
+start 1 UEB2104 x1 at 370,330
+start 1 UEB0101 x1 at 360,410
+objective strike primary "Destroy the three power generators"
+when count 1 UEB1101 == 0 do objective strike complete; win 0
+when no units 0 do objective strike fail; lose 0
+when at 6:00 do objective strike fail; lose 0

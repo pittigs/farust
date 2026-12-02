@@ -1,0 +1,28 @@
+# Phase 104 challenge: experimental. Run headless: farust challenge solve spider_walk
+mission "Spider Walk"
+map SCMP_007
+victory sandbox
+challenge spider_walk experimental
+briefing "One Monkeylord against an Aeon outpost. Raze every structure as fast as you can."
+briefing "The heavy point defences hurt; take them out before they wear the spider down."
+score time
+medal bronze 4:00
+medal silver 2:30
+medal gold 1:50
+army 0 faction cybran human at 250,320 no_acu
+army 1 faction aeon ai none at 377,391 no_acu
+start 0 URL0402 x1 at 260,320
+start 1 UAB2301 x1 at 340,370
+start 1 UAB2301 x1 at 360,350
+start 1 UAB2101 x1 at 345,385
+start 1 UAB2101 x1 at 370,360
+start 1 UAB0101 x1 at 380,395
+start 1 UAB0101 x1 at 395,380
+start 1 UAB1101 x1 at 390,400
+start 1 UAB1101 x1 at 394,400
+start 1 UAB1101 x1 at 398,400
+start 1 UAB1106 x1 at 400,390
+objective raze primary "Destroy every structure of the outpost"
+when count 1 structures == 0 do objective raze complete; win 0
+when no units 0 do objective raze fail; lose 0
+when at 10:00 do objective raze fail; lose 0

@@ -163,7 +163,7 @@ impl MenuState {
     pub(super) fn patch_notes_link_rect(&self, w: f32, h: f32) -> Rect {
         let bx = (w * 0.08).max(48.0);
         let by0 = (h * 0.30).max(185.0);
-        Rect::new(bx, (by0 + 9.0 * 48.0 + 6.0).min(h - 34.0), 280.0, 28.0)
+        Rect::new(bx, (by0 + MAIN_ENTRIES as f32 * MAIN_PITCH + 6.0).min(h - 34.0), 280.0, 28.0)
     }
 
     pub(super) fn draw_update_notice(&self, c: &mut Canvas) {

@@ -1516,6 +1516,71 @@ fn build_hud_geometry_impl(
             }
         }
     }
+    // Phase 104: challenge medal tracker (top left, under the objective list).
+    if let Some(ch) = session.challenge.as_deref()
+        && !session.menu.is_open()
+    {
+        let tr = ch.tracker(&session.world);
+        // Below the objective list (same column, same style).
+        let mut y0 = if layout.classic { layout.top_panels.first().map_or(62.0, |p| p[1] + p[3] + 8.0) } else { 56.0 };
+        if let Some(rt) = session.world.mission() {
+            let n = rt.visible_objectives().count() + usize::from(rt.current_phase().is_some());
+            if n > 0 {
+                y0 += n as f32 * 14.0 + 14.0;
+            }
+        }
+        let metric = crate::loc::tr(&format!("chal.metric.{}", ch.metric().key()), ch.metric().key()).to_uppercase();
+        let mut lines: Vec<(String, [f32; 4])> = vec![
+            (
+                format!("{}: {}", crate::loc::tr("chal.tracker", "CHALLENGE"), ch.title().to_uppercase()),
+                [0.96, 0.84, 0.45, 1.0],
+            ),
+            (format!("{metric}: {}", crate::challenge::format_value(ch.metric(), tr.score)), [0.95, 0.97, 1.0, 0.95]),
+        ];
+        for t in crate::mission::MedalTier::ALL.into_iter().rev() {
+            let ok = ch.metric().meets(tr.score, ch.threshold(t));
+            // Lower-is-better medals can only be lost; higher-is-better ones are reached.
+            let (state, alpha) = match (tr.finished, ok) {
+                (true, _) if tr.medal == Some(t) => (crate::loc::tr("chal.earned", "EARNED"), 1.0),
+                (true, _) => (String::new(), 0.45),
+                (false, true) if ch.metric().lower_is_better() => (crate::loc::tr("chal.on_track", "ON TRACK"), 1.0),
+                (false, true) => (crate::loc::tr("chal.reached", "REACHED"), 1.0),
+                (false, false) if ch.metric().lower_is_better() => (crate::loc::tr("chal.missed", "MISSED"), 0.45),
+                (false, false) => (String::new(), 0.75),
+            };
+            let c = crate::challenge::medal_color(t);
+            let name = crate::loc::tr(&format!("chal.medal.{}", t.key()), t.key()).to_uppercase();
+            lines.push((format!("{name} {} {state}", ch.threshold_text(t)), [c[0], c[1], c[2], alpha]));
+        }
+        let bw = lines.iter().map(|(t, _)| text_w(t, 1.35)).fold(0.0f32, f32::max) + 14.0;
+        let x0 = 12.0;
+        let bh = lines.len() as f32 * 14.0 + 8.0;
+        push_rect(&mut v, &mut i, x0 - 4.0, y0 - 4.0, bw, bh, [0.03, 0.05, 0.08, 0.62], w, h);
+        let mut y = y0;
+        for (t, col) in lines {
+            draw_text(&mut fg_v, &mut fg_i, x0 + 2.0, y, 1.35, &t, col, w, h);
+            y += 14.0;
+        }
+    }
+    // Phase 104: achievement unlock toasts (top centre, newest last, fading out).
+    {
+        let mut y = 92.0;
+        for t in session.toasts.iter().filter(|t| t.alpha() > 0.0) {
+            let a = t.alpha();
+            let head = crate::loc::tr("ach.unlocked", "ACHIEVEMENT UNLOCKED");
+            let name = t.name.to_uppercase();
+            let desc: String = t.description.chars().take(70).collect();
+            let bw = [text_w(&head, 1.35), text_w(&name, 1.8), text_w(&desc, 1.35)].into_iter().fold(0.0f32, f32::max)
+                + 24.0;
+            let x0 = (w - bw) * 0.5;
+            push_rect(&mut v, &mut i, x0, y, bw, 56.0, [0.04, 0.06, 0.10, 0.85 * a], w, h);
+            push_rect(&mut v, &mut i, x0, y, 4.0, 56.0, [1.0, 0.80, 0.28, a], w, h);
+            draw_text(&mut fg_v, &mut fg_i, x0 + 12.0, y + 6.0, 1.35, &head, [1.0, 0.80, 0.28, a], w, h);
+            draw_text(&mut fg_v, &mut fg_i, x0 + 12.0, y + 20.0, 1.8, &name, [0.95, 0.97, 1.0, a], w, h);
+            draw_text(&mut fg_v, &mut fg_i, x0 + 12.0, y + 40.0, 1.35, &desc, [0.75, 0.80, 0.88, a], w, h);
+            y += 62.0;
+        }
+    }
     // Phase 100: map markers on the minimap.
     {
         let mut d = crate::hud_parity::Draw {

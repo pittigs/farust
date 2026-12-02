@@ -2,6 +2,7 @@
 //! and Options on a single `winit` event loop that hands over cleanly to `play::PlayApp`.
 
 mod campaign_screens;
+mod challenge_screens;
 mod first_run_screens;
 mod lobby_ii_screens;
 mod mod_browser_screen;
@@ -40,6 +41,10 @@ use crate::vault::{self, Bookmark, VaultEntry, VaultIndex, VaultQuery};
 pub use first_run_screens::FirstRunStep;
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
+
+/// Phase 104: main menu entries and their vertical pitch.
+const MAIN_ENTRIES: usize = 10;
+const MAIN_PITCH: f32 = 44.0;
 
 /// Phase 103: display name of a unit cap (`0` = unlimited).
 pub(crate) fn unit_cap_label(cap: u32) -> String {
@@ -163,6 +168,12 @@ pub enum ScreenId {
     PatchNotes,
     /// Phase 86: Steam lobbies, friends and invites (feature `steam`, Steam running).
     Steam,
+    /// Phase 104: challenge scenarios (medals, thresholds, best results).
+    Challenges,
+    /// Phase 104: result of the last challenge match.
+    ChallengeResult,
+    /// Phase 104: local achievements and their progress.
+    Achievements,
 }
 
 impl FromStr for ScreenId {
@@ -191,8 +202,11 @@ impl FromStr for ScreenId {
             "first-run-start" => Ok(ScreenId::FirstRun(FirstRunStep::Start)),
             "patch-notes" | "changelog" | "whats-new" => Ok(ScreenId::PatchNotes),
             "steam" => Ok(ScreenId::Steam),
+            "challenges" | "challenge" => Ok(ScreenId::Challenges),
+            "challenge-result" => Ok(ScreenId::ChallengeResult),
+            "achievements" => Ok(ScreenId::Achievements),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam)"
+                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements)"
             )),
         }
     }
@@ -265,6 +279,7 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         modifiers: ModifiersState::empty(),
         lmb_down: false,
         campaign_match: false,
+        challenge_match: false,
         audio: MenuAudioSlot::Uninit,
         hover_widget: None,
     };
@@ -341,6 +356,12 @@ enum Action {
     CampaignBack,
     /// Phase 70: host the briefed operation as a 2-player co-op lobby.
     CampaignHostCoop,
+    /// Phase 104: challenge list row, play, watch the scripted solution, retry, back.
+    ChallengeSelect(usize),
+    ChallengePlay,
+    ChallengeWatch,
+    ChallengeRetry,
+    ChallengeBack,
     // Skirmish extras
     Skirmish(LobbyAction),
     CycleAiDiff,
@@ -528,6 +549,8 @@ struct MenuState {
     update: patch_notes_screen::UpdatePage,
     /// Phase 86: Steam lobbies / friends / presence (feature `steam`).
     steam: steam_screen::SteamUi,
+    /// Phase 104: challenge / achievement screens.
+    challenges: challenge_screens::ChallengePage,
 }
 
 impl MenuState {
@@ -618,12 +641,14 @@ impl MenuState {
             settings_file: if cfg!(test) { None } else { settings::settings_path() },
             update: patch_notes_screen::UpdatePage::default(),
             steam: steam_screen::SteamUi::default(),
+            challenges: challenge_screens::ChallengePage::new(&settings.player_name, !cfg!(test)),
         };
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
             st.update.start(settings::update_check());
         }
         match st.screen {
+            ScreenId::Challenges | ScreenId::Achievements | ScreenId::ChallengeResult => st.navigate(st.screen),
             ScreenId::Briefing => st.navigate(ScreenId::Briefing),
             ScreenId::Campaign => st.navigate(ScreenId::Campaign),
             ScreenId::Profile => {
@@ -1195,6 +1220,19 @@ impl MenuState {
                     self.set_status("Steam: friends' lobbies, public farust lobbies and invites", false);
                 }
             }
+            ScreenId::Challenges | ScreenId::Achievements => {
+                self.challenges.profile = self.settings.player_name.clone();
+                self.challenges.reload();
+                self.set_status(
+                    if self.screen == ScreenId::Challenges {
+                        "Pick a challenge: PLAY it, or WATCH the scripted gold solution"
+                    } else {
+                        "Achievements are recomputed from your replays (farust achievements recompute)"
+                    },
+                    false,
+                );
+            }
+            ScreenId::ChallengeResult => self.challenges.reload(),
             ScreenId::Multiplayer => {
                 self.mp_join_addr = self.settings.last_host.clone();
                 self.mp_rendezvous = settings::effective_rendezvous(Some(&self.settings));
@@ -1251,6 +1289,9 @@ impl MenuState {
             ScreenId::FirstRun(_) => self.draw_first_run(c),
             ScreenId::PatchNotes => self.draw_patch_notes(c),
             ScreenId::Steam => self.draw_steam(c),
+            ScreenId::Challenges => self.draw_challenges(c),
+            ScreenId::ChallengeResult => self.draw_challenge_result(c),
+            ScreenId::Achievements => self.draw_achievements(c),
         }
     }
 
@@ -1273,6 +1314,9 @@ impl MenuState {
             ScreenId::FirstRun(_) => self.first_run_widgets(w, h),
             ScreenId::PatchNotes => self.patch_notes_widgets(w, h),
             ScreenId::Steam => self.steam_widgets(w, h),
+            ScreenId::Challenges => self.challenge_widgets(w, h),
+            ScreenId::ChallengeResult => self.challenge_result_widgets(w, h),
+            ScreenId::Achievements => self.achievement_widgets(w, h),
         }
     }
 
@@ -1281,13 +1325,15 @@ impl MenuState {
     fn main_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
         let bx = (w * 0.08).max(48.0);
         let bw = 280.0;
-        let bh = 40.0;
-        let gap = 8.0;
+        // Phase 104: ten entries (CHALLENGES added) at a 44 px pitch so they fit 1280x720.
+        let bh = MAIN_PITCH - 6.0;
+        let gap = 6.0;
         let by0 = (h * 0.30).max(185.0);
         let items = [
             ("CAMPAIGN", Action::Go(ScreenId::Campaign)),
             ("SKIRMISH", Action::Go(ScreenId::Skirmish)),
             ("TUTORIAL", Action::StartTutorial),
+            ("CHALLENGES", Action::Go(ScreenId::Challenges)),
             ("MULTIPLAYER", Action::Go(ScreenId::Multiplayer)),
             ("PROFILE", Action::Go(ScreenId::Profile)),
             ("REPLAYS", Action::Go(ScreenId::Replays)),
@@ -1322,13 +1368,14 @@ impl MenuState {
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
         let by0 = (h * 0.30).max(185.0);
-        // Phase 49/51/84: nine entries of 40 px + 8 px gaps, plus 18 px padding top and bottom.
-        let nav_box = Rect::new(bx - 16.0, by0 - 18.0, 312.0, 9.0 * 48.0 - 8.0 + 36.0);
+        // Phase 104: ten entries at MAIN_PITCH (6 px gaps), plus 18 px padding top and bottom.
+        let nav_box = Rect::new(bx - 16.0, by0 - 18.0, 312.0, MAIN_ENTRIES as f32 * MAIN_PITCH - 6.0 + 36.0);
         c.panel(nav_box);
         let labels = [
             tr("ui.campaign", "CAMPAIGN"),
             tr("ui.skirmish", "SKIRMISH"),
             tr("ui.tutorial", "TUTORIAL"),
+            tr("ui.challenges", "CHALLENGES"),
             tr("ui.multiplayer", "MULTIPLAYER"),
             tr("ui.ranked_profile", "PROFILE"),
             tr("ui.replays", "REPLAYS"),
@@ -2672,6 +2719,11 @@ impl MenuState {
             | Action::CampaignStart
             | Action::CampaignHostCoop
             | Action::CampaignBack => return self.campaign_click(act),
+            Action::ChallengeSelect(_)
+            | Action::ChallengePlay
+            | Action::ChallengeWatch
+            | Action::ChallengeRetry
+            | Action::ChallengeBack => return self.challenge_click(act),
             Action::StartTutorial => return MenuEvent::StartTutorial,
             Action::RunFirstRun => self.start_first_run(true),
             Action::FrNext
@@ -3363,6 +3415,10 @@ enum MenuEvent {
     StartReplay(Box<Replay>, Vec<Bookmark>, Option<usize>),
     /// Phase 67: start the briefed campaign operation.
     StartCampaign(crate::campaign::Launch),
+    /// Phase 104: play a challenge (its mission source).
+    StartChallenge(String),
+    /// Phase 104: watch a challenge's scripted solution (run headless, then replayed).
+    WatchSolution(String),
     StartTutorial,
     /// Phase 92: the wizard switched the game folder (fonts / art changed: rebuild the atlas).
     GameDirChanged,
@@ -3388,6 +3444,8 @@ struct ShellApp {
     lmb_down: bool,
     /// Phase 67: the running match is a campaign operation (debrief on exit).
     campaign_match: bool,
+    /// Phase 104: the running match is a challenge (result screen on exit).
+    challenge_match: bool,
     /// Phase 100: menu sounds + briefing / debrief voices (dropped during a match).
     audio: MenuAudioSlot,
     /// Phase 100: widget under the cursor (rollover sound on change).
@@ -3454,6 +3512,13 @@ impl ShellApp {
             let s = play.session();
             let report = crate::campaign::MatchReport::from_world(&s.world, s.human_army, &s.stats.rows(&s.world));
             self.state.finish_campaign(report);
+        }
+        if std::mem::take(&mut self.challenge_match)
+            && let ActiveMode::Match(ref play) = self.active
+        {
+            let s = play.session();
+            let unlocked = s.toasts.iter().map(|t| t.name.clone()).collect();
+            self.state.finish_challenge(s.challenge_result.clone(), unlocked);
         }
         match exit {
             PlayExit::ToMenu => {
@@ -3553,6 +3618,23 @@ impl ShellApp {
                     self.state.campaign.launch_failed();
                     self.state.set_status(format!("Campaign failed: {e}"), true);
                 }
+            },
+            MenuEvent::StartChallenge(source) => match build_mission_from_source(&self.state.game_dir, &source) {
+                Ok((mut sess, map, meshes)) => {
+                    sess.muted = self.state.settings.master_volume == 0;
+                    self.enter_match(event_loop, sess, map, meshes);
+                    self.challenge_match = matches!(self.active, ActiveMode::Match(_));
+                }
+                Err(e) => self.state.set_status(format!("Challenge failed: {e}"), true),
+            },
+            MenuEvent::WatchSolution(id) => match solution_replay(&self.state.game_dir, &id)
+                .and_then(|rep| build_replay_from_menu(&self.state.game_dir, rep, Vec::new(), None))
+            {
+                Ok((mut sess, map, meshes)) => {
+                    sess.muted = self.state.settings.master_volume == 0;
+                    self.enter_match(event_loop, sess, map, meshes);
+                }
+                Err(e) => self.state.set_status(format!("Solution failed: {e}"), true),
             },
             MenuEvent::StartTutorial => match build_tutorial_from_menu(&self.state.game_dir) {
                 Ok((mut sess, map, meshes)) => {
@@ -4320,6 +4402,22 @@ fn build_mission_from_source(
     Ok((session, map, meshes))
 }
 
+/// Phase 104: the scripted solution of challenge `id`, played headless into a replay.
+fn solution_replay(game_dir: &Path, id: &str) -> Result<Replay, String> {
+    let ch = crate::challenge::find(id).ok_or_else(|| format!("unknown challenge '{id}'"))?;
+    let (catalog, map) = crate::challenge::load_data(&ch, game_dir)?;
+    let r = crate::challenge::run(
+        &ch,
+        catalog,
+        &map,
+        &crate::challenge::Player::Solution,
+        1,
+        crate::challenge::MAX_CHALLENGE_TICKS,
+        &mut |_| {},
+    )?;
+    Ok(r.replay)
+}
+
 /// Phase 39: the built-in tutorial mission as a ready-to-play session.
 fn build_tutorial_from_menu(game_dir: &Path) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     build_mission_from_source(game_dir, crate::mission::TUTORIAL)
@@ -4514,6 +4612,9 @@ mod tests {
             ScreenId::Profile,
             ScreenId::LobbyBrowser,
             ScreenId::ModBrowser,
+            ScreenId::Challenges,
+            ScreenId::ChallengeResult,
+            ScreenId::Achievements,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -4575,6 +4676,8 @@ mod tests {
             mission: None,
             build: String::new(),
             mode: None,
+            session: Default::default(),
+            perspective: None,
         };
     }
 
@@ -4655,6 +4758,9 @@ mod tests {
                 ScreenId::Profile,
                 ScreenId::LobbyBrowser,
                 ScreenId::ModBrowser,
+                ScreenId::Challenges,
+                ScreenId::ChallengeResult,
+                ScreenId::Achievements,
             ] {
                 st.screen = screen;
                 let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -5003,6 +5109,9 @@ mod tests {
             ScreenId::LobbyBrowser,
             ScreenId::ModBrowser,
             ScreenId::PatchNotes,
+            ScreenId::Challenges,
+            ScreenId::ChallengeResult,
+            ScreenId::Achievements,
             ScreenId::FirstRun(FirstRunStep::Install),
             ScreenId::FirstRun(FirstRunStep::Browse),
             ScreenId::FirstRun(FirstRunStep::Hardware),
@@ -5041,6 +5150,7 @@ mod tests {
             (0..20).map(|i| sample_vault_entry(&format!("r{i}.farust-replay"), "SCMP_001")).collect();
         st.navigate(ScreenId::Replays);
         assert_eq!(st.replays.len(), 20);
+        challenge_screen_fixture(&mut st);
         let mut errors = Vec::new();
         for screen in screens {
             st.screen = screen;
@@ -5401,5 +5511,101 @@ mod tests {
             }
             assert_eq!(seen.len(), total, "{w}x{h}: rows reachable");
         }
+    }
+
+    /// Phase 104: a finished challenge with a new best and unlocked achievements, plus a
+    /// ledger with games of every kind (dense result and achievement screens).
+    fn challenge_screen_fixture(st: &mut MenuState) {
+        use crate::achievements::GameFacts;
+        use crate::replay::SessionKind;
+        let ch = crate::challenge::find("hold_the_ridge").unwrap();
+        st.challenges.progress.record(&ch, true, 1);
+        st.challenges.result = Some(crate::challenge::MatchResult {
+            id: ch.id().into(),
+            finished: true,
+            won: true,
+            score: 1,
+            medal: Some(crate::mission::MedalTier::Gold),
+            previous: Default::default(),
+            improved: true,
+            saved: None,
+        });
+        st.challenges.unlocked = vec!["Proving Grounds".into(), "Gold Standard".into()];
+        let defs = crate::achievements::definitions();
+        for (i, kind) in
+            [SessionKind::Skirmish, SessionKind::Challenge, SessionKind::Campaign, SessionKind::Multiplayer]
+                .into_iter()
+                .enumerate()
+        {
+            let f = GameFacts {
+                kind,
+                key: format!("k{i}"),
+                map: "SCMP_001".into(),
+                faction: "uef".into(),
+                stats: [("finished", 1), ("won", 1), ("kills", 60), ("medal", 3), ("seconds", 400)]
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), *v))
+                    .collect(),
+            };
+            st.challenges.ledger.record(&format!("d{i}"), f, &defs);
+        }
+    }
+
+    #[test]
+    fn challenge_and_achievement_screens_flow_and_lay_out() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        assert_eq!(ScreenId::from_str("challenges").unwrap(), ScreenId::Challenges);
+        assert_eq!(ScreenId::from_str("achievements").unwrap(), ScreenId::Achievements);
+        // Main menu: CHALLENGES between TUTORIAL and MULTIPLAYER, ten entries inside 1280x720.
+        let main = st.main_widgets(1280.0, 720.0);
+        let k = main.iter().position(|(_, a)| *a == Action::Go(ScreenId::Challenges)).unwrap();
+        assert_eq!(main[k - 1].1, Action::StartTutorial);
+        assert_eq!(main[k + 1].1, Action::Go(ScreenId::Multiplayer));
+        assert!(main.iter().all(|(r, _)| r.bottom() <= 720.0));
+        st.navigate(ScreenId::Challenges);
+        assert_eq!(st.challenges.list.len(), 15);
+        let ws = st.challenge_widgets(1280.0, 720.0);
+        assert_eq!(
+            ws.iter().filter(|(_, a)| matches!(a, Action::ChallengeSelect(_))).count(),
+            15,
+            "every row fits 720"
+        );
+        let row = ws.iter().find(|(_, a)| *a == Action::ChallengeSelect(6)).unwrap().0;
+        st.click(1280.0, 720.0, row.center().0, row.center().1);
+        assert_eq!(st.challenges.selected, 6);
+        let play = ws.iter().find(|(_, a)| *a == Action::ChallengePlay).unwrap().0;
+        let ev = st.click(1280.0, 720.0, play.center().0, play.center().1);
+        let MenuEvent::StartChallenge(src) = ev else { panic!("play starts the challenge") };
+        assert_eq!(src, st.challenges.list[6].mission.source);
+        let watch = ws.iter().find(|(_, a)| *a == Action::ChallengeWatch).unwrap().0;
+        let MenuEvent::WatchSolution(id) = st.click(1280.0, 720.0, watch.center().0, watch.center().1) else {
+            panic!("watch")
+        };
+        assert_eq!(id, st.challenges.list[6].id());
+        // Result screen, then RETRY plays the same challenge again.
+        challenge_screen_fixture(&mut st);
+        let r = st.challenges.result.clone();
+        st.finish_challenge(r, vec!["Gold Standard".into()]);
+        assert_eq!(st.screen, ScreenId::ChallengeResult);
+        let ws = st.challenge_result_widgets(1280.0, 720.0);
+        let retry = ws.iter().find(|(_, a)| *a == Action::ChallengeRetry).unwrap().0;
+        let MenuEvent::StartChallenge(src) = st.click(1280.0, 720.0, retry.center().0, retry.center().1) else {
+            panic!("retry")
+        };
+        assert_eq!(src, crate::challenge::find("hold_the_ridge").unwrap().mission.source);
+        for screen in [ScreenId::Challenges, ScreenId::ChallengeResult, ScreenId::Achievements] {
+            st.screen = screen;
+            for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+                let mut c = Canvas::new(w, h, &st.fonts, &st.images, None);
+                st.draw(&mut c);
+                let idx: usize = c.batches.iter().map(|b| b.idx.len()).sum();
+                assert!(idx > 300, "{screen:?} {w}x{h} drew {idx}");
+            }
+        }
+        // Achievements: BACK returns to the challenge list.
+        st.navigate(ScreenId::Achievements);
+        let back = st.achievement_widgets(1280.0, 720.0)[0].0;
+        st.click(1280.0, 720.0, back.center().0, back.center().1);
+        assert_eq!(st.screen, ScreenId::Challenges);
     }
 }
