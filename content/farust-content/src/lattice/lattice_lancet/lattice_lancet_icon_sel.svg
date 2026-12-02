@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- lattice_lancet: Lattice land frame, tank glyph (kit). CC-BY-SA-4.0 -->
+  <path d="M16,2 L27,11.5 L22.5,13.5 L27,15.5 L16,23.5 L5,15.5 L9.5,13.5 L5,11.5 Z" fill="#FFFFFF" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M11.2,16.8 L16,9.2 L20.8,16.8 L18.2,16.8 L16,13.1 L13.8,16.8 Z" fill="#FFE060"/>
+  <rect x="12.5" y="26.5" width="3" height="2" fill="#FFFFFF" stroke="#10141A" stroke-width="1"/>
+  <rect x="16.5" y="26.5" width="3" height="2" fill="#FFFFFF" stroke="#10141A" stroke-width="1"/>
+  <path d="M1,4 V1 H4" stroke="#FFE060" stroke-width="2" fill="none"/>
+  <path d="M28,1 H31 V4" stroke="#FFE060" stroke-width="2" fill="none"/>
+  <path d="M1,28 V31 H4" stroke="#FFE060" stroke-width="2" fill="none"/>
+</svg>

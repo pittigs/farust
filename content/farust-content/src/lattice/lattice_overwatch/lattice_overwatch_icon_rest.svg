@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- lattice_overwatch: Lattice struct frame, arty glyph (kit). CC-BY-SA-4.0 -->
+  <path d="M16,2 L25,8.5 L21.5,12 L25.5,16 L16,23.8 L6.5,16 L10.5,12 L7,8.5 Z" fill="#E8EEF5" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M11.5,17.2 L16.0,9.5 L20.5,17.2" fill="none" stroke="#12161E" stroke-width="1.8" stroke-linejoin="round"/><circle cx="16" cy="9.0" r="1.5" fill="#12161E"/>
+  <rect x="12.5" y="26.5" width="3" height="2" fill="#E8EEF5" stroke="#10141A" stroke-width="1"/>
+  <rect x="16.5" y="26.5" width="3" height="2" fill="#E8EEF5" stroke="#10141A" stroke-width="1"/>
+  
+</svg>
