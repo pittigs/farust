@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- rustborn_tripod: Rustborn clamp block (deployed turret), PD glyph, T1 pip. CC-BY-SA-4.0 -->
+  <path d="M9,3.5 L21,3.5 L21,6 L25,6 L25,18 L21,18 L21,20.5 L9,20.5 L9,18 L5,18 L5,6 L9,6 Z" fill="#E8EEF5" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M10.5,15.8 L15,8.2 L19.5,15.8 H17.1 L15,12.0 L12.9,15.8 Z" fill="#12161E"/><rect x="13.8" y="14.6" width="2.4" height="2.4" fill="#12161E"/>
+  <rect x="13.5" y="24.5" width="3" height="2.2" fill="#E8EEF5" stroke="#10141A" stroke-width="0.9"/>
+  
+</svg>

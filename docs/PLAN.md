@@ -4961,6 +4961,20 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
   scrapyard that rebuilds destroyed units from nearby wrecks).
 - Exit: as 124; plus a reclaim-economy check (≥ 50 % of a Rustborn AI's mass from
   reclaim after 15 min on a standard map).
+- Art (core roster done): 9 original procedural units authored under
+  `content/farust-content/src/rustborn/` (shared helper `rustborn_common.py`) and imported
+  into `content/farust-content/factions/rustborn/` with zero warnings: `rustborn_foreman`
+  (ACU), `rustborn_picker` (T1 engineer/salvager), `rustborn_land_crawler_t1` (mobile T1
+  crawler factory), `rustborn_hauler` (T1 salvage hauler), `rustborn_refinery_crawler` (T2
+  mobile refinery), `rustborn_generator` (T1 diesel power unit), `rustborn_clanker` (T1 main
+  tank with `swap_hardpoint`), `rustborn_hopper` (T1 hover/jump-jet raider) and
+  `rustborn_tripod` (T1 deployable PD turret with 4 s `deploy` clip). Reproducibility covered
+  by `asset_view::tests::committed_rustborn_units_match_a_fresh_import`; `asset view` now also
+  previews non-legacy clips (`deploy`, `swap_hardpoint`, `mutate`).
+  - Art leftovers: remaining T1–T3 land/air/naval roster (`rustborn_tapper`, `rustborn_field_depot`,
+    `rustborn_flak_tripod`, `rustborn_scrap_buggy`, swap cassettes, T2/T3 units and Scrap
+    Leviathan), cargo-spill wreck prop, 128×128 build cards, route overlay patterns, UI
+    `theme.toml`, radio voice lines and gameplay blueprints/mechanics (sim + AI).
 
 ### Phase 126 — The Lattice (planned)
 - A distributed machine intelligence. Few expensive node units project control fields;
