@@ -4314,12 +4314,136 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   (mode sources travel at START, not in the lobby); HUD glyph font draws CJK mode text only with an
   installed FA table.
 
-### Phase 104 — Challenges & achievements (planned)
+### Phase 104 — Challenges & achievements (done)
 - Hand-made challenge scenarios (defend X minutes, eco race, micro tests) with
   bronze/silver/gold, local achievements tracked from replays (verifiable, so they
   can later map to Steam achievements).
 - Exit: 15 challenges, each with a scripted solution replay reaching gold; achievements
   recomputed from replays match the live counters.
+- **Challenges are missions** (`missions/challenges/*.farust-mission`, the Phase 48 DSL, compiled
+  in; `src/challenge.rs`). Three new lines the sim never reads: `challenge ID CATEGORY`
+  (`defence eco build micro air reclaim naval experimental`), `score time|lost|kills|health|
+  structures|mass` and `medal bronze|silver|gold N` (`m:ss` for time; medals must get harder
+  bronze → gold, every missing / bad line is reported with its number). New read-only mission
+  conditions, usable by any mission: `income A mass|energy OP N` (per second), `stored A
+  mass|energy OP N`, `kills A OP N`, `lost A OP N`, `built A OP N` (co-op groups sum). A medal
+  needs a victory of the human army (the script's `win 0`); the score is a pure function of the
+  final world (`challenge::score`: seconds, units lost, kills, Commander health %, structures
+  standing, stored mass), so a replay re-simulates to the same medal (`challenge::verify_replay`).
+  Best medal / best score / attempts / wins per profile in `<data>/challenges/<profile>.ini`
+  (`FARUST_CHALLENGE_PROGRESS` override; tolerant INI, atomic write; profile = `player_name`).
+- **Scripted solutions** (`src/challenge_solutions.rs`): one deterministic controller per
+  challenge (`Solver::think(world, army) -> commands` every tick), not a recording — the replay
+  is produced from the script at run time, so it cannot go stale against the sim rules. Shared
+  parts: a build-order executor (extractors on the nearest free mass points, structures on the
+  nearest free site, factory production, upgrades, idle engineers assist) and a combat helper
+  (target priority, focus on the most damaged, kiting by range band, guard zones, closing in
+  before attacking). `farust challenge solve ID [--threads N] [--record OUT]` plays one;
+  `farust challenge suite [--threads N] [--record-dir DIR]` plays all 15, verifies each replay
+  (re-simulation → same win / score / medal; checkpoints + final hash) and, with `--threads`,
+  that an N-thread run is the same game (4.3 s for all 15 with `--threads 4`).
+- **The 15 challenges** (FA maps from the install; original text). Thresholds: gold sits just
+  above the scripted solution, bronze around what the built-in hard AI manages (`farust
+  challenge run ID --human-ai hard`), an idle player earns nothing:
+
+  | id | category | faction | map | score | bronze / silver / gold | solution | hard AI | idle |
+  |---|---|---|---|---|---|---|---|---|
+  | hold_the_ridge | defence (7 min) | UEF | SCMP_013 | units lost | ≤12 / ≤6 / ≤2 | **0 lost, gold** | ACU killed | ACU killed |
+  | last_light | defence (5 min) | Seraphim | SCMP_007 | units lost | ≤30 / ≤16 / ≤10 | **9 lost, gold** | 30, bronze | ACU killed |
+  | mass_rush | eco race (14 mass/s) | Aeon | SCMP_007 | time | 4:00 / 2:15 / 1:30 | **1:18, gold** | 3:52, bronze | fails |
+  | power_surge | eco race (200 energy/s) | Cybran | SCMP_013 | time | 3:00 / 2:00 / 1:35 | **1:25, gold** | 2:41, bronze | fails |
+  | tech_up | build order (T2 land factory) | UEF | SCMP_007 | time | 12:00 / 4:00 / 2:50 | **2:35, gold** | 11:16, bronze | fails |
+  | first_wave | build order (8 Mantis) | Cybran | SCMP_013 | time | 6:00 / 3:45 / 2:40 | **2:23, gold** | 5:14, bronze | fails |
+  | hit_and_run | micro: kiting | Aeon | SCMP_007 | units lost | ≤4 / ≤2 / 0 | **0 lost, gold** | all lost | all lost |
+  | priority_targets | micro: target priority | UEF | SCMP_007 | units lost | ≤8 / ≤5 / ≤3 | **3 lost, gold** | 5, silver | everything lost |
+  | overcharge | micro: Commander + Overcharge | Seraphim | SCMP_013 | Commander health | ≥30 / ≥70 / ≥95 % | **100 %, gold** | 98 %, gold | ACU killed |
+  | clear_skies | air defence | Aeon | SCMP_007 | units lost | ≤5 / ≤2 / 0 | **0 lost, gold** | 7, none | 6, none |
+  | strike_package | air strike around an AA belt | Seraphim | SCMP_007 | bombers lost | ≤3 / ≤1 / 0 | **0 lost, gold** | never attacks | fails |
+  | scrapyard | reclaim (4 PDs, no free mass points) | Cybran | SCMP_036 | time | 5:00 / 3:00 / 2:00 | **1:44, gold** | fails | fails |
+  | broadside | naval | UEF | X1MP_004 | ships lost | ≤3 / ≤1 / 0 | **0 lost, gold** | all lost | all lost |
+  | spider_walk | experimental: Monkeylord raid | Cybran | SCMP_007 | time | 4:00 / 2:30 / 1:50 | **1:36, gold** | 2:52, bronze | fails |
+  | colossus | experimental: GC + repairing engineers | Aeon | SCMP_013 | time | 4:00 / 2:40 / 2:00 | **1:46, gold** | 2:53, bronze | fails |
+
+  Design notes from tuning: a Commander-vs-Commander duel was dropped — FA's Commander death
+  explosion (45 000 damage within 30 m) kills the winner of any Overcharge-range duel, so it
+  became the Overcharge defence; `structures standing` was replaced by `units lost` for the
+  defence / air challenges because the AI "scored" by building more structures.
+- **Achievements** (`src/achievements.rs`, list in `data/achievements/achievements.farust-ach`,
+  compiled in): 37 definitions — 8 challenge, 6 campaign, 7 skirmish, 5 multiplayer, 11 lifetime
+  statistics. Line format `achievement ID "NAME" "DESC" [kind K,..] [if STAT OP N [and ..]]
+  sum STAT|best STAT|games|distinct key|map|faction >= N` (errors by line; unknown statistic /
+  kind / field refused; ids unique). Each id maps 1:1 to a Steam achievement API name
+  `ACH_<ID>` (`farust achievements ids`).
+  - `Tracker` watches one game from one army: the world at tick 0 and after every step, plus every
+    applied command. Its `GameFacts`: finished / won / defeat / draw, seconds, built, lost, kills,
+    damage, experimentals and tech-3 units fielded (distinct ids), peak mass / energy income,
+    peak unit count, enemy Commanders destroyed, own Commander alive, commands, Overcharges,
+    challenge medal, campaign difficulty, enemies, allies; key = challenge id / operation title /
+    map id, plus map and faction.
+  - `Ledger` — per-profile `<data>/achievements/<profile>.ledger` (`FARUST_ACHIEVEMENTS`
+    override), one line per counted game keyed by the replay's SHA-256 prefix, so a game never
+    counts twice. Progress = every definition evaluated over the ledger.
+  - **Recompute** (`achievements::facts_from_replay`, `farust achievements recompute REPLAY...
+    [--army N] [--threads N] [--compare]` / `record`): re-simulates the replay through
+    `Replay::resimulate` (the old `verify` plus an observer hook), so every checkpoint and the
+    final hash must match — a tampered replay is rejected; other sim rules are refused with the
+    Phase 96 legacy message (`farust legacy …` plays them, but old builds have no achievement
+    code, so they are not counted); a replay without a perspective needs `--army`.
+  - **Replay header v9** (rules unchanged): session kind (skirmish / multiplayer / campaign /
+    challenge; v1–v8 read as unknown, missions are still recognised) and the recording player's
+    army. The play session writes both into its automatic replay; multiplayer = a lockstep match.
+- **Live play** (`src/play.rs`, `src/savegame.rs`, `src/net.rs`): the session's tracker observes
+  every single-player and lockstep step; at the end of the match (or when it is left) the game is
+  counted once — facts into the ledger, new unlocks as HUD toasts ("ACHIEVEMENT UNLOCKED", top
+  centre, 8 s fade), a challenge's result into the profile's best medals. Loaded saves and
+  mid-game joins have no live tracker and are evaluated from their replay. HUD medal tracker
+  under the objective list: challenge, current score, each medal's threshold with ON TRACK /
+  MISSED (lower-is-better) or REACHED, EARNED at the end.
+- **Menu** (`src/menu/challenge_screens.rs`): main menu CHALLENGES (between TUTORIAL and
+  MULTIPLAYER; ten entries now at a 44 px pitch so they still fit 1280×720) → list of the 15 with
+  the best medal per row, detail panel (category · faction · map · score, task, the three
+  thresholds with earned medals, best result) with PLAY and WATCH SOLUTION (runs the scripted
+  solution headless and opens its replay); after a challenge match the result screen (victory /
+  defeat / abandoned, score, the medal, NEW PERSONAL BEST, thresholds met, previous best,
+  achievements unlocked, RETRY); ACHIEVEMENTS (all 37 with name, description, progress bar,
+  value / target, unlocked highlighted). `farust menu --screen challenges|challenge-result|
+  achievements --snapshot`. 49 new loc keys (`ui.challenges`, `ui.achievements`, `chal.*`,
+  `ach.unlocked*`) in all 11 tables (machine-translated, marked).
+- **CLI**: `farust challenge list|show ID|run ID [--human-ai D]|solve ID|suite|verify REPLAY|probe
+  MAP X,Z R` (`probe`: mass / hydro / reclaim / pathability around a point, for authoring;
+  `FARUST_CHALLENGE_TRACE=N` prints every unit every N ticks of a run), `farust achievements
+  list|recompute|record|ids`.
+- **Determinism / versions**: no `RULES_VERSION` (22) or `PROTOCOL_VERSION` (27) bump — the new
+  conditions only exist in missions that use them, the challenge lines are never read by the
+  sim, tracking is read-only; `farust sim-run --ticks 10000 --hash` still `35db8f2bd7a6faf2`.
+  Replay header 8 → 9 (session kind + perspective; older headers still read).
+- **Exit met.** `phase104_exit_every_solution_reaches_gold` (FA data; skips with a message
+  without an install): all 15 solutions win gold; each replay survives its codec and re-verifies
+  to the same score and medal; the live tracker's facts equal the facts recomputed from the
+  replay on 4 sim threads; a 4-thread run reproduces the 1-thread tick + hash; the ledger
+  unlocks "Perfectionist". `phase104_exit_achievements_recomputed_from_replays_match_live_counters`
+  (synthetic map + catalog, no FA install needed): a 1v1 skirmish, a 2v2 tagged multiplayer, a
+  challenge and a hard-difficulty mission played live with hard AIs; the ledger recomputed from
+  the replays (through the file codec) equals the live ledger game by game and in every
+  achievement's progress, on 1 and 4 threads, and a live 4-thread run gives the same hashes and
+  facts. `tampered_and_other_rules_replays_are_refused` (dropped command, forged final hash,
+  rules v21, missing perspective). Plus DSL / medal / progress / ledger / definition-file / replay
+  v9 codec tests and a menu flow + layout test (`challenge_and_achievement_screens_flow_and_lay_out`;
+  the three screens also go through the existing 4-resolution × 6-scale layout check and the
+  classic-theme pass). CLI: `farust challenge suite --threads 4` → "15 of 15 solutions reach
+  gold (verified replays)"; `farust achievements recompute <15 suite replays> --threads 4
+  --compare` → 15 games, 12 unlocked, 0 mismatches.
+- **Limits / caveats**: thresholds were calibrated against these solutions and the hard AI, not
+  against human players; in `overcharge` the hard AI also reaches gold. `experimentals` counts
+  experimentals *fielded* — a challenge that starts with one counts (Experimental Science
+  unlocks from Spider Walk). Local files are not anti-cheat: the ledger and progress files can
+  be edited; only `recompute` re-derives them from verified replays. Achievement names and
+  descriptions are English only (`ach.<id>.name/desc` keys are looked up but not in the tables
+  yet). No Steam stats/achievements call: Phase 86's `steam` feature has no stats interface, so
+  nothing is sent (the `ACH_*` names are ready). Toasts fade only while frames are drawn. Mods
+  cannot add challenges yet (a custom mission with a `challenge` line plays as a normal
+  mission). Live multiplayer achievements are covered by the same tracker but were not tested
+  over a real two-machine match.
 
 ### Phase 105 — AI coach & post-game analysis (planned)
 - Post-match report: eco curves vs a reference, idle factories/engineers, unspent

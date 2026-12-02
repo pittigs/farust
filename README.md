@@ -606,6 +606,23 @@ cargo run --release -- fuzz-net --decoder rv.server,sim.commands --cases 100k
 cargo run --release -- soak --hours 8
 ```
 
+## Step 104 — challenges & achievements
+
+- Main menu → CHALLENGES: 15 hand-made scenarios (timed defence, eco races, build orders,
+  kiting, target priority, Overcharge, air defence / strike, reclaim, naval, experimentals)
+  across the four factions, each with bronze / silver / gold thresholds shown before (list),
+  during (HUD tracker) and after (result screen) play; best medals per profile. WATCH
+  SOLUTION plays the challenge's scripted gold solution.
+- 37 local achievements (challenges, campaign, skirmish, multiplayer, lifetime stats), counted
+  live and recomputable from replays; ids map 1:1 to Steam achievement names (`ACH_<ID>`).
+
+```sh
+cargo run --release -- challenge list
+cargo run --release -- challenge suite --threads 4          # every scripted solution → gold
+cargo run --release -- achievements recompute REPLAY... --compare
+cargo run --release -- menu --screen challenges --snapshot /tmp/challenges.png
+```
+
 ## License
 
 FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).

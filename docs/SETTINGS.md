@@ -59,6 +59,10 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_DATA_DIR` | base folder of saves, replays and desync dumps |
 | `FARUST_VAULT_DIR` | replay vault folder |
 | `FARUST_CAMPAIGN_PROGRESS` | campaign progress file |
+| `FARUST_CHALLENGE_PROGRESS` | challenge best-medal file (Phase 104) |
+| `FARUST_ACHIEVEMENTS` | achievement ledger file (Phase 104) |
+| `FARUST_CHALLENGE_TRACE` | challenge runs: print every mobile unit every N ticks (authoring) |
+| `FARUST_CHALLENGE_TRACE_ALL` | with `FARUST_CHALLENGE_TRACE`: structures too |
 | `FARUST_MAPS_CACHE_DIR` | cache of maps downloaded from lobby hosts (and regenerated random maps) |
 | `FARUST_MAPGEN_DEBUG` | print random map generator layout attempts (Phase 102) |
 | `FARUST_MODS_CACHE_DIR` | cache of mods downloaded from lobby hosts |
