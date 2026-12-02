@@ -620,11 +620,6 @@ impl Skirmish {
         false
     }
 
-    /// Whether unit `u` is currently unpowered outside its army's control field.
-    pub fn is_unpowered(&self, u: &Unit) -> bool {
-        u.lay.field.unpowered
-    }
-
     /// Death hook: dying field nodes leave a residual failover field (default 5 s, or 15 s if
     /// an own Commander with the Redundancy enhancement is within 80 m or is the dying unit).
     pub(super) fn fields_on_deaths(&mut self, deaths: &[(ArmyId, (i64, i64), i64, u32)]) {

@@ -2270,6 +2270,8 @@ fn mode_hud_line(session: &PlaySession) -> Option<String> {
         .mode()
         .map(|m| m.status_line(&session.world).replace('·', "|").to_uppercase())
         .or_else(|| session.world.map_script().and_then(|s| s.status_line()).map(|s| s.to_uppercase()))
+        // Phase 126: a control-field army's supply meter (`NET used/cap`, splits, offline drones).
+        .or_else(|| session.world.field_hud_line(session.human_army))
 }
 
 fn unit_cap_suffix(session: &PlaySession) -> String {
