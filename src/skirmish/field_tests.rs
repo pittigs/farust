@@ -536,6 +536,60 @@ fn phase126_lattice_ai_match_is_deterministic_on_1_and_n_threads() {
     eprintln!("synthetic lattice (hard) vs cybran (easy): {r1:?} at {t1}, hash {h1:016x}");
 }
 
+/// With the income for it, the hard AI fields the Conduit (Phase 81 experimental planner),
+/// builds Phase Gates and Lattice Wells, sends units through the gates and the Conduit links
+/// networks with its tether.
+#[test]
+fn hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it() {
+    let mut w = lattice_world(81);
+    let acu = w.commander_of(0).unwrap().id;
+    w.script_set_unit_eco(acu, 0, 150 * U / TICK_HZ as i64);
+    w.script_set_unit_eco(acu, 1, 6_000 * U / TICK_HZ as i64);
+    w.script_set_unit_eco(acu, 2, 50_000 * U);
+    w.script_set_unit_eco(acu, 3, 500_000 * U);
+    let foe = w.commander_of(1).unwrap().id;
+    w.units.get_mut(&foe).unwrap().invulnerable = true;
+    let mut ais = [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Easy)];
+    let (mut conduit, mut tethered, mut gates, mut transits, mut wells) = (None, false, 0usize, 0usize, 0usize);
+    let mut transiting = std::collections::BTreeSet::new();
+    while w.tick() < 30_000 && w.result().is_none() {
+        for ai in &mut ais {
+            ai.think(&mut w);
+        }
+        w.step();
+        if !w.tick().is_multiple_of(10) {
+            continue;
+        }
+        for u in w.units().filter(|u| u.alive && u.army == 0) {
+            if u.type_id == CONDUIT {
+                conduit.get_or_insert(w.tick());
+                tethered |= u.lay.field.tether_target.is_some();
+            }
+            if matches!(u.orders.front(), Some(UnitOrder::GateTransit { .. })) {
+                transiting.insert(u.id);
+            }
+        }
+        let f = |k: fn(&crate::skirmish::fields::FieldUnitSpec) -> bool| {
+            w.units()
+                .filter(|u| u.alive && u.army == 0)
+                .filter(|u| w.catalog().get(&u.type_id).is_some_and(|t| k(&t.ext.layer.field)))
+                .count()
+        };
+        gates = gates.max(f(|s| s.phase_gate));
+        wells = wells.max(f(|s| s.lattice_well.is_some()));
+        transits = transiting.len();
+        if conduit.is_some() && tethered && gates >= 2 && wells >= 1 && transits >= 1 {
+            break;
+        }
+    }
+    eprintln!(
+        "conduit at {conduit:?}, tethered {tethered}, gates {gates}, units sent through gates {transits}, wells {wells} by tick {}",
+        w.tick()
+    );
+    assert!(conduit.is_some() && tethered, "no (tethered) Conduit in {} ticks", w.tick());
+    assert!(gates >= 2 && wells >= 1 && transits >= 1, "gates {gates} wells {wells} transits {transits}");
+}
+
 /// Mid-game field state (grids, networks, residuals, tethers) is identical on 1 and N threads.
 #[test]
 fn field_state_matches_on_1_and_n_threads_mid_game() {
@@ -647,6 +701,54 @@ fn field_ui_shows_coverage_offline_drones_and_gate_orders() {
     assert!(tip(DRONE).contains("Needs a control field"), "{}", tip(DRONE));
     assert!(tip(PYLON).contains("Control field") && tip(PYLON).contains("Drone supply"), "{}", tip(PYLON));
     assert!(tip(GATE).contains("Phase Gate") && tip(WELL).contains("Lattice Well") && tip(CONDUIT).contains("tether"));
+}
+
+/// Saves (replay + re-simulation) carry the field layer: a Lattice match with player gate
+/// transits and a tether order, saved mid-game and loaded, reaches the same hash and continues
+/// identically.
+#[test]
+fn lattice_save_load_reaches_identical_hash() {
+    use std::time::Duration;
+    // Units placed in the tick-0 world (the load origin is rebuilt the same way).
+    let setup = || {
+        let mut w = lattice_world(4242);
+        let (ga, gb, _) = gate_line(&mut w, (150 * U, 250 * U), (330 * U, 250 * U));
+        let d = spawn(&mut w, 0, DRONE, (150 * U, 262 * U));
+        let c = spawn(&mut w, 0, CONDUIT, (120 * U, 420 * U));
+        (w, ga, gb, d, c)
+    };
+    let (w, ga, gb, d, c) = setup();
+    let mut orig = crate::play::PlaySession::new(w, 0, false, 1);
+    let step_to = |s: &mut crate::play::PlaySession, upto: u64| {
+        while s.world.tick() < upto && s.world.result().is_none() {
+            s.step_sim();
+        }
+    };
+    step_to(&mut orig, 200);
+    orig.issue_local(Command::GateTransit { units: vec![d], from_gate: ga, to_gate: gb, queue: false });
+    orig.issue_local(Command::TetherNode { unit: c, target: ga });
+    step_to(&mut orig, 900);
+    assert!(
+        orig.world.unit(d).is_some_and(|u| u.pos.x > 300 * U),
+        "the drone went through the gates (tick {}, {:?})",
+        orig.world.tick(),
+        orig.world.unit(d).map(|u| (u.pos.x / U, u.pos.y / U, u.orders.clone()))
+    );
+    let save = orig.build_save("TEST", "Test").unwrap();
+    assert_eq!(save.hash(), orig.world.state_hash());
+    let decoded = crate::savegame::SaveGame::from_bytes(&save.to_bytes()).unwrap();
+    let mut loaded = decoded.into_session(setup().0).unwrap();
+    let res = loop {
+        if let Some(r) = loaded.pump_load(Duration::from_millis(50)) {
+            break r;
+        }
+    };
+    assert!(res.verified(), "{res:?}");
+    assert_eq!(loaded.world.state_hash(), orig.world.state_hash());
+    assert_eq!(loaded.world.layers(), orig.world.layers());
+    step_to(&mut orig, 1600);
+    step_to(&mut loaded, 1600);
+    assert_eq!(loaded.world.state_hash(), orig.world.state_hash());
 }
 
 #[test]

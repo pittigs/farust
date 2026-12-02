@@ -1448,6 +1448,8 @@ struct Smart {
     air: air::AirOps,
     /// Phase 81: experimental / strategic weapon state.
     strat: strategic::Strategic,
+    /// Phase 126: control-field faction state.
+    fields: fields::FieldAi,
 }
 
 impl Smart {
@@ -1497,6 +1499,7 @@ impl Smart {
             fleet: navy::Fleet::default(),
             air: air::AirOps::default(),
             strat: strategic::Strategic::default(),
+            fields: fields::FieldAi::default(),
         }
     }
 

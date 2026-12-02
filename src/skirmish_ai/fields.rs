@@ -22,6 +22,16 @@
 use super::*;
 use crate::skirmish::fields::field_radius_of;
 
+/// Per-army AI state for a control-field faction.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct FieldAi {
+    /// Tick of the last Phase Gate job (one gate job at a time).
+    gate_job: Option<u64>,
+}
+
+/// Ticks between two Phase Gate jobs.
+const GATE_JOB_GAP: u64 = 900;
+
 /// A field source the leash may anchor drones to.
 #[derive(Debug, Clone, Copy)]
 struct Src {
@@ -189,7 +199,7 @@ impl Smart {
     /// Field economy jobs for builder `b`: a static node over the rally point (drones gather
     /// there), Lattice Wells while the energy surplus pays for them, Phase Gates (home and
     /// forward). `None` when nothing is due.
-    pub(super) fn field_eco_job(&self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
+    pub(super) fn field_eco_job(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
         let w = v.w;
         if !self.field_faction(w) {
             return None;
@@ -238,6 +248,7 @@ impl Smart {
         }
         // 2. Phase Gates: one at home, one forward at the most advanced static node.
         if let Some(gate) = slot(w, f, |r| &r.phase_gate)
+            && self.fields.gate_job.is_none_or(|t| v.tick >= t + GATE_JOB_GAP)
             && b.tier >= 2
             && builder_may_build(w, f, b, &gate)
             && v.inc_m_s() >= 20
@@ -278,6 +289,7 @@ impl Smart {
             };
             let site = anchor.and_then(|a| self.find_site(v, &gate, a, 14));
             if let Some(s) = site {
+                self.fields.gate_job = Some(v.tick);
                 return Some(Work::Build(vec![(gate, s)]));
             }
         }
