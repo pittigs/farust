@@ -128,7 +128,7 @@ fn rustborn_faction_loads_from_the_content_package() {
 }
 
 #[test]
-fn reclaim_fills_holds_at_twice_the_rate_and_haulers_ferry_it_home() {
+fn reclaim_fills_holds_at_the_faction_rate_and_haulers_ferry_it_home() {
     let mut w = rb_world(1);
     run(&mut w, 1);
     assert!(w.salvage_active(), "a Rustborn army switches the salvage pass on");
@@ -142,17 +142,21 @@ fn reclaim_fills_holds_at_twice_the_rate_and_haulers_ferry_it_home() {
     let per_tick = (unit(&w, picker).salv.hold - h0) / 3;
     let rate = w.catalog().get("RUSTBORN_PICKER").unwrap().build_rate;
     let fa = (rate.max(1) * 400).max(SCALE / 5);
-    assert_eq!(per_tick, 2 * fa, "2x the FA reclaim rate into the hold");
+    let pct = w.salvage_rule(0).unwrap().reclaim_rate_pct;
+    assert!(pct > 100);
+    assert_eq!(per_tick, fa * pct / 100, "the faction's reclaim rate ({pct} % of FA) into the hold");
     assert_eq!(w.armies[0].mass_from_reclaim, before, "held mass is not credited yet");
     // The hold caps at 200: the rest of the wreck stays.
-    run(&mut w, 60);
+    run(&mut w, 120);
     assert_eq!(unit(&w, picker).salv.hold, 200 * U);
     assert_eq!(w.wrecks[&wreck].mass_left, 200 * U);
 
     // A Hauler within 12 m takes the hold over (2 Hz transfer).
     w.wrecks.remove(&wreck);
     w.units.get_mut(&picker).unwrap().orders.clear();
-    let hauler = w.spawn_unit(0, "RUSTBORN_HAULER", (150 * U, 158 * U)).unwrap();
+    // (A full picker with no hauler near starts driving home on its own: put the hauler next to it.)
+    let pp = (unit(&w, picker).pos.x, unit(&w, picker).pos.y);
+    let hauler = w.spawn_unit(0, "RUSTBORN_HAULER", (pp.0, pp.1 + 8 * U)).unwrap();
     run(&mut w, 6);
     assert_eq!(unit(&w, picker).salv.hold, 0, "picker emptied into the hauler");
     assert!(unit(&w, hauler).salv.hold >= 200 * U);
@@ -604,4 +608,42 @@ fn rustborn_orders_and_tooltips_go_through_the_command_card() {
     assert!(tip.contains("Autocannon / Flak / RocketPod"), "{tip}");
     let tip = crate::command_card::item_tooltip(cat, "RUSTBORN_TRIPOD", 10 * U).join("\n");
     assert!(tip.contains("Deploy 4.0 s"), "{tip}");
+}
+
+/// Phase 125: with the income for it, the hard AI builds the Scrap Leviathan (Phase 81
+/// experimental planner); in the fighting it reclaims wrecks into its hold and rebuilds a unit.
+#[test]
+fn hard_ai_fields_the_scrap_leviathan_with_the_income_for_it() {
+    let mut w = rb_world(81);
+    let acu = w.commander_of(0).unwrap().id;
+    w.script_set_unit_eco(acu, 0, 150 * U / TICK_HZ as i64);
+    w.script_set_unit_eco(acu, 1, 6_000 * U / TICK_HZ as i64);
+    w.script_set_unit_eco(acu, 2, 50_000 * U);
+    w.script_set_unit_eco(acu, 3, 500_000 * U);
+    let foe = w.commander_of(1).unwrap().id;
+    w.units.get_mut(&foe).unwrap().invulnerable = true;
+    let mut ais = [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Easy)];
+    let mut fielded = None;
+    let mut held = 0;
+    while w.tick() < 30_000 && w.result().is_none() {
+        for ai in &mut ais {
+            ai.think(&mut w);
+        }
+        w.step();
+        if let Some(l) = w.units().find(|u| u.alive && u.army == 0 && u.type_id == "RUSTBORN_SCRAP_LEVIATHAN") {
+            fielded.get_or_insert(w.tick());
+            held = held.max(l.salv.hold);
+        }
+        if held > 0 && w.armies[0].salvage_events[2] > 0 {
+            break;
+        }
+    }
+    eprintln!(
+        "leviathan fielded at {fielded:?}, peak hold {} mass, rebuilds {} by tick {}",
+        held / U,
+        w.armies[0].salvage_events[2],
+        w.tick()
+    );
+    assert!(fielded.is_some(), "no Scrap Leviathan in {} ticks", w.tick());
+    assert!(held > 0 && w.armies[0].salvage_events[2] >= 1, "the Leviathan reclaimed and rebuilt");
 }
