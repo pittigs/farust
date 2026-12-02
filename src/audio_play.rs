@@ -209,7 +209,7 @@ fn select_category(role: Role, domain: NavDomain, tier: u8) -> &'static str {
             "Structure"
         }
         Role::EngStation => "Factory",
-        Role::Orbital => "Structure",
+        Role::Orbital | Role::NetworkNode => "Structure",
         Role::Engineer => "Vehicle",
         Role::Experimental => "Bot",
         Role::Mobile => match domain {
@@ -309,6 +309,7 @@ fn order_cue(cmd: &Command) -> &'static str {
         Command::SetRepeat { .. } | Command::CancelProduce { .. } => UI_ORDER_PRODUCE,
         Command::GiveUnits { .. } => UI_ORDER_STOP,
         Command::Teleport { .. } => UI_ORDER_MOVE,
+        Command::Mutate { .. } => UI_ORDER_MOVE,
     }
 }
 

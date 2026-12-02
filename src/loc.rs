@@ -722,6 +722,12 @@ impl LocDb {
 
         // 2. Loose loc/<LANG>/*.lua in game_dir and $XDG_DATA_HOME/farust/loc/<LANG>/*.lua
         let mut loose_roots = vec![game_dir.join("loc")];
+        // Phase 124: content packages / mods ship their own unit strings (`<mod>/loc/<LANG>/`).
+        for m in crate::mods::active().unwrap_or_default() {
+            if let Some(d) = &m.dir {
+                loose_roots.push(d.join("loc"));
+            }
+        }
         if let Some(dd) = crate::settings::data_dir() {
             loose_roots.push(dd.join("loc"));
         }
@@ -1134,6 +1140,15 @@ pub fn unit_display_name(unit_id: &str, fallback_desc: &str) -> String {
 
 pub fn unit_proper_name(unit_id: &str) -> Option<String> {
     with_db(|db, lang| db.unit_proper_name_lang(lang, unit_id))
+}
+
+/// Phase 124: help text of a content unit (`<id>_help` in the loaded tables, e.g. a content
+/// package's `loc/<LANG>/*.lua`), else `fallback` (the blueprint's `Help`).
+pub fn unit_help(unit_id: &str, fallback: &str) -> String {
+    let key = format!("{}_help", unit_id.to_ascii_lowercase());
+    with_db(|db, lang| db.lookup_lang(lang, &key))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 pub fn unit_description(unit_id: &str) -> Option<String> {

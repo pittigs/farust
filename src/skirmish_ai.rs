@@ -33,7 +33,7 @@ use crate::ai_legacy::LegacyAi;
 use crate::ai_threat::{self, Power, Reach, ThreatMap, VIS_RADAR, VIS_SIGHT};
 use crate::flowfield::NavDomain;
 use crate::pathfinding::PathGrid;
-use crate::sim::SCALE;
+use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{
     ArmyId, Command, Faction, OVERCHARGE_ENERGY_COST, OVERCHARGE_RANGE, Role, Skirmish, Unit, UnitId, UnitOrder,
     UnitType, VictoryCondition, isqrt,
@@ -52,7 +52,7 @@ const STALL_TICKS: u64 = 1_200;
 const ACU_LEASH: i64 = 60 * U;
 const ACU_MEX_RANGE: i64 = 60 * U;
 /// Number of [`Role`] codes (`Role::code` is 0..ROLES).
-const ROLES: usize = 22;
+const ROLES: usize = 23;
 /// Raids start after 4 minutes of game time.
 const RAID_START: u64 = 2_400;
 /// Air units at least this fast (milli per tick) are used for strikes, otherwise kept home.
@@ -1118,6 +1118,11 @@ fn kind_of(t: &UnitType) -> Kind {
     }
 }
 
+/// Phase 124: mobile artillery (`INDIRECTFIRE` category, surface weapons).
+fn is_artillery(t: &UnitType) -> bool {
+    !t.role.is_structure() && t.ext.categories.iter().any(|c| c == "INDIRECTFIRE") && t.can_fire_surface()
+}
+
 fn eco_value(w: &Skirmish, u: &Unit) -> i32 {
     let cost = w.catalog().get(&u.type_id).map(|t| t.cost_mass / SCALE).unwrap_or(0) as i32;
     match u.role {
@@ -1418,6 +1423,8 @@ struct Smart {
     enemy_acu: BTreeMap<ArmyId, ((i64, i64), u64)>,
     enemy_air_seen: i32,
     enemy_def_seen: i32,
+    /// Phase 124: highest per-unit DPS of enemy mobile artillery (`INDIRECTFIRE`) seen.
+    enemy_arty_dps: i32,
     base_hit_tick: u64,
     base_hit_peak: i32,
     /// Phase 82: the adaptive controller (only for [`Difficulty::Adaptive`]).
@@ -1475,6 +1482,7 @@ impl Smart {
             enemy_acu: BTreeMap::new(),
             enemy_air_seen: 0,
             enemy_def_seen: 0,
+            enemy_arty_dps: 0,
             base_hit_tick: 0,
             base_hit_peak: 0,
             adapt: (level == Difficulty::Adaptive).then(Box::default),
@@ -1633,6 +1641,7 @@ impl Smart {
         let mut out = Out { cmds: Vec::new(), budget: p.max_cmds };
 
         self.plan_acu(&mut v, &bt, &mut out);
+        self.plan_mutations(&v, &mut out);
         self.answer_pings(&v, &mut out);
         self.plan_army(&v, &bt, &mut out);
         if p.exps {
@@ -1872,12 +1881,27 @@ impl Smart {
                     }
                     v.contacts.push(c);
                 }
-                VIS_RADAR => tm.add_blip(p),
+                // Phase 124: spore clouds are radar-transparent.
+                VIS_RADAR if !w.in_spore_cloud(u) => tm.add_blip(p),
                 _ => {}
             }
         }
         self.enemy_air_seen = ai_threat::decay(self.enemy_air_seen, dt, 6_000).max(air_now);
         self.enemy_def_seen = ai_threat::decay(self.enemy_def_seen, dt, 6_000).max(def_now);
+        // Phase 124: strongest enemy artillery seen (factions with `Ai.CounterBattery`).
+        if v.f.def.as_ref().is_some_and(|d| d.counter_battery.is_some()) {
+            for c in v.contacts.iter().filter(|c| !c.structure && !c.air && !c.naval) {
+                if let Some(t) = w.unit(c.id).and_then(|u| w.catalog().get(&u.type_id)).filter(|t| is_artillery(t)) {
+                    let dps: i64 = t
+                        .weapons
+                        .iter()
+                        .filter(|wp| wp.anti_surface)
+                        .map(|wp| wp.damage * wp.burst.shots() * TICK_HZ as i64 / i64::from(wp.reset.max(1)) / SCALE)
+                        .sum();
+                    self.enemy_arty_dps = self.enemy_arty_dps.max(dps.min(i64::from(i32::MAX)) as i32);
+                }
+            }
+        }
         self.enemy_acu.retain(|a, (_, t)| tick < *t + 3_000 && w.army(*a).is_some_and(|x| !x.defeated));
     }
 
@@ -2162,6 +2186,24 @@ impl Smart {
     /// Ring search for a free, reachable, unreserved site around `anchor` (Phase 60:
     /// grid-snapped rectangular box placement).
     fn find_site(&self, v: &mut View, type_id: &str, anchor: (i64, i64), max_ring: i64) -> Option<(i64, i64)> {
+        // Phase 124: a root-network faction prefers sites its roots reach (or will); failing
+        // that any free site — `issue_builds` then plants a Root Node in front of it.
+        if v.w.root_rule(self.army).is_some()
+            && let Some(s) = self.find_site_in(v, type_id, anchor, max_ring, true)
+        {
+            return Some(s);
+        }
+        self.find_site_in(v, type_id, anchor, max_ring, false)
+    }
+
+    fn find_site_in(
+        &self,
+        v: &mut View,
+        type_id: &str,
+        anchor: (i64, i64),
+        max_ring: i64,
+        rooted: bool,
+    ) -> Option<(i64, i64)> {
         let w = v.w;
         let t = w.catalog().get(type_id)?;
         let naval = t.role == Role::NavalFactory || t.ext.water_only;
@@ -2186,6 +2228,9 @@ impl Smart {
                         continue;
                     }
                     if !naval && self.amph.as_ref().is_some_and(|a| !a.near((x, y), 1)) {
+                        continue;
+                    }
+                    if rooted && !w.root_site_ok(self.army, None, type_id, x, y, true) {
                         continue;
                     }
                     if v.site_budget == 0 {
@@ -2292,6 +2337,7 @@ impl Smart {
             c(Role::EnergyStorage),
             c(Role::Radar),
             c(Role::PointDefense),
+            c(Role::NetworkNode),
         ])
     }
 
@@ -2306,6 +2352,7 @@ impl Smart {
             Step::EnergyStorage => &f.energy_storage,
             Step::Radar => &f.radar,
             Step::PointDefense => &f.point_defense,
+            Step::RootNode => &f.root_node,
         }
     }
 
@@ -2343,6 +2390,11 @@ impl Smart {
             Step::PointDefense => {
                 let a = self.forward(v, 22 * U);
                 self.find_site(v, &ty, a, 8)?
+            }
+            // Phase 124: a Root Node ahead of the base widens the network.
+            Step::RootNode => {
+                let a = self.forward(v, 18 * U);
+                self.find_site_in(v, &ty, a, 6, false)?
             }
             _ => self.find_site(v, &ty, v.start, 14)?,
         };
@@ -2395,6 +2447,13 @@ impl Smart {
         }
         // Phase 81: an anti-nuke against a seen nuke goes before expansion.
         if let Some(job) = self.strat_urgent_job(v, b, is_acu) {
+            return Some(job);
+        }
+        // Phase 124: re-root severed structures before expanding further.
+        if !is_acu && let Some(job) = self.reroot_job(v) {
+            return Some(job);
+        }
+        if !is_acu && let Some(job) = self.grow_roots_job(v) {
             return Some(job);
         }
         // Phase 80: on a sea-lane map the first naval factory goes before further expansion.
@@ -2487,6 +2546,7 @@ impl Smart {
     }
 
     fn issue_builds(&mut self, v: &mut View, builder: UnitId, items: Vec<(String, (i64, i64))>, out: &mut Out) {
+        let items = self.with_root_nodes(v, builder, items);
         let w = v.w;
         let mut job = Job { tick: v.tick, items: Vec::new() };
         for (k, (ty, (x, y))) in items.into_iter().enumerate() {
@@ -2502,6 +2562,115 @@ impl Smart {
         if !job.items.is_empty() {
             self.jobs.insert(builder, job);
             self.mark(&[builder], v.tick);
+        }
+    }
+
+    /// Phase 124: puts a Root Node in front of every item the builder's root network does
+    /// not (and will not) reach, so the structure can grow once the node's roots arrive.
+    fn with_root_nodes(
+        &self,
+        v: &mut View,
+        builder: UnitId,
+        items: Vec<(String, (i64, i64))>,
+    ) -> Vec<(String, (i64, i64))> {
+        let w = v.w;
+        let node = v.f.root_node.clone();
+        if w.root_rule(self.army).is_none() || node.is_empty() || !has(w, &node) {
+            return items;
+        }
+        let reach = w.catalog().get(&node).map(|t| t.ext.layer.root_reach).unwrap_or(0);
+        let mut planted: Vec<(i64, i64)> = Vec::new();
+        let mut out = Vec::with_capacity(items.len() + 1);
+        for (ty, site) in items {
+            let half = box_half_of(w, &ty);
+            let r = (reach + half.0.max(half.1) - 2 * U) as i128;
+            let by_plan = planted.iter().any(|p| d2(*p, site) <= r * r);
+            if !by_plan && !w.root_site_ok(self.army, Some(builder), &ty, site.0, site.1, true) {
+                // Between the site and home, close enough for its roots to reach the site.
+                let toward_home = toward(site, v.start, (reach / 2).max(4 * U));
+                if let Some(n) = self.find_site_in(v, &node, toward_home, 3, false) {
+                    v.reserved.push(crate::skirmish::RectBox::from_center(n.0, n.1, box_half_of(w, &node)));
+                    planted.push(n);
+                    out.push((node.clone(), n));
+                }
+            }
+            out.push((ty, site));
+        }
+        out
+    }
+
+    /// Phase 124: a Root Node next to the first severed own structure (roots lost).
+    fn reroot_job(&self, v: &mut View) -> Option<Work> {
+        let w = v.w;
+        let node = v.f.root_node.clone();
+        if w.root_rule(self.army).is_none() || node.is_empty() || !has(w, &node) {
+            return None;
+        }
+        let me = self.army;
+        let cut = w
+            .units()
+            .filter(|u| u.alive && u.army == me && u.role.is_structure() && u.lay.severed_ticks > 0)
+            .map(|u| (pos(u), u.half_extents))
+            .find(|(p, _)| !v.reserved.iter().any(|rb| rb.contains_point(p.0, p.1)))?;
+        let site = self.find_site_in(v, &node, toward(cut.0, v.start, cut.1.0.max(cut.1.1) + 3 * U), 3, false)?;
+        Some(Work::Build(vec![(node, site)]))
+    }
+
+    /// Phase 124: grows the network over the economy — a Root Node beside every own extractor
+    /// that has none within its reach, pushed towards the enemy (biomass + reach forward).
+    fn grow_roots_job(&self, v: &mut View) -> Option<Work> {
+        let w = v.w;
+        let node = v.f.root_node.clone();
+        if w.root_rule(self.army).is_none() || node.is_empty() || !has(w, &node) {
+            return None;
+        }
+        let me = self.army;
+        let nodes: Vec<(i64, i64)> =
+            w.units().filter(|u| u.alive && u.army == me && u.role == Role::NetworkNode).map(pos).collect();
+        let mexes: Vec<(i64, i64)> =
+            w.units().filter(|u| u.alive && u.army == me && u.role == Role::Extractor).map(pos).collect();
+        let planned = v.planned[Role::NetworkNode.code() as usize] as usize;
+        if nodes.len() + planned >= mexes.len() {
+            return None;
+        }
+        let reach = w.catalog().get(&node).map(|t| t.ext.layer.root_reach).unwrap_or(18 * U);
+        let target = v.focus.map(|(_, p)| p).unwrap_or(v.start);
+        let mex = mexes.into_iter().find(|m| {
+            !nodes.iter().any(|n| d2(*n, *m) <= sq(reach))
+                && !v.reserved.iter().any(|rb| d2((rb.x0 / 2 + rb.x1 / 2, rb.z0 / 2 + rb.z1 / 2), *m) <= sq(reach / 2))
+        })?;
+        let site = self.find_site_in(v, &node, toward(mex, target, 7 * U), 2, false)?;
+        Some(Work::Build(vec![(node, site)]))
+    }
+
+    /// Phase 124: mutates fully charged units once they are out of the fight (a cocoon is
+    /// immobile and cannot shoot) — the defensive branch (B) when the unit is hurt or the
+    /// enemy's mobile army out-powers ours nearby on the threat map, the offensive one (A)
+    /// otherwise.
+    fn plan_mutations(&mut self, v: &View, out: &mut Out) {
+        let w = v.w;
+        if w.layers().is_none() {
+            return;
+        }
+        let me = self.army;
+        let Some(tm) = self.threat.as_ref() else { return };
+        let mut a: Vec<UnitId> = Vec::new();
+        let mut b: Vec<UnitId> = Vec::new();
+        for u in w.units().filter(|u| u.alive && u.army == me && w.can_mutate(u)) {
+            let p = pos(u);
+            if tm.surface_threat(p, 30 * U) > 0 {
+                continue;
+            }
+            let hurt = u.hp * 2 < u.max_hp;
+            let r = 90 * U;
+            let outgunned = tm.surface_threat(p, r) * 2 > tm.sum(&tm.ally, p, r) * 3;
+            if hurt || outgunned { b.push(u.id) } else { a.push(u.id) }
+        }
+        if !a.is_empty() {
+            out.push(Command::Mutate { units: a, branch: 0 });
+        }
+        if !b.is_empty() {
+            out.push(Command::Mutate { units: b, branch: 1 });
         }
     }
 
@@ -2763,6 +2932,18 @@ impl Smart {
                 return None;
             }
         }
+        // Phase 124: the faction's counter-battery artillery joins the candidates (weighted below).
+        if let Some(c) = v.f.def.as_ref().and_then(|d| d.counter_battery.as_ref()) {
+            for id in &c.units {
+                if let Some(t) = cat.get(id)
+                    && t.tier <= fac.tier
+                    && cat.builder_can_produce(&fac.type_id, id)
+                    && !cands.iter().any(|(x, _)| *x == id)
+                {
+                    cands.push((id, t));
+                }
+            }
+        }
         if cands.is_empty() {
             return None;
         }
@@ -2774,6 +2955,8 @@ impl Smart {
         let raiders = self.tasks.values().filter(|t| **t == Task::Raid).count();
         let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= v.p.raid_start;
         let escort_aa_short = v.p.exps && self.enemy_air_seen > 0 && self.escort_aa(v) < 2 * self.strat.exps.len();
+        let counter = v.f.def.as_ref().and_then(|d| d.counter_battery.as_ref());
+        let battery = counter.is_some_and(|c| self.enemy_arty_dps > 0 && self.enemy_arty_dps >= c.min_dps);
         let items: Vec<(String, u32)> = cands
             .iter()
             .map(|(id, t)| {
@@ -2787,6 +2970,15 @@ impl Smart {
                 };
                 if k == Kind::Artillery && self.enemy_def_seen > 250 {
                     wgt += 30;
+                }
+                // Phase 124: counter-battery units only against an artillery-heavy enemy.
+                if let Some(c) = counter.filter(|c| c.units.contains(*id)) {
+                    wgt = if battery {
+                        let dps = i64::from(self.enemy_arty_dps.min(c.full_dps));
+                        (i64::from(c.weight) * dps / i64::from(c.full_dps.max(1))) as u32
+                    } else {
+                        0
+                    };
                 }
                 if k == Kind::Fast && raid_short {
                     wgt += 40;

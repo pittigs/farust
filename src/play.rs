@@ -261,6 +261,29 @@ impl UnitMeshCache {
                     .collect()
             };
 
+            let mut by_type = by_type;
+            // Phase 124: content-package units (Verdant Bloom) load their art from the package.
+            let mut art_cache: BTreeMap<String, Option<NormalizedMesh>> = BTreeMap::new();
+            for (id, utype) in &catalog.types {
+                let Some(art) = utype.ext.content_art.as_deref() else { continue };
+                let span = (utype.size[0].max(utype.size[2]) as f32 / SCALE as f32).max(1.6);
+                let key = format!("{art}@{span}");
+                let mesh = art_cache
+                    .entry(key)
+                    .or_insert_with(|| {
+                        catalog.content_dirs.iter().find_map(|dir| {
+                            let cu = crate::asset_import::load_content_unit(dir, art).ok()?;
+                            let mut norm = normalize_scm(&cu.lods.first()?.0, span)?;
+                            norm.albedo = Some(cu.albedo_team.clone());
+                            norm.spec_glow = Some(cu.spec_glow.clone());
+                            Some(norm)
+                        })
+                    })
+                    .clone();
+                if let Some(m) = mesh {
+                    by_type.insert(id.clone(), m);
+                }
+            }
             let living =
                 living_job.join().unwrap_or_else(|_| crate::render_prep::LivingBattlefield::load(None, catalog));
             (by_type, living)
@@ -320,6 +343,7 @@ impl<'a> MeshLookup<'a> {
                 Role::AirFactory | Role::NavalFactory => Role::Factory,
                 Role::Hydro | Role::MassStorage | Role::EnergyStorage => Role::Generator,
                 Role::AirStaging | Role::EngStation | Role::Orbital => Role::Factory,
+                Role::NetworkNode => Role::Radar,
                 Role::Shield | Role::AntiAir | Role::MissileSilo | Role::MissileDefense => Role::PointDefense,
                 Role::Experimental => Role::Mobile,
                 r => r,
@@ -554,7 +578,8 @@ fn procedural_role_mesh(role: Role, span: f32) -> NormalizedMesh {
         | Role::MissileDefense
         | Role::AirStaging
         | Role::EngStation
-        | Role::Orbital => {
+        | Role::Orbital
+        | Role::NetworkNode => {
             append_local_box(
                 &mut positions,
                 &mut normals,

@@ -764,6 +764,11 @@ struct Common {
     threads: usize,
 }
 
+/// Phase 124: `1-4,7` seed lists for other harnesses.
+pub fn parse_seed_list(s: &str) -> Result<Vec<u64>, String> {
+    parse_seeds(s)
+}
+
 fn parse_seeds(s: &str) -> Result<Vec<u64>, String> {
     let mut out = Vec::new();
     for part in s.split(',').map(str::trim).filter(|x| !x.is_empty()) {

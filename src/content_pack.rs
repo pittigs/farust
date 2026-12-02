@@ -628,9 +628,23 @@ pub fn install_bundle(bundle: &[u8], expected_sha256: Option<&[u8; 32]>, mods_di
     }
     let (m, files) = decode_bundle(bundle)?;
     let info = String::from_utf8_lossy(&files["mod_info.lua"]).into_owned();
-    let as_mod = crate::mods::Mod::from_memory(&info, Vec::new(), &m.info.uid);
+    // Phase 124: the package's mod text files (gameplay blueprints under `units/`, faction
+    // definitions under `factions/`) are part of the installed mod's identity, exactly as
+    // `Mod::load_dir` reads them back.
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .filter(|(k, _)| k.to_ascii_lowercase().ends_with(".bp"))
+        .filter_map(|(k, b)| {
+            let text = String::from_utf8_lossy(b).into_owned();
+            let lower = k.to_ascii_lowercase();
+            (lower.starts_with("units/") || (lower.starts_with("factions/") && crate::faction::is_faction_file(&text)))
+                .then(|| (k.clone(), text))
+        })
+        .collect();
+    let as_mod = crate::mods::Mod::from_memory(&info, texts.clone(), &m.info.uid);
     let entry = crate::mod_index::ModIndexEntry::new(&as_mod, bundle, "local", 0)?;
-    let mut assets: Vec<(String, Vec<u8>)> = files.into_iter().filter(|(k, _)| k != "mod_info.lua").collect();
+    let mut assets: Vec<(String, Vec<u8>)> =
+        files.into_iter().filter(|(k, _)| k != "mod_info.lua" && !texts.iter().any(|(t, _)| t == k)).collect();
     assets.push((MANIFEST.to_string(), manifest_text(&m).into_bytes()));
     let verify = |dir: &Path| -> Result<(), String> {
         let (m2, f2) = read_shipped(dir)?;

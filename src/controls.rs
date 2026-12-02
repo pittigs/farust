@@ -1633,6 +1633,86 @@ fn terrain_ring(
     }
 }
 
+/// Phase 124: faction-layer feedback on the terrain — biomass (green) and spore clouds
+/// (teal, wide) of every visible source; root reach (ochre) of the player's own and allied
+/// sources while a builder is selected; the selected unit's mutation charge as a gold arc
+/// that closes at full charge, and a white ring around cocoons. Colour + width differ per
+/// layer so the overlay stays readable in colour-blind mode.
+/// One overlay ring: centre (world metres), radius, width factor, RGBA.
+pub type LayerRing = ((f32, f32), f32, f32, [f32; 4]);
+
+pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
+    let world = &session.world;
+    let mut out = Vec::new();
+    if world.layers().is_none() {
+        return out;
+    }
+    let scale = SCALE as f32;
+    let me = session.human_army;
+    let builder_selected =
+        session.selected.iter().filter_map(|id| world.unit(*id)).any(|u| u.role.is_builder() && u.army == me);
+    let visible = |u: &crate::skirmish::Unit| {
+        world.are_allies(me, u.army) || world.intel_visibility(me, u) == crate::skirmish::IntelVisibility::Visible
+    };
+    for u in world.units().filter(|u| u.alive && u.carried_by.is_none()) {
+        let c = (u.pos.x as f32 / scale, u.pos.y as f32 / scale);
+        if u.lay.bio_r > 0 && visible(u) {
+            out.push((c, u.lay.bio_r as f32 / scale, 1.0, [0.45, 0.85, 0.25, 0.30]));
+        }
+        if builder_selected && u.lay.root_r > 0 && world.are_allies(me, u.army) {
+            out.push((c, u.lay.root_r as f32 / scale, 0.7, [0.85, 0.62, 0.30, 0.35]));
+        }
+        if let Some(t) = world.catalog().get(&u.type_id) {
+            let r = crate::skirmish::layers::spore_of(t, u);
+            if r > 0 && world.are_allies(me, u.army) {
+                out.push((c, r as f32 / scale, 1.6, [0.32, 0.88, 0.72, 0.22]));
+            }
+        }
+        // Severed own structures (roots lost): a red warning ring.
+        if u.army == me && u.role.is_structure() && world.is_severed(u) {
+            out.push((c, (u.radius as f32 / scale).max(1.0) * 1.4, 1.2, [1.0, 0.30, 0.22, 0.55]));
+        }
+        if u.lay.cocoon.is_some() && visible(u) {
+            out.push((c, (u.radius as f32 / scale).max(1.0) * 1.6, 1.4, [0.95, 0.95, 0.90, 0.55]));
+        }
+    }
+    if let Some(l) = world.layers() {
+        for p in &l.patches {
+            if world.are_allies(me, p.army) {
+                out.push((
+                    (p.pos.0 as f32 / scale, p.pos.1 as f32 / scale),
+                    p.r as f32 / scale,
+                    0.8,
+                    [0.45, 0.85, 0.25, 0.22],
+                ));
+            }
+        }
+    }
+    for id in &session.selected {
+        let Some(u) = world.unit(*id) else { continue };
+        let charge = world.mutation_charge(u);
+        if charge > 0 {
+            let c = (u.pos.x as f32 / scale, u.pos.y as f32 / scale);
+            let r = (u.radius as f32 / scale).max(1.0) * 1.3 + 0.2 * charge as f32 / 100.0;
+            let col = if world.can_mutate(u) { [1.0, 0.82, 0.25, 0.65] } else { [0.85, 0.70, 0.30, 0.35] };
+            out.push((c, r, 0.6 + charge as f32 / 100.0, col));
+        }
+    }
+    out
+}
+
+fn append_layer_overlays(
+    session: &PlaySession,
+    scmap: &ScMap,
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    w: f32,
+) {
+    for (c, r, width, col) in layer_overlay_rings(session) {
+        terrain_ring(verts, indices, scmap, c, r, w * width, col);
+    }
+}
+
 /// Appends all Phase 13 world overlays to the dynamic mesh.
 pub fn append_ui_overlays(
     session: &PlaySession,
@@ -1699,6 +1779,8 @@ pub fn append_ui_overlays(
             );
         }
     }
+
+    append_layer_overlays(session, scmap, verts, indices, w);
 
     // Area command circle
     if let Some((c, e)) = session.ui.area_drag {

@@ -69,6 +69,37 @@ pub enum ConstructionRule {
     Standard,
     /// Build rate of the faction's builders scaled (percent); sites as FA.
     Scaled { build_rate_pct: u32 },
+    /// Phase 124 (Verdant Bloom): structures need root reach. Root sources (blueprint
+    /// `FactionLayers.RootReach`) grow their reach at `growth_milli_per_sec`; a structure
+    /// outside every reach is severed after `severed_delay_ticks` (no biomass regeneration,
+    /// builds / produces at `severed_build_pct`). See `skirmish::layers`.
+    RootNetwork { growth_milli_per_sec: i64, severed_delay_ticks: u32, severed_build_pct: u32 },
+}
+
+/// Phase 124 AI table: counter-battery production (see [`FactionDef::counter_battery`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CounterBattery {
+    pub min_dps: i32,
+    pub full_dps: i32,
+    pub weight: u32,
+    pub units: Vec<String>,
+}
+
+/// Phase 124 biomass rule (Verdant Bloom): ground layer spread by blueprint
+/// `FactionLayers.BiomassRadius` sources. Own units on it regenerate, enemies are slowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BiomassRule {
+    /// Regeneration per second in basis points (1/10000) of max health, by tier T1..T3, T4.
+    pub regen_bp: [i64; 4],
+    /// Multiplier (percent) when the unit took no damage for `idle_ticks`.
+    pub idle_mult_pct: i64,
+    pub idle_ticks: u64,
+    /// Speed reduction (percent) of enemy land / hover units standing on it.
+    pub enemy_slow_pct: i64,
+    pub hover_slow_pct: i64,
+    /// Radius growth / shrink speed (milli-units per second).
+    pub grow_milli_per_sec: i64,
+    pub shrink_milli_per_sec: i64,
 }
 
 /// Movement rule hook.
@@ -88,7 +119,14 @@ impl ConstructionRule {
     pub fn allows_site(self) -> bool {
         match self {
             ConstructionRule::Standard | ConstructionRule::Scaled { .. } => true,
+            // Phase 124: root reach is checked by the sim's layer state (`Skirmish::root_site_ok`).
+            ConstructionRule::RootNetwork { .. } => true,
         }
+    }
+
+    /// Phase 124: the faction grows structures from a root network.
+    pub fn is_root_network(self) -> bool {
+        matches!(self, ConstructionRule::RootNetwork { .. })
     }
 }
 
@@ -98,6 +136,15 @@ pub struct Mechanics {
     pub economy: EconomyRule,
     pub construction: ConstructionRule,
     pub movement: MovementRule,
+    /// Phase 124: biomass layer (`None` = the faction's units ignore biomass).
+    pub biomass: Option<BiomassRule>,
+}
+
+impl Mechanics {
+    /// Phase 124: the faction uses a sim layer (root network or biomass).
+    pub fn has_layers(&self) -> bool {
+        self.construction.is_root_network() || self.biomass.is_some()
+    }
 }
 
 impl Mechanics {
@@ -166,6 +213,8 @@ pub struct RosterSlots {
     pub t2_anti_air: String,
     pub t2_engineer: String,
     pub t3_engineer: String,
+    /// Phase 124: network-starting structure (Bloom Root Node) the AI plants.
+    pub root_node: String,
     pub t2_land_units: Vec<String>,
     pub t3_land_units: Vec<String>,
     pub air_units: Vec<String>,
@@ -224,7 +273,8 @@ macro_rules! single_slots {
             ("T3Shield", t3_shield, Shield, Optional),
             ("T2AntiAir", t2_anti_air, AntiAir, Optional),
             ("T2Engineer", t2_engineer, Engineer, Optional),
-            ("T3Engineer", t3_engineer, Engineer, Optional)
+            ("T3Engineer", t3_engineer, Engineer, Optional),
+            ("RootNode", root_node, NetworkNode, Optional)
         )
     };
 }
@@ -394,6 +444,12 @@ pub struct FactionDef {
     pub effects: String,
     pub opening_acu: Vec<Step>,
     pub opening_factory: Vec<FactoryStep>,
+    /// Phase 124: `Ai.CounterBattery = { MinDps, FullDps, Weight, Units = { .. } }` — once the
+    /// AI has seen enemy mobile artillery (`INDIRECTFIRE`) dealing at least `MinDps` damage per
+    /// second per unit, its land factories also build `Units` (counter-battery artillery that
+    /// is not in the regular land lists) with `Weight × min(dps, FullDps) / FullDps`. `None`
+    /// (FA factions) = Phase 52 weights only.
+    pub counter_battery: Option<CounterBattery>,
     /// FNV-1a of the definition's source (and its mod's content hash).
     pub content_hash: u64,
 }
@@ -422,6 +478,7 @@ fn parse_step(s: &str) -> Result<Step, String> {
         "energystorage" => Step::EnergyStorage,
         "radar" => Step::Radar,
         "pointdefense" => Step::PointDefense,
+        "rootnode" => Step::RootNode,
         _ => return Err(format!("unknown AI opening step '{s}'")),
     })
 }
@@ -493,8 +550,26 @@ fn parse_mechanics(v: &Value) -> Result<Mechanics, String> {
     let construction = match kind("Construction") {
         (k, _) if k == "standard" => ConstructionRule::Standard,
         (k, Some(t)) if k == "scaled" => ConstructionRule::Scaled { build_rate_pct: pct(t, "BuildRatePct")? },
+        (k, Some(t)) if k == "rootnetwork" => {
+            let f = |key: &str, d: f64| t.get_f64(key).unwrap_or(d);
+            let growth = f("GrowthPerSecond", 2.0);
+            let delay = f("SeveredDelaySeconds", 10.0);
+            let build = f("SeveredBuildPct", 50.0);
+            if !(0.1..=100.0).contains(&growth) || !(0.0..=600.0).contains(&delay) || !(1.0..=100.0).contains(&build) {
+                return Err(
+                    "RootNetwork: GrowthPerSecond 0.1..100, SeveredDelaySeconds 0..600, SeveredBuildPct 1..100".into(),
+                );
+            }
+            ConstructionRule::RootNetwork {
+                growth_milli_per_sec: (growth * 1000.0).round() as i64,
+                severed_delay_ticks: (delay * crate::sim::TICK_HZ as f64).round() as u32,
+                severed_build_pct: build.round() as u32,
+            }
+        }
         (k, _) => {
-            return Err(format!("unknown Construction rule '{k}' (Standard, {{ Kind = 'Scaled', BuildRatePct }})"));
+            return Err(format!(
+                "unknown Construction rule '{k}' (Standard, {{ Kind = 'Scaled', BuildRatePct }}, {{ Kind = 'RootNetwork', .. }})"
+            ));
         }
     };
     let movement = match kind("Movement") {
@@ -502,7 +577,51 @@ fn parse_mechanics(v: &Value) -> Result<Mechanics, String> {
         (k, Some(t)) if k == "scaled" => MovementRule::Scaled { speed_pct: pct(t, "SpeedPct")? },
         (k, _) => return Err(format!("unknown Movement rule '{k}' (Standard, {{ Kind = 'Scaled', SpeedPct }})")),
     };
-    Ok(Mechanics { economy, construction, movement })
+    let biomass = match v.get("Biomass") {
+        None => None,
+        Some(Value::Str(s)) if s.eq_ignore_ascii_case("none") => None,
+        Some(t @ Value::Table { .. }) => Some(parse_biomass(t)?),
+        Some(_) => return Err("Biomass must be a table or 'None'".into()),
+    };
+    Ok(Mechanics { economy, construction, movement, biomass })
+}
+
+/// Phase 124: `Biomass = { RegenPermille = { t1, t2, t3, exp }, IdleMultPct, IdleSeconds,
+/// EnemySlowPct, HoverSlowPct, GrowSeconds (per metre), ShrinkSeconds (per metre) }`.
+fn parse_biomass(t: &Value) -> Result<BiomassRule, String> {
+    let f = |key: &str, d: f64| t.get_f64(key).unwrap_or(d);
+    let regen: Vec<f64> = match t.get("RegenPermille") {
+        Some(Value::Table { entries, .. }) => entries
+            .iter()
+            .filter(|e| e.key.is_none())
+            .filter_map(|e| if let Value::Number(n) = e.value { Some(n) } else { None })
+            .collect(),
+        _ => vec![10.0, 7.0, 5.0, 2.5],
+    };
+    if regen.len() != 4 || regen.iter().any(|r| !(0.0..=100.0).contains(r)) {
+        return Err("Biomass.RegenPermille needs 4 values 0..100 (T1, T2, T3, experimental)".into());
+    }
+    let slow = f("EnemySlowPct", 15.0);
+    let hover = f("HoverSlowPct", 5.0);
+    let grow = f("GrowSeconds", 3.0);
+    let shrink = f("ShrinkSeconds", 2.0);
+    if !(0.0..=90.0).contains(&slow) || !(0.0..=90.0).contains(&hover) || grow <= 0.0 || shrink <= 0.0 {
+        return Err("Biomass: EnemySlowPct / HoverSlowPct 0..90, GrowSeconds / ShrinkSeconds > 0".into());
+    }
+    Ok(BiomassRule {
+        regen_bp: [
+            (regen[0] * 10.0).round() as i64,
+            (regen[1] * 10.0).round() as i64,
+            (regen[2] * 10.0).round() as i64,
+            (regen[3] * 10.0).round() as i64,
+        ],
+        idle_mult_pct: f("IdleMultPct", 200.0).clamp(100.0, 1000.0).round() as i64,
+        idle_ticks: (f("IdleSeconds", 5.0).max(0.0) * crate::sim::TICK_HZ as f64).round() as u64,
+        enemy_slow_pct: slow.round() as i64,
+        hover_slow_pct: hover.round() as i64,
+        grow_milli_per_sec: (1000.0 / grow).round() as i64,
+        shrink_milli_per_sec: (1000.0 / shrink).round() as i64,
+    })
 }
 
 fn up(s: &str) -> String {
@@ -632,6 +751,25 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         Some(l) => l.string_list().iter().map(|s| parse_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
         None => base.map(|b| b.opening_acu.clone()).unwrap_or_default(),
     };
+    let counter_battery = match ai.and_then(|a| a.get("CounterBattery")) {
+        Some(c) => {
+            let min_dps = c.get_f64("MinDps").unwrap_or(25.0);
+            let weight = c.get_f64("Weight").unwrap_or(40.0);
+            if !(0.0..=10_000.0).contains(&min_dps) || !(0.0..=1000.0).contains(&weight) {
+                return Err(err("Ai.CounterBattery: MinDps 0..10000, Weight 0..1000".into()));
+            }
+            let units: Vec<String> =
+                c.get("Units").map(Value::string_list).unwrap_or_default().iter().map(|s| up(s)).collect();
+            let full_dps = c.get_f64("FullDps").unwrap_or(min_dps).max(min_dps).max(1.0);
+            Some(CounterBattery {
+                min_dps: min_dps.round() as i32,
+                full_dps: full_dps.round() as i32,
+                weight: weight.round() as u32,
+                units,
+            })
+        }
+        None => base.and_then(|b| b.counter_battery.clone()),
+    };
     let opening_factory = match ai.and_then(|a| a.get("OpeningFactory")) {
         Some(l) => l.string_list().iter().map(|s| parse_factory_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
         None => base.map(|b| b.opening_factory.clone()).unwrap_or_default(),
@@ -669,6 +807,7 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         effects,
         opening_acu,
         opening_factory,
+        counter_battery,
         content_hash: h,
     })
 }

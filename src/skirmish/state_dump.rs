@@ -190,6 +190,25 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
     w.put(f("shield_regen_wait"), u.shield_regen_wait);
     w.put(f("shield_refill"), u.shield_refill);
     w.put(f("teleport_progress"), u.teleport_progress);
+    // Phase 124 layer state (only for units that have any, so FA dumps are unchanged).
+    let l = &u.lay;
+    if l.is_active() || l.slow_pct != 0 || l.on_biomass {
+        w.put(f("lay.root_r"), l.root_r);
+        w.put(f("lay.bio_r"), l.bio_r);
+        w.put(f("lay.severed_ticks"), l.severed_ticks);
+        w.put(f("lay.charge_dmg"), l.charge_dmg);
+        w.put(
+            f("lay.cocoon"),
+            l.cocoon
+                .as_ref()
+                .map(|c| format!("{} {}/{}", c.into, c.project.progress, c.project.work_total))
+                .unwrap_or_default(),
+        );
+        w.put(f("lay.planted"), format!("{:?}", l.planted));
+        w.put(f("lay.hurt_tick"), l.hurt_tick);
+        w.put(f("lay.slow_pct"), l.slow_pct);
+        w.put(f("lay.on_biomass"), l.on_biomass);
+    }
     for (i, b) in u.buffs.iter().enumerate() {
         w.put(f(&format!("buffs[{i}]")), format!("{} until {}", b.def.name, b.expires));
     }

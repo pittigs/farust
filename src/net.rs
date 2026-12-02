@@ -112,7 +112,8 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// v27 (Phase 99): custom-map `_script.lua` compatibility subset (sandboxed deterministic
 /// Lua VM stepped inside the sim tick; `map_hash` already covers map scripts and modules).
 /// Sim rules v22.
-pub const PROTOCOL_VERSION: u32 = 27;
+/// v28 (Phase 124): `Command::Mutate` (command tag 32); sim rules v23 (faction layers).
+pub const PROTOCOL_VERSION: u32 = 28;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
