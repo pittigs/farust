@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Slag Mortar',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'INDIRECTFIRE' },
     Defense = {
-        MaxHealth = 200,
-        Health = 200,
+        MaxHealth = 252,
+        Health = 252,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 54,
-        BuildCostEnergy = 270,
-        BuildTime = 270,
+        BuildCostMass = 43,
+        BuildCostEnergy = 213,
+        BuildTime = 230,
     },
     General = {
         UnitName = 'Slag Mortar',
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'SlagShell',
-            Damage = 42,
+            Damage = 103.23,
             DamageRadius = 2,
             DamageType = 'Normal',
             RateOfFire = 0.33,

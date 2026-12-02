@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Rotor',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'GROUNDATTACK' },
     Defense = {
-        MaxHealth = 1000,
-        Health = 1000,
+        MaxHealth = 1323,
+        Health = 1323,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 250,
-        BuildCostEnergy = 8000,
-        BuildTime = 1800,
+        BuildCostMass = 188,
+        BuildCostEnergy = 6000,
+        BuildTime = 1530,
     },
     General = {
         UnitName = 'Rotor',
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'RotorGuns',
-            Damage = 30,
+            Damage = 34.5,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 2,
@@ -69,7 +69,7 @@ UnitBlueprint {
                 Weapon = {
                     {
                         Label = 'RotorGuns',
-                        Damage = 30,
+                        Damage = 34.5,
                         DamageRadius = 0,
                         DamageType = 'Normal',
                         RateOfFire = 2,
@@ -91,7 +91,7 @@ UnitBlueprint {
                 Weapon = {
                     {
                         Label = 'RotorAA',
-                        Damage = 40,
+                        Damage = 46,
                         DamageRadius = 0,
                         DamageType = 'Normal',
                         RateOfFire = 1,

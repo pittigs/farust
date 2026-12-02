@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Brawler',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 1250,
-        Health = 1250,
+        MaxHealth = 1654,
+        Health = 1654,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 190,
-        BuildCostEnergy = 950,
-        BuildTime = 880,
+        BuildCostMass = 142,
+        BuildCostEnergy = 712,
+        BuildTime = 748,
     },
     General = {
         UnitName = 'Brawler',
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'Autocannon',
-            Damage = 25,
+            Damage = 28.75,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 2,
@@ -68,7 +68,7 @@ UnitBlueprint {
                 Weapon = {
                     {
                         Label = 'Autocannon',
-                        Damage = 25,
+                        Damage = 28.75,
                         DamageRadius = 0,
                         DamageType = 'Normal',
                         RateOfFire = 2,
@@ -90,7 +90,7 @@ UnitBlueprint {
                 Weapon = {
                     {
                         Label = 'BrawlerFlak',
-                        Damage = 30,
+                        Damage = 34.5,
                         DamageRadius = 2,
                         DamageType = 'Normal',
                         RateOfFire = 2,
@@ -107,7 +107,7 @@ UnitBlueprint {
                     },
                     {
                         Label = 'Autocannon',
-                        Damage = 8,
+                        Damage = 9.2,
                         DamageRadius = 0,
                         DamageType = 'Normal',
                         RateOfFire = 2,
@@ -129,7 +129,7 @@ UnitBlueprint {
                 Weapon = {
                     {
                         Label = 'RocketPod',
-                        Damage = 120,
+                        Damage = 138,
                         DamageRadius = 1.5,
                         DamageType = 'Normal',
                         RateOfFire = 0.4,

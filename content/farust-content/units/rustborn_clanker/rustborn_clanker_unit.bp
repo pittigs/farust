@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Clanker',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 300,
-        Health = 300,
+        MaxHealth = 378,
+        Health = 378,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 54,
-        BuildCostEnergy = 270,
-        BuildTime = 270,
+        BuildCostMass = 43,
+        BuildCostEnergy = 213,
+        BuildTime = 230,
     },
     General = {
         UnitName = 'Clanker',
@@ -43,11 +43,11 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'ScrapCannon',
-            Damage = 24,
+            Damage = 26.22,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1,
-            MaxRadius = 18,
+            MaxRadius = 20,
             MuzzleVelocity = 28,
             FireTargetLayerCapsTable = {
                 Land = 'Land|Water|Seabed',
@@ -68,11 +68,11 @@ UnitBlueprint {
                 Weapon = {
                     {
                         Label = 'ScrapCannon',
-                        Damage = 24,
+                        Damage = 26.22,
                         DamageRadius = 0,
                         DamageType = 'Normal',
                         RateOfFire = 1,
-                        MaxRadius = 18,
+                        MaxRadius = 20,
                         MuzzleVelocity = 28,
                         FireTargetLayerCapsTable = {
                             Land = 'Land|Water|Seabed',
@@ -90,11 +90,11 @@ UnitBlueprint {
                 Weapon = {
                     {
                         Label = 'Flamer',
-                        Damage = 16,
+                        Damage = 17.48,
                         DamageRadius = 1.5,
                         DamageType = 'Normal',
                         RateOfFire = 2.5,
-                        MaxRadius = 11,
+                        MaxRadius = 13,
                         MuzzleVelocity = 0,
                         FireTargetLayerCapsTable = {
                             Land = 'Land|Water|Seabed',

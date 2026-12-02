@@ -19,7 +19,7 @@ UnitBlueprint {
         BuildCostMass = 3240,
         BuildCostEnergy = 57600,
         BuildTime = 6370,
-        ProductionPerSecondEnergy = 2500,
+        ProductionPerSecondEnergy = 2125,
     },
     General = {
         UnitName = 'Reactor Truck T3',

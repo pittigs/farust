@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Dreadnought Scrap',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 42000,
-        Health = 42000,
+        MaxHealth = 52920,
+        Health = 52920,
         RegenRate = 45,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 8000,
-        BuildCostEnergy = 60000,
-        BuildTime = 20000,
+        BuildCostMass = 6000,
+        BuildCostEnergy = 45000,
+        BuildTime = 17000,
     },
     General = {
         UnitName = 'Dreadnought Scrap',
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'ScrapBroadside',
-            Damage = 1000,
+            Damage = 1035,
             DamageRadius = 4,
             DamageType = 'Normal',
             RateOfFire = 0.25,
@@ -57,7 +57,7 @@ UnitBlueprint {
         },
         {
             Label = 'DreadFlak',
-            Damage = 40,
+            Damage = 41.4,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 2,

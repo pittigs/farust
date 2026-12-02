@@ -19,7 +19,7 @@ UnitBlueprint {
         BuildCostMass = 36,
         BuildCostEnergy = 360,
         BuildTime = 60,
-        ProductionPerSecondMass = 1.4,
+        ProductionPerSecondMass = 1.1,
     },
     General = {
         UnitName = 'Tapper',

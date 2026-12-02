@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Wreck Cannon',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER3FACTORY', 'INDIRECTFIRE' },
     Defense = {
-        MaxHealth = 2200,
-        Health = 2200,
+        MaxHealth = 2772,
+        Health = 2772,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 1000,
-        BuildCostEnergy = 10000,
-        BuildTime = 5000,
+        BuildCostMass = 750,
+        BuildCostEnergy = 7500,
+        BuildTime = 4250,
     },
     General = {
         UnitName = 'Wreck Cannon',
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'WreckShell',
-            Damage = 1800,
+            Damage = 1863,
             DamageRadius = 4,
             DamageType = 'Normal',
             RateOfFire = 0.1,

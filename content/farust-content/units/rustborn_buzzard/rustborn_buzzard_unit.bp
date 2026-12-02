@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Buzzard',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'ANTIAIR' },
     Defense = {
-        MaxHealth = 250,
-        Health = 250,
+        MaxHealth = 315,
+        Health = 315,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 40,
-        BuildCostEnergy = 1600,
-        BuildTime = 400,
+        BuildCostMass = 32,
+        BuildCostEnergy = 1260,
+        BuildTime = 340,
     },
     General = {
         UnitName = 'Buzzard',
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'Chaingun',
-            Damage = 12,
+            Damage = 13.11,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 2.5,

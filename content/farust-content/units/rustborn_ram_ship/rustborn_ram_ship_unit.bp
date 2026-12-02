@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Ram Ship',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 7000,
-        Health = 7000,
+        MaxHealth = 9261,
+        Health = 9261,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 1600,
-        BuildCostEnergy = 11000,
-        BuildTime = 5600,
+        BuildCostMass = 1200,
+        BuildCostEnergy = 8250,
+        BuildTime = 4760,
     },
     General = {
         UnitName = 'Ram Ship',
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'RamGuns',
-            Damage = 70,
+            Damage = 80.5,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1,
@@ -57,7 +57,7 @@ UnitBlueprint {
         },
         {
             Label = 'RamFlak',
-            Damage = 30,
+            Damage = 34.5,
             DamageRadius = 2,
             DamageType = 'Normal',
             RateOfFire = 2,

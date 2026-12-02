@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Junk Golem',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 1900,
-        Health = 1900,
+        MaxHealth = 2514,
+        Health = 2514,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 230,
-        BuildCostEnergy = 1150,
-        BuildTime = 1000,
+        BuildCostMass = 172,
+        BuildCostEnergy = 862,
+        BuildTime = 850,
     },
     General = {
         UnitName = 'Junk Golem',
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'ScrapFists',
-            Damage = 60,
+            Damage = 69,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.8,

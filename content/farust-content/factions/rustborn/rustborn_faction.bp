@@ -49,7 +49,7 @@ FactionBlueprint {
         NavalUnits = { 'rustborn_raft', 'rustborn_diver', 'rustborn_ironclad', 'rustborn_ram_ship', 'rustborn_dreadnought_scrap', 'rustborn_salvage_carrier' },
         ExtraProducible = { 'rustborn_scrap_buggy', 'rustborn_kite', 'rustborn_skyhook_lifter', 'rustborn_big_hauler', 'rustborn_slag_mortar', 'rustborn_rail_tripod', 'rustborn_smoke_truck', 'rustborn_magnet_truck' },
     },
-    -- Phase 125 mechanic hooks: 2x reclaim into unit holds, 100% wreck retention on Rustborn
+    -- Phase 125 mechanic hooks (tuned values): 1.5x reclaim into unit holds, 100% wreck retention on Rustborn
     -- kills, 15 m delivery radius, 12 m hauler transfer radius, 50% mobile crawler build rate,
     -- 15% build discount within 10 m of wrecks, 60% on-the-spot scrap wreck return.
     Mechanics = {
@@ -57,7 +57,7 @@ FactionBlueprint {
         Construction = 'Standard',
         Movement = 'Standard',
         Salvage = {
-            ReclaimRatePct = 200,
+            ReclaimRatePct = 150,
             WreckRetentionPct = 100,
             DeliveryRadius = 15,
             TransferRadius = 12,
@@ -74,8 +74,8 @@ FactionBlueprint {
         OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
         -- Counter-battery: the Slag Mortar is built only when enemy artillery is observed.
-        CounterBattery = { MinDps = 25, FullDps = 160, Weight = 120, Units = { 'rustborn_slag_mortar' } },
+        CounterBattery = { MinDps = 25, FullDps = 60, Weight = 22, Units = { 'rustborn_slag_mortar' } },
         -- Salvage play: share of engineers salvaging first, extra salvage engineers, haulers.
-        Salvage = { ReclaimSharePct = 60, ExtraEngineers = 3, SalvagersPerHauler = 3, MaxHaulers = 8 },
+        Salvage = { ReclaimSharePct = 60, ExtraEngineers = 6, SalvagersPerHauler = 2, MaxHaulers = 8 },
     },
 }

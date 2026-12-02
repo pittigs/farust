@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Bulldozer',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 8500,
-        Health = 8500,
+        MaxHealth = 10710,
+        Health = 10710,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 720,
-        BuildCostEnergy = 8000,
-        BuildTime = 3600,
+        BuildCostMass = 540,
+        BuildCostEnergy = 6000,
+        BuildTime = 3060,
     },
     General = {
         UnitName = 'Bulldozer',
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'Shredder',
-            Damage = 160,
+            Damage = 165.6,
             DamageRadius = 1.5,
             DamageType = 'Normal',
             RateOfFire = 1,

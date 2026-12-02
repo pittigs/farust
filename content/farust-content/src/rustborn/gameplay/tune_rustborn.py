@@ -48,13 +48,14 @@ SPACE = {
     "AI_SHARE": (10, 90, 5),              # Ai.Salvage.ReclaimSharePct
     "AI_EXTRA": (0, 12, 1),               # Ai.Salvage.ExtraEngineers
     "AI_PER_HAULER": (1, 8, 1),           # Ai.Salvage.SalvagersPerHauler
-    "CB_FULL": (25, 250, 5), "CB_WEIGHT": (40, 300, 10),
+    "CB_MIN": (5, 40, 1),                 # Ai.CounterBattery.MinDps
+    "CB_FULL": (25, 250, 5), "CB_WEIGHT": (10, 300, 2),
 }
 
 DEFAULT = {"SCALE_HP": 100, "SCALE_DMG": 100, "SCALE_COST": 100, "T1_RANGE_ADD": 0, "BUILD_TIME_PCT": 100,
            "MEX_YIELD": 70, "POWER_YIELD": 100, "ARTY_DMG.0": 100, "ARTY_RANGE.0": 0, "HOLD_PCT": 100,
            "TRIPOD_HP_PCT": 100, "RECLAIM_RATE": 200, "WRECK_RET": 100, "AI_SHARE": 60, "AI_EXTRA": 3,
-           "AI_PER_HAULER": 3, "CB_FULL": 160, "CB_WEIGHT": 120}
+           "AI_PER_HAULER": 3, "CB_MIN": 25, "CB_FULL": 160, "CB_WEIGHT": 120}
 for _k in ("TIER_HP", "TIER_DMG", "TIER_COST"):
     for _i in range(3):
         DEFAULT["%s.%d" % (_k, _i)] = 100
@@ -76,6 +77,7 @@ def faction_text(p, src):
     txt = re.sub(r"ReclaimSharePct = [0-9.]+", "ReclaimSharePct = %d" % p["AI_SHARE"], txt)
     txt = re.sub(r"ExtraEngineers = [0-9.]+", "ExtraEngineers = %d" % p["AI_EXTRA"], txt)
     txt = re.sub(r"SalvagersPerHauler = [0-9.]+", "SalvagersPerHauler = %d" % p["AI_PER_HAULER"], txt)
+    txt = re.sub(r"MinDps = [0-9.]+", "MinDps = %d" % p["CB_MIN"], txt)
     txt = re.sub(r"FullDps = [0-9.]+", "FullDps = %d" % p["CB_FULL"], txt)
     txt = re.sub(r"Weight = [0-9.]+", "Weight = %d" % p["CB_WEIGHT"], txt)
     return txt

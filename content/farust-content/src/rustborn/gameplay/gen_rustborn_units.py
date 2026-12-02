@@ -32,19 +32,20 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
-# Faction-wide balance multipliers (percent).
-SCALE_HP = 100        # max health of mobile combat units
-SCALE_DMG = 100       # weapon damage of mobile combat units
-SCALE_COST = 100      # mass / energy cost of mobile combat units
-MEX_YIELD = 70        # extractor yield, percent of FA (2 / 6 / 18 mass/s)
-POWER_YIELD = 100     # generator / reactor truck output, percent of the table
-TIER_HP = [100, 100, 100]
-TIER_DMG = [100, 100, 100]
-TIER_COST = [100, 100, 100]
-T1_RANGE_ADD = 0.0    # metres added to T1 land direct-fire ranges
-BUILD_TIME_PCT = 100  # build time of mobile combat units
+# Faction-wide balance multipliers (percent). Values are the Phase 125 tuned result
+# (tune_rustborn.py rounds + hand probes, confirmed on 200 games per pairing).
+SCALE_HP = 126        # max health of mobile combat units
+SCALE_DMG = 115       # weapon damage of mobile combat units
+SCALE_COST = 75       # mass / energy cost of mobile combat units
+MEX_YIELD = 55        # extractor yield, percent of FA (2 / 6 / 18 mass/s); design value 70
+POWER_YIELD = 85      # generator / reactor truck output, percent of the table
+TIER_HP = [100, 105, 100]
+TIER_DMG = [95, 100, 90]
+TIER_COST = [105, 100, 100]
+T1_RANGE_ADD = 2.0    # metres added to T1 land direct-fire ranges
+BUILD_TIME_PCT = 85   # build time of mobile combat units
 ARTY_RANGE_ADD = [0.0, 0.0, 0.0]   # metres added to mobile artillery (INDIRECTFIRE) range, per tier
-ARTY_DMG = [100, 100, 100]         # mobile artillery damage per shot, per tier (percent)
+ARTY_DMG = [225, 100, 100]         # mobile artillery damage per shot, per tier (percent)
 HOLD_PCT = 100        # all hold capacities (percent)
 ENGINEER_HOLD = 200   # Picker hold (mass); T2 / T3 engineers carry 2x / 4x
 HAULER_HOLD = 1500

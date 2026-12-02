@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Ironclad',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 6000,
-        Health = 6000,
+        MaxHealth = 7938,
+        Health = 7938,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 1800,
-        BuildCostEnergy = 12000,
-        BuildTime = 6000,
+        BuildCostMass = 1350,
+        BuildCostEnergy = 9000,
+        BuildTime = 5100,
     },
     General = {
         UnitName = 'Ironclad',
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'DeckGuns',
-            Damage = 110,
+            Damage = 126.5,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1,
@@ -57,7 +57,7 @@ UnitBlueprint {
         },
         {
             Label = 'IroncladTorpedo',
-            Damage = 50,
+            Damage = 57.5,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.4,
@@ -80,7 +80,7 @@ UnitBlueprint {
                 Weapon = {
                     {
                         Label = 'DeckGuns',
-                        Damage = 110,
+                        Damage = 126.5,
                         DamageRadius = 0,
                         DamageType = 'Normal',
                         RateOfFire = 1,
@@ -97,7 +97,7 @@ UnitBlueprint {
                     },
                     {
                         Label = 'IroncladTorpedo',
-                        Damage = 50,
+                        Damage = 57.5,
                         DamageRadius = 0,
                         DamageType = 'Normal',
                         RateOfFire = 0.4,
@@ -117,7 +117,7 @@ UnitBlueprint {
                 Weapon = {
                     {
                         Label = 'DeckGuns',
-                        Damage = 60,
+                        Damage = 69,
                         DamageRadius = 0,
                         DamageType = 'Normal',
                         RateOfFire = 1,
@@ -134,7 +134,7 @@ UnitBlueprint {
                     },
                     {
                         Label = 'DepthCharge',
-                        Damage = 150,
+                        Damage = 172.5,
                         DamageRadius = 3,
                         DamageType = 'Normal',
                         RateOfFire = 0.4,

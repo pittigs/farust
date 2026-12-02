@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Vulture',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER3FACTORY', 'ANTIAIR' },
     Defense = {
-        MaxHealth = 2200,
-        Health = 2200,
+        MaxHealth = 2772,
+        Health = 2772,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 340,
-        BuildCostEnergy = 40000,
-        BuildTime = 2600,
+        BuildCostMass = 255,
+        BuildCostEnergy = 30000,
+        BuildTime = 2210,
     },
     General = {
         UnitName = 'Vulture',
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'VultureCannon',
-            Damage = 115,
+            Damage = 119.03,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1.25,

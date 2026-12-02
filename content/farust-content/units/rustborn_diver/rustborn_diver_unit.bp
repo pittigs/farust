@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Diver',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'SUBMERSIBLE' },
     Defense = {
-        MaxHealth = 1250,
-        Health = 1250,
+        MaxHealth = 1575,
+        Health = 1575,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 300,
-        BuildCostEnergy = 2500,
-        BuildTime = 1400,
+        BuildCostMass = 236,
+        BuildCostEnergy = 1969,
+        BuildTime = 1190,
     },
     General = {
         UnitName = 'Diver',
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'DiverTorpedo',
-            Damage = 125,
+            Damage = 136.56,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.25,

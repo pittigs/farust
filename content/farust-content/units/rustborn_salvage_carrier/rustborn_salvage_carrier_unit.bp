@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Salvage Carrier',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 16000,
-        Health = 16000,
+        MaxHealth = 20160,
+        Health = 20160,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 3000,
-        BuildCostEnergy = 30000,
-        BuildTime = 9000,
+        BuildCostMass = 2250,
+        BuildCostEnergy = 22500,
+        BuildTime = 7650,
     },
     General = {
         UnitName = 'Salvage Carrier',
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'CarrierFlak',
-            Damage = 45,
+            Damage = 46.58,
             DamageRadius = 2,
             DamageType = 'Normal',
             RateOfFire = 2,

@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Hopper',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE', 'HOVER' },
     Defense = {
-        MaxHealth = 140,
-        Health = 140,
+        MaxHealth = 176,
+        Health = 176,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 40,
-        BuildCostEnergy = 200,
-        BuildTime = 200,
+        BuildCostMass = 32,
+        BuildCostEnergy = 158,
+        BuildTime = 170,
     },
     General = {
         UnitName = 'Hopper',
@@ -43,11 +43,11 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'RivetBurst',
-            Damage = 8,
+            Damage = 8.74,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 2,
-            MaxRadius = 15,
+            MaxRadius = 17,
             MuzzleVelocity = 30,
             FireTargetLayerCapsTable = {
                 Land = 'Land|Water|Seabed',

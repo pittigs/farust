@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Raft',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'RECLAIM' },
     Defense = {
-        MaxHealth = 1700,
-        Health = 1700,
+        MaxHealth = 2142,
+        Health = 2142,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 220,
-        BuildCostEnergy = 1100,
-        BuildTime = 1000,
+        BuildCostMass = 173,
+        BuildCostEnergy = 866,
+        BuildTime = 850,
         BuildRate = 5,
     },
     General = {
@@ -41,7 +41,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'RaftCannon',
-            Damage = 32,
+            Damage = 34.96,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1,
@@ -58,7 +58,7 @@ UnitBlueprint {
         },
         {
             Label = 'RaftFlak',
-            Damage = 6,
+            Damage = 6.55,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1,

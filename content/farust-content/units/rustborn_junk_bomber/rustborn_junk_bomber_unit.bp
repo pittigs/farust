@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Junk Bomber',
     Categories = { 'SELECTABLE', 'RUSTBORN', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'BOMBER' },
     Defense = {
-        MaxHealth = 900,
-        Health = 900,
+        MaxHealth = 1191,
+        Health = 1191,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 220,
-        BuildCostEnergy = 6500,
-        BuildTime = 1600,
+        BuildCostMass = 165,
+        BuildCostEnergy = 4875,
+        BuildTime = 1360,
     },
     General = {
         UnitName = 'Junk Bomber',
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'ScrapBomb',
-            Damage = 360,
+            Damage = 414,
             DamageRadius = 4,
             DamageType = 'Normal',
             RateOfFire = 0.25,
