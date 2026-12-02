@@ -6200,10 +6200,11 @@ impl Skirmish {
                             u.army == army
                                 && u.carried_by.is_none()
                                 && (u.role.is_builder()
-                                    || self
-                                        .catalog
-                                        .get(&u.type_id)
-                                        .is_some_and(|t| t.ext.categories.iter().any(|c| c == "RECLAIM")))
+                                    // Phase 125: salvage units with `RECLAIM` (e.g. the Raft) reclaim too;
+                                    // FA non-builders carrying the category are unaffected.
+                                    || self.catalog.get(&u.type_id).is_some_and(|t| {
+                                        !t.ext.salv.is_empty() && t.ext.categories.iter().any(|c| c == "RECLAIM")
+                                    }))
                         })
                     })
                     .collect();
@@ -8018,6 +8019,19 @@ impl Skirmish {
                         let spot = self.walkable_near(nid, spot);
                         let spot = self.reachable_goal(nid, spot);
                         let u = self.units.get_mut(&nid).unwrap();
+                        if u.salv.deployed {
+                            // Phase 125: factory-produced deployables roll off folded so they
+                            // reach the rally point before unfolding.
+                            u.salv.deployed = false;
+                            if self
+                                .catalog
+                                .get(&u.type_id)
+                                .and_then(|t| t.ext.salv.deploy.as_ref())
+                                .is_some_and(|d| d.mode == salvage::DeployMode::Radar)
+                            {
+                                u.radar_radius = 0;
+                            }
+                        }
                         u.orders.push_back(UnitOrder::Move { x: spot.0, y: spot.1 });
                     }
                 } else {
@@ -8883,6 +8897,9 @@ impl Skirmish {
         pre_acquired: Option<&BTreeMap<UnitId, Option<UnitId>>>,
     ) -> Option<MoveIntent> {
         for _ in 0..4 {
+            if self.salvage_active {
+                self.salvage_auto_fold(id);
+            }
             let u = self.units.get(&id)?;
             if !u.alive || u.speed <= 0 || u.carried_by.is_some() || u.stunned > 0 || self.deploy_blocks_move(u) {
                 return None;
@@ -10906,7 +10923,12 @@ impl Skirmish {
                 self.next_id += 1;
                 self.wrecks.insert(
                     wid,
-                    Wreck { id: wid, type_id: "RUSTBORN_SCRAP_BALE".into(), pos: p.target, mass_left: p.wreck_mass },
+                    Wreck {
+                        id: wid,
+                        type_id: salvage::SCRAP_WRECK_TYPE.into(),
+                        pos: p.target,
+                        mass_left: p.wreck_mass,
+                    },
                 );
             }
         }

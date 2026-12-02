@@ -69,7 +69,7 @@ impl Contestant {
         }
     }
 
-    fn ai(&self, army: u8) -> ScriptedAi {
+    pub(crate) fn ai(&self, army: u8) -> ScriptedAi {
         match &self.kind {
             Kind::Level(d) => ScriptedAi::with_difficulty(army, *d),
             Kind::Custom(p) => ScriptedAi::with_profile(army, **p),

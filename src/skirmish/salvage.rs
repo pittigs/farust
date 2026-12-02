@@ -15,6 +15,9 @@ use super::*;
 /// Work units per hardpoint-swap tick at full resource payment.
 const SWAP_RATE: i64 = 1_000;
 
+/// Type id of the scrap wrecks dropped by `WreckBombMass` projectiles (no catalog unit).
+pub const SCRAP_WRECK_TYPE: &str = "SALVAGE_SCRAP";
+
 /// Behaviour gated by a unit's deployed / anchored state (`Deploy.Mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeployMode {
@@ -533,6 +536,33 @@ impl Skirmish {
             any = true;
         }
         any
+    }
+
+    /// A deployed (anchored / unfolded) unit whose next order is a move folds first: the
+    /// order waits until the fold finishes, so a move command works on deployables directly.
+    pub(super) fn salvage_auto_fold(&mut self, id: UnitId) {
+        let Some(u) = self.units.get(&id) else {
+            return;
+        };
+        if !u.salv.deployed
+            || u.salv.deploy_timer > 0
+            || !matches!(
+                u.orders.front(),
+                Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. } | UnitOrder::Patrol { .. })
+            )
+        {
+            return;
+        }
+        let Some(spec) = self.catalog.get(&u.type_id).and_then(|t| t.ext.salv.deploy.clone()) else {
+            return;
+        };
+        let u = self.units.get_mut(&id).unwrap();
+        u.salv.deployed = false;
+        u.salv.deploy_target = false;
+        u.salv.deploy_timer = spec.ticks.max(1);
+        if spec.mode == DeployMode::Radar {
+            u.radar_radius = 0;
+        }
     }
 
     /// `Command::SwapHardpoint`: order units with modular hardpoints to swap to `option`
@@ -1125,14 +1155,13 @@ impl Skirmish {
             };
             let (dm, de, done, src) = {
                 let pr = self.props.get_mut(&pid).unwrap();
-                // Even energy-only trees yield a small scrap fraction on empty maps when no mass prop exists.
                 let dm = pr.mass.min(rate);
                 let de = pr.energy.min(rate * 10);
                 pr.mass -= dm;
                 pr.energy -= de;
                 (dm, de, pr.mass <= 0 && pr.energy <= 0, pr.src_xz)
             };
-            let credited_m = (dm * yield_pct / 100) + if dm == 0 && de > 0 { de / 20 } else { 0 };
+            let credited_m = dm * yield_pct / 100;
             let a = &mut self.armies[army as usize];
             if credited_m > 0 {
                 a.mass = (a.mass + credited_m).min(a.mass_cap.max(a.mass));
