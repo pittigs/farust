@@ -13,7 +13,7 @@ engine = ">=0.1"
 [files]
 "CREDITS.toml" = "c6ba7f8334ab532e158a3487509099f0ed754b83d4aef05587146a442a88b7d4"
 "LICENSE-CC-BY-SA-4.0.txt" = "28a9529c7d0bb4dc51f4bf5c116a3d16ef247a052f7591466768ddf563fd1cf5"
-"README.md" = "27fd3405d771c8ff210b3cd83bc0d8053a27ac3adf7e796b5e046dc0a48195a9"
+"README.md" = "9b4b0d739049426b1cbdd8a5d7511f8a579eea87492d5d9ea3449d35bbe6ce12"
 "factions/bloom/anims/bloom_antibody_spire_death.sca" = "f2e773def53c8a5bba759e574c9b352fe31c2ccdeea8649419800eb95f6fb95f"
 "factions/bloom/anims/bloom_antibody_spire_idle.sca" = "04c9d51ca5fda2e9eb4d19b1c73e71ac40d65bc2475ff90d7712af98e1aa573e"
 "factions/bloom/anims/bloom_arborist_death.sca" = "dd6c19a69ace16c620ef71d4a63a62d39751afd295536eb967862b7a2be7c631"

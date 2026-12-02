@@ -8,7 +8,24 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v23 — current (protocol v28, replay header v9, settings schema 14)
+### rules v24 — current (protocol v29, replay header v9, settings schema 14)
+
+- Phase 125: **Rustborn Salvage Fleets**, the second original faction (same `farust-content`
+  package): 57 playable units — T1–T3 land (incl. a hover raider), limited air, strong naval,
+  the Foreman ACU with 6 enhancements, the Scrap Leviathan experimental (a moving scrapyard
+  that reclaims wrecks around it and rebuilds destroyed T1 / T2 units). New generic salvage
+  layer (hashed, saved through replays, 1 thread == N threads, only active when a salvage
+  faction or unit is in play): reclaim goes into unit holds and is credited when delivered to
+  a drop-off (Refinery, Crawler, the Foreman), Haulers ferry it and drop it as a wreck when
+  killed, Rustborn kills leave full-value wrecks, mobile Crawler factories anchor / unanchor
+  (50 % build rate while moving), deployable turrets / radar masts / reactor trucks
+  (`Command::Deploy`), modular weapon hardpoints swapped at Field Depots and Crawlers
+  (`Command::SwapHardpoint`), on-the-spot scrapping (`Command::ScrapUnit`), the Junk Yard's
+  prop conversion. Rustborn hard AI (reclaim-first engineers, haulers, mobile base, hardpoint
+  choices, counter-battery), `faction-balance --reclaim-share`, DEPLOY / HP / SCRAP orders,
+  hold bars and rings, tooltips. FA-only and Bloom games simulate exactly as rules 23.
+
+### rules v23 (protocol v28, replay header v9, settings schema 14)
 
 - Phase 124: **The Verdant Bloom**, the first original faction (content package
   `farust-content`, enabled like a mod): 62 playable units + 4 mutation branches — T1–T3

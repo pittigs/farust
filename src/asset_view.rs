@@ -737,7 +737,7 @@ mod tests {
         assert!(dark > 40, "icon contour missing ({dark})");
     }
 
-    /// Re-importing every committed Rustborn core-roster source reproduces the committed engine
+    /// Re-importing every committed Rustborn source (core roster and Phase 125 kit) reproduces the committed engine
     /// files with zero warnings and passes `asset check`.
     #[test]
     fn committed_rustborn_units_match_a_fresh_import() {
@@ -753,6 +753,39 @@ mod tests {
             ("rustborn_clanker", UnitClass::T1, "Clanker"),
             ("rustborn_hopper", UnitClass::T1, "Hopper"),
             ("rustborn_tripod", UnitClass::T1, "Tripod"),
+            // Phase 125 roster kit (src/rustborn/kit/author_rustborn_kit.py).
+            ("rustborn_brawler", UnitClass::T2, "Brawler"),
+            ("rustborn_bulldozer", UnitClass::T3, "Bulldozer"),
+            ("rustborn_buzzard", UnitClass::T1, "Buzzard"),
+            ("rustborn_dirty_bomb_silo", UnitClass::T3, "Dirty bomb silo"),
+            ("rustborn_diver", UnitClass::T2, "Diver"),
+            ("rustborn_dreadnought_scrap", UnitClass::Acu, "Dreadnought scrap"),
+            ("rustborn_field_depot", UnitClass::T1, "Field depot"),
+            ("rustborn_fuel_tank", UnitClass::T1, "Fuel tank"),
+            ("rustborn_interceptor_battery", UnitClass::T3, "Interceptor battery"),
+            ("rustborn_ironclad", UnitClass::T3, "Ironclad"),
+            ("rustborn_junk_bomber", UnitClass::T2, "Junk bomber"),
+            ("rustborn_junk_golem", UnitClass::T2, "Junk golem"),
+            ("rustborn_junk_yard", UnitClass::T2, "Junk yard"),
+            ("rustborn_kite", UnitClass::T1, "Kite"),
+            ("rustborn_launch_rack", UnitClass::T2, "Launch rack"),
+            ("rustborn_magnet_truck", UnitClass::T2, "Magnet truck"),
+            ("rustborn_radar_mast", UnitClass::T1, "Radar mast"),
+            ("rustborn_raft", UnitClass::T2, "Raft"),
+            ("rustborn_rail_tripod", UnitClass::T2, "Rail tripod"),
+            ("rustborn_ram_ship", UnitClass::T3, "Ram ship"),
+            ("rustborn_rig_engineer", UnitClass::T3, "Rig engineer"),
+            ("rustborn_rotor", UnitClass::T2, "Rotor"),
+            ("rustborn_salvage_carrier", UnitClass::Acu, "Salvage carrier"),
+            ("rustborn_scrap_buggy", UnitClass::T1, "Scrap buggy"),
+            ("rustborn_scrap_leviathan", UnitClass::Experimental, "Scrap leviathan"),
+            ("rustborn_scrap_wall", UnitClass::T1, "Scrap wall"),
+            ("rustborn_skyhook_lifter", UnitClass::T1, "Skyhook lifter"),
+            ("rustborn_slag_mortar", UnitClass::T1, "Slag mortar"),
+            ("rustborn_smoke_truck", UnitClass::T2, "Smoke truck"),
+            ("rustborn_tapper", UnitClass::T1, "Tapper"),
+            ("rustborn_vulture", UnitClass::T3, "Vulture"),
+            ("rustborn_wreck_cannon", UnitClass::T3, "Wreck cannon"),
         ];
         for (id, class, name) in units {
             let src = pkg.join("src/rustborn").join(id);
