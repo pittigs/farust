@@ -201,19 +201,29 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
 
     // Bone palettes: one block per army, posed from the requested clip.
     let rig = unit.rig();
+    let bone_names: Vec<&str> = unit.bones.iter().map(|b| b.name.as_str()).collect();
+    let extra_clip;
+    let mut looping = !matches!(cfg.clip.as_deref(), Some("fire") | Some("death"));
     let clip = match cfg.clip.as_deref() {
         Some("idle") => rig.idle.as_ref(),
         Some("move") | Some("walk") => rig.walk.as_ref(),
         Some("build") => rig.work.as_ref().map(|(c, _)| c),
         Some("fire") => rig.fire.as_ref().map(|c| &c.clip),
         Some("death") => rig.death.first().map(|c| &c.clip),
-        Some(other) => return Err(format!("unknown clip '{other}' (idle, move, fire, build, death)")),
+        Some(other) => {
+            if let Some((_, anim, lp)) = unit.clips.iter().find(|(n, _, _)| n == other) {
+                extra_clip = crate::sca::AnimClip::new(anim.clone(), &bone_names);
+                looping = *lp;
+                extra_clip.as_ref()
+            } else {
+                return Err(format!("{} has no '{}' clip", unit.id, other));
+            }
+        }
         None => None,
     };
     if cfg.clip.is_some() && clip.is_none() {
         return Err(format!("{} has no '{}' clip", unit.id, cfg.clip.as_deref().unwrap_or("")));
     }
-    let looping = !matches!(cfg.clip.as_deref(), Some("fire") | Some("death"));
     let pose = rig.sample_pose(clip, cfg.anim_time, looping);
     let palette = rig.palette_from_pose(&pose, crate::sca::AimPose::default());
     let nb = palette.len();
@@ -384,7 +394,7 @@ fn parse_rgb(s: &str) -> Result<[f32; 3], String> {
 /// `farust asset view PKG UNIT_ID [--distance D] [--pitch R] [--yaw R] [--anim CLIP] [--anim-time T]
 /// [--armies '#RRGGBB,#RRGGBB'] [--telephoto] [--size WxH] --snapshot OUT.png`.
 pub fn cmd_view(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust asset view PKG_DIR UNIT_ID [--distance D] [--pitch RAD] [--yaw RAD] [--anim idle|move|fire|build|death|none] [--anim-time T] [--armies '#7AB82E,#CC79A7'] [--spacing M] [--telephoto] [--size WxH] --snapshot OUT.png";
+    let usage = "usage: farust asset view PKG_DIR UNIT_ID [--distance D] [--pitch RAD] [--yaw RAD] [--anim idle|move|fire|build|deploy|swap_hardpoint|death|none] [--anim-time T] [--armies '#7AB82E,#CC79A7'] [--spacing M] [--telephoto] [--size WxH] --snapshot OUT.png";
     let pkg = args.get(3).filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or(usage)?;
     let id = args.get(4).filter(|a| !a.starts_with("--")).ok_or(usage)?;
     let out = crate::flag_str(args, "--snapshot").ok_or("asset view renders headless: pass --snapshot OUT.png")?;
@@ -725,5 +735,111 @@ mod tests {
             })
             .count();
         assert!(dark > 40, "icon contour missing ({dark})");
+    }
+
+    /// Re-importing every committed Rustborn source (core roster and Phase 125 kit) reproduces the committed engine
+    /// files with zero warnings and passes `asset check`.
+    #[test]
+    fn committed_rustborn_units_match_a_fresh_import() {
+        use crate::asset_import::UnitClass;
+        let pkg = repo_package();
+        let units = [
+            ("rustborn_foreman", UnitClass::Acu, "The Foreman"),
+            ("rustborn_picker", UnitClass::T1, "Picker"),
+            ("rustborn_land_crawler_t1", UnitClass::Acu, "Land Crawler T1"),
+            ("rustborn_hauler", UnitClass::T1, "Hauler"),
+            ("rustborn_refinery_crawler", UnitClass::T2, "Refinery Crawler"),
+            ("rustborn_generator", UnitClass::T1, "Generator T1"),
+            ("rustborn_clanker", UnitClass::T1, "Clanker"),
+            ("rustborn_hopper", UnitClass::T1, "Hopper"),
+            ("rustborn_tripod", UnitClass::T1, "Tripod"),
+            // Phase 125 roster kit (src/rustborn/kit/author_rustborn_kit.py).
+            ("rustborn_brawler", UnitClass::T2, "Brawler"),
+            ("rustborn_bulldozer", UnitClass::T3, "Bulldozer"),
+            ("rustborn_buzzard", UnitClass::T1, "Buzzard"),
+            ("rustborn_dirty_bomb_silo", UnitClass::T3, "Dirty bomb silo"),
+            ("rustborn_diver", UnitClass::T2, "Diver"),
+            ("rustborn_dreadnought_scrap", UnitClass::Acu, "Dreadnought scrap"),
+            ("rustborn_field_depot", UnitClass::T1, "Field depot"),
+            ("rustborn_fuel_tank", UnitClass::T1, "Fuel tank"),
+            ("rustborn_interceptor_battery", UnitClass::T3, "Interceptor battery"),
+            ("rustborn_ironclad", UnitClass::T3, "Ironclad"),
+            ("rustborn_junk_bomber", UnitClass::T2, "Junk bomber"),
+            ("rustborn_junk_golem", UnitClass::T2, "Junk golem"),
+            ("rustborn_junk_yard", UnitClass::T2, "Junk yard"),
+            ("rustborn_kite", UnitClass::T1, "Kite"),
+            ("rustborn_launch_rack", UnitClass::T2, "Launch rack"),
+            ("rustborn_magnet_truck", UnitClass::T2, "Magnet truck"),
+            ("rustborn_radar_mast", UnitClass::T1, "Radar mast"),
+            ("rustborn_raft", UnitClass::T2, "Raft"),
+            ("rustborn_rail_tripod", UnitClass::T2, "Rail tripod"),
+            ("rustborn_ram_ship", UnitClass::T3, "Ram ship"),
+            ("rustborn_rig_engineer", UnitClass::T3, "Rig engineer"),
+            ("rustborn_rotor", UnitClass::T2, "Rotor"),
+            ("rustborn_salvage_carrier", UnitClass::Acu, "Salvage carrier"),
+            ("rustborn_scrap_buggy", UnitClass::T1, "Scrap buggy"),
+            ("rustborn_scrap_leviathan", UnitClass::Experimental, "Scrap leviathan"),
+            ("rustborn_scrap_wall", UnitClass::T1, "Scrap wall"),
+            ("rustborn_skyhook_lifter", UnitClass::T1, "Skyhook lifter"),
+            ("rustborn_slag_mortar", UnitClass::T1, "Slag mortar"),
+            ("rustborn_smoke_truck", UnitClass::T2, "Smoke truck"),
+            ("rustborn_tapper", UnitClass::T1, "Tapper"),
+            ("rustborn_vulture", UnitClass::T3, "Vulture"),
+            ("rustborn_wreck_cannon", UnitClass::T3, "Wreck cannon"),
+        ];
+        for (id, class, name) in units {
+            let src = pkg.join("src/rustborn").join(id);
+            let fresh = crate::asset_import::import_unit_dir(&src, id, "rustborn", class, name)
+                .unwrap_or_else(|e| panic!("{id} import failed: {e}"));
+            assert!(fresh.warnings.is_empty(), "{id} import warnings: {:#?}", fresh.warnings);
+            for (rel, bytes) in &fresh.files {
+                let committed = std::fs::read(pkg.join(rel))
+                    .unwrap_or_else(|e| panic!("{rel} not committed: {e} (re-run the import)"));
+                if rel.ends_with(".scm") {
+                    let (a, b) =
+                        (crate::scm::ScmMesh::parse(bytes).unwrap(), crate::scm::ScmMesh::parse(&committed).unwrap());
+                    assert_eq!(a.indices, b.indices, "{rel}");
+                    assert_eq!(a.vertices.len(), b.vertices.len(), "{rel}");
+                    for (x, y) in a.vertices.iter().zip(&b.vertices) {
+                        for (p, q) in x.position.iter().chain(&x.normal).zip(y.position.iter().chain(&y.normal)) {
+                            assert!((p - q).abs() < 1e-5, "{rel}");
+                        }
+                    }
+                } else if rel.ends_with(".sca") {
+                    let (a, b) = (
+                        crate::sca::ScaAnimation::parse(bytes).unwrap(),
+                        crate::sca::ScaAnimation::parse(&committed).unwrap(),
+                    );
+                    assert_eq!(a.frames.len(), b.frames.len(), "{rel}");
+                    for (fa, fb) in a.frames.iter().zip(&b.frames) {
+                        for (pa, pb) in fa.bones.iter().zip(&fb.bones) {
+                            for (p, q) in pa
+                                .position
+                                .iter()
+                                .chain(&pa.rotation_wxyz)
+                                .zip(pb.position.iter().chain(&pb.rotation_wxyz))
+                            {
+                                assert!((p - q).abs() < 1e-5, "{rel}");
+                            }
+                        }
+                    }
+                } else if rel.ends_with(".wav") {
+                    let (a, b) = (
+                        crate::asset_import::decode_wav(bytes).unwrap(),
+                        crate::asset_import::decode_wav(&committed).unwrap(),
+                    );
+                    assert_eq!(
+                        (a.sample_rate, a.channels, a.samples.len()),
+                        (b.sample_rate, b.channels, b.samples.len()),
+                        "{rel}"
+                    );
+                    let worst = a.samples.iter().zip(&b.samples).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+                    assert!(worst <= 2.0 / 32768.0, "{rel}: samples differ by {worst}");
+                } else {
+                    assert!(*bytes == committed, "{rel} differs from a fresh import (re-run `farust asset import`)");
+                }
+            }
+        }
+        crate::content_pack::check_dir(&pkg).unwrap_or_else(|e| panic!("committed package fails `asset check`: {e}"));
     }
 }

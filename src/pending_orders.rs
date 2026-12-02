@@ -826,7 +826,10 @@ impl PendingOrderTracker {
                 let lead = pick_lead_unit(world, army, units);
                 self.push_ack(army, OrderFeedbackKind::Toggle, lead, None, false);
             }
-            Command::Mutate { units, .. } => {
+            Command::Mutate { units, .. }
+            | Command::Deploy { units, .. }
+            | Command::SwapHardpoint { units, .. }
+            | Command::ScrapUnit { units } => {
                 let lead = pick_lead_unit(world, army, units);
                 self.push_ack(army, OrderFeedbackKind::Toggle, lead, None, false);
             }
@@ -1189,6 +1192,10 @@ fn unit_order_dest(world: &Skirmish, u: &crate::skirmish::Unit, ord: &UnitOrder)
         UnitOrder::Patrol { x, y } => Some(((*x, *y), [0.40, 0.70, 1.0, 0.28])),
         UnitOrder::LaunchMissile { x, y } => Some(((*x, *y), [1.0, 0.35, 0.20, 0.28])),
         UnitOrder::Teleport { x, y } => Some(((*x, *y), [0.72, 0.45, 1.0, 0.28])),
+        UnitOrder::SwapHardpoint { .. } => None,
+        UnitOrder::DeliverHold { target } => {
+            world.unit(*target).map(|t| ((t.pos.x, t.pos.y), [0.95, 0.72, 0.24, 0.28]))
+        }
         UnitOrder::Build { x, y, .. } => Some(((*x, *y), [1.0, 0.88, 0.25, 0.28])),
         UnitOrder::Reclaim { x, y } => Some(((*x, *y), [0.25, 0.90, 0.78, 0.28])),
         UnitOrder::Unload { x, y } => Some(((*x, *y), [0.85, 0.80, 0.30, 0.28])),

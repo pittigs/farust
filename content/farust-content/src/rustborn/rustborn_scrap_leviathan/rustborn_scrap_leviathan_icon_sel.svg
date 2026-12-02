@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- rustborn_scrap_leviathan: Rustborn acu frame, hauler glyph (kit). CC-BY-SA-4.0 -->
+  <path d="M6.5,6.5 L23.5,6.5 L27.5,10.5 L27.5,12.5 L25.5,14 L27.5,15.5 L27.5,17.5 L22.0,20.8 L8.0,20.8 L2.5,17.5 L2.5,15.5 L4.5,14 L2.5,12.5 L2.5,10.5 Z" fill="#FFFFFF" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M10.2,8.8 L11.8,17.2 H18.2 L19.8,8.8" fill="none" stroke="#FFE060" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M11.1,13.2 H18.9 L18.2,17.2 H11.8 Z" fill="#FFE060"/>
+  
+  <path d="M1,4.5 V1 H4.5" stroke="#FFE060" stroke-width="2" fill="none"/><path d="M27.5,1 H31 V4.5" stroke="#FFE060" stroke-width="2" fill="none"/><path d="M1,27.5 V31 H4.5" stroke="#FFE060" stroke-width="2" fill="none"/>
+</svg>

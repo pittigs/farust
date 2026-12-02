@@ -1655,7 +1655,9 @@ pub type LayerRing = ((f32, f32), f32, f32, [f32; 4]);
 pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
     let world = &session.world;
     let mut out = Vec::new();
-    if world.layers().is_none() {
+    let has_layers = world.layers().is_some();
+    let has_salv = world.salvage_active();
+    if !has_layers && !has_salv {
         return out;
     }
     let scale = SCALE as f32;
@@ -1665,48 +1667,88 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
     let visible = |u: &crate::skirmish::Unit| {
         world.are_allies(me, u.army) || world.intel_visibility(me, u) == crate::skirmish::IntelVisibility::Visible
     };
-    for u in world.units().filter(|u| u.alive && u.carried_by.is_none()) {
-        let c = (u.pos.x as f32 / scale, u.pos.y as f32 / scale);
-        if u.lay.bio_r > 0 && visible(u) {
-            out.push((c, u.lay.bio_r as f32 / scale, 1.0, [0.45, 0.85, 0.25, 0.30]));
-        }
-        if builder_selected && u.lay.root_r > 0 && world.are_allies(me, u.army) {
-            out.push((c, u.lay.root_r as f32 / scale, 0.7, [0.85, 0.62, 0.30, 0.35]));
-        }
-        if let Some(t) = world.catalog().get(&u.type_id) {
-            let r = crate::skirmish::layers::spore_of(t, u);
-            if r > 0 && world.are_allies(me, u.army) {
-                out.push((c, r as f32 / scale, 1.6, [0.32, 0.88, 0.72, 0.22]));
-            }
-        }
-        // Severed own structures (roots lost): a red warning ring.
-        if u.army == me && u.role.is_structure() && world.is_severed(u) {
-            out.push((c, (u.radius as f32 / scale).max(1.0) * 1.4, 1.2, [1.0, 0.30, 0.22, 0.55]));
-        }
-        if u.lay.cocoon.is_some() && visible(u) {
-            out.push((c, (u.radius as f32 / scale).max(1.0) * 1.6, 1.4, [0.95, 0.95, 0.90, 0.55]));
-        }
-    }
-    if let Some(l) = world.layers() {
-        for p in &l.patches {
-            if world.are_allies(me, p.army) {
-                out.push((
-                    (p.pos.0 as f32 / scale, p.pos.1 as f32 / scale),
-                    p.r as f32 / scale,
-                    0.8,
-                    [0.45, 0.85, 0.25, 0.22],
-                ));
-            }
-        }
-    }
-    for id in &session.selected {
-        let Some(u) = world.unit(*id) else { continue };
-        let charge = world.mutation_charge(u);
-        if charge > 0 {
+    if has_layers {
+        for u in world.units().filter(|u| u.alive && u.carried_by.is_none()) {
             let c = (u.pos.x as f32 / scale, u.pos.y as f32 / scale);
-            let r = (u.radius as f32 / scale).max(1.0) * 1.3 + 0.2 * charge as f32 / 100.0;
-            let col = if world.can_mutate(u) { [1.0, 0.82, 0.25, 0.65] } else { [0.85, 0.70, 0.30, 0.35] };
-            out.push((c, r, 0.6 + charge as f32 / 100.0, col));
+            if u.lay.bio_r > 0 && visible(u) {
+                out.push((c, u.lay.bio_r as f32 / scale, 1.0, [0.45, 0.85, 0.25, 0.30]));
+            }
+            if builder_selected && u.lay.root_r > 0 && world.are_allies(me, u.army) {
+                out.push((c, u.lay.root_r as f32 / scale, 0.7, [0.85, 0.62, 0.30, 0.35]));
+            }
+            if let Some(t) = world.catalog().get(&u.type_id) {
+                let r = crate::skirmish::layers::spore_of(t, u);
+                if r > 0 && world.are_allies(me, u.army) {
+                    out.push((c, r as f32 / scale, 1.6, [0.32, 0.88, 0.72, 0.22]));
+                }
+            }
+            // Severed own structures (roots lost): a red warning ring.
+            if u.army == me && u.role.is_structure() && world.is_severed(u) {
+                out.push((c, (u.radius as f32 / scale).max(1.0) * 1.4, 1.2, [1.0, 0.30, 0.22, 0.55]));
+            }
+            if u.lay.cocoon.is_some() && visible(u) {
+                out.push((c, (u.radius as f32 / scale).max(1.0) * 1.6, 1.4, [0.95, 0.95, 0.90, 0.55]));
+            }
+        }
+        if let Some(l) = world.layers() {
+            for p in &l.patches {
+                if world.are_allies(me, p.army) {
+                    out.push((
+                        (p.pos.0 as f32 / scale, p.pos.1 as f32 / scale),
+                        p.r as f32 / scale,
+                        0.8,
+                        [0.45, 0.85, 0.25, 0.22],
+                    ));
+                }
+            }
+        }
+        for id in &session.selected {
+            let Some(u) = world.unit(*id) else { continue };
+            let charge = world.mutation_charge(u);
+            if charge > 0 {
+                let c = (u.pos.x as f32 / scale, u.pos.y as f32 / scale);
+                let r = (u.radius as f32 / scale).max(1.0) * 1.3 + 0.2 * charge as f32 / 100.0;
+                let col = if world.can_mutate(u) { [1.0, 0.82, 0.25, 0.65] } else { [0.85, 0.70, 0.30, 0.35] };
+                out.push((c, r, 0.6 + charge as f32 / 100.0, col));
+            }
+        }
+    }
+    // Phase 125: salvage hold cargo feedback, Field Depot service rings, drop-off rings, scrapyard radii.
+    if has_salv {
+        let modular_selected =
+            session.selected.iter().filter_map(|id| world.unit(*id)).any(|u| {
+                u.army == me && world.catalog().get(&u.type_id).is_some_and(|t| t.ext.salv.hardpoints.is_some())
+            });
+        let carrier_selected = session
+            .selected
+            .iter()
+            .filter_map(|id| world.unit(*id))
+            .any(|u| u.army == me && world.unit_hold_cap(u) > 0);
+        let deliv_r = world.salvage_rule(me).map(|r| r.delivery_radius).unwrap_or(15 * SCALE) as f32 / scale;
+        for u in world.units().filter(|u| u.alive && u.carried_by.is_none()) {
+            let c = (u.pos.x as f32 / scale, u.pos.y as f32 / scale);
+            let cap = world.unit_hold_cap(u);
+            // Loaded hold ring: visible to everyone for counter-play (sniping loaded haulers).
+            if cap > 0 && u.salv.hold > 0 && visible(u) {
+                let fill = (u.salv.hold as f32 / cap as f32).clamp(0.0, 1.0);
+                let col = if fill >= 0.6 { [1.0, 0.68, 0.16, 0.72] } else { [0.95, 0.72, 0.24, 0.40] };
+                out.push((c, (u.radius as f32 / scale).max(0.8) * 1.35, 0.7 + fill, col));
+            }
+            if let Some(t) = world.catalog().get(&u.type_id) {
+                let sv = &t.ext.salv;
+                if modular_selected && sv.service_radius > 0 && world.are_allies(me, u.army) {
+                    out.push((c, sv.service_radius as f32 / scale, 0.9, [0.95, 0.71, 0.24, 0.38]));
+                }
+                if carrier_selected && sv.drop_off && world.are_allies(me, u.army) {
+                    out.push((c, deliv_r, 0.8, [0.87, 0.42, 0.15, 0.32]));
+                }
+                if sv.auto_reclaim_radius > 0 && world.are_allies(me, u.army) {
+                    out.push((c, sv.auto_reclaim_radius as f32 / scale, 1.1, [0.95, 0.56, 0.18, 0.28]));
+                }
+                if sv.prop_harvest_radius > 0 && world.are_allies(me, u.army) && session.selected.contains(&u.id) {
+                    out.push((c, sv.prop_harvest_radius as f32 / scale, 0.8, [0.90, 0.70, 0.28, 0.25]));
+                }
+            }
         }
     }
     out

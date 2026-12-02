@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- rustborn_land_crawler_t1: Rustborn U-gantry frame, factory glyph, T1 pip. CC-BY-SA-4.0 -->
+  <path d="M4,21 L4,4 L26,4 L26,19.5 L20.5,19.5 L20.5,16.5 L9.5,16.5 L9.5,21 Z" fill="#E8EEF5" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M9.5,14.5 V11.5 H12.2 V9.5 H15 V11.5 H17.5 V7.5 H20.2 V14.5 Z" fill="#12161E"/>
+  <rect x="13.5" y="24.5" width="3" height="2.2" fill="#E8EEF5" stroke="#10141A" stroke-width="0.9"/>
+  
+</svg>

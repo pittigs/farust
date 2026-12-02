@@ -5082,15 +5082,176 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
     cost-efficiency bands are not measured for Bloom (Phase 127 harness extension). The package
     grew to ~30 MB of shipped files (44 kit units at ~320 KB each).
 
-### Phase 125 — Rustborn Salvage Fleets (planned)
-- Scavenger clans with no fixed bases: crawler factories and mobile refineries;
-  economy is mainly reclaim (wrecks and props reclaimed faster and stored in haulers
-  that can be sniped); modular hardpoints swapped at field depots; deployable instead
-  of static turrets; strong in long games on wreck-heavy maps, weak if pinned early.
-- Roster: T1–T3 land/hover/naval, limited air, ACU, one experimental (a moving
-  scrapyard that rebuilds destroyed units from nearby wrecks).
-- Exit: as 124; plus a reclaim-economy check (≥ 50 % of a Rustborn AI's mass from
-  reclaim after 15 min on a standard map).
+### Phase 125 — Rustborn Salvage Fleets (partial: full roster, mechanics and AI done; win rates in band for 2 of 4 pairings on the exit sample, reclaim share 42.7 % < 50 %)
+- Planned: scavenger clans with no fixed bases: crawler factories and mobile refineries;
+  economy mainly reclaim (wrecks and props reclaimed faster and stored in haulers that can be
+  sniped); modular hardpoints swapped at field depots; deployables instead of static turrets;
+  strong in long games on wreck-heavy maps, weak if pinned early. Roster T1–T3 land / hover /
+  naval, limited air, ACU, one experimental (a moving scrapyard that rebuilds destroyed units
+  from nearby wrecks). Exit: as 124, plus ≥ 50 % of a Rustborn AI's mass from reclaim after
+  15 min on a standard map.
+- **Content** (`content/farust-content/`, same package as Bloom): faction file
+  `factions/rustborn/rustborn_faction.bp` (key `rustborn`, category `RUSTBORN`, wire id 5 after
+  Bloom), 57 gameplay blueprints `units/rustborn_*/rustborn_*_unit.bp` generated from one stat
+  table (`src/rustborn/gameplay/gen_rustborn_units.py`, whole-faction / per-tier knobs, tuned
+  values committed), unit strings `loc/us/rustborn_units.lua`, art for every unit. Bloom and FA
+  rosters are unchanged (tested); `gen_bloom_units.py` now only prunes `bloom_*` folders (its
+  output is byte-identical).
+- **Roster** (57 playable; crawler / tapper tiers are upgrades):
+
+  | | T1 | T2 | T3 / Exp |
+  |---|---|---|---|
+  | Command | Foreman (ACU: rivet gun, 1,000 hold, reclaims 3×, drop-off and 12 m hardpoint service; T2 Rig → T3 Rig, Big Gun, Magnet Arm, Cargo Frame, Overclock) | | |
+  | Engineers | Picker (200 hold) | Tinker (400) | Rig Engineer (800) |
+  | Land | Scrap Buggy (scout), Clanker (cannon / flamer hardpoint), Hopper (hover raider), Hauler (1,500 hold, no weapon), Slag Mortar (counter-battery artillery) | Brawler (autocannon / flak / rocket-pod hardpoint), Junk Golem (healed by nearby reclaim), Smoke Truck (16 m radar-stealth field), Magnet Truck (deflector bubble) | Bulldozer, Wreck Cannon (50 mass per shot from hold / storage), Big Hauler (6,000 hold) |
+  | Deployables | Tripod (PD), Flak Tripod, Radar Mast | Flak Tripod T2, Rail Tripod (artillery), Reactor Truck T2 | Reactor Truck T3 |
+  | Air (limited) | Kite (scout), Buzzard (interceptor), Skyhook Lifter (transport) | Junk Bomber (bombs leave 40-mass scrap wrecks), Rotor (guns / AA hardpoint) | Vulture (ASF) |
+  | Naval | Raft (frigate, reclaims sea wrecks, 300 hold), Diver (sub) | Ironclad (deck guns / depth charges hardpoint), Ram Ship | Dreadnought Scrap (regenerating battleship), Salvage Carrier (auto-reclaim 30 m, 4,000 hold, drop-off) |
+  | Mobile factories | Land Crawler T1 (→ T2 carries 4 tripods → T3), Skyhook T1 (hover air factory → T2 → T3 "Skyhook"), Barge T1 (→ T2 "Barge" → T3) | Refinery Crawler (drop-off, +10 % delivered mass anchored, 1,000 storage) | |
+  | Structures | Tapper (→ T2 → T3; 55 % of FA yield after tuning), Generator (25 E/s design value, 85 % after tuning), Field Depot (20 m hardpoint service), Fuel Tank, Scrap Wall (100 % wreck) | Junk Yard (3,000 storage, drop-off, pulps mass props within 40 m at 50 %), Launch Rack (TML) | Interceptor Battery (SMD), Dirty Bomb Silo (nuke) |
+  | Experimental | | | Scrap Leviathan (70k HP; auto-reclaims wrecks within 30 m into a 40k hold; rebuilds Rustborn T1 / T2 units from them at 50 % cost, 4 s each, ≤ 2 per 10 s, foreign / structure wrecks give a Clanker or Brawler; dies into an 80 % wreck + its hold) |
+
+- **Sim** (`src/skirmish/salvage.rs`, generic data hooks; file format in `docs/FACTIONS.md`):
+  faction rule `Mechanics.Salvage = { ReclaimRatePct, WreckRetentionPct, DeliveryRadius,
+  TransferRadius, MobileBuildPct, WreckDiscountPct, WreckDiscountRadius, ScrapReturnPct }`,
+  unit blocks `Salvage`, `Deploy`, `Hardpoints`, enhancement keys `NewHoldCap` /
+  `NewReclaimMultPct`, roster slots `Hauler` / `Refinery` / `FieldDepot` / `JunkYard`.
+  - Holds: reclaim by a unit with `HoldCapacity` goes into its hold (faction rate, 150 % after
+    tuning) instead of storage; at 2 Hz holds pass to haulers within 12 m and are credited at
+    drop-offs within 15 m (only what fits in storage; refinery bonus while anchored). Haulers
+    auto-ferry at 1 Hz (pick up from salvagers, stage near active reclaimers, deliver at half
+    load); a full salvager with no hauler within 80 m delivers itself (`UnitOrder::
+    DeliverHold`). A killed unit drops its hold into its wreck. `RECLAIM` non-builders (Raft)
+    take reclaim orders only with salvage data (FA units carrying the category are unchanged).
+  - Wrecks: kills by a salvage faction leave `WreckRetentionPct` (100 %) instead of 81 %; per-unit
+    `WreckPct` (Scrap Wall 100, Leviathan 80); construction started within 10 m of a wreck costs
+    15 % less mass; `Command::ScrapUnit` turns own non-commander units into 60 % wrecks;
+    `WreckBombMass` projectiles leave scrap wrecks.
+  - Deploy (`Command::Deploy`, modes Factory / Turret / Power / Radar / Refinery): 3–4 s
+    transitions; turrets fire, reactor trucks produce, masts see on radar and refineries give
+    their bonus only when deployed; unanchored mobile factories build at 50 %; a deployed unit
+    given a move order folds first and then moves. Engineer-placed deployables and built crawlers
+    start deployed; factory-rolled ones leave folded. `DEPLOYABLE` + `MOBILE` units keep their
+    structure role (PD / AA / radar / generator / factory) in the roster and the AI.
+  - Hardpoints (`Command::SwapHardpoint`): the unit drives to the nearest Field Depot / Crawler /
+    Foreman service radius, is immobile for 5 s while paying 10 % of its cost like construction,
+    then its weapons are the option's (`refresh_abilities`); the option survives saves (hashed).
+  - Junk Yard prop conversion (1 Hz, mass props only); Leviathan auto-reclaim and rebuild queue.
+  - State is hashed only when non-default (`P125U` per unit); the pass runs only once a salvage
+    faction or unit is in play (`salvage_active`), so FA and Bloom games run no new code path.
+    Saves / rejoin / replays carry it through the command stream (Deploy / SwapHardpoint /
+    ScrapUnit = replay and net tags 33–35, pending-order feedback, audio cue); `StateDump` walks
+    the salvage state. Army telemetry (not hashed): mass from income vs reclaim, swaps, deploys,
+    rebuilds, hold-carriers lost with cargo — printed by `farust skirmish`.
+- **AI** (`src/skirmish_ai/salvage.rs`, four hooks in `skirmish_ai.rs`, driven by the faction's
+  salvage rule and the new `Ai.Salvage = { ReclaimSharePct, ExtraEngineers, SalvagersPerHauler,
+  MaxHaulers }` table): extra salvage engineers; expansion first (only the extra engineers
+  salvage while free extractor spots remain, then 60 % of all engineers); salvage targets scored
+  by wreck mass per distance on the own half / around the gather point, safe on the threat map,
+  else mass props; the idle Foreman reclaims near home; crawlers keep one Hauler per two
+  salvagers (≤ 8); threatened haulers run to the nearest drop-off; Refinery Crawler near the
+  salvage work (T2 builders), a Field Depot at the gather point once hardpoint units exist;
+  crawlers far from home under heavy threat fold and fall back, the refinery follows the
+  salvagers, idle folded deployables anchor; hardpoint loadouts from what was seen (AA for a
+  third of the units when enemy air outweighs own AA, depth charges against seen subs, the
+  short-ranged option against short-ranged armies); the Scrap Leviathan through the Phase 81
+  experimental planner; `Ai.CounterBattery` builds the Slag Mortar against observed enemy
+  artillery (never keyed on the faction). Tried and reverted: counting reclaim as income for the
+  AI's tech / upgrade thresholds made Rustborn over-invest (start point 54 / 62 / 82 / 46 % →
+  26 / 22 / 34 / 20 % on the same seeds).
+- **Balance tooling**: `farust faction-balance --faction rustborn` (Phase 124 harness);
+  `--reclaim-share MINUTES` plays the same matches to that minute and reports the faction's
+  credited mass split (`Army::mass_from_income` vs `mass_from_reclaim`) per pairing / map and
+  per game; `src/rustborn/gameplay/tune_rustborn.py` ((1+1) random search over Rustborn-only
+  knobs incl. faction rule, `Ai.Salvage` and counter-battery numbers; objective = worst
+  pairing's distance from 50 %, or 1.5 × the reclaim shortfall below 52 % if larger).
+- **Exit — win rates, hard AI both sides, 200 games per pairing** (5 maps SCMP_012 / 013 / 016 /
+  019 / 023 × 20 seeds × both sides, 60 min cap, draws are non-wins; `farust --mod
+  content/farust-content faction-balance --faction rustborn --seeds S --json ...`):
+
+  | Rustborn vs | seeds 1–20 (exit sample) | per map 012 / 013 / 016 / 019 / 023 | as army 0 / 1 | seeds 21–40 | held-out 41–60 | all 600 |
+  |---|---|---|---|---|---|---|
+  | UEF | **106–93–1 = 53.0 %** | 35.0 / 85.0 / 0.0 / 60.0 / 85.0 | 46.0 / 60.0 | 112–87–1 = 56.0 % | 113–86–1 = 56.5 % | 55.2 % |
+  | Cybran | **117–83–0 = 58.5 %** ✗ | 25.0 / 87.5 / 5.0 / 75.0 / 100.0 | 59.0 / 58.0 | 102–97–1 = 51.0 % | 102–98–0 = 51.0 % | 53.5 % |
+  | Aeon | **103–97–0 = 51.5 %** | 35.0 / 85.0 / 12.5 / 35.0 / 90.0 | 49.0 / 54.0 | 99–101–0 = 49.5 % | 107–91–2 = 53.5 % | 51.5 % |
+  | Seraphim | **88–109–3 = 44.0 %** ✗ | 10.0 / 67.5 / 2.5 / 42.5 / 97.5 | 39.0 / 49.0 | 89–107–4 = 44.5 % | 88–110–2 = 44.0 % | 44.2 % |
+
+  Not met: on the exit sample Cybran (58.5 %) and Seraphim (44.0 %) are outside 45–55 %; on the
+  held-out seeds UEF (56.5 %) and Seraphim (44.0 %) are. Over all 600 games per pairing UEF,
+  Cybran and Aeon sit inside the band and Seraphim 0.8 points below it. Seeds 1–40 fed tuning
+  decisions; seeds 41–60 never did. Per-game results with hashes:
+  `docs/balance/phase125_rustborn_seeds1-20.json`, `…_seeds21-40.json`,
+  `…_seeds41-60_heldout.json` (each run ~3 min on 20 threads, reproducible bit for bit). First
+  playable version (seeds 1–5): 28 / 34 / 26 / 26 %. Tuned values (committed): mobile combat HP
+  ×1.26 (T2 ×1.05), damage ×1.15 (T1 ×0.95, T3 ×0.9), cost ×0.75 (T1 ×1.05), build time ×0.85,
+  T1 direct-fire range +2 m, Slag Mortar damage ×2.25, extractors 55 % of FA (design 70 %),
+  power 85 %, reclaim 150 % (design 200 %), `Ai.CounterBattery { MinDps 25, FullDps 60, Weight
+  22 }`, `Ai.Salvage { 60 %, 6 extra engineers, 2 salvagers per hauler, 8 haulers }`. Why the
+  band is not closed: the Seraphim and UEF pairings move together under every general lever
+  (HP, damage, cost, range), and counter-battery cannot separate Seraphim from Cybran (lowering
+  MinDps to 14 so it answers Seraphim's ~16 DPS artillery pushed Seraphim to 57–74 % at weights
+  that left Cybran / Aeon at 37–41 %); a further lever (for example a Seraphim-specific
+  observation such as shield or T1 tank composition) was not built.
+- **Exit — reclaim share** (`faction-balance --faction rustborn --reclaim-share 15 --seeds 1-20`,
+  same 800 matchups played to 15:00, `docs/balance/phase125_rustborn_reclaim15_seeds1-20.json`):
+  **42.7 % of Rustborn's credited mass came from reclaim**, pooled over the 512 games still
+  running at 15:00 (288 had ended earlier); per opponent 39.6 / 44.1 / 45.2 / 42.6 % (UEF /
+  Cybran / Aeon / Seraphim); per map 34.5–54.0 %, best on SCMP_013 Winter Duel (48.0–54.0 %);
+  86 of 512 games at ≥ 50 %. **Not met** (≥ 50 %). Mass still in holds is not counted; income is
+  gross extractor + commander production. The map's prop mass (3.9k / 4.6k / 4.4k / 8.2k / 19k on
+  012 / 013 / 016 / 019 / 023, half per side) caps prop reclaim, the opponent's AI reclaims a
+  share of the battlefield wrecks too, and every tuning move that raised the share (lower
+  extractor yield, more salvage engineers) cost win rate.
+- Mechanics in AI play (10 full hard-AI games vs UEF / Aeon on the five maps): reclaim
+  25–59 % of credited mass per game, haulers lost with cargo in 9 of 10 games (0–20 per game),
+  hardpoint swaps in 3 games (3 / 6 / 8), T3 (Wreck Cannon, Bulldozer, Rig Engineer) in 1 game;
+  no factory-rolled deployables (the AI places tripods / flak tripods / radar masts with
+  engineers, which arrive unfolded, so the deploy counter stays 0); no Scrap Leviathan at normal
+  income (as with Bloom's Grove) — with a boosted economy the hard AI fields it at 8:45 and it
+  reclaims and rebuilds (`hard_ai_fields_the_scrap_leviathan_with_the_income_for_it`).
+- UI: Rustborn is selectable in the skirmish / net lobby with the package enabled (Phase 122
+  cycler); build cards from the derived trees; DEPLOY (fold / unfold, anchor / unanchor),
+  HP 1–3 (hardpoint options) and SCRAP orders with loc strings in all 11 languages; HOLD bar and
+  DEPLOYED / FOLDED / DEPLOYING / SWAPPING flags in the unit view; rings for loaded holds
+  (visible to the enemy: hauler sniping), drop-off radius (with a hold-carrier selected),
+  service radius (with a hardpoint unit selected), Leviathan reclaim radius and Junk Yard
+  radius; tooltips show hold, reclaim rate, refinery bonus, service radius, deploy time,
+  hardpoint options and the unit help (`<id>_help`). Order buttons / commands / tooltips are
+  unit-tested (`rustborn_orders_and_tooltips_go_through_the_command_card`); the GPU match view
+  with Rustborn was not played interactively in this phase.
+- Art: the 9 hand-authored core units (merged from `t3/rustborn-core-roster-art`) + 32 units
+  from the roster kit `src/rustborn/kit/author_rustborn_kit.py` (vehicle / walker / tripod /
+  flyer / ship / structure / leviathan archetypes over `rustborn_common.py`, 128² textures,
+  idle / move / deploy / death clips, icons with kit frames for air / naval and nine new glyphs,
+  synthesised select sounds; team-zone size fitted per unit to the importer's 18–30 % target),
+  all imported with `--strict` and zero warnings and covered by
+  `committed_rustborn_units_match_a_fresh_import`. Placeholders (honest list): all 32 kit units
+  are simple archetype art; every Skyhook and Barge tier and the T2 / T3 land crawlers reuse the
+  T1 crawler mesh scaled; Flak Tripods reuse the Tripod; Tapper T2 / T3 and Reactor Trucks reuse
+  the Tapper / Generator meshes scaled; Tinker and Big Hauler reuse Picker / Hauler; no
+  cargo-spill prop, 128² build cards, route overlays, `theme.toml` or radio voice lines.
+- Versions: `RULES_VERSION` 23 → 24 (legacy entry rules 23 = 763ada8, the Phase 124 merge),
+  `PROTOCOL_VERSION` 28 → 29. FA-only and Bloom games are bit-identical to rules 23: `sim-run
+  --ticks 10000` = 35db8f2bd7a6faf2; hard-AI skirmishes SCMP_013 / 019 / 007 / 016 / 002 (FA,
+  with and without the package) and Bloom vs UEF / Cybran / Aeon (SCMP_013 / 019 / 016) give
+  the same results and hashes as a build of 763ada8 with its own package; the Bloom table
+  (`faction-balance --mod content/farust-content`) is unchanged at 48.5 / 55.0 / 52.0 / 54.5 %;
+  `challenge suite` (15 / 15 gold, verified), `balance-parity --quick` (121 / 122 within 5 %),
+  `mission --suite campaign` and `mapscript suite` print identical output on both builds.
+- Tests (`src/skirmish/salvage_tests.rs`, synthetic FA catalog + the in-repo package, no FA data
+  needed): faction / roster loading (roles of mobile factories and deployables, every tier,
+  hover, FA and Bloom rosters unchanged), holds at the faction rate + hold cap + hauler
+  transfer + auto-ferry delivery, dropped cargo and 100 % kill wrecks, crawler anchor / 50 %
+  moving rate / unanchor delay, turret fire only when deployed + fold-to-move, reactor truck
+  power and radar mast radar, hardpoint swap (service point, 10 % cost, 5 s, weapons), scrapper
+  and wreck discount, Junk Yard, Scrap Leviathan reclaim / rebuild cap / death wreck, a full
+  hard-AI Rustborn match 1 thread == 4 threads, mid-game hashes and salvage state equal on 1 and
+  3 threads, FA and Bloom matches unchanged with vs without Rustborn in the package, the codec,
+  save / load to an identical hash, the command card, the Leviathan AI.
+- Leftovers / caveats:
+  - The band and the reclaim check are not met (above). Per-map spread is extreme (SCMP_016:
+    0–12.5 %, SCMP_023: 85–100 %), so Phase 127's per-map band (35–65 %) fails on three maps.
+  - Design simplifications (full list in `docs/FACTIONS.md` "Implementation status").
 
 ### Phase 126 — The Lattice (planned)
 - A distributed machine intelligence. Few expensive node units project control fields;

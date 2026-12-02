@@ -601,11 +601,15 @@ def main():
         lines.append('%s_help="%s"' % (u["id"], esc(u["desc"])))
     with open(os.path.join(loc_dir, "bloom_units.lua"), "w", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
-    for dirpath, _, files in os.walk(root):
-        for fn in files:
-            p = os.path.abspath(os.path.join(dirpath, fn))
-            if p not in keep:
-                os.remove(p)
+    # Only this faction's folders are ours (other factions share units/).
+    for d in sorted(os.listdir(root)):
+        if not d.startswith("bloom_"):
+            continue
+        for dirpath, _, files in os.walk(os.path.join(root, d)):
+            for fn in files:
+                p = os.path.abspath(os.path.join(dirpath, fn))
+                if p not in keep:
+                    os.remove(p)
     print("wrote %d Bloom blueprints under %s" % (len(UNITS), root))
 
 

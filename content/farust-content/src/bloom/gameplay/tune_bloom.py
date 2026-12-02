@@ -111,6 +111,8 @@ def main():
     shutil.copy(os.path.join(PKG, "mod_info.lua"), WORK)
     shutil.copytree(os.path.join(PKG, "factions"), os.path.join(WORK, "factions"),
                     ignore=shutil.ignore_patterns("*.dds", "*.scm", "*.sca", "*.wav", "*.png"))
+    # Other factions in the package (Phase 125 Rustborn) need their blueprints to load.
+    shutil.copytree(os.path.join(PKG, "units"), os.path.join(WORK, "units"))
     faction_src = open(os.path.join(PKG, "factions", "bloom", "bloom_faction.bp")).read()
     log = open(opt["--log"], "a") if opt["--log"] else None
 

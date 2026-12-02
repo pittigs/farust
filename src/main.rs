@@ -1846,6 +1846,38 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
             if a.defeated { "  [defeated]" } else { "" }
         );
     }
+    // Debug aid: `FARUST_DUMP_TYPES=1` lists each army's living units by type.
+    if std::env::var_os("FARUST_DUMP_TYPES").is_some() {
+        for a in world.armies() {
+            let mut by: std::collections::BTreeMap<&str, (u32, u32)> = std::collections::BTreeMap::new();
+            for u in world.units().filter(|u| u.alive && u.army == a.id) {
+                let e = by.entry(u.type_id.as_str()).or_default();
+                e.0 += 1;
+                if !u.orders.is_empty() {
+                    e.1 += 1;
+                }
+            }
+            let list: Vec<String> = by.iter().map(|(k, (n, busy))| format!("{k}x{n}({busy})")).collect();
+            println!("  army {} units: {}", a.id, list.join(" "));
+        }
+    }
+    // Phase 125: salvage economy summary for armies that used it.
+    for a in world.armies() {
+        if a.mass_from_reclaim > 0 || a.salvage_events.iter().any(|&n| n > 0) {
+            let (inc, rec) = (a.mass_from_income / sim::SCALE, a.mass_from_reclaim / sim::SCALE);
+            println!(
+                "  army {} salvage: mass {} income / {} reclaim ({:.1} % reclaim) | swaps={} deploys={} rebuilds={} holds lost={}",
+                a.id,
+                inc,
+                rec,
+                100.0 * rec as f64 / (inc + rec).max(1) as f64,
+                a.salvage_events[0],
+                a.salvage_events[1],
+                a.salvage_events[2],
+                a.salvage_events[3]
+            );
+        }
+    }
     for (i, t) in tier_built.iter().enumerate() {
         println!("  army {i} built by tier: T1={} T2={} T3={} T4={}", t[0], t[1], t[2], t[3]);
     }
