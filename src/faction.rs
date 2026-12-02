@@ -102,6 +102,29 @@ pub struct BiomassRule {
     pub shrink_milli_per_sec: i64,
 }
 
+/// Phase 125 salvage economy rule (Rustborn Salvage Fleets): fast reclaim into unit holds,
+/// delivery to drop-offs (refineries, crawlers, ACU), full wreck retention on kills,
+/// unanchored crawler build rate, wreck-proximity rebuild discount, and on-the-spot scrapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SalvageRule {
+    /// Reclaim rate multiplier (percent of FA rate, e.g. 200 = 2x).
+    pub reclaim_rate_pct: i64,
+    /// Wreck mass retained on kills by this faction (percent of victim mass cost, e.g. 100 vs FA 81).
+    pub wreck_retention_pct: i64,
+    /// Delivery radius around drop-off units (milli, default 15 m).
+    pub delivery_radius: i64,
+    /// Hold-transfer radius between haulers and hold-carriers (milli, default 12 m).
+    pub transfer_radius: i64,
+    /// Build-rate percentage for unanchored mobile factories (default 50).
+    pub mobile_build_pct: i64,
+    /// Mass-cost discount (percent) when starting construction near a wreck (default 15).
+    pub wreck_discount_pct: i64,
+    /// Radius checked for nearby wrecks for the build discount (milli, default 10 m).
+    pub wreck_discount_radius: i64,
+    /// Mass fraction (percent) returned as a wreck when scrapping own units (default 60).
+    pub scrap_return_pct: i64,
+}
+
 /// Movement rule hook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MovementRule {
@@ -138,12 +161,19 @@ pub struct Mechanics {
     pub movement: MovementRule,
     /// Phase 124: biomass layer (`None` = the faction's units ignore biomass).
     pub biomass: Option<BiomassRule>,
+    /// Phase 125: salvage economy (`None` = standard FA direct reclaim).
+    pub salvage: Option<SalvageRule>,
 }
 
 impl Mechanics {
     /// Phase 124: the faction uses a sim layer (root network or biomass).
     pub fn has_layers(&self) -> bool {
         self.construction.is_root_network() || self.biomass.is_some()
+    }
+
+    /// Phase 125: the faction uses salvage holds / haulers / mobile crawlers.
+    pub fn has_salvage(&self) -> bool {
+        self.salvage.is_some()
     }
 }
 
@@ -215,6 +245,11 @@ pub struct RosterSlots {
     pub t3_engineer: String,
     /// Phase 124: network-starting structure (Bloom Root Node) the AI plants.
     pub root_node: String,
+    /// Phase 125: salvage hauler, mobile refinery, hardpoint field depot and prop-converting junk yard.
+    pub hauler: String,
+    pub refinery: String,
+    pub field_depot: String,
+    pub junk_yard: String,
     pub t2_land_units: Vec<String>,
     pub t3_land_units: Vec<String>,
     pub air_units: Vec<String>,
@@ -274,7 +309,11 @@ macro_rules! single_slots {
             ("T2AntiAir", t2_anti_air, AntiAir, Optional),
             ("T2Engineer", t2_engineer, Engineer, Optional),
             ("T3Engineer", t3_engineer, Engineer, Optional),
-            ("RootNode", root_node, NetworkNode, Optional)
+            ("RootNode", root_node, NetworkNode, Optional),
+            ("Hauler", hauler, Mobile, Optional),
+            ("Refinery", refinery, MassStorage, Optional),
+            ("FieldDepot", field_depot, EngStation, Optional),
+            ("JunkYard", junk_yard, MassStorage, Optional)
         )
     };
 }
@@ -583,7 +622,48 @@ fn parse_mechanics(v: &Value) -> Result<Mechanics, String> {
         Some(t @ Value::Table { .. }) => Some(parse_biomass(t)?),
         Some(_) => return Err("Biomass must be a table or 'None'".into()),
     };
-    Ok(Mechanics { economy, construction, movement, biomass })
+    let salvage = match v.get("Salvage") {
+        None => None,
+        Some(Value::Str(s)) if s.eq_ignore_ascii_case("none") => None,
+        Some(t @ Value::Table { .. }) => Some(parse_salvage(t)?),
+        Some(_) => return Err("Salvage must be a table or 'None'".into()),
+    };
+    Ok(Mechanics { economy, construction, movement, biomass, salvage })
+}
+
+/// Phase 125: `Salvage = { ReclaimRatePct, WreckRetentionPct, DeliveryRadius, TransferRadius,
+/// MobileBuildPct, WreckDiscountPct, WreckDiscountRadius, ScrapReturnPct }`.
+fn parse_salvage(t: &Value) -> Result<SalvageRule, String> {
+    let f = |key: &str, d: f64| t.get_f64(key).unwrap_or(d);
+    let reclaim = f("ReclaimRatePct", 200.0);
+    let wreck = f("WreckRetentionPct", 100.0);
+    let delivery = f("DeliveryRadius", 15.0);
+    let transfer = f("TransferRadius", 12.0);
+    let mob_bld = f("MobileBuildPct", 50.0);
+    let disc = f("WreckDiscountPct", 15.0);
+    let disc_r = f("WreckDiscountRadius", 10.0);
+    let scrap = f("ScrapReturnPct", 60.0);
+    if !(10.0..=1000.0).contains(&reclaim)
+        || !(0.0..=200.0).contains(&wreck)
+        || !(1.0..=100.0).contains(&delivery)
+        || !(1.0..=100.0).contains(&transfer)
+        || !(10.0..=100.0).contains(&mob_bld)
+        || !(0.0..=80.0).contains(&disc)
+        || !(0.0..=100.0).contains(&disc_r)
+        || !(0.0..=100.0).contains(&scrap)
+    {
+        return Err("Salvage rule parameters out of range".into());
+    }
+    Ok(SalvageRule {
+        reclaim_rate_pct: reclaim.round() as i64,
+        wreck_retention_pct: wreck.round() as i64,
+        delivery_radius: (delivery * crate::sim::SCALE as f64).round() as i64,
+        transfer_radius: (transfer * crate::sim::SCALE as f64).round() as i64,
+        mobile_build_pct: mob_bld.round() as i64,
+        wreck_discount_pct: disc.round() as i64,
+        wreck_discount_radius: (disc_r * crate::sim::SCALE as f64).round() as i64,
+        scrap_return_pct: scrap.round() as i64,
+    })
 }
 
 /// Phase 124: `Biomass = { RegenPermille = { t1, t2, t3, exp }, IdleMultPct, IdleSeconds,

@@ -550,6 +550,20 @@ pub(crate) fn encode_command(out: &mut Vec<u8>, cmd: &Command) {
             write_ids(out, units);
             out.push(*branch);
         }
+        Command::Deploy { units, deployed } => {
+            out.push(33);
+            write_ids(out, units);
+            out.push(u8::from(*deployed));
+        }
+        Command::SwapHardpoint { units, option } => {
+            out.push(34);
+            write_ids(out, units);
+            out.push(*option);
+        }
+        Command::ScrapUnit { units } => {
+            out.push(35);
+            write_ids(out, units);
+        }
         Command::Teleport { units, x, y } => {
             out.push(31);
             write_ids(out, units);
@@ -695,6 +709,9 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
             Ok(Command::Ferry { transports, from, to, queue: read_u8(data, pos)? != 0 })
         }
         32 => Ok(Command::Mutate { units: read_ids(data, pos)?, branch: read_u8(data, pos)? }),
+        33 => Ok(Command::Deploy { units: read_ids(data, pos)?, deployed: read_u8(data, pos)? != 0 }),
+        34 => Ok(Command::SwapHardpoint { units: read_ids(data, pos)?, option: read_u8(data, pos)? }),
+        35 => Ok(Command::ScrapUnit { units: read_ids(data, pos)? }),
         31 => Ok(Command::Teleport { units: read_ids(data, pos)?, x: read_i64(data, pos)?, y: read_i64(data, pos)? }),
         18 => Ok(Command::Enhance { unit: read_u32(data, pos)?, name: read_str(data, pos)? }),
         19 => Ok(Command::SetRepeat { factories: read_ids(data, pos)?, enabled: read_u8(data, pos)? != 0 }),
@@ -1047,6 +1064,9 @@ mod tests {
             Command::Enhance { unit: 1, name: "Shield".into() },
             Command::Teleport { units: vec![1, 4], x: 51_000, y: -7 },
             Command::Mutate { units: vec![2, 5], branch: 1 },
+            Command::Deploy { units: vec![3, 6], deployed: true },
+            Command::SwapHardpoint { units: vec![4], option: 2 },
+            Command::ScrapUnit { units: vec![9] },
             Command::SetRepeat { factories: vec![7], enabled: true },
             Command::Dock { units: vec![11, 12], staging: 40, queue: true },
             Command::SetAutoRefuel { units: vec![11], enabled: false },

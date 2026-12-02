@@ -329,6 +329,8 @@ pub struct UnitView {
     pub shield: Option<(i64, i64, bool)>,
     /// `(left, max)` fuel ticks of aircraft.
     pub fuel: Option<(u32, u32)>,
+    /// Phase 125: `(held, cap)` reclaimed mass in a salvage hold (milli).
+    pub hold: Option<(i64, i64)>,
     pub vet_level: u8,
     pub kills: u32,
     /// Kills needed for the next veterancy level (`None` at the top).
@@ -456,6 +458,25 @@ impl UnitView {
         if u.teleport_progress > 0 {
             flags.push("TELEPORTING".to_string());
         }
+        // Phase 125: deployable / anchored state and active modular hardpoint.
+        if let Some(t) = t {
+            if t.ext.salv.deploy.is_some() {
+                if u.salv.deploy_timer > 0 {
+                    flags.push(if u.salv.deploy_target { "DEPLOYING" } else { "FOLDING" }.to_string());
+                } else {
+                    flags.push(if u.salv.deployed { "DEPLOYED" } else { "FOLDED" }.to_string());
+                }
+            }
+            if let Some(hp) = &t.ext.salv.hardpoints {
+                if u.salv.swap.is_some() {
+                    flags.push("SWAPPING".to_string());
+                } else if let Some(opt) = hp.options.get(u.salv.hardpoint as usize) {
+                    flags.push(format!("HP:{}", opt.name.to_uppercase()));
+                }
+            }
+        }
+        let hold_cap = world.unit_hold_cap(u);
+        let hold = (hold_cap > 0).then_some((u.salv.hold, hold_cap));
         let missiles = (u.role == Role::MissileSilo || u.enh.missile.is_some()).then_some(u.silo_missiles);
         Some(Self {
             id,
@@ -468,6 +489,7 @@ impl UnitView {
             max_hp: u.max_hp,
             shield: (u.shield_max_hp > 0).then_some((u.shield_hp, u.shield_max_hp, u.shield_on)),
             fuel: (fuel_max > 0).then_some((u.fuel.min(fuel_max), fuel_max)),
+            hold,
             vet_level: u.vet_level,
             kills: u.vet_kills,
             vet_next,

@@ -164,6 +164,40 @@ pub fn infer_role(b: &BpInfo) -> Result<Role, &'static str> {
     if h("MOBILESONAR") {
         return Ok(Role::Radar);
     }
+    // Phase 125: mobile deployables (tripods, mobile factories, reactor trucks, radar masts)
+    // keep their tactical structure role while remaining mobile non-structures in the sim.
+    if h("DEPLOYABLE") && h("MOBILE") {
+        if h("FACTORY") {
+            if h("AIR") {
+                return Ok(Role::AirFactory);
+            }
+            if h("NAVAL") {
+                return Ok(Role::NavalFactory);
+            }
+            return Ok(Role::Factory);
+        }
+        if h("ENERGYPRODUCTION") {
+            return Ok(Role::Generator);
+        }
+        if h("MASSSTORAGE") {
+            return Ok(Role::MassStorage);
+        }
+        if h("ANTIMISSILE") {
+            return Ok(Role::MissileDefense);
+        }
+        if h("TACTICALMISSILEPLATFORM") || h("SILO") {
+            return Ok(Role::MissileSilo);
+        }
+        if h("ANTIAIR") && !h("DIRECTFIRE") && !h("INDIRECTFIRE") {
+            return Ok(Role::AntiAir);
+        }
+        if h("DIRECTFIRE") || h("INDIRECTFIRE") || h("ARTILLERY") {
+            return Ok(Role::PointDefense);
+        }
+        if h("RADAR") || h("INTELLIGENCE") {
+            return Ok(Role::Radar);
+        }
+    }
     if b.is_mobile_kind() {
         if h("EXPERIMENTAL") {
             return Ok(Role::Experimental);
@@ -416,7 +450,9 @@ fn sim_options(
             let Some(Ok(r)) = roles.get(id) else {
                 continue;
             };
-            if matches!(r, Role::Mobile | Role::Engineer) && (mobile_factory || mobile_domain_group(c) == want) {
+            let producible = matches!(r, Role::Mobile | Role::Engineer)
+                || (c.has("DEPLOYABLE") && matches!(r, Role::PointDefense | Role::AntiAir | Role::Radar));
+            if producible && (mobile_factory || mobile_domain_group(c) == want) {
                 out.push(BuildOption {
                     id: id.clone(),
                     tier: c.tier(),
