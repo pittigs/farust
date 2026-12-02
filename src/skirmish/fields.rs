@@ -294,9 +294,6 @@ pub struct FieldLayerState {
     pub grids: BTreeMap<ArmyId, ArmyFieldGrid>,
     pub tethers: Vec<TetherLink>,
     pub dirty: bool,
-    /// Snapshot of `(id, cell_x, cell_y, radius, stunned)` from the last rebuild to trigger
-    /// an immediate rebuild whenever any node moves across cells or changes stun/radius.
-    pub last_sources: Vec<(UnitId, i64, i64, i64, bool)>,
 }
 
 /// Mixes one unit's Phase 126 control-field state into the state hash (only when non-default).
@@ -699,7 +696,6 @@ impl Skirmish {
         let mut primaries: Vec<Source> = Vec::new();
         let mut relays: Vec<(UnitId, ArmyId, (i64, i64), i64)> = Vec::new();
         let mut projectors: Vec<(UnitId, ArmyId, (i64, i64), i64, i64, Option<UnitId>)> = Vec::new();
-        let mut source_snap: Vec<(UnitId, i64, i64, i64, bool)> = Vec::new();
 
         for u in self.units.values() {
             if !u.alive || u.carried_by.is_some() {
@@ -710,7 +706,6 @@ impl Skirmish {
             let relay = t.ext.layer.field.relay_extend;
             if r > 0 {
                 armies.insert(u.army);
-                source_snap.push((u.id, u.pos.x / cell, u.pos.y / cell, r, u.stunned > 0));
                 if u.stunned == 0 {
                     primaries.push(Source {
                         id: u.id,
@@ -723,7 +718,6 @@ impl Skirmish {
                     });
                 }
             } else if relay > 0 {
-                source_snap.push((u.id, u.pos.x / cell, u.pos.y / cell, relay, u.stunned > 0));
                 if u.stunned == 0 {
                     relays.push((u.id, u.army, (u.pos.x, u.pos.y), relay));
                 }
@@ -735,6 +729,13 @@ impl Skirmish {
             }
         }
 
+        // Reuse the previous grids' buffers (same size: the layer grid never changes).
+        let mut old_grids = self
+            .layers
+            .as_mut()
+            .and_then(|l| l.fields.as_mut())
+            .map(|fl| std::mem::take(&mut fl.grids))
+            .unwrap_or_default();
         let mut new_grids: BTreeMap<ArmyId, ArmyFieldGrid> = BTreeMap::new();
         let mut all_tethers: Vec<TetherLink> = Vec::new();
         let mut active_tether_targets: BTreeMap<UnitId, Option<UnitId>> = BTreeMap::new();
@@ -865,7 +866,14 @@ impl Skirmish {
                 root_to_net.insert(r, (k + 1).min(NET_MASK as usize) as u16);
             }
 
-            let mut cells = vec![0u16; w * h];
+            let mut cells = match old_grids.remove(&army) {
+                Some(g) if g.cells.len() == w * h => {
+                    let mut c = g.cells;
+                    c.fill(0);
+                    c
+                }
+                _ => vec![0u16; w * h],
+            };
             let mut net_caps: BTreeMap<u16, i32> = BTreeMap::new();
             let mut cmd_net: u16 = 0;
 
@@ -964,7 +972,6 @@ impl Skirmish {
         if let Some(fl) = self.layers.as_mut().and_then(|l| l.fields.as_mut()) {
             fl.grids = new_grids;
             fl.tethers = all_tethers;
-            fl.last_sources = source_snap;
             fl.dirty = false;
         }
     }
@@ -1026,9 +1033,7 @@ impl Skirmish {
     /// Per-tick control-field pass: residual failover timers, grid rebuilds, out-of-field
     /// drone decay, and periodic combat drone spawners (Swarm Mother / Kernel Swarm Core).
     pub(super) fn step_fields(&mut self) {
-        let Some((cell, mut dirty)) =
-            self.layers.as_deref().and_then(|l| l.fields.as_ref().map(|fl| (l.cell, fl.dirty)))
-        else {
+        let Some(mut dirty) = self.layers.as_deref().and_then(|l| l.fields.as_ref().map(|fl| fl.dirty)) else {
             return;
         };
 
@@ -1044,33 +1049,12 @@ impl Skirmish {
             }
         }
 
-        // 2. Check if periodic cadence hit or any node moved across cells / changed stun / radius.
+        // 2. Rebuild on the faction's cadence (`UpdateTicks`, 5 by default) and right after a
+        //    field-changing event (node spawned / died / stunned / enhanced / warped, tether
+        //    order, residual expired): moving nodes drag their field along at that cadence.
         let min_cadence =
             self.armies.iter().filter_map(|a| self.field_rule(a.id).map(|r| r.update_ticks)).min().unwrap_or(5).max(1);
         let periodic = self.tick == 1 || self.tick.is_multiple_of(min_cadence);
-        if !dirty && !periodic {
-            let prev = &self.fields().unwrap().last_sources;
-            let mut idx = 0usize;
-            for u in self.units.values() {
-                if !u.alive || u.carried_by.is_some() {
-                    continue;
-                }
-                let Some(t) = self.catalog.get(&u.type_id) else { continue };
-                let r = field_radius_of(t, u).max(t.ext.layer.field.relay_extend);
-                if r > 0 {
-                    let cur = (u.id, u.pos.x / cell, u.pos.y / cell, r, u.stunned > 0);
-                    if prev.get(idx) != Some(&cur) {
-                        dirty = true;
-                        break;
-                    }
-                    idx += 1;
-                }
-            }
-            if idx != prev.len() {
-                dirty = true;
-            }
-        }
-
         if dirty || periodic {
             self.rebuild_field_grids();
         }
@@ -1395,6 +1379,9 @@ impl Skirmish {
                 u.path_snap = None;
                 u.cur_speed = 0;
                 u.moving = false;
+            }
+            if self.catalog.get(&self.units[&id].type_id).is_some_and(|t| field_radius_of(t, &self.units[&id]) > 0) {
+                self.fields_mark_dirty();
             }
             let tier_idx = (utier.clamp(1, 3) - 1) as usize;
             if let Some(fg) = self.units.get_mut(&from_gate) {

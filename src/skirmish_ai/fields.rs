@@ -32,6 +32,8 @@ struct Src {
 /// Mobile nodes stand this share of their radius ahead of the drone centroid, towards the
 /// nearest enemy around the front (percent; negative = behind).
 const NODE_LEAD_PCT: i64 = 50;
+/// Land factories keep one mobile node per this many drones (at least one).
+const DRONES_PER_NODE: i64 = 8;
 /// Enemy contacts this close (m) to the drone centroid steer the nodes.
 const FRONT_FOE: i64 = 60;
 /// Drones are leashed to this share of a source's radius beyond it (percent).
@@ -78,10 +80,13 @@ fn offset_side(a: (i64, i64), b: (i64, i64), side: i64) -> (i64, i64) {
 impl Smart {
     /// Tuning override (`FARUST_FIELD_AI=a,b,..` while balancing; index `i`), else `def`.
     fn field_knob(&self, i: usize, def: i64) -> i64 {
-        std::env::var("FARUST_FIELD_AI")
-            .ok()
-            .and_then(|s| s.split(',').nth(i).and_then(|x| x.trim().parse().ok()))
-            .unwrap_or(def)
+        static KNOBS: std::sync::OnceLock<Vec<Option<i64>>> = std::sync::OnceLock::new();
+        let k = KNOBS.get_or_init(|| {
+            std::env::var("FARUST_FIELD_AI")
+                .map(|s| s.split(',').map(|x| x.trim().parse().ok()).collect())
+                .unwrap_or_default()
+        });
+        k.get(i).copied().flatten().unwrap_or(def)
     }
 
     /// Whether this army plays a control-field faction.
@@ -291,7 +296,7 @@ impl Smart {
                 nodes += 1;
             }
         }
-        let want = (1 + drones / 8).min(8);
+        let want = (1 + drones / self.field_knob(3, DRONES_PER_NODE).max(1) as usize).min(8);
         if nodes < want { Some(pick.clone()) } else { choice }
     }
 
