@@ -726,4 +726,83 @@ mod tests {
             .count();
         assert!(dark > 40, "icon contour missing ({dark})");
     }
+
+    /// Re-importing the committed Lattice core roster reproduces every committed engine file with
+    /// zero warnings, and each unit loads back through `load_content_unit`.
+    #[test]
+    fn committed_lattice_roster_matches_a_fresh_import() {
+        use crate::asset_import::UnitClass;
+        let pkg = repo_package();
+        let units = [
+            ("lattice_kernel", UnitClass::Acu, "The Kernel"),
+            ("lattice_walker_node", UnitClass::T1, "Walker Node"),
+            ("lattice_node_pylon", UnitClass::T1, "Node Pylon"),
+            ("lattice_builder_swarm", UnitClass::Swarm, "Builder Swarm"),
+            ("lattice_prism_drone", UnitClass::T1, "Prism Drone"),
+            ("lattice_needle", UnitClass::T1, "Needle"),
+            ("lattice_phase_gate", UnitClass::T3, "Phase Gate"),
+            ("lattice_well", UnitClass::T2, "Lattice Well"),
+            ("lattice_core", UnitClass::T1, "Core"),
+        ];
+        for (id, class, name) in units {
+            let src = pkg.join("src/lattice").join(id);
+            let fresh = crate::asset_import::import_unit_dir(&src, id, "lattice", class, name)
+                .unwrap_or_else(|e| panic!("{id}: import failed: {e}"));
+            assert!(fresh.warnings.is_empty(), "{id} import warnings: {:#?}", fresh.warnings);
+            assert!(fresh.files.len() >= 10, "{id}: {:?}", fresh.files.iter().map(|f| &f.0).collect::<Vec<_>>());
+            for (rel, bytes) in &fresh.files {
+                let committed = std::fs::read(pkg.join(rel))
+                    .unwrap_or_else(|e| panic!("{rel} not committed: {e} (re-run the import)"));
+                if rel.ends_with(".scm") {
+                    let (a, b) =
+                        (crate::scm::ScmMesh::parse(bytes).unwrap(), crate::scm::ScmMesh::parse(&committed).unwrap());
+                    assert_eq!(a.indices, b.indices, "{rel}");
+                    assert_eq!(a.vertices.len(), b.vertices.len(), "{rel}");
+                    for (x, y) in a.vertices.iter().zip(&b.vertices) {
+                        for (p, q) in x.position.iter().chain(&x.normal).zip(y.position.iter().chain(&y.normal)) {
+                            assert!((p - q).abs() < 1e-5, "{rel}");
+                        }
+                    }
+                } else if rel.ends_with(".sca") {
+                    let (a, b) = (
+                        crate::sca::ScaAnimation::parse(bytes).unwrap(),
+                        crate::sca::ScaAnimation::parse(&committed).unwrap(),
+                    );
+                    assert_eq!(a.frames.len(), b.frames.len(), "{rel}");
+                    for (fa, fb) in a.frames.iter().zip(&b.frames) {
+                        for (pa, pb) in fa.bones.iter().zip(&fb.bones) {
+                            for (p, q) in pa
+                                .position
+                                .iter()
+                                .chain(&pa.rotation_wxyz)
+                                .zip(pb.position.iter().chain(&pb.rotation_wxyz))
+                            {
+                                assert!((p - q).abs() < 1e-5, "{rel}");
+                            }
+                        }
+                    }
+                } else if rel.ends_with(".wav") {
+                    let (a, b) = (
+                        crate::asset_import::decode_wav(bytes).unwrap(),
+                        crate::asset_import::decode_wav(&committed).unwrap(),
+                    );
+                    assert_eq!(
+                        (a.sample_rate, a.channels, a.samples.len()),
+                        (b.sample_rate, b.channels, b.samples.len()),
+                        "{rel}"
+                    );
+                    let worst = a.samples.iter().zip(&b.samples).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+                    assert!(worst <= 2.0 / 32768.0, "{rel}: samples differ by {worst}");
+                } else {
+                    assert!(*bytes == committed, "{rel} differs from a fresh import (re-run `farust asset import`)");
+                }
+            }
+            let loaded = crate::asset_import::load_content_unit(&pkg, id)
+                .unwrap_or_else(|e| panic!("{id}: load_content_unit failed: {e}"));
+            assert!(loaded.lods.len() >= 3, "{id}: expected >= 3 LODs");
+            assert!(loaded.clips.iter().any(|c| c.0 == "idle"), "{id}: missing idle clip");
+            assert!(loaded.clips.iter().any(|c| c.0 == "death"), "{id}: missing death clip");
+        }
+        crate::content_pack::check_dir(&pkg).unwrap_or_else(|e| panic!("committed package fails `asset check`: {e}"));
+    }
 }
