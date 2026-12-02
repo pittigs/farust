@@ -16,6 +16,7 @@ mod challenge;
 mod challenge_solutions;
 mod chat;
 mod choke_bench;
+mod coach;
 mod colorblind;
 mod combat;
 mod command_card;
@@ -146,6 +147,10 @@ fn print_usage() {
     eprintln!(
         "  farust achievements list|recompute REPLAY...|record REPLAY...|ids [--army N] [--threads N] [--compare]"
     );
+    eprintln!(
+        "  farust coach <REPLAY> [GAME_DIR] [--player N] [--threads N] [--no-reference] [--thresholds FILE] [--json]"
+    );
+    eprintln!("  farust coach suite [GAME_DIR] [--threads N] [--synthetic] [--json]");
     eprintln!("  farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]");
     eprintln!("  farust inventory [GAME_DIR]");
     eprintln!("  farust list <FILE.scd> [--limit N]");
@@ -523,6 +528,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "mission" => mission::cmd_mission(args),
         "challenge" | "challenges" => challenge::cmd_challenge(args),
         "achievements" | "achievement" => achievements::cmd_achievements(args),
+        "coach" => coach::cmd_coach(args),
         "campaign" => menu::cmd_campaign(args),
         "install-check" => install_check::cmd_install_check(args),
         "first-run" => menu::cmd_first_run(args),
