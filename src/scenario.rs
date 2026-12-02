@@ -11,7 +11,25 @@ pub struct ScenarioMeta {
     pub size: (u32, u32),
     pub map_vfs_path: String,
     pub save_vfs_path: String,
+    pub script_vfs_path: String,
     pub armies: Vec<String>,
+    /// Phase 99: whitespace-separated `Configurations.standard.customprops.ExtraArmies`.
+    pub extra_armies: Vec<String>,
+    /// Phase 99: `ScenarioInfo.AdaptiveMap = true`.
+    pub adaptive_map: bool,
+}
+
+/// Phase 99: map-script file paths and metadata attached to [`crate::skirmish::MapContext`].
+#[derive(Debug, Clone, Default)]
+pub struct MapScriptInfo {
+    pub map_dir: PathBuf,
+    pub game_dir: PathBuf,
+    pub scenario_path: PathBuf,
+    pub save_path: Option<PathBuf>,
+    pub script_path: Option<PathBuf>,
+    pub scenario_type: String,
+    pub extra_armies: Vec<String>,
+    pub adaptive_map: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +62,7 @@ pub struct MapFiles {
     pub dir: PathBuf,
     pub scenario_path: PathBuf,
     pub save_path: Option<PathBuf>,
+    pub script_path: Option<PathBuf>,
     pub scmap_path: Option<PathBuf>,
     /// Phase 24: where the map was discovered.
     pub source: MapSource,
@@ -291,23 +310,39 @@ pub fn map_files_from_dir(
     };
     let vfs = |vfs: &str| resolve_vfs_path(game_dir, vfs).filter(|p| p.is_file());
 
-    let (scmap_path, save_path) = if source == MapSource::Stock {
+    let valid_scmap = |p: Option<PathBuf>| p.filter(|q| std::fs::metadata(q).is_ok_and(|m| m.len() >= 64));
+    let (scmap_path, save_path, script_path) = if source == MapSource::Stock {
         (
             vfs(&meta.map_vfs_path).or_else(|| find_file_by_suffix(&files, ".scmap")),
             vfs(&meta.save_vfs_path).or_else(|| find_file_by_suffix(&files, "_save.lua")),
+            vfs(&meta.script_vfs_path).or_else(|| find_file_by_suffix(&files, "_script.lua")),
         )
     } else {
-        // User maps: prefer the map's own folder over same-named stock paths.
+        // User maps: prefer the map's own folder over same-named stock paths, but if
+        // `map_vfs_path` points to a stock `.scmap` (common in co-op maps whose local `.scmap`
+        // is a tiny symlink stub), resolve via VFS before falling back to a stub file.
         (
-            local(&meta.map_vfs_path)
-                .or_else(|| find_file_by_suffix(&files, ".scmap"))
-                .or_else(|| vfs(&meta.map_vfs_path)),
+            valid_scmap(local(&meta.map_vfs_path))
+                .or_else(|| valid_scmap(find_file_by_suffix(&files, ".scmap")))
+                .or_else(|| vfs(&meta.map_vfs_path))
+                .or_else(|| find_file_by_suffix(&files, ".scmap")),
             local(&meta.save_vfs_path)
                 .or_else(|| find_file_by_suffix(&files, "_save.lua"))
                 .or_else(|| vfs(&meta.save_vfs_path)),
+            local(&meta.script_vfs_path)
+                .or_else(|| find_file_by_suffix(&files, "_script.lua"))
+                .or_else(|| vfs(&meta.script_vfs_path)),
         )
     };
-    Ok(Some(MapFiles { id: id.to_string(), dir: dir.to_path_buf(), scenario_path, save_path, scmap_path, source }))
+    Ok(Some(MapFiles {
+        id: id.to_string(),
+        dir: dir.to_path_buf(),
+        scenario_path,
+        save_path,
+        script_path,
+        scmap_path,
+        source,
+    }))
 }
 
 /// Extracts a zipped map (`.scd` / `.zip`) into `cache/<archive stem>/` (re-extracting when
@@ -449,9 +484,25 @@ pub fn parse_scenario(text: &str, id: &str) -> Result<ScenarioMeta, String> {
 
     let save_vfs_path = info.get("save").and_then(|v| v.as_string()).unwrap_or_default();
 
-    let armies = extract_armies(info);
+    let script_vfs_path = info.get("script").and_then(|v| v.as_string()).unwrap_or_default();
 
-    Ok(ScenarioMeta { id: id.to_string(), name, description, scenario_type, size, map_vfs_path, save_vfs_path, armies })
+    let armies = extract_armies(info);
+    let extra_armies = extract_extra_armies(info);
+    let adaptive_map = matches!(info.get("AdaptiveMap"), Some(LuaVal::Bool(true)));
+
+    Ok(ScenarioMeta {
+        id: id.to_string(),
+        name,
+        description,
+        scenario_type,
+        size,
+        map_vfs_path,
+        save_vfs_path,
+        script_vfs_path,
+        armies,
+        extra_armies,
+        adaptive_map,
+    })
 }
 
 pub fn parse_save_markers_file(path: &Path, armies: &[String]) -> Result<SaveMarkers, String> {
@@ -979,6 +1030,29 @@ fn extract_armies(info: &LuaTable) -> Vec<String> {
     }
 
     armies
+}
+
+fn extract_extra_armies(info: &LuaTable) -> Vec<String> {
+    let raw = info
+        .get("Configurations")
+        .and_then(|v| v.as_table())
+        .and_then(|cfg| cfg.get("standard"))
+        .and_then(|v| v.as_table())
+        .and_then(|std_cfg| std_cfg.get("customprops"))
+        .and_then(|v| v.as_table())
+        .and_then(|props| props.get("ExtraArmies"))
+        .and_then(|v| v.as_string());
+    let Some(s) = raw else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for tok in s.split_whitespace() {
+        if !tok.is_empty() && seen.insert(tok.to_string()) {
+            out.push(tok.to_string());
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone)]

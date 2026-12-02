@@ -876,6 +876,7 @@ mod tests {
             props: Vec::new(),
             markers: Default::default(),
             areas: Default::default(),
+            script_info: None,
         }
     }
 

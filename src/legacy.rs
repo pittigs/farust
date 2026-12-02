@@ -70,6 +70,7 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
     lb(18, "dad35c43077533e0e9ef53e7fef053fdb9089e03", "Phase 98 pathfinding & formations II"),
     lb(19, "3735687785acb0939b4f0be1f00850d955cd5341", "Phase 103 game modes"),
     lb(20, "f5cc24788090e2af0187b7ca2afbf8bd5edb5fa4", "Phase 101 campaign polish"),
+    lb(21, "dda023104a7c09d996c42569dce10718ba5b8ddf", "Phase 101b campaign retune"),
 ];
 
 /// How a replay of `rules` is played.
