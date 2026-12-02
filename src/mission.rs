@@ -760,7 +760,7 @@ fn parse_goal(kind: &str, target: &str) -> Result<UnitGoal, String> {
 }
 
 /// Splits on whitespace, keeping `"quoted strings"` together (quotes stripped).
-fn tokens(s: &str) -> Result<Vec<String>, String> {
+pub(crate) fn tokens(s: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;

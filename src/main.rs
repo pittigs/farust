@@ -1,3 +1,4 @@
+mod achievements;
 mod ai_build;
 mod ai_legacy;
 mod ai_threat;
@@ -515,6 +516,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "map" => cmd_map(args),
         "mission" => mission::cmd_mission(args),
         "challenge" | "challenges" => challenge::cmd_challenge(args),
+        "achievements" | "achievement" => achievements::cmd_achievements(args),
         "campaign" => menu::cmd_campaign(args),
         "install-check" => install_check::cmd_install_check(args),
         "first-run" => menu::cmd_first_run(args),

@@ -742,3 +742,7 @@ pub fn current_profile() -> String {
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| "player".into())
 }
+
+#[cfg(test)]
+#[path = "challenge_tests.rs"]
+mod tests;
