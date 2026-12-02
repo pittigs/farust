@@ -38,6 +38,7 @@ BUILD_TIME_PCT = 100     # build time of mobile combat units
 ARTY_RANGE_ADD = [0.0, 0.0, 0.0]   # metres added to mobile artillery (INDIRECTFIRE) range
 ARTY_DMG = [100, 100, 100]         # mobile artillery damage per shot, per tier (percent)
 RAIDER_SPEED = 100       # T1 raider (Spark) speed, percent
+FIELD_PCT = 100          # control-field radius of every node (mobile, static, commander, experimental)
 
 if os.environ.get("LATTICE_TUNE"):
     import json as _json
@@ -182,15 +183,13 @@ unit("lattice_builder_swarm", "Builder Swarm",
      buildable=["BUILTBYTIER1ENGINEER " + FAC],
      layers=drone_layers(1))
 unit("lattice_assembler", "Assembler",
-     "T2 field-bound engineer. Constructs tier 2 Lattice structures inside a control field.",
+     "T2 engineer with its own power cell (works outside control fields). Constructs tier 2 Lattice structures.",
      "lattice_assembler", tier=2, kind="engineer", hp=560, mass=135, energy=1050, bt=740, speed=2.1, build_rate=13,
-     buildable=["BUILTBYTIER1ENGINEER " + FAC, "BUILTBYTIER2ENGINEER " + FAC],
-     layers=drone_layers(2))
+     buildable=["BUILTBYTIER1ENGINEER " + FAC, "BUILTBYTIER2ENGINEER " + FAC])
 unit("lattice_architect", "Architect",
-     "T3 field-bound engineer. Constructs tier 3 structures and The Conduit inside a control field.",
+     "T3 engineer with its own power cell (works outside control fields). Constructs tier 3 structures and The Conduit.",
      "lattice_architect", tier=3, kind="engineer", hp=1150, mass=380, energy=2900, bt=1450, speed=2.2, build_rate=32,
-     buildable=["BUILTBYTIER1ENGINEER " + FAC, "BUILTBYTIER2ENGINEER " + FAC, "BUILTBYTIER3ENGINEER " + FAC],
-     layers=drone_layers(4))
+     buildable=["BUILTBYTIER1ENGINEER " + FAC, "BUILTBYTIER2ENGINEER " + FAC, "BUILTBYTIER3ENGINEER " + FAC])
 
 # --- Land, Tier 1 ----------------------------------------------------------------------------
 unit("lattice_ping", "Ping",
@@ -396,7 +395,7 @@ unit("lattice_capacitor", "Capacitor",
 
 unit("lattice_node_pylon", "Node Pylon",
      "T1 static control node: projects a 20 m field (30 supply). Upgrades to Node Hub.",
-     "lattice_node_pylon", tier=1, kind="structure", hp=720, mass=115, energy=1100, bt=360, node=True,
+     "lattice_node_pylon", tier=1, kind="structure", hp=720, mass=90, energy=650, bt=260, node=True,
      cats=["NETWORKNODE"], vision=24, upgrades="lattice_node_hub", fp=2,
      layers={"FieldRadius": 20.0, "FieldSupply": 30})
 unit("lattice_node_hub", "Node Hub",
@@ -709,6 +708,8 @@ def build(u):
         out["Enhancements"] = u["enhancements"]
     if u.get("layers"):
         lay = dict(u["layers"])
+        if "FieldRadius" in lay and FIELD_PCT != 100:
+            lay["FieldRadius"] = round(lay["FieldRadius"] * FIELD_PCT / 100.0, 2)
         if "LatticeWell" in lay and WELL_ECO_PCT != 100:
             lw = dict(lay["LatticeWell"])
             lw["MassPerSec"] = round(lw["MassPerSec"] * WELL_ECO_PCT / 100.0, 3)

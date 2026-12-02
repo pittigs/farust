@@ -36,17 +36,12 @@ UnitBlueprint {
         MaxAcceleration = 2.1,
         TurnRate = 120,
     },
-    Help = 'T2 field-bound engineer. Constructs tier 2 Lattice structures inside a control field.',
+    Help = 'T2 engineer with its own power cell (works outside control fields). Constructs tier 2 Lattice structures.',
     SizeX = 0.7,
     SizeY = 0.6,
     SizeZ = 0.8,
     Transport = {
         TransportClass = 2,
-    },
-    FactionLayers = {
-        NeedsField = true,
-        FieldDecay = true,
-        SupplyCost = 2,
     },
     Veteran = {
         Level1 = 6,

@@ -36,6 +36,8 @@ use crate::terrain::HeightField;
 mod abilities;
 #[cfg(test)]
 mod ability_tests;
+#[cfg(test)]
+mod field_tests;
 pub mod fields;
 #[cfg(test)]
 mod layer_tests;
@@ -8858,6 +8860,17 @@ impl Skirmish {
                             return None;
                         }
                         let t = self.unit(e).unwrap();
+                        // Phase 126: a field-bound drone does not chase out of its own field;
+                        // it holds (and fires once the target comes into range).
+                        if self.fields().is_some()
+                            && !self.in_own_field(army, (t.pos.x, t.pos.y))
+                            && self
+                                .catalog
+                                .get(&self.units[&id].type_id)
+                                .is_some_and(|ut| ut.ext.layer.field.needs_field)
+                        {
+                            return None;
+                        }
                         return Some(MoveIntent::Engage {
                             goal: (t.pos.x, t.pos.y),
                             target_vel: t.vel,

@@ -78,7 +78,7 @@ FactionBlueprint {
     Voice = 'aeon',
     Effects = 'aeon',
     Ai = {
-        OpeningAcu = { 'LandFactory', 'RootNode', 'Mex', 'Pgen', 'Mex', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen', 'Pgen' },
+        OpeningAcu = { 'LandFactory', 'RootNode', 'Pgen', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
         -- Generic counter-battery: Focus Drone / Lancet scale with observed enemy artillery DPS.
         CounterBattery = { MinDps = 25, FullDps = 170, Weight = 120, Units = { 'lattice_focus_drone', 'lattice_lancet' } },

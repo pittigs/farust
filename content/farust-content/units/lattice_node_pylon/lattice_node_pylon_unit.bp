@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 115,
-        BuildCostEnergy = 1100,
-        BuildTime = 360,
+        BuildCostMass = 90,
+        BuildCostEnergy = 650,
+        BuildTime = 260,
     },
     General = {
         UnitName = 'Node Pylon',

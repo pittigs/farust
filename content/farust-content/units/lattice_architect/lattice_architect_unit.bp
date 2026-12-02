@@ -36,17 +36,12 @@ UnitBlueprint {
         MaxAcceleration = 2.2,
         TurnRate = 120,
     },
-    Help = 'T3 field-bound engineer. Constructs tier 3 structures and The Conduit inside a control field.',
+    Help = 'T3 engineer with its own power cell (works outside control fields). Constructs tier 3 structures and The Conduit.',
     SizeX = 0.7,
     SizeY = 0.6,
     SizeZ = 0.8,
     Transport = {
         TransportClass = 3,
-    },
-    FactionLayers = {
-        NeedsField = true,
-        FieldDecay = true,
-        SupplyCost = 4,
     },
     Veteran = {
         Level1 = 9,
