@@ -71,6 +71,18 @@ impl Smart {
         self.salvage_target(v, pos(e))
     }
 
+    /// An idle salvage commander's reclaim target: safe wrecks / mass props within 40 m of it,
+    /// near home, while the mass bank has room.
+    pub(super) fn salvage_acu_reclaim(&self, v: &View, acu: &Unit) -> Option<(i64, i64)> {
+        if !salvage_on(v) || v.mass * 10 >= v.mass_cap * 8 {
+            return None;
+        }
+        let ap = pos(acu);
+        let tm = self.tm();
+        v.w.reclaimable_mass_near(ap, 40 * U)
+            .filter(|p| d2(*p, v.start) <= sq(ACU_LEASH) && tm.surface_threat(*p, 12 * U) <= v.p.mex_danger)
+    }
+
     /// Extra engineers a salvage faction keeps (on top of the build quota): `Ai.Salvage.
     /// ExtraEngineers` plus one per 15 mass/s of income.
     pub(super) fn salvage_extra_engineers(v: &View) -> usize {

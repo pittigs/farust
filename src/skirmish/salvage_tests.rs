@@ -51,7 +51,7 @@ fn add_wreck(w: &mut Skirmish, type_id: &str, at: (i64, i64), mass: i64) -> Unit
     id
 }
 
-fn unit<'a>(w: &'a Skirmish, id: UnitId) -> &'a Unit {
+fn unit(w: &Skirmish, id: UnitId) -> &Unit {
     w.unit(id).expect("unit alive")
 }
 

@@ -15,6 +15,11 @@ use super::*;
 /// Work units per hardpoint-swap tick at full resource payment.
 const SWAP_RATE: i64 = 1_000;
 
+/// `(id, army, position, radius, capacity or bonus)` snapshot of a hauler / drop-off.
+type HoldSite = (UnitId, ArmyId, (i64, i64), i64, i64);
+/// `(army, position, radius, rate, yield percent)` of a prop harvester.
+type Harvester = (ArmyId, (i64, i64), i64, i64, i64);
+
 /// Type id of the scrap wrecks dropped by `WreckBombMass` projectiles (no catalog unit).
 pub const SCRAP_WRECK_TYPE: &str = "SALVAGE_SCRAP";
 
@@ -830,7 +835,7 @@ impl Skirmish {
             return;
         }
         // Snapshot haulers and drop-offs once per pass (ascending UnitId).
-        let haulers: Vec<(UnitId, ArmyId, (i64, i64), i64, i64)> = self
+        let haulers: Vec<HoldSite> = self
             .units
             .values()
             .filter(|u| u.alive && u.carried_by.is_none())
@@ -839,7 +844,7 @@ impl Skirmish {
                 t.ext.salv.is_hauler.then_some((u.id, u.army, (u.pos.x, u.pos.y), u.radius, self.unit_hold_cap(u)))
             })
             .collect();
-        let dropoffs: Vec<(UnitId, ArmyId, (i64, i64), i64, i64)> = self
+        let dropoffs: Vec<HoldSite> = self
             .units
             .values()
             .filter(|u| u.alive && u.carried_by.is_none())
@@ -1134,7 +1139,7 @@ impl Skirmish {
         if self.props.is_empty() {
             return;
         }
-        let harvesters: Vec<(ArmyId, (i64, i64), i64, i64, i64)> = self
+        let harvesters: Vec<Harvester> = self
             .units
             .values()
             .filter(|u| u.alive && u.carried_by.is_none() && u.stunned == 0)

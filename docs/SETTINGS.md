@@ -47,6 +47,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | Variable | What |
 |---|---|
 | `FARUST_PROFILE_EXIT` | print the profiler span table on exit |
+| `FARUST_DUMP_TYPES` | `skirmish` prints each army's living units by type at the end |
 | `FARUST_PARTICLES` | =cpu forces the CPU particle fallback |
 | `FARUST_CPU_PARTICLES` | slot budget of the CPU particle fallback |
 | `FARUST_CULL` | =cpu forces CPU frustum culling |

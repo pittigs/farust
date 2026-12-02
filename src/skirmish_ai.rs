@@ -2846,6 +2846,13 @@ impl Smart {
             self.issue_builds(v, acu.id, items, out);
             return;
         }
+        // Phase 125: a salvage faction's commander reclaims nearby (it is its own drop-off).
+        if let Some(wp) = self.salvage_acu_reclaim(v, acu)
+            && out.push(Command::Reclaim { units: vec![acu.id], x: wp.0, y: wp.1, queue: false })
+        {
+            self.mark(&[acu.id], tick);
+            return;
+        }
         // Phase 101b (campaign): the commander only assists work inside its leash — it followed
         // an engineer 300 m off Op 4's plateau into a T3 tank that killed it.
         let near = campaign(v.w).then_some((v.start, ACU_LEASH));

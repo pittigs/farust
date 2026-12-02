@@ -532,11 +532,33 @@ Phase 124 additions (generic, for Phases 125–126 too):
 - A mod / content package may ship `loc/<LANG>/*.lua` string tables (loaded like the loose
   `loc/` folders of the game directory).
 
+Phase 125 additions (generic salvage hooks; `src/skirmish/salvage.rs`):
+
+- `Mechanics.Salvage = { ReclaimRatePct, WreckRetentionPct, DeliveryRadius, TransferRadius,
+  MobileBuildPct, WreckDiscountPct, WreckDiscountRadius, ScrapReturnPct }`: the faction's
+  reclaim rate, the wreck value of units it kills (FA 81 %), the radius in which holds are
+  delivered to drop-offs / handed to haulers, the build rate of unanchored mobile factories,
+  the discount for starting construction near a wreck, and what scrapping returns.
+- `Ai.Salvage = { ReclaimSharePct, ExtraEngineers, SalvagersPerHauler, MaxHaulers }`: how the
+  AI plays it (defaults 60 / 3 / 3 / 8).
+- Roster slots `Hauler`, `Refinery` (role `MassStorage`), `FieldDepot` (role `EngStation`),
+  `JunkYard`.
+- Unit blueprints: `Salvage = { HoldCapacity, ReclaimMultPct, DropOff, DeliveryBonusPct,
+  IsHauler, ServiceRadius, PropHarvestRadius, PropHarvestRate, PropHarvestYieldPct,
+  AutoReclaimRadius, AutoReclaimRate, WreckPct, ReclaimHealRadius, AmmoMassPerShot,
+  WreckBombMass, Rebuild = { Radius, CostPct, Seconds, MaxTier, CapPerWindow, WindowSeconds,
+  FallbackT1, FallbackT2 } }`, `Deploy = { Mode = 'Factory' | 'Turret' | 'Power' | 'Radar' |
+  'Refinery', Seconds, StartDeployed, MovingBuildPct }` (category `DEPLOYABLE` + `MOBILE` keeps
+  the structure role of a mobile unit), `Hardpoints = { CostPct, SwapSeconds, Options = { {
+  Name, Weapon = { .. } }, .. } }` (option 0 = default loadout), `Transport.CargoSlots` for land
+  carriers. Enhancement keys `NewHoldCap`, `NewReclaimMultPct`.
+- Commands `Deploy`, `SwapHardpoint`, `ScrapUnit` (replay / net tags 33–35).
+
 Roster slots: `Commander Factory Extractor Generator PointDefense Radar Engineer LandUnits`
 (required, directly or through `Base`), `AirFactory NavalFactory Hydro MassStorage EnergyStorage
 Shield AntiAir TacticalMissile StrategicMissile TacticalDefense StrategicDefense Experimental
 T2/T3LandFactory T2/T3AirFactory T2/T3NavalFactory T2/T3Extractor T2/T3Generator T3Shield
-T2AntiAir T2/T3Engineer RootNode T2LandUnits T3LandUnits AirUnits NavalUnits ExtraProducible
+T2AntiAir T2/T3Engineer RootNode Hauler Refinery FieldDepot JunkYard T2LandUnits T3LandUnits AirUnits NavalUnits ExtraProducible
 ExtraBuildable`. Build trees per factory / engineer tier are not listed: they are derived from
 the units' `BuildableCategory` (Phase 24) within the faction's `Category`, so a mod faction's own
 unit blueprints (with Phase 89 buffs, auras, teleport, enhancement weapons) join it through their
