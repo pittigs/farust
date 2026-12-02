@@ -13,8 +13,9 @@ of every phase are in `docs/PLAN.md`.
 - Phase 99: custom-map `_script.lua` compatibility subset — pure-Rust sandboxed deterministic
   Lua 5.0-dialect interpreter (`src/lua_vm.rs`, `src/map_script.rs`) stepped inside the sim tick
   with ScenarioUtilities, ScenarioFramework, SimObjectives, EntropyLib, Adaptive Maps, survival,
-  and co-op scenario support; unsupported calls tracked per map (`farust mapscript fetch|check|report|suite`),
-  surfaced in the HUD/log, and verified lockstep-synced across 1t/Nt, replays, saves, and multiplayer.
+  and co-op scenario support; unsupported calls and `--trace` event timelines tracked per map
+  (`farust mapscript fetch|check|report|suite`), surfaced in the HUD/log, and verified
+  lockstep-synced across 1t/Nt, replays, saves, and multiplayer.
 
 ### rules v18 — v21 (protocol v25–26, replay header v7, settings schema 13–14)
 

@@ -759,6 +759,9 @@ pub const RULES_VERSION: u32 = 22;
 #[derive(Debug, Clone)]
 pub struct ScriptUnitDeath {
     pub id: UnitId,
+    pub army: ArmyId,
+    pub type_id: String,
+    pub is_commander: bool,
     pub killer_unit: Option<UnitId>,
 }
 
@@ -4165,6 +4168,15 @@ impl Skirmish {
         mat[b as usize][a as usize] = rel;
     }
 
+    /// Phase 99: sets one-way diplomatic relation (`SetAllianceOneWay`) from `a` toward `b`.
+    pub fn set_alliance_one_way(&mut self, a: ArmyId, b: ArmyId, rel: u8) {
+        if a == b || (a as usize) >= self.armies.len() || (b as usize) >= self.armies.len() {
+            return;
+        }
+        let mat = self.alliances.get_or_insert([[ALLIANCE_DEFAULT; MAX_ARMIES]; MAX_ARMIES]);
+        mat[a as usize][b as usize] = rel;
+    }
+
     /// Phase 99: updates `options.victory` from a map script (e.g. `ScenarioInfo.Options.Victory = 'sandbox'`).
     pub fn set_victory_condition(&mut self, victory: VictoryCondition) {
         self.options.victory = victory;
@@ -4354,12 +4366,33 @@ impl Skirmish {
         self.units.get_mut(&id).filter(|u| u.alive)
     }
 
-    /// Phase 99: updates `u.eco` from `SetProductionPerSecondMass`/`Energy` / `SetConsumptionPerSecondEnergy`.
+    /// Phase 99: reads a unit's current per-tick `[mass, energy, mass_cap, energy_cap]` array.
+    pub fn script_unit_eco(&self, id: UnitId) -> Option<[i64; 4]> {
+        self.units.get(&id).map(|u| u.eco)
+    }
+
+    /// Phase 99: updates `u.eco` from `SetProductionPerSecondMass`/`Energy`.
     pub fn script_set_unit_eco(&mut self, id: UnitId, idx: usize, val_per_tick: i64) {
         if let Some(u) = self.units.get_mut(&id)
             && idx < 4
         {
             u.eco[idx] = val_per_tick;
+        }
+    }
+
+    /// Phase 99: updates energy/mass consumption without erasing positive production when set to 0.
+    pub fn script_set_unit_consumption(&mut self, id: UnitId, idx: usize, cons_per_tick: i64) {
+        if let Some(u) = self.units.get_mut(&id)
+            && idx < 4
+        {
+            let c = cons_per_tick.abs();
+            if c == 0 {
+                if u.eco[idx] < 0 {
+                    u.eco[idx] = 0;
+                }
+            } else {
+                u.eco[idx] = -c;
+            }
         }
     }
 
@@ -9972,10 +10005,18 @@ impl Skirmish {
                     .and_then(|t| self.unit(t))
                     .and_then(|u| self.catalog.get(&u.type_id))
                     .is_some_and(|ty| ty.ext.categories.iter().any(|c| c == "SUBMERSIBLE"));
-            let (my_height, my_heading, my_heading_init, my_breakoff, my_bomber) = {
+            let (my_height, my_heading, my_heading_init, my_breakoff, my_bomber, my_plain_move) = {
                 let me = &self.units[&id];
-                (me.height, me.heading_mrad, me.heading_init, me.air_breakoff_ticks, me.motion.bomber)
+                (
+                    me.height,
+                    me.heading_mrad,
+                    me.heading_init,
+                    me.air_breakoff_ticks,
+                    me.motion.bomber,
+                    matches!(me.orders.front(), Some(UnitOrder::Move { .. })),
+                )
             };
+            let bomber_plain_move_hold = self.map_script.is_some() && my_bomber && my_plain_move;
             let n = self.units[&id].weapons.len();
             for wi in 0..n {
                 // Phase 29: turrets slew toward the current target (also while reloading)
@@ -10001,7 +10042,7 @@ impl Skirmish {
                                 aimed = false;
                             }
                         }
-                        if my_breakoff > 0 && my_bomber && !t_air {
+                        if (my_breakoff > 0 && my_bomber && !t_air) || (bomber_plain_move_hold && !t_air) {
                             aimed = false;
                         }
                     }
@@ -10668,7 +10709,13 @@ impl Skirmish {
                 }
             };
             if died && track_script_deaths {
-                self.script_unit_deaths.push(ScriptUnitDeath { id: *id, killer_unit });
+                self.script_unit_deaths.push(ScriptUnitDeath {
+                    id: *id,
+                    army,
+                    type_id: type_id.clone(),
+                    is_commander: role == Role::Commander,
+                    killer_unit,
+                });
             }
             if died && naval {
                 self.naval_lost += 1;

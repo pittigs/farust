@@ -28,6 +28,7 @@ use crate::skirmish::{
 const MAX_LOG_LINES: usize = 256;
 const MAX_ANNOUNCEMENTS: usize = 64;
 const MAX_THREAD_ERRORS: usize = 32;
+const MAX_TRACE_EVENTS: usize = 512;
 
 /// Native IDs registered by the map-script host (starting at `HOST_NATIVE_BASE`).
 const N_IMPORT: NativeId = HOST_NATIVE_BASE;
@@ -94,6 +95,7 @@ const N_HOST_OBJ_UPDATE: NativeId = HOST_NATIVE_BASE + 60;
 const N_HOST_UNSUPPORTED: NativeId = HOST_NATIVE_BASE + 61;
 const N_HOST_DEFAULT_RES: NativeId = HOST_NATIVE_BASE + 62;
 const N_CREATE_INITIAL_UNIT: NativeId = HOST_NATIVE_BASE + 63;
+const N_SET_ALLIANCE_ONE_WAY: NativeId = HOST_NATIVE_BASE + 64;
 
 // Unit methods
 const N_UNIT_GET_ID: NativeId = HOST_NATIVE_BASE + 70;
@@ -202,11 +204,27 @@ pub struct ScriptReport {
     pub thread_errors: Vec<String>,
     pub announcements: Vec<(u64, String)>,
     pub objectives: Vec<ScriptObjective>,
+    pub enemy_units_spawned: u32,
+    pub ally_units_spawned: u32,
+    pub wave_bursts: u32,
+    pub first_enemy_spawn_tick: Option<u64>,
+    pub last_enemy_spawn_tick: Option<u64>,
+    pub acu_deaths: Vec<(u64, String)>,
+    pub def_unit_deaths: Vec<(u64, String)>,
+    pub trace: Vec<(u64, String)>,
 }
 
 impl ScriptReport {
     pub fn unsupported_total(&self) -> u64 {
         self.unsupported_calls.values().map(|&c| u64::from(c)).sum()
+    }
+
+    pub fn objectives_completed(&self) -> usize {
+        self.objectives.iter().filter(|o| o.status == ScriptObjStatus::Complete).count()
+    }
+
+    pub fn objectives_failed(&self) -> usize {
+        self.objectives.iter().filter(|o| o.status == ScriptObjStatus::Failed).count()
     }
 }
 
@@ -610,6 +628,15 @@ pub struct ScriptState {
     pub allied_victory: u16,
     pub resources_cleared: bool,
     pub current_tick: u64,
+    pub enemy_units_spawned: u32,
+    pub ally_units_spawned: u32,
+    pub wave_bursts: u32,
+    pub first_enemy_spawn_tick: Option<u64>,
+    pub last_enemy_spawn_tick: Option<u64>,
+    pub last_burst_tick: Option<u64>,
+    pub acu_deaths: Vec<(u64, String)>,
+    pub def_unit_deaths: Vec<(u64, String)>,
+    pub trace: Vec<(u64, String)>,
 }
 
 impl ScriptState {
@@ -623,10 +650,49 @@ impl ScriptState {
         }
     }
 
+    fn push_trace(&mut self, tick: u64, msg: String) {
+        if self.trace.len() < MAX_TRACE_EVENTS {
+            self.trace.push((tick, msg));
+        }
+    }
+
+    fn army_label(&self, army: ArmyId) -> &str {
+        self.army_names.get(army as usize).map(String::as_str).unwrap_or("?")
+    }
+
+    fn record_script_spawn(&mut self, tick: u64, army: ArmyId, bp: &str, hostile_to_players: bool) {
+        if hostile_to_players {
+            self.enemy_units_spawned = self.enemy_units_spawned.saturating_add(1);
+            // Ignore tick-0 setup spawns (dummy ACUs, gates, static bases) when timing wave bursts
+            // so `first_enemy_spawn_tick` and `wave_bursts` reflect actual post-init enemy waves.
+            if tick > 0 {
+                if self.first_enemy_spawn_tick.is_none() {
+                    self.first_enemy_spawn_tick = Some(tick);
+                }
+                self.last_enemy_spawn_tick = Some(tick);
+                let is_new_burst = match self.last_burst_tick {
+                    None => true,
+                    Some(prev) => tick >= prev.saturating_add(50),
+                };
+                if is_new_burst {
+                    self.wave_bursts = self.wave_bursts.saturating_add(1);
+                    self.last_burst_tick = Some(tick);
+                    let aname = self.army_label(army).to_string();
+                    let wb = self.wave_bursts;
+                    let tot = self.enemy_units_spawned;
+                    self.push_trace(tick, format!("wave burst #{wb}: army={aname} bp={bp} (enemy_spawned={tot})"));
+                }
+            }
+        } else {
+            self.ally_units_spawned = self.ally_units_spawned.saturating_add(1);
+        }
+    }
+
     fn push_announcement(&mut self, tick: u64, msg: String) {
         if msg.trim().is_empty() {
             return;
         }
+        self.push_trace(tick, format!("announce: {}", msg.trim()));
         if self.announcements.len() >= MAX_ANNOUNCEMENTS {
             self.announcements.remove(0);
         }
@@ -674,6 +740,14 @@ impl MapScriptRuntime {
             thread_errors: self.state.thread_errors.clone(),
             announcements: self.state.announcements.clone(),
             objectives: self.state.objectives.clone(),
+            enemy_units_spawned: self.state.enemy_units_spawned,
+            ally_units_spawned: self.state.ally_units_spawned,
+            wave_bursts: self.state.wave_bursts,
+            first_enemy_spawn_tick: self.state.first_enemy_spawn_tick,
+            last_enemy_spawn_tick: self.state.last_enemy_spawn_tick,
+            acu_deaths: self.state.acu_deaths.clone(),
+            def_unit_deaths: self.state.def_unit_deaths.clone(),
+            trace: self.state.trace.clone(),
         }
     }
 
@@ -718,11 +792,18 @@ impl MapScriptRuntime {
         let script_bytes = std::fs::read(script_path).map_err(|e| format!("read {}: {e}", script_path.display()))?;
         let script_src = String::from_utf8_lossy(&script_bytes).into_owned();
 
+        let is_coop = info.scenario_type.eq_ignore_ascii_case("campaign_coop")
+            || info.scenario_type.eq_ignore_ascii_case("campaign");
         // Remove tick-0 ACUs from scripted extra/civilian armies before OnPopulate runs.
+        // Co-op/campaign scenarios (`InitializeScenarioArmies`) spawn player commanders via
+        // `SpawnCommander` and control victory/defeat exclusively via `EndOperation` (`Sandbox`).
         for a in 0..prepared.setups.len().min(MAX_ARMIES) {
-            if ((prepared.scripted_mask >> a) & 1) != 0 {
+            if is_coop || ((prepared.scripted_mask >> a) & 1) != 0 {
                 world.remove_initial_commander(a as ArmyId);
             }
+        }
+        if is_coop {
+            world.set_victory_condition(VictoryCondition::Sandbox);
         }
 
         let mut rt = Self::build_runtime(world, info, &map.map_id, prepared, extra_options)?;
@@ -870,6 +951,15 @@ impl MapScriptRuntime {
             allied_victory: 0,
             resources_cleared: false,
             current_tick: 0,
+            enemy_units_spawned: 0,
+            ally_units_spawned: 0,
+            wave_bursts: 0,
+            first_enemy_spawn_tick: None,
+            last_enemy_spawn_tick: None,
+            last_burst_tick: None,
+            acu_deaths: Vec::new(),
+            def_unit_deaths: Vec::new(),
+            trace: Vec::new(),
         };
         let mut rt = Self { vm, state, outcome: None };
         rt.install_api_globals_and_modules(world).map_err(|e| e.to_string())?;
@@ -897,6 +987,7 @@ impl MapScriptRuntime {
             ("ListArmies", N_LIST_ARMIES),
             ("GetArmyBrain", N_GET_ARMY_BRAIN),
             ("SetAlliance", N_SET_ALLIANCE),
+            ("SetAllianceOneWay", N_SET_ALLIANCE_ONE_WAY),
             ("SetAlliedVictory", N_SET_ALLIED_VICTORY),
             ("SetArmyColor", N_SET_ARMY_COLOR),
             ("SetArmyEconomy", N_SET_ARMY_ECONOMY),
@@ -1316,13 +1407,36 @@ impl MapScriptRuntime {
                     for i in 1..=n {
                         if let Val::Table(entry) = self.vm.tables[opt_list as usize].get_int(i) {
                             let key = self.vm.tables[entry as usize].get_str("key");
-                            let def_idx = self.vm.tables[entry as usize].get_str("default").as_i64().unwrap_or(1);
+                            let def_val = self.vm.tables[entry as usize].get_str("default");
                             if let (Val::Str(kname), Val::Table(vals_tbl)) =
                                 (key, self.vm.tables[entry as usize].get_str("values"))
-                                && let Val::Table(chosen) = self.vm.tables[vals_tbl as usize].get_int(def_idx)
                             {
-                                let kval = self.vm.tables[chosen as usize].get_str("key");
-                                let _ = self.vm.rawset_str(si_opts, &kname, kval);
+                                let chosen_key = def_val
+                                    .as_i64()
+                                    .and_then(|idx| {
+                                        if let Val::Table(chosen) = self.vm.tables[vals_tbl as usize].get_int(idx) {
+                                            Some(self.vm.tables[chosen as usize].get_str("key"))
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .or_else(|| {
+                                        // Some maps (e.g. survival_5thdimension) set `default` to the option's
+                                        // `key` value directly (e.g. `default = 150`) rather than a 1-based index.
+                                        let vn = self.vm.tables[vals_tbl as usize].getn();
+                                        for j in 1..=vn {
+                                            if let Val::Table(ch) = self.vm.tables[vals_tbl as usize].get_int(j) {
+                                                let k = self.vm.tables[ch as usize].get_str("key");
+                                                if k == def_val {
+                                                    return Some(k);
+                                                }
+                                            }
+                                        }
+                                        if !matches!(def_val, Val::Nil) { Some(def_val.clone()) } else { None }
+                                    });
+                                if let Some(kval) = chosen_key {
+                                    let _ = self.vm.rawset_str(si_opts, &kname, kval);
+                                }
                             }
                         }
                     }
@@ -1434,10 +1548,21 @@ impl MapScriptRuntime {
         let deaths = world.take_script_unit_deaths();
         for d in deaths {
             self.state.dead_units.insert(d.id);
+            if d.is_commander {
+                let aname = self.state.army_label(d.army).to_string();
+                self.state.acu_deaths.push((tick, aname.clone()));
+                self.state.push_trace(tick, format!("ACU killed: {aname} ({}, id={})", d.type_id, d.id));
+            }
             if let Some(utid) = self.state.unit_tables.remove(&d.id) {
                 // Only fire if script explicitly installed an own `OnKilled` handler on the unit table!
                 let hook = self.vm.rawget(utid, &Val::Str("OnKilled".into()));
                 if !matches!(hook, Val::Nil) {
+                    let aname = self.state.army_label(d.army).to_string();
+                    self.state.def_unit_deaths.push((tick, format!("{}:{}", aname, d.type_id)));
+                    self.state.push_trace(
+                        tick,
+                        format!("script-watched unit killed (OnKilled): {aname} {} id={}", d.type_id, d.id),
+                    );
                     let instigator = d
                         .killer_unit
                         .and_then(|kid| self.ensure_unit_table(kid).ok().map(Val::Table))
@@ -1758,8 +1883,8 @@ impl<'a> ScriptHost<'a> {
         vm.rawset_str(tbl, "Categories", Val::Table(cats))?;
         vm.rawset_str(tbl, "CategoriesHash", Val::Table(cats_hash))?;
         let def = vm.alloc_table()?;
-        vm.rawset_str(def, "MaxHealth", Val::num(t.max_hp as f64))?;
-        vm.rawset_str(def, "Health", Val::num(t.max_hp as f64))?;
+        vm.rawset_str(def, "MaxHealth", Val::num(t.max_hp as f64 / SCALE as f64))?;
+        vm.rawset_str(def, "Health", Val::num(t.max_hp as f64 / SCALE as f64))?;
         vm.rawset_str(tbl, "Defense", Val::Table(def))?;
         let eco = vm.alloc_table()?;
         vm.rawset_str(eco, "BuildCostMass", Val::num(t.cost_mass as f64 / SCALE as f64))?;
@@ -1948,7 +2073,7 @@ impl<'a> NativeHost for ScriptHost<'a> {
                     .unwrap_or(Val::Nil);
                 Ok(NativeResult::Values(vec![v]))
             }
-            N_SET_ALLIANCE => {
+            N_SET_ALLIANCE | N_SET_ALLIANCE_ONE_WAY => {
                 if let (Some(a), Some(b)) = (self.state.resolve_army(&a0), self.state.resolve_army(&a1)) {
                     let rel = match a2.to_lua_string().to_ascii_lowercase().as_str() {
                         "ally" => ALLIANCE_ALLY,
@@ -1956,7 +2081,11 @@ impl<'a> NativeHost for ScriptHost<'a> {
                         "neutral" => ALLIANCE_NEUTRAL,
                         _ => ALLIANCE_NEUTRAL,
                     };
-                    self.world.set_alliance(a, b, rel);
+                    if id == N_SET_ALLIANCE_ONE_WAY {
+                        self.world.set_alliance_one_way(a, b, rel);
+                    } else {
+                        self.world.set_alliance(a, b, rel);
+                    }
                 }
                 Ok(NativeResult::Values(Vec::new()))
             }
@@ -2042,6 +2171,12 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 let pos = ((x * SCALE as f64).round() as i64, (z * SCALE as f64).round() as i64);
                 let h_mrad = (heading * 1000.0).round() as i64;
                 if let Some(uid) = self.world.script_spawn_unit(army, &bp, pos, h_mrad) {
+                    let is_scripted = ((self.state.scripted_mask >> army) & 1) != 0;
+                    let hostile = is_scripted
+                        && (0..MAX_ARMIES).any(|p| {
+                            ((self.state.player_mask >> p) & 1) != 0 && self.world.are_enemies(p as ArmyId, army)
+                        });
+                    self.state.record_script_spawn(self.world.tick(), army, &bp, hostile);
                     let tid = self.ensure_unit_table(vm, uid)?;
                     Ok(NativeResult::Values(vec![Val::Table(tid)]))
                 } else {
@@ -2055,6 +2190,12 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 let bp = a1.to_lua_string();
                 let pos = self.world.army(army).map(|a| a.start).unwrap_or((0, 0));
                 if let Some(uid) = self.world.script_spawn_unit(army, &bp, pos, 0) {
+                    let is_scripted = ((self.state.scripted_mask >> army) & 1) != 0;
+                    let hostile = is_scripted
+                        && (0..MAX_ARMIES).any(|p| {
+                            ((self.state.player_mask >> p) & 1) != 0 && self.world.are_enemies(p as ArmyId, army)
+                        });
+                    self.state.record_script_spawn(self.world.tick(), army, &bp, hostile);
                     let tid = self.ensure_unit_table(vm, uid)?;
                     Ok(NativeResult::Values(vec![Val::Table(tid)]))
                 } else {
@@ -2306,6 +2447,7 @@ impl<'a> NativeHost for ScriptHost<'a> {
             }
             N_END_GAME => {
                 self.state.end_game_requested = true;
+                self.state.push_trace(self.world.tick(), "EndGame() called".into());
                 Ok(NativeResult::Values(Vec::new()))
             }
             N_TERRAIN_HEIGHT | N_SURFACE_HEIGHT => {
@@ -2395,11 +2537,14 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 let oid = a0.as_i64().unwrap_or(0) as u32;
                 let primary = a1.is_truthy();
                 let title = a2.to_lua_string();
-                let status = match a3.to_lua_string().as_str() {
+                let status_str = a3.to_lua_string();
+                let status = match status_str.as_str() {
                     "complete" => ScriptObjStatus::Complete,
                     "failed" => ScriptObjStatus::Failed,
                     _ => ScriptObjStatus::Active,
                 };
+                let kind = if primary { "primary" } else { "secondary" };
+                self.state.push_trace(self.world.tick(), format!("objective #{oid} ({kind}) -> {status_str}: {title}"));
                 if let Some(o) = self.state.objectives.iter_mut().find(|x| x.id == oid) {
                     o.status = status;
                     if !title.is_empty() && title != "nil" {
@@ -2528,54 +2673,48 @@ impl<'a> NativeHost for ScriptHost<'a> {
             N_UNIT_GET_PROD_MASS => {
                 let v = self
                     .unit_id_from_val(vm, &a0)
-                    .and_then(|uid| self.world.unit(uid))
-                    .map(|u| {
-                        let base = self.world.catalog().get(&u.type_id).map_or(0, |t| t.mass_per_tick);
-                        ((base + u.enh.mass_per_tick).max(0) * TICK_HZ as i64) as f64 / SCALE as f64
-                    })
+                    .and_then(|uid| Some((self.world.script_unit_eco(uid)?, self.world.unit(uid)?)))
+                    .map(|(eco, u)| ((eco[0] + u.enh.mass_per_tick).max(0) * TICK_HZ as i64) as f64 / SCALE as f64)
                     .unwrap_or(0.0);
                 Ok(NativeResult::Values(vec![Val::num(v)]))
             }
             N_UNIT_GET_PROD_ENGY => {
                 let v = self
                     .unit_id_from_val(vm, &a0)
-                    .and_then(|uid| self.world.unit(uid))
-                    .map(|u| {
-                        let base = self.world.catalog().get(&u.type_id).map_or(0, |t| t.energy_per_tick);
-                        ((base + u.enh.energy_per_tick).max(0) * TICK_HZ as i64) as f64 / SCALE as f64
-                    })
+                    .and_then(|uid| Some((self.world.script_unit_eco(uid)?, self.world.unit(uid)?)))
+                    .map(|(eco, u)| ((eco[1] + u.enh.energy_per_tick).max(0) * TICK_HZ as i64) as f64 / SCALE as f64)
                     .unwrap_or(0.0);
                 Ok(NativeResult::Values(vec![Val::num(v)]))
             }
             N_UNIT_GET_CONS_MASS => {
                 let v = self
                     .unit_id_from_val(vm, &a0)
-                    .and_then(|uid| self.world.unit(uid))
-                    .map(|u| {
-                        let base = self.world.catalog().get(&u.type_id).map_or(0, |t| t.mass_per_tick);
-                        ((-(base + u.enh.mass_per_tick)).max(0) * TICK_HZ as i64) as f64 / SCALE as f64
-                    })
+                    .and_then(|uid| Some((self.world.script_unit_eco(uid)?, self.world.unit(uid)?)))
+                    .map(|(eco, u)| ((-(eco[0] + u.enh.mass_per_tick)).max(0) * TICK_HZ as i64) as f64 / SCALE as f64)
                     .unwrap_or(0.0);
                 Ok(NativeResult::Values(vec![Val::num(v)]))
             }
             N_UNIT_GET_CONS_ENGY => {
                 let v = self
                     .unit_id_from_val(vm, &a0)
-                    .and_then(|uid| self.world.unit(uid))
-                    .map(|u| {
-                        let base = self.world.catalog().get(&u.type_id).map_or(0, |t| t.energy_per_tick);
-                        ((-(base + u.enh.energy_per_tick)).max(0) * TICK_HZ as i64) as f64 / SCALE as f64
-                    })
+                    .and_then(|uid| Some((self.world.script_unit_eco(uid)?, self.world.unit(uid)?)))
+                    .map(|(eco, u)| ((-(eco[1] + u.enh.energy_per_tick)).max(0) * TICK_HZ as i64) as f64 / SCALE as f64)
                     .unwrap_or(0.0);
                 Ok(NativeResult::Values(vec![Val::num(v)]))
             }
             N_UNIT_GET_HP => {
-                let hp = self.unit_id_from_val(vm, &a0).and_then(|uid| self.world.unit(uid)).map_or(0, |u| u.hp);
-                Ok(NativeResult::Values(vec![Val::num(hp as f64)]))
+                let hp = self
+                    .unit_id_from_val(vm, &a0)
+                    .and_then(|uid| self.world.unit(uid))
+                    .map_or(0.0, |u| u.hp as f64 / SCALE as f64);
+                Ok(NativeResult::Values(vec![Val::num(hp)]))
             }
             N_UNIT_GET_MAX_HP => {
-                let hp = self.unit_id_from_val(vm, &a0).and_then(|uid| self.world.unit(uid)).map_or(0, |u| u.max_hp);
-                Ok(NativeResult::Values(vec![Val::num(hp as f64)]))
+                let hp = self
+                    .unit_id_from_val(vm, &a0)
+                    .and_then(|uid| self.world.unit(uid))
+                    .map_or(0.0, |u| u.max_hp as f64 / SCALE as f64);
+                Ok(NativeResult::Values(vec![Val::num(hp)]))
             }
             N_UNIT_GET_HP_PCT => {
                 let pct = self
@@ -2624,7 +2763,7 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 if let (Some(uid), Some(v)) = (self.unit_id_from_val(vm, &a0), a1.as_f64())
                     && let Some(u) = self.world.script_unit_mut(uid)
                 {
-                    let nh = (v.round() as i64).max(1);
+                    let nh = ((v * SCALE as f64).round() as i64).max(SCALE);
                     u.max_hp = nh;
                     if u.hp > nh {
                         u.hp = nh;
@@ -2638,7 +2777,7 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 if let (Some(uid), Some(v)) = (self.unit_id_from_val(vm, &a0), hp_val)
                     && let Some(u) = self.world.script_unit_mut(uid)
                 {
-                    u.hp = (v.round() as i64).clamp(0, u.max_hp.max(1));
+                    u.hp = ((v * SCALE as f64).round() as i64).clamp(0, u.max_hp.max(SCALE));
                 }
                 Ok(NativeResult::Values(Vec::new()))
             }
@@ -2647,7 +2786,8 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 if let (Some(uid), Some(d)) = (self.unit_id_from_val(vm, &a0), delta)
                     && let Some(u) = self.world.script_unit_mut(uid)
                 {
-                    u.hp = (u.hp + d.round() as i64).clamp(0, u.max_hp.max(1));
+                    let delta_m = (d * SCALE as f64).round() as i64;
+                    u.hp = (u.hp + delta_m).clamp(0, u.max_hp.max(SCALE));
                 }
                 Ok(NativeResult::Values(Vec::new()))
             }
@@ -2655,7 +2795,7 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 if let (Some(uid), Some(r)) = (self.unit_id_from_val(vm, &a0), a1.as_f64())
                     && let Some(u) = self.world.script_unit_mut(uid)
                 {
-                    u.enh.regen_per_tick = ((r / TICK_HZ as f64).round() as i64).max(0);
+                    u.enh.regen_per_tick = (((r * SCALE as f64) / TICK_HZ as f64).round() as i64).max(0);
                 }
                 Ok(NativeResult::Values(Vec::new()))
             }
@@ -2713,10 +2853,18 @@ impl<'a> NativeHost for ScriptHost<'a> {
             N_UNIT_CREATE_SHIELD => {
                 if let (Some(uid), Val::Table(spec)) = (self.unit_id_from_val(vm, &a0), &a1) {
                     let t = &vm.tables[*spec as usize];
-                    let max_hp = t.get_str("ShieldMaxHealth").as_f64().unwrap_or(5000.0).round() as i64;
+                    let max_hp = ((t.get_str("ShieldMaxHealth").as_f64().unwrap_or(5000.0) * SCALE as f64).round()
+                        as i64)
+                        .max(SCALE);
                     let radius = (t.get_str("ShieldSize").as_f64().unwrap_or(20.0) * 0.5 * SCALE as f64).round() as i64;
-                    let regen = (t.get_str("ShieldRegenRate").as_f64().unwrap_or(50.0) / TICK_HZ as f64).round() as i64;
-                    let upkeep = (t.get_str("ShieldEnergyDrainRechargeTime").as_f64().unwrap_or(0.0)).round() as i64;
+                    let regen = ((t.get_str("ShieldRegenRate").as_f64().unwrap_or(50.0) * SCALE as f64 / TICK_HZ as f64)
+                        .round() as i64)
+                        .max(0);
+                    let upkeep = ((t.get_str("MaintenanceConsumptionPerSecondEnergy").as_f64().unwrap_or(0.0)
+                        * SCALE as f64
+                        / TICK_HZ as f64)
+                        .round() as i64)
+                        .max(0);
                     self.world.script_create_shield(uid, max_hp, radius, regen, upkeep);
                 }
                 Ok(NativeResult::Values(Vec::new()))
@@ -2774,7 +2922,7 @@ impl<'a> NativeHost for ScriptHost<'a> {
                     if let Some(u) = self.world.unit(uid)
                         && let Some(w) = u.weapons.get(widx)
                     {
-                        vm.rawset_str(bp, "Damage", Val::num(w.damage as f64))?;
+                        vm.rawset_str(bp, "Damage", Val::num(w.damage as f64 / SCALE as f64))?;
                         vm.rawset_str(bp, "MaxRadius", Val::num((w.range_sq as f64).sqrt() / SCALE as f64))?;
                         let rof = if w.reset > 0 { TICK_HZ as f64 / w.reset as f64 } else { 1.0 };
                         vm.rawset_str(bp, "RateOfFire", Val::num(rof))?;
@@ -2801,10 +2949,10 @@ impl<'a> NativeHost for ScriptHost<'a> {
                                 u.max_range = u.max_range.max(r);
                             }
                             N_UNIT_WPN_SET_DMG => {
-                                w.damage = (val.round() as i64).max(1);
+                                w.damage = ((val * SCALE as f64).round() as i64).max(1);
                             }
                             N_UNIT_WPN_ADD_DMG => {
-                                w.damage = (w.damage + val.round() as i64).max(1);
+                                w.damage = (w.damage + (val * SCALE as f64).round() as i64).max(1);
                             }
                             N_UNIT_WPN_SET_ROF if val > 0.0 => {
                                 w.reset = ((TICK_HZ as f64 / val).round() as u32).max(1);
@@ -2831,8 +2979,8 @@ impl<'a> NativeHost for ScriptHost<'a> {
             }
             N_UNIT_SET_CONS_ENGY => {
                 if let (Some(uid), Some(v)) = (self.unit_id_from_val(vm, &a0), a1.as_f64()) {
-                    let per_tick = -((v.abs() * SCALE as f64) / TICK_HZ as f64).round() as i64;
-                    self.world.script_set_unit_eco(uid, 1, per_tick);
+                    let per_tick = ((v.abs() * SCALE as f64) / TICK_HZ as f64).round() as i64;
+                    self.world.script_set_unit_consumption(uid, 1, per_tick);
                 }
                 Ok(NativeResult::Values(Vec::new()))
             }
@@ -2882,13 +3030,10 @@ impl<'a> NativeHost for ScriptHost<'a> {
             N_BRAIN_GET_UNITS => {
                 let out = vm.alloc_table()?;
                 if let Some(army) = self.brain_id_from_val(vm, &a0) {
-                    let need_idle = a2.is_truthy();
-                    let ids: Vec<UnitId> = self
-                        .world
-                        .units()
-                        .filter(|u| u.army == army && (!need_idle || u.is_idle()))
-                        .map(|u| u.id)
-                        .collect();
+                    // FA's Moho engine ignores the 2nd (`needToBeIdle`) parameter and returns all
+                    // units matching `category` (used with `true` by stock `UnitCountBuildConditions`
+                    // and survival scripts such as `survival_versus/DeathEvents.lua`).
+                    let ids: Vec<UnitId> = self.world.units().filter(|u| u.army == army).map(|u| u.id).collect();
                     let mut idx = 1i64;
                     for uid in ids {
                         if self.unit_matches_cat(vm, uid, &a1) {
@@ -2946,7 +3091,21 @@ impl<'a> NativeHost for ScriptHost<'a> {
                     .unwrap_or(0.0);
                 Ok(NativeResult::Values(vec![Val::num(v)]))
             }
-            N_BRAIN_GET_INCOME => Ok(NativeResult::Values(vec![Val::num(0.0)])),
+            N_BRAIN_GET_INCOME => {
+                let v = self
+                    .brain_id_from_val(vm, &a0)
+                    .and_then(|a| self.world.army(a))
+                    .map(|ar| {
+                        let raw = if a1.to_lua_string().eq_ignore_ascii_case("ENERGY") {
+                            ar.income_energy
+                        } else {
+                            ar.income_mass
+                        };
+                        (raw * TICK_HZ as i64) as f64 / SCALE as f64
+                    })
+                    .unwrap_or(0.0);
+                Ok(NativeResult::Values(vec![Val::num(v)]))
+            }
             N_BRAIN_GET_STAT => {
                 let stat = a1.to_lua_string().to_ascii_lowercase();
                 let def_val = a2.as_f64().unwrap_or(0.0);
@@ -2975,6 +3134,8 @@ impl<'a> NativeHost for ScriptHost<'a> {
             N_BRAIN_ON_VICTORY => {
                 if let Some(a) = self.brain_id_from_val(vm, &a0) {
                     self.state.victory_mask |= 1u16 << a;
+                    let aname = self.state.army_label(a).to_string();
+                    self.state.push_trace(self.world.tick(), format!("OnVictory({aname})"));
                 }
                 Ok(NativeResult::Values(Vec::new()))
             }
@@ -2982,6 +3143,8 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 if let Some(a) = self.brain_id_from_val(vm, &a0) {
                     self.state.defeated_mask |= 1u16 << a;
                     self.world.defeat_army(a);
+                    let aname = self.state.army_label(a).to_string();
+                    self.state.push_trace(self.world.tick(), format!("OnDefeat({aname})"));
                 }
                 Ok(NativeResult::Values(Vec::new()))
             }
@@ -2993,6 +3156,12 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 let x = (a2.as_f64().unwrap_or(0.0) * SCALE as f64).round() as i64;
                 let z = (a3.as_f64().unwrap_or(0.0) * SCALE as f64).round() as i64;
                 if let Some(uid) = self.world.script_spawn_unit(army, &bp, (x, z), 0) {
+                    let is_scripted = ((self.state.scripted_mask >> army) & 1) != 0;
+                    let hostile = is_scripted
+                        && (0..MAX_ARMIES).any(|p| {
+                            ((self.state.player_mask >> p) & 1) != 0 && self.world.are_enemies(p as ArmyId, army)
+                        });
+                    self.state.record_script_spawn(self.world.tick(), army, &bp, hostile);
                     let tid = self.ensure_unit_table(vm, uid)?;
                     Ok(NativeResult::Values(vec![Val::Table(tid)]))
                 } else {
@@ -3220,11 +3389,43 @@ function LOCF(s, ...) return string.format(s or "", unpack(arg)) end
 const SCENARIO_UTILS_LUA: &str = r#"
 CreateResources = __host_default_create_resources
 
+local function applySaveAlliancesAndEco()
+    if not (Scenario and Scenario.Armies) then return end
+    local armies = ListArmies()
+    for _, armyName in armies do
+        if armyName == 'NEUTRAL_CIVILIAN' then
+            for _, other in armies do
+                if other ~= armyName then
+                    SetAlliance(armyName, other, 'Neutral')
+                end
+            end
+        end
+        local aTbl = Scenario.Armies[armyName]
+        if aTbl then
+            if aTbl.Economy then
+                local m = aTbl.Economy.mass or 0
+                local e = aTbl.Economy.energy or 0
+                if m > 0 or e > 0 then
+                    SetArmyEconomy(armyName, m, e)
+                end
+            end
+            if aTbl.Alliances then
+                for enemyName, rel in aTbl.Alliances do
+                    if enemyName ~= armyName then
+                        SetAllianceOneWay(armyName, enemyName, rel)
+                    end
+                end
+            end
+        end
+    end
+end
+
 function InitializeArmies()
     __host_init_armies()
     if CreateResources then
         CreateResources()
     end
+    applySaveAlliancesAndEco()
 end
 
 function InitializeScenarioArmies()
@@ -3608,13 +3809,29 @@ function CreateUnitNearTypeTrigger(cb, unit, brain, cat, dist)
     end)
 end
 
-function CreateAreaTrigger(cb, rect, cat, onceOnly, invert, number, requireBuilt)
+function CreateAreaTrigger(cb, rect, cat, onceOnly, invert, aiBrain, number, requireBuilt)
     local r = type(rect) == 'string' and ScenarioUtils.AreaToRect(rect) or rect
-    local want = number or 1
+    local wantBrain = nil
+    local want = number
+    if type(aiBrain) == 'number' then
+        want = aiBrain
+    elseif type(aiBrain) == 'table' and aiBrain.GetArmyIndex then
+        wantBrain = aiBrain:GetArmyIndex()
+    end
+    want = want or 1
     return ForkThread(function()
         while true do
             local units = GetUnitsInRect(r) or {}
             local filtered = cat and EntityCategoryFilterDown(cat, units) or units
+            if wantBrain then
+                local byBrain = {}
+                for _, u in filtered do
+                    if u and u:GetArmy() == wantBrain then
+                        table.insert(byBrain, u)
+                    end
+                end
+                filtered = byBrain
+            end
             local count = table.getn(filtered)
             local ok = invert and (count < want) or (count >= want)
             if ok then

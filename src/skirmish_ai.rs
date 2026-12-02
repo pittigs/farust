@@ -1842,7 +1842,7 @@ impl Smart {
         tm.clear_observed();
         let (mut air_now, mut def_now) = (0i32, 0i32);
         for u in w.units() {
-            if w.are_allies(me, u.army) {
+            if !w.are_enemies(me, u.army) {
                 continue;
             }
             let p = pos(u);

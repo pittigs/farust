@@ -655,3 +655,315 @@ fn phase99_community_maps_exit_check() {
     }
     assert!(passed >= 7, "Phase 99 exit criterion requires >= 7/10 completed with 1t==4t, got {passed}/10");
 }
+
+#[test]
+fn bridge_hp_shield_regen_damage_milli_scaling_and_eco_preserve() {
+    let script = r#"
+local ScenarioUtils = import('/lua/sim/ScenarioUtilities.lua')
+function OnPopulate()
+    ScenarioUtils.InitializeArmies()
+    local u = CreateUnitHPR('RT', 'ARMY_1', 60, 0, 60, 0, 0, 0)
+    assert(u ~= nil, 'unit must spawn')
+    u:SetMaxHealth(5000)
+    u:SetHealth(nil, 4500)
+    u:AdjustHealth(nil, -500)
+    assert(math.abs(u:GetMaxHealth() - 5000) < 0.01, 'GetMaxHealth must be unscaled HP')
+    assert(math.abs(u:GetHealth() - 4000) < 0.01, 'GetHealth after AdjustHealth must be 4000')
+    assert(math.abs(u:GetHealthPercent() - 0.8) < 0.01, 'GetHealthPercent must be 0.8')
+    u:SetRegenRate(100)
+    u:CreateShield({
+        ShieldMaxHealth = 75000,
+        ShieldSize = 30,
+        ShieldRegenRate = 200,
+        ShieldEnergyDrainRechargeTime = 5,
+    })
+    u:SetProductionPerSecondEnergy(400)
+    u:SetConsumptionPerSecondEnergy(0)
+    assert(math.abs(u:GetProductionPerSecondEnergy() - 400) < 0.01, 'SetConsumption(0) must not erase energy production')
+    local w = u:GetWeapon(1)
+    if w then
+        w:ChangeDamage(250)
+        assert(math.abs(w:GetBlueprint().Damage - 250) < 0.01, 'weapon ChangeDamage/GetBlueprint must scale by SCALE')
+        w:AddDamageMod(50)
+        assert(math.abs(w:GetBlueprint().Damage - 300) < 0.01, 'weapon AddDamageMod must scale by SCALE')
+    end
+    ScenarioInfo.TestUnit = u
+end
+function OnStart()
+    ForkThread(function()
+        WaitSeconds(1.0)
+        local inc = ArmyBrains[1]:GetEconomyIncome('ENERGY')
+        assert(inc >= 400, 'Brain:GetEconomyIncome must reflect unit production: ' .. tostring(inc))
+    end)
+end
+"#;
+    let map = synth_map_context("FIX_SCALE");
+    let setups = vec![
+        ArmySetup { name: "ARMY_1".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+        ArmySetup { name: "ARMY_2".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+    ];
+    let prepared = PreparedMapScript {
+        setups: setups.clone(),
+        army_names: vec!["ARMY_1".into(), "ARMY_2".into()],
+        scripted_mask: 0,
+        player_mask: 0b11,
+        has_script: true,
+    };
+    let mut w = Skirmish::new(synth_catalog(), map.grid.clone(), map.size, vec![], &setups, 11).unwrap();
+    w.attach_map(&map);
+    let rep = MapScriptRuntime::install_inline(
+        &mut w,
+        "FIX_SCALE",
+        PathBuf::from("/nonexistent"),
+        PathBuf::from("/nonexistent"),
+        &prepared,
+        "",
+        "",
+        script,
+        Limits::default(),
+    )
+    .unwrap();
+    assert!(rep.disabled_reason.is_none(), "{:?}", rep.disabled_reason);
+    // Verify the spawned tank has full milli-scaled HP, shield, regen, and 0 shield upkeep.
+    let tank = w.units().find(|u| u.type_id == "RT").expect("spawned tank");
+    assert_eq!(tank.max_hp, 5000 * SCALE);
+    assert_eq!(tank.hp, 4000 * SCALE);
+    assert_eq!(tank.shield_max_hp, 75000 * SCALE);
+    assert_eq!(tank.shield_upkeep, 0);
+    assert_eq!(tank.enh.regen_per_tick, (100 * SCALE) / crate::sim::TICK_HZ as i64);
+    w.run(15);
+    let rep2 = w.map_script().unwrap().report();
+    assert!(rep2.thread_errors.is_empty(), "{:?}", rep2.thread_errors);
+    // Regen of 100 HP/s over 1.5s = +150 HP -> 4150 HP (not +15 milli-HP).
+    let tank2 = w.units().find(|u| u.type_id == "RT").expect("tank still alive");
+    assert!(tank2.hp >= 4100 * SCALE, "expected >= 4100*SCALE HP after regen, got {}", tank2.hp);
+}
+
+#[test]
+fn bridge_save_alliances_options_key_default_and_get_list_of_units_busy() {
+    let dir = temp_dir("opts_alliances");
+    let options_lua = r#"
+options = {
+    {
+        default = 150,
+        key = 'opt_Survival_BuildTime',
+        values = {
+            { text = '0:00', key = 0 },
+            { text = '2:30', key = 150 },
+            { text = '5:00', key = 300 },
+        },
+    },
+    {
+        default = 2,
+        key = 'opt_Indexed',
+        values = {
+            { text = 'A', key = 10 },
+            { text = 'B', key = 20 },
+        },
+    },
+}
+"#;
+    let save_lua = r#"
+Scenario = {
+    Areas = {
+        ['DROP'] = { rectangle = { 30, 30, 50, 50 } },
+    },
+    MasterChain = { ['_MASTERCHAIN_'] = { Markers = {} } },
+    Armies = {
+        ['ARMY_1'] = {
+            Economy = { mass = 0, energy = 0 },
+            Alliances = { ['ARMY_2'] = 'Ally' },
+            Units = { Units = {} },
+        },
+        ['ARMY_2'] = {
+            Economy = { mass = 0, energy = 0 },
+            Alliances = { ['ARMY_1'] = 'Ally' },
+            Units = { Units = {} },
+        },
+    },
+}
+"#;
+    let script_lua = r#"
+local ScenarioUtils = import('/lua/sim/ScenarioUtilities.lua')
+local ScenarioFramework = import('/lua/ScenarioFramework.lua')
+function OnPopulate()
+    ScenarioUtils.InitializeScenarioArmies()
+    assert(ScenarioInfo.Options.opt_Survival_BuildTime == 150, 'key-value default must resolve to 150')
+    assert(ScenarioInfo.Options.opt_Indexed == 20, '1-based index default must resolve to 20')
+    assert(IsAlly('ARMY_1', 'ARMY_2'), '_save.lua Alliances must be applied by InitializeScenarioArmies')
+    -- Order ACU to move so it is NOT idle, then verify GetListOfUnits(COMMAND, true) still returns it (FA behavior).
+    local acus = ArmyBrains[1]:GetListOfUnits(categories.COMMAND, true, true)
+    assert(table.getn(acus) == 1, 'initial ACU must be found')
+    IssueMove(acus, VECTOR3(100, 0, 100))
+end
+function OnStart()
+    ScenarioInfo.AreaFired = false
+    -- FA 6-arg signature with aiBrain as 6th arg:
+    ScenarioFramework.CreateAreaTrigger(function(u)
+        ScenarioInfo.AreaFired = true
+    end, ScenarioUtils.AreaToRect('DROP'), categories.COMMAND, true, false, ArmyBrains[1])
+    ForkThread(function()
+        WaitSeconds(0.2)
+        local acus = ArmyBrains[1]:GetListOfUnits(categories.COMMAND, true, true)
+        assert(table.getn(acus) == 1, 'busy moving ACU must still be returned by GetListOfUnits(cat, true)')
+        WaitSeconds(0.6)
+        assert(ScenarioInfo.AreaFired == true, 'CreateAreaTrigger with aiBrain arg must fire')
+        ArmyBrains[1]:OnVictory()
+    end)
+end
+"#;
+    let map = write_synthetic_scripted_map(&dir, "p99_opts", "", script_lua);
+    std::fs::write(dir.join("p99_opts_options.lua"), options_lua).unwrap();
+    std::fs::write(dir.join("p99_opts_save.lua"), save_lua).unwrap();
+    // Separate teams initially so only `_save.lua` Alliances can ally ARMY_1 and ARMY_2.
+    let mut cat = synth_catalog();
+    if let Some(rc) = cat.types.get_mut("RC") {
+        rc.ext.categories.push("COMMAND".into());
+    }
+    let base_setups = vec![
+        ArmySetup { name: "ARMY_1".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+        ArmySetup { name: "ARMY_2".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+    ];
+    let mut w = crate::game_mode::build_world(cat, &map, base_setups, 77, GameOptions::default(), None).unwrap();
+    assert!(w.are_allies(0, 1), "_save.lua Alliances must override distinct initial teams");
+    w.run(20);
+    let rep = w.map_script().unwrap().report();
+    assert!(rep.disabled_reason.is_none(), "{:?}", rep.disabled_reason);
+    assert!(rep.thread_errors.is_empty(), "{:?}", rep.thread_errors);
+    assert_eq!(w.result(), Some(GameResult::Victory(0)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bridge_bomber_plain_move_holds_bombs_in_scripted_world() {
+    // Build a catalog with a winged bomber and verify `IssueMove` over an enemy ACU drops no bombs
+    // in a scripted world, while `IssueAggressiveMove` does attack.
+    let mut cat = synth_catalog();
+    let bomber = crate::skirmish::UnitType::from_blueprint(
+        "TESTBOMB",
+        crate::skirmish::Role::Mobile,
+        &crate::blueprint::parse_blueprint(
+            r#"UnitBlueprint {
+                Categories = { 'UEF', 'AIR', 'BOMBER', 'TECH3' },
+                Defense = { Health = 4000, MaxHealth = 4000 },
+                Economy = { BuildCostMass = 1000, BuildCostEnergy = 20000, BuildTime = 4000 },
+                Air = { Winged = true, MaxAirspeed = 18, TurnSpeed = 1.0, BreakOffDistance = 30, BreakOffTrigger = 20 },
+                Weapon = {
+                    { Damage = 2000, MaxRadius = 40, RateOfFire = 1.0, WeaponCategory = 'Bomb', TargetLayerCaps = { Air = 'Land|Water' } },
+                },
+            }"#,
+        )
+        .unwrap(),
+    );
+    assert!(bomber.motion.bomber);
+    cat.types.insert("TESTBOMB".into(), bomber);
+
+    let map = synth_map_context("FIX_BOMB_MOVE");
+    let setups = vec![
+        ArmySetup { name: "ARMY_1".into(), faction: 0, start: (80 * SCALE, 80 * SCALE), team: 0 },
+        ArmySetup { name: "ARMY_ENEMY".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+    ];
+    let prepared = PreparedMapScript {
+        setups: setups.clone(),
+        army_names: vec!["ARMY_1".into(), "ARMY_ENEMY".into()],
+        scripted_mask: 1 << 1,
+        player_mask: 1,
+        has_script: true,
+    };
+    let script_move = r#"
+function OnStart()
+    local b = CreateUnitHPR('TESTBOMB', 'ARMY_ENEMY', 80, 0, 60, 0, 0, 0)
+    IssueMove({b}, VECTOR3(80, 0, 140))
+end
+"#;
+    let mut w = Skirmish::new(cat, map.grid.clone(), map.size, vec![], &setups, 5).unwrap();
+    w.attach_map(&map);
+    MapScriptRuntime::install_inline(
+        &mut w,
+        "FIX_BOMB_MOVE",
+        PathBuf::from("/nonexistent"),
+        PathBuf::from("/nonexistent"),
+        &prepared,
+        "",
+        "",
+        script_move,
+        Limits::default(),
+    )
+    .unwrap();
+    let acu_id = w.units().find(|u| u.army == 0).unwrap().id;
+    let init_hp = w.unit(acu_id).unwrap().hp;
+    w.run(60);
+    assert_eq!(
+        w.unit(acu_id).unwrap().hp,
+        init_hp,
+        "bomber on plain IssueMove must not carpet-bomb player ACU during decorative flyover"
+    );
+}
+
+#[test]
+fn tightened_completion_bar_rejects_early_or_prewave_collapses() {
+    let base = |cat: &str| RunSummary {
+        map_id: "m".into(),
+        map_name: "m".into(),
+        category: cat.into(),
+        has_custom_script: true,
+        armies: vec!["ARMY_1".into(), "ENEMY".into()],
+        scripted_mask: 0b10,
+        ticks: 235,
+        result: Some(GameResult::Victory(1)),
+        result_label: "victory:ENEMY".into(),
+        sim_hash: "0".into(),
+        script_digest: 0,
+        report: ScriptReport::default(),
+        units_alive: 10,
+        player_units_built: 0,
+        total_kills: 4,
+        elapsed_ms: 1.0,
+        snapshots: Vec::new(),
+    };
+    // 1. Pre-wave survival death (23.5s, 0 enemy wave spawns) MUST fail.
+    let pre_wave = base("survival-horde-ee");
+    assert!(!pre_wave.completed(), "pre-wave collapse must not pass tightened bar");
+
+    // 2. Survival death right after wave 1 (< 60s combat / < 3 waves) MUST fail.
+    let mut early_wave = base("survival-classic");
+    early_wave.ticks = 1700;
+    early_wave.player_units_built = 20;
+    early_wave.total_kills = 25;
+    early_wave.report.enemy_units_spawned = 20;
+    early_wave.report.wave_bursts = 2;
+    early_wave.report.first_enemy_spawn_tick = Some(1500);
+    assert!(!early_wave.completed(), "2-wave / 20s survival collapse must not pass");
+
+    // 3. Genuine multi-wave survival battle MUST pass.
+    let mut good_surv = early_wave.clone();
+    good_surv.ticks = 3200;
+    good_surv.report.wave_bursts = 12;
+    good_surv.report.enemy_units_spawned = 250;
+    good_surv.total_kills = 150;
+    assert!(good_surv.completed(), "{:?}", good_surv.completion_failure_reason());
+
+    // 4. Co-op friendly-fire collapse at 13.5s MUST fail.
+    let mut early_coop = base("coop-scenario");
+    early_coop.ticks = 135;
+    early_coop.total_kills = 8;
+    early_coop.report.objectives.push(crate::map_script::ScriptObjective {
+        id: 1,
+        primary: true,
+        title: "Defend".into(),
+        status: crate::map_script::ScriptObjStatus::Failed,
+    });
+    assert!(!early_coop.completed(), "13.5s co-op collapse must not pass");
+
+    // 5. Co-op run that dies by unrelated skirmish ACU kill with objective still Active MUST fail.
+    let mut active_obj_coop = early_coop.clone();
+    active_obj_coop.ticks = 1300;
+    active_obj_coop.total_kills = 200;
+    active_obj_coop.report.objectives[0].status = crate::map_script::ScriptObjStatus::Active;
+    assert!(!active_obj_coop.completed(), "co-op run ending with no resolved objective must not pass");
+
+    // 6. Genuine co-op battle resolving its objective after 133s & 300 kills MUST pass.
+    let mut good_coop = active_obj_coop;
+    good_coop.report.objectives[0].status = crate::map_script::ScriptObjStatus::Failed;
+    assert!(good_coop.completed(), "{:?}", good_coop.completion_failure_reason());
+}
