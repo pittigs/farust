@@ -58,6 +58,12 @@
 //!   [engineers TYPE xN] [income M[,E]] [rebuild m:ss] [build P%] [guard WAVE]` and `base ID waves
 //!   W[,W] every m:ss [from m:ss] [until m:ss] attack P|player [factory TYPE] [difficulty [OP] D]`
 //!   (see [`crate::base_manager`]); `--trace` prints each active base's state.
+//!
+//! Phase 104 additions (scripts without them simulate exactly as before):
+//! - Army statistic conditions (read-only): `income A mass|energy OP N` (per second),
+//!   `stored A mass|energy OP N`, `kills A OP N`, `lost A OP N`, `built A OP N`.
+//! - Challenge metadata (never read by the sim; see [`crate::challenge`]): `challenge ID CATEGORY`,
+//!   `score time|lost|kills|health|structures|mass`, `medal bronze|silver|gold N`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -335,6 +341,148 @@ pub enum Cond {
     Phase(String),
     /// Phase 67: `difficulty [OP] D` (default `==`).
     Difficulty(Cmp, MissionDifficulty),
+    /// Phase 104: an army statistic (`income`, `stored`, `kills`, `lost`, `built`).
+    Stat {
+        army: ArmyId,
+        stat: ArmyStat,
+        cmp: Cmp,
+        n: i64,
+    },
+}
+
+/// Phase 104: army statistics a condition can test (all read from [`crate::skirmish::Army`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArmyStat {
+    /// Mass income per second (whole units).
+    MassIncome,
+    /// Energy income per second (whole units).
+    EnergyIncome,
+    /// Stored mass (whole units).
+    Mass,
+    /// Stored energy (whole units).
+    Energy,
+    Kills,
+    Lost,
+    Built,
+}
+
+impl ArmyStat {
+    /// The statistic's current value for `army` (0 for an unknown army).
+    pub fn value(self, w: &Skirmish, army: ArmyId) -> i64 {
+        let Some(a) = w.army(army) else {
+            return 0;
+        };
+        match self {
+            ArmyStat::MassIncome => a.income_mass * TICK_HZ as i64 / SCALE,
+            ArmyStat::EnergyIncome => a.income_energy * TICK_HZ as i64 / SCALE,
+            ArmyStat::Mass => a.mass / SCALE,
+            ArmyStat::Energy => a.energy / SCALE,
+            ArmyStat::Kills => i64::from(a.kills),
+            ArmyStat::Lost => i64::from(a.units_lost),
+            ArmyStat::Built => i64::from(a.units_built),
+        }
+    }
+}
+
+/// Phase 104: a challenge's medal tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MedalTier {
+    Bronze = 1,
+    Silver = 2,
+    Gold = 3,
+}
+
+impl MedalTier {
+    pub const ALL: [MedalTier; 3] = [MedalTier::Bronze, MedalTier::Silver, MedalTier::Gold];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            MedalTier::Bronze => "bronze",
+            MedalTier::Silver => "silver",
+            MedalTier::Gold => "gold",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "bronze" => Some(MedalTier::Bronze),
+            "silver" => Some(MedalTier::Silver),
+            "gold" => Some(MedalTier::Gold),
+            _ => None,
+        }
+    }
+
+    pub fn from_rank(r: u8) -> Option<Self> {
+        match r {
+            1 => Some(MedalTier::Bronze),
+            2 => Some(MedalTier::Silver),
+            3 => Some(MedalTier::Gold),
+            _ => None,
+        }
+    }
+}
+
+/// Phase 104: what a challenge scores (the human army's result when it wins).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScoreMetric {
+    /// Seconds to victory (lower is better).
+    Time,
+    /// Units lost (lower is better).
+    Lost,
+    /// Enemy units destroyed (higher is better).
+    Kills,
+    /// Percent health of the army's commander (0 when it is dead; higher is better).
+    Health,
+    /// Own structures standing (higher is better).
+    Structures,
+    /// Stored mass (higher is better).
+    Mass,
+}
+
+impl ScoreMetric {
+    pub fn key(self) -> &'static str {
+        match self {
+            ScoreMetric::Time => "time",
+            ScoreMetric::Lost => "lost",
+            ScoreMetric::Kills => "kills",
+            ScoreMetric::Health => "health",
+            ScoreMetric::Structures => "structures",
+            ScoreMetric::Mass => "mass",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "time" => Some(ScoreMetric::Time),
+            "lost" => Some(ScoreMetric::Lost),
+            "kills" => Some(ScoreMetric::Kills),
+            "health" => Some(ScoreMetric::Health),
+            "structures" => Some(ScoreMetric::Structures),
+            "mass" => Some(ScoreMetric::Mass),
+            _ => None,
+        }
+    }
+
+    /// Lower scores are better (time, losses).
+    pub fn lower_is_better(self) -> bool {
+        matches!(self, ScoreMetric::Time | ScoreMetric::Lost)
+    }
+
+    /// `score` meets threshold `n`.
+    pub fn meets(self, score: i64, n: i64) -> bool {
+        if self.lower_is_better() { score <= n } else { score >= n }
+    }
+}
+
+/// Phase 104: the `challenge` / `score` / `medal` lines of a challenge mission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChallengeDecl {
+    /// Stable id (`challenge ID CATEGORY`); identifies the challenge in replays and progress.
+    pub id: String,
+    pub category: String,
+    pub metric: ScoreMetric,
+    /// Bronze, silver, gold thresholds.
+    pub medals: [i64; 3],
 }
 
 /// Phase 39: the built-in tutorial mission.
@@ -498,6 +646,8 @@ pub struct Mission {
     pub bases: Vec<crate::base_manager::BaseDecl>,
     /// Phase 101: `par m:ss` — winning within this time earns the operation's "Swift" medal.
     pub par: Option<u64>,
+    /// Phase 104: challenge metadata (`challenge`, `score`, `medal` lines).
+    pub challenge: Option<ChallengeDecl>,
     /// The exact source text (stored in replays).
     pub source: String,
 }
@@ -725,6 +875,35 @@ fn parse_cond(t: &[String]) -> Result<Cond, String> {
             };
             let d = MissionDifficulty::parse(d).ok_or_else(|| format!("unknown difficulty '{d}'"))?;
             Ok(Cond::Difficulty(cmp, d))
+        }
+        // Phase 104: army statistics.
+        k @ ("income" | "stored" | "kills" | "lost" | "built") => {
+            let army = parse_army(w(1)?)?;
+            let (stat, op_idx) = match k {
+                "income" | "stored" => {
+                    let energy = match w(2)? {
+                        "mass" => false,
+                        "energy" => true,
+                        o => return Err(format!("{k}: expected mass or energy, got '{o}'")),
+                    };
+                    let stat = match (k, energy) {
+                        ("income", false) => ArmyStat::MassIncome,
+                        ("income", true) => ArmyStat::EnergyIncome,
+                        (_, false) => ArmyStat::Mass,
+                        (_, true) => ArmyStat::Energy,
+                    };
+                    (stat, 3)
+                }
+                "kills" => (ArmyStat::Kills, 2),
+                "lost" => (ArmyStat::Lost, 2),
+                _ => (ArmyStat::Built, 2),
+            };
+            let cmp = parse_cmp(w(op_idx)?)?;
+            let n = w(op_idx + 1)?.parse().map_err(|_| format!("{k}: bad number"))?;
+            if t.len() != op_idx + 2 {
+                return Err(format!("{k}: trailing tokens"));
+            }
+            Ok(Cond::Stat { army, stat, cmp, n })
         }
         o => Err(format!("unknown condition '{o}'")),
     }
@@ -964,8 +1143,12 @@ impl Mission {
             waves: Vec::new(),
             bases: Vec::new(),
             par: None,
+            challenge: None,
             source: source.to_string(),
         };
+        let mut ch_category: Option<(String, String)> = None;
+        let mut ch_metric: Option<ScoreMetric> = None;
+        let mut ch_medals: [Option<i64>; 3] = [None; 3];
         let mut coop_factions: Vec<String> = Vec::new();
         let mut during: Option<String> = None;
         for (ln, raw) in source.lines().enumerate() {
@@ -1115,6 +1298,44 @@ impl Mission {
                     let v = t.get(1).ok_or_else(|| err("par needs a time m:ss".into()))?;
                     m.par = Some(parse_time(v).map_err(err)?);
                 }
+                // Phase 104: challenge metadata.
+                "challenge" => {
+                    let (Some(id), Some(c)) = (t.get(1), t.get(2)) else {
+                        return Err(err("expected 'challenge ID CATEGORY'".into()));
+                    };
+                    if id.is_empty()
+                        || !id.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+                    {
+                        return Err(err(format!("challenge id '{id}' must be lower-case letters, digits and '_'")));
+                    }
+                    if !crate::challenge::CATEGORIES.contains(&c.as_str()) || t.len() != 3 {
+                        return Err(err(format!(
+                            "challenge category must be one of {}",
+                            crate::challenge::CATEGORIES.join(", ")
+                        )));
+                    }
+                    ch_category = Some((id.clone(), c.clone()));
+                }
+                "score" => {
+                    ch_metric =
+                        Some(t.get(1).filter(|_| t.len() == 2).and_then(|v| ScoreMetric::parse(v)).ok_or_else(
+                            || err("score must be time, lost, kills, health, structures or mass".into()),
+                        )?);
+                }
+                "medal" => {
+                    let tier = t
+                        .get(1)
+                        .and_then(|v| MedalTier::parse(v))
+                        .ok_or_else(|| err("medal must be bronze, silver or gold".into()))?;
+                    let raw = t.get(2).filter(|_| t.len() == 3).ok_or_else(|| err("medal needs a threshold".into()))?;
+                    // `m:ss` thresholds are seconds (for `score time`).
+                    let n = if raw.contains(':') {
+                        (parse_time(raw).map_err(err)? / TICK_HZ) as i64
+                    } else {
+                        raw.parse::<i64>().map_err(|_| err(format!("bad medal threshold '{raw}'")))?
+                    };
+                    ch_medals[tier as usize - 1] = Some(n);
+                }
                 "difficulty" => {
                     m.difficulty = t
                         .get(1)
@@ -1196,6 +1417,23 @@ impl Mission {
                 }
                 o => return Err(err(format!("unknown statement '{o}'"))),
             }
+        }
+        if ch_category.is_some() || ch_metric.is_some() || ch_medals.iter().any(Option::is_some) {
+            let (id, category) = ch_category.ok_or("challenge: 'score'/'medal' need a 'challenge ID CATEGORY' line")?;
+            let metric = ch_metric.ok_or("challenge needs a 'score METRIC' line")?;
+            let mut medals = [0i64; 3];
+            for (i, v) in ch_medals.iter().enumerate() {
+                medals[i] = v.ok_or_else(|| format!("challenge needs a 'medal {}' line", MedalTier::ALL[i].key()))?;
+            }
+            let ordered = if metric.lower_is_better() {
+                medals[0] >= medals[1] && medals[1] >= medals[2]
+            } else {
+                medals[0] <= medals[1] && medals[1] <= medals[2]
+            };
+            if !ordered {
+                return Err("challenge medals must get harder from bronze to gold".into());
+            }
+            m.challenge = Some(ChallengeDecl { id, category, metric, medals });
         }
         if m.map.is_empty() {
             return Err("mission has no 'map'".into());
@@ -1311,7 +1549,10 @@ impl Mission {
         }
         fn remap_cond(c: &mut Cond, f: &dyn Fn(ArmyId) -> ArmyId) {
             match c {
-                Cond::CommanderDead(a) | Cond::NoUnits(a) | Cond::Count { army: a, .. } => *a = f(*a),
+                Cond::CommanderDead(a)
+                | Cond::NoUnits(a)
+                | Cond::Count { army: a, .. }
+                | Cond::Stat { army: a, .. } => *a = f(*a),
                 Cond::All(parts) => parts.iter_mut().for_each(|p| remap_cond(p, f)),
                 _ => {}
             }
@@ -2354,6 +2595,11 @@ impl MissionRuntime {
             Cond::All(parts) => parts.iter().all(|p| self.cond_true(p, w, tick)),
             Cond::Phase(id) => self.current_phase().is_some_and(|p| &p.id == id),
             Cond::Difficulty(cmp, d) => cmp.test(self.mission.difficulty as i64, *d as i64),
+            Cond::Stat { army, stat, cmp, n } => {
+                let group = self.mission.coop_members(*army).unwrap_or(std::slice::from_ref(army));
+                let v: i64 = group.iter().map(|a| stat.value(w, *a)).sum();
+                cmp.test(v, *n)
+            }
         }
     }
 

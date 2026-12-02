@@ -1,0 +1,17 @@
+# Phase 104 challenge: energy race. Run headless: farust challenge solve power_surge
+mission "Power Surge"
+map SCMP_013
+victory sandbox
+challenge power_surge eco
+briefing "The front needs power. Reach an energy income of 200 per second as fast as you can."
+briefing "A hydrocarbon deposit lies north-west of your base; power generators work anywhere."
+score time
+medal bronze 3:00
+medal silver 2:00
+medal gold 1:35
+army 0 faction cybran human at ARMY_1
+army 1 faction uef ai none at ARMY_2
+start 0 URL0105 x2 at 226,132
+objective power primary "Reach an energy income of 200 per second"
+when income 0 energy >= 200 do objective power complete; win 0
+when at 10:00 do objective power fail; lose 0

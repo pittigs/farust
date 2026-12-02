@@ -1,0 +1,17 @@
+# Phase 104 challenge: eco race. Run headless: farust challenge solve mass_rush
+mission "Mass Rush"
+map SCMP_007
+victory sandbox
+challenge mass_rush eco
+briefing "Reach a mass income of 14 per second as fast as you can. Your Commander and two engineers start on an untouched expansion."
+briefing "Extractors pay for themselves quickly; do not let the builders stand idle."
+score time
+medal bronze 4:00
+medal silver 2:15
+medal gold 1:30
+army 0 faction aeon human at ARMY_1
+army 1 faction cybran ai none at ARMY_2
+start 0 UAL0105 x2 at 140,132
+objective eco primary "Reach a mass income of 14 per second"
+when income 0 mass >= 14 do objective eco complete; win 0
+when at 10:00 do objective eco fail; lose 0

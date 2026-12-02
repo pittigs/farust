@@ -1,0 +1,17 @@
+# Phase 104 challenge: build order. Run headless: farust challenge solve tech_up
+mission "Tech Up"
+map SCMP_007
+victory sandbox
+challenge tech_up build
+briefing "Command wants tech-two land units on the field. Get a tech-two land factory standing as fast as you can."
+briefing "A land factory upgrades in place; engineers assisting the upgrade speed it up."
+score time
+medal bronze 12:00
+medal silver 4:00
+medal gold 2:50
+army 0 faction uef human at ARMY_3
+army 1 faction aeon ai none at ARMY_2
+start 0 UEL0105 x2 at 324,98
+objective tech primary "Upgrade a land factory to tech two"
+when count 0 UEB0201 >= 1 do objective tech complete; win 0
+when at 15:00 do objective tech fail; lose 0

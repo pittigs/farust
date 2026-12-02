@@ -1,0 +1,27 @@
+# Phase 104 challenge: air defence. Run headless: farust challenge solve clear_skies
+mission "Clear Skies"
+map SCMP_007
+victory sandbox
+challenge clear_skies air
+briefing "Cybran bombers are heading for your base in waves. Six interceptors are fuelled and waiting."
+briefing "Kill the bombers before they reach their targets. Medals count everything you lose, interceptors included."
+score lost
+medal bronze 5
+medal silver 2
+medal gold 0
+army 0 faction aeon human at ARMY_4
+army 1 faction cybran ai none at ARMY_3 no_acu
+start 0 UAB1101 x1 at 168,410
+start 0 UAB1101 x1 at 172,410
+start 0 UAB1101 x1 at 176,410
+start 0 UAB1101 x1 at 180,410
+start 0 UAB1103 x1 at 160,420
+start 0 UAB0102 x1 at 190,420
+start 0 UAB0101 x1 at 168,430
+start 0 UAB1106 x1 at 184,404
+start 0 UAA0102 x6 at 177,395
+objective skies primary "Survive four bomber waves"
+when at 0:00 do say "Bombers inbound from the north-east."
+when every 0:40 from 0:20 until 2:30 do spawn 1 URA0103 x3 at 330,160 attack 175,415
+when at 3:30 do objective skies complete; win 0
+when dead commander 0 do objective skies fail; lose 0

@@ -4575,6 +4575,8 @@ mod tests {
             mission: None,
             build: String::new(),
             mode: None,
+            session: Default::default(),
+            perspective: None,
         };
     }
 

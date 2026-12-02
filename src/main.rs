@@ -11,6 +11,8 @@ mod blueprint;
 mod camera;
 mod campaign;
 mod caster;
+mod challenge;
+mod challenge_solutions;
 mod chat;
 mod choke_bench;
 mod colorblind;
@@ -512,6 +514,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "crash-test" => crash::cmd_crash_test(),
         "map" => cmd_map(args),
         "mission" => mission::cmd_mission(args),
+        "challenge" | "challenges" => challenge::cmd_challenge(args),
         "campaign" => menu::cmd_campaign(args),
         "install-check" => install_check::cmd_install_check(args),
         "first-run" => menu::cmd_first_run(args),
