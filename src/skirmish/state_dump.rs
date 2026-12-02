@@ -199,7 +199,10 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
         w.put(f("lay.charge_dmg"), l.charge_dmg);
         w.put(
             f("lay.cocoon"),
-            l.cocoon.as_ref().map(|c| format!("{} {}/{}", c.into, c.project.progress, c.project.work_total)).unwrap_or_default(),
+            l.cocoon
+                .as_ref()
+                .map(|c| format!("{} {}/{}", c.into, c.project.progress, c.project.work_total))
+                .unwrap_or_default(),
         );
         w.put(f("lay.planted"), format!("{:?}", l.planted));
         w.put(f("lay.hurt_tick"), l.hurt_tick);
