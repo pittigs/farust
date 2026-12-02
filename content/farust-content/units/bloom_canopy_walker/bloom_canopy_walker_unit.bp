@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Canopy Walker',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 3000,
-        Health = 3000,
+        MaxHealth = 3600,
+        Health = 3600,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'SporeFlak',
-            Damage = 60,
+            Damage = 57,
             DamageRadius = 2,
             DamageType = 'Normal',
             RateOfFire = 2,

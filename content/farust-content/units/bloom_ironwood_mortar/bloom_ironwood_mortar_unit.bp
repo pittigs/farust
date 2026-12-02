@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Ironwood Mortar',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER3FACTORY', 'INDIRECTFIRE' },
     Defense = {
-        MaxHealth = 2200,
-        Health = 2200,
+        MaxHealth = 2640,
+        Health = 2640,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'IronwoodShell',
-            Damage = 1200,
+            Damage = 1140,
             DamageRadius = 4,
             DamageType = 'Normal',
             RateOfFire = 0.1,

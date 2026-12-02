@@ -19,7 +19,7 @@ UnitBlueprint {
         BuildCostMass = 1200,
         BuildCostEnergy = 12000,
         BuildTime = 2190,
-        ProductionPerSecondEnergy = 500,
+        ProductionPerSecondEnergy = 550,
     },
     General = {
         UnitName = 'Sun Spire T2',

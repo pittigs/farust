@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Bulwark',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'MUTANT', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 640,
-        Health = 640,
+        MaxHealth = 845,
+        Health = 845,
         RegenRate = 2,
         ArmorType = 'Normal',
     },
@@ -43,10 +43,10 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'ThornSpit',
-            Damage = 18,
+            Damage = 23.76,
             DamageRadius = 0,
             DamageType = 'Normal',
-            RateOfFire = 1,
+            RateOfFire = 0.833,
             MaxRadius = 16,
             MuzzleVelocity = 28,
             FireTargetLayerCapsTable = {

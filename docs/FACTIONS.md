@@ -203,9 +203,13 @@ above, and why:
   Gnat's 4 m death patch and the Grove's permanent 25 m grove. Hover units are slowed 5 %.
   The regeneration share and slow are faction data (`Mechanics.Biomass`), tuned down to
   0.4 %/s at T1 by the win-rate runs.
-- **Mutation** as designed (charge from damage dealt and taken, 15 % of the branch's cost, 6 s
-  cocoon at double regen); branches are separate blueprints. Hornet Nest has a fast stinger
-  weapon instead of spawning drones; Ripper / Bulwark / Siegeshell are stat variants.
+- **Mutation**: charge from damage dealt and taken, but full charge is reached after damage worth
+  twice the unit's own max health (`DamagePerCharge` per unit) — the design's flat 1 point per
+  100 damage (10 000 damage) is never reached by a T1 unit. The 15 % of the branch's cost is
+  paid during the 6 s cocoon like construction (growth stalls without resources) instead of up
+  front; the cocoon regenerates twice as fast. Branches are separate blueprints; Hornet Nest has
+  a fast stinger weapon instead of spawning drones; Ripper / Bulwark / Siegeshell are stat
+  variants.
 - **Spore clouds** stealth own and allied units against radar (vision and omni still see
   them); the hard AI's radar picture ignores blips inside them. The Pollinator's omni denial
   is not modelled.
@@ -221,9 +225,15 @@ above, and why:
   engineer was added so the AI can reach T3, the second-tier Spore Turret is a scaled T1).
 - **AI:** the generic hard AI plays Bloom from the faction's roster slots and opening tables;
   Bloom-specific: root-aware site search, a Root Node queued in front of every site the
-  network will not reach, re-rooting severed structures, a `RootNode` opening step, mutation
-  choices from the threat map (defensive branch when hurt or outgunned), and the
-  `Ai.CounterBattery` table (below).
+  network will not reach, re-rooting severed structures, a Root Node beside every extractor
+  (pushed towards the enemy), a `RootNode` opening step, mutation of fully charged units once
+  they are out of the fight (defensive branch when hurt or out-powered nearby on the threat
+  map), and the `Ai.CounterBattery` table (below).
+- **Balance** (Phase 124 exit, hard AI both sides, `farust faction-balance`): see the table in
+  `docs/PLAN.md` Phase 124. The win rates hinge on counter-battery: under the engine's hard AI
+  Aeon and Cybran win the FA matchups through their strong T1 artillery, so Bloom only fields
+  its (stronger, longer-ranged) artillery once it has seen enemy artillery of at least 25 DPS per
+  unit, weighted by its strength.
 
 ---
 

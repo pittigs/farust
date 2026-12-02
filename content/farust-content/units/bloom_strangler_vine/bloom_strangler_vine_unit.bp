@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Strangler Vine',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 620,
-        Health = 620,
+        MaxHealth = 818,
+        Health = 818,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 120,
-        BuildCostEnergy = 600,
+        BuildCostMass = 138,
+        BuildCostEnergy = 690,
         BuildTime = 700,
     },
     General = {
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'Strangle',
-            Damage = 30,
+            Damage = 36,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.083,

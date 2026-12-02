@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Ripper',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'MUTANT', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 380,
-        Health = 380,
+        MaxHealth = 502,
+        Health = 502,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,10 +43,10 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'Mandibles',
-            Damage = 46,
+            Damage = 60.72,
             DamageRadius = 0,
             DamageType = 'Normal',
-            RateOfFire = 1,
+            RateOfFire = 0.833,
             MaxRadius = 9,
             MuzzleVelocity = 0,
             FireTargetLayerCapsTable = {

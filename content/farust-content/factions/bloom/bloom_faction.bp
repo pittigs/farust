@@ -63,6 +63,6 @@ FactionBlueprint {
         OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'RootNode', 'LandFactory', 'Pgen', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
         -- Counter-battery: Mortar Bloom / Boomer Pod are built only against an artillery-heavy enemy.
-        CounterBattery = { MinDps = 25, FullDps = 100, Weight = 120, Units = { 'bloom_mortar_bloom', 'bloom_boomer_pod' } },
+        CounterBattery = { MinDps = 25, FullDps = 170, Weight = 120, Units = { 'bloom_mortar_bloom', 'bloom_boomer_pod' } },
     },
 }

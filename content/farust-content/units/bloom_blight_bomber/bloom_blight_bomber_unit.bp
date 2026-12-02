@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Blight Bomber',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER3FACTORY', 'BOMBER' },
     Defense = {
-        MaxHealth = 4000,
-        Health = 4000,
+        MaxHealth = 4800,
+        Health = 4800,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'BlightPod',
-            Damage = 3000,
+            Damage = 2850,
             DamageRadius = 5,
             DamageType = 'Normal',
             RateOfFire = 0.2,

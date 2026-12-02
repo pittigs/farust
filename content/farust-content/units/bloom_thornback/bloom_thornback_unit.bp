@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Thornback',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 320,
-        Health = 320,
+        MaxHealth = 422,
+        Health = 422,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,10 +43,10 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'ThornSpit',
-            Damage = 22,
+            Damage = 29.04,
             DamageRadius = 0,
             DamageType = 'Normal',
-            RateOfFire = 1,
+            RateOfFire = 0.833,
             MaxRadius = 18,
             MuzzleVelocity = 28,
             FireTargetLayerCapsTable = {
@@ -64,7 +64,7 @@ UnitBlueprint {
         CostPct = 15,
         CocoonSeconds = 6,
         Charge = 100,
-        DamagePerCharge = 100,
+        DamagePerCharge = 8.44,
     },
     Veteran = {
         Level1 = 3,

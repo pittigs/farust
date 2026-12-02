@@ -19,7 +19,7 @@ UnitBlueprint {
         BuildCostMass = 4600,
         BuildCostEnergy = 31625,
         BuildTime = 2875,
-        ProductionPerSecondMass = 18,
+        ProductionPerSecondMass = 20,
     },
     General = {
         UnitName = 'Tap Root T3',

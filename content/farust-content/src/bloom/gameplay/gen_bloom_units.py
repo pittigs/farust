@@ -20,22 +20,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
 # Faction-wide balance multipliers (percent). Tuned by the Phase 124 win-rate runs.
-SCALE_HP = 100       # max health of mobile combat units
+SCALE_HP = 120       # max health of mobile combat units
 SCALE_DMG = 100      # weapon damage of mobile combat units
 SCALE_COST = 100     # mass / energy cost of mobile combat units
-SCALE_ECO = 100      # extractor / generator output
+SCALE_ECO = 110      # extractor / generator output
 # Bloom engineers trail their root tips along river beds (amphibious, like the Gardener).
 ENGINEER_MOTION = "RULEUMT_Amphibious"
 # Per-tier knobs (T1, T2, T3) of mobile combat units, percent; and T1 land direct-fire extras.
-TIER_HP = [100, 100, 100]
-TIER_DMG = [100, 100, 100]
-TIER_COST = [100, 100, 100]
+# Values below are the Phase 124 tuned result (tune_bloom.py + confirmation on 200 games / pairing).
+TIER_HP = [110, 110, 100]
+TIER_DMG = [110, 120, 95]
+TIER_COST = [100, 115, 100]
 T1_RANGE_ADD = 0.0      # metres added to T1 land direct-fire ranges
-T1_ALPHA = 100          # T1 land direct-fire damage per shot (percent); rate of fire scales inversely
+T1_ALPHA = 120          # T1 land direct-fire damage per shot (percent); rate of fire scales inversely
 BUILD_TIME_PCT = 100    # build time of mobile combat units
-ARTY_RANGE_ADD = [0.0, 0.0, 0.0]   # metres added to mobile artillery (INDIRECTFIRE) range, per tier
-ARTY_DMG = [100, 100, 100]         # mobile artillery damage per shot, per tier (percent)
+ARTY_RANGE_ADD = [6.0, 12.0, 0.0]   # metres added to mobile artillery (INDIRECTFIRE) range, per tier
+ARTY_DMG = [230, 180, 100]         # mobile artillery damage per shot, per tier (percent)
 RAIDER_SPEED = 100      # T1 raider (Spitter) speed, percent
+MUTATION_HP_MULT = 2.0  # full mutation charge = this many times the unit's max HP of damage
 
 # Tuning runs (src/bloom/gameplay/tune_bloom.py) override the knobs above through BLOOM_TUNE
 # (a JSON object of knob names); the committed values are the tuned result.
@@ -546,7 +548,10 @@ def build(u):
         out["FactionLayers"] = u["layers"]
     if u.get("mutation"):
         m = dict(u["mutation"])
-        m.update(CostPct=15, CocoonSeconds=6, Charge=100, DamagePerCharge=100)
+        # Full charge after damage dealt + taken worth MUTATION_HP_MULT x the unit's max health
+        # (the design's flat 100 damage per point would need 10 000 damage: no T1 unit lives that long).
+        m.update(CostPct=15, CocoonSeconds=6, Charge=100,
+                 DamagePerCharge=round(max(1.0, hp * MUTATION_HP_MULT / 100.0), 2))
         out["Mutation"] = m
     if u.get("aura"):
         out["Aura"] = u["aura"]

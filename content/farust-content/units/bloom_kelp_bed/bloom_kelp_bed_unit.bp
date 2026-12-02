@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Kelp Bed',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 3500,
-        Health = 3500,
+        MaxHealth = 4620,
+        Health = 4620,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 900,
-        BuildCostEnergy = 9000,
+        BuildCostMass = 1035,
+        BuildCostEnergy = 10350,
         BuildTime = 4000,
     },
     General = {
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'KelpFlak',
-            Damage = 20,
+            Damage = 24,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 2,

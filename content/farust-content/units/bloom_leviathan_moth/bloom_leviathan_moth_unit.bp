@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Leviathan Moth',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER3FACTORY', 'GROUNDATTACK' },
     Defense = {
-        MaxHealth = 6000,
-        Health = 6000,
+        MaxHealth = 7200,
+        Health = 7200,
         RegenRate = 30,
         ArmorType = 'Normal',
     },
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'MothSpores',
-            Damage = 120,
+            Damage = 114,
             DamageRadius = 1,
             DamageType = 'Normal',
             RateOfFire = 2,

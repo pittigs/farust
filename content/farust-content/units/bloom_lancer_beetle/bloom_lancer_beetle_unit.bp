@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Lancer Beetle',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 1800,
-        Health = 1800,
+        MaxHealth = 2376,
+        Health = 2376,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 240,
-        BuildCostEnergy = 1200,
+        BuildCostMass = 276,
+        BuildCostEnergy = 1380,
         BuildTime = 1000,
     },
     General = {
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'Lance',
-            Damage = 62,
+            Damage = 74.4,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.8,

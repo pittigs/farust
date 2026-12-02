@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Carapace',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 1300,
-        Health = 1300,
+        MaxHealth = 1716,
+        Health = 1716,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 198,
-        BuildCostEnergy = 990,
+        BuildCostMass = 228,
+        BuildCostEnergy = 1138,
         BuildTime = 900,
     },
     General = {
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'ThornLauncher',
-            Damage = 50,
+            Damage = 60,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1,
@@ -64,7 +64,7 @@ UnitBlueprint {
         CostPct = 15,
         CocoonSeconds = 6,
         Charge = 100,
-        DamagePerCharge = 100,
+        DamagePerCharge = 34.32,
     },
     Veteran = {
         Level1 = 6,

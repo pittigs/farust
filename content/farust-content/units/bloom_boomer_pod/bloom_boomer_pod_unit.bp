@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Boomer Pod',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'INDIRECTFIRE' },
     Defense = {
-        MaxHealth = 600,
-        Health = 600,
+        MaxHealth = 792,
+        Health = 792,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 240,
-        BuildCostEnergy = 1500,
+        BuildCostMass = 276,
+        BuildCostEnergy = 1725,
         BuildTime = 1100,
     },
     General = {
@@ -43,11 +43,11 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'SeedRockets',
-            Damage = 200,
+            Damage = 432,
             DamageRadius = 3,
             DamageType = 'Normal',
             RateOfFire = 0.15,
-            MaxRadius = 60,
+            MaxRadius = 72,
             MuzzleVelocity = 12,
             FireTargetLayerCapsTable = {
                 Land = 'Land|Water|Seabed',

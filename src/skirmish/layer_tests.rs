@@ -280,11 +280,18 @@ fn mutation_charges_from_combat_then_cocoons_into_a_branch() {
     }
     assert_eq!(w.mutation_charge(w.unit(tank).unwrap()), 100);
     assert!(w.can_mutate(w.unit(tank).unwrap()));
-    let mass0 = w.armies()[0].mass;
     assert!(w.apply_command_direct(0, Command::Mutate { units: vec![tank], branch: 0 }));
-    let paid = mass0 - w.armies()[0].mass;
-    assert_eq!(paid, type_cost(&w, "BLOOM_RIPPER").0 * 15 / 100, "15 % of the branch's mass");
-    assert!(w.unit(tank).unwrap().lay.cocoon.is_some());
+    let c = w.unit(tank).unwrap().lay.cocoon.clone().unwrap();
+    assert_eq!(c.project.total_mass, type_cost(&w, "BLOOM_RIPPER").0 * 15 / 100, "15 % of the branch's mass");
+    // Without resources the cocoon (nearly) waits: only the commander's trickle pays.
+    let saved = (w.armies[0].mass, w.armies[0].energy);
+    w.armies[0].mass = 0;
+    w.armies[0].energy = 0;
+    run(&mut w, 5);
+    let pr = w.unit(tank).unwrap().lay.cocoon.as_ref().unwrap().project.progress;
+    assert!(pr < 4 * 1_000, "stalled growth: {pr}");
+    w.armies[0].mass = saved.0;
+    w.armies[0].energy = saved.1;
     // Cocooned: immobile.
     let p = w.unit(tank).unwrap().pos;
     w.apply_command_direct(0, Command::Move { units: vec![tank], x: 260 * U, y: 200 * U, queue: false });
@@ -438,4 +445,126 @@ fn mutate_command_roundtrips_through_the_replay_codec() {
     let mut pos = 0;
     assert_eq!(crate::replay::decode_command(&out, &mut pos).unwrap(), c);
     assert_eq!(pos, out.len());
+}
+
+/// Phase 124 exit, FA data (skipped without it): the hard AI plays Bloom on real maps against
+/// each FA faction and uses the faction's mechanics — Root Nodes beyond the opening, mutations,
+/// biomass, counter-battery artillery — and the matches are 1 thread == 4 threads.
+#[test]
+fn phase124_ai_plays_bloom_on_fa_data() {
+    let game_dir = crate::scd::default_game_dir();
+    if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+        return;
+    }
+    let roots = Catalog::read_blueprints(&game_dir).unwrap();
+    let cat = Catalog::from_roots_with_mods(&game_dir, roots, &[bloom_mod()]).unwrap();
+    let bi = cat.faction_index("bloom").unwrap();
+    let Ok(map) = MapContext::load(&game_dir, "SCMP_019") else {
+        return;
+    };
+    let (mut nodes, mut mutants, mut cocooned, mut arty, mut exps) = (0, 0, 0, 0, 0);
+    for (opp, seed) in [(0usize, 3u64), (1, 4), (2, 5), (3, 6)] {
+        let mk = || Skirmish::on_map(cat.clone(), &map, &[(0, bi), (1, opp)], seed).unwrap();
+        let mut w = mk();
+        let mut ais =
+            [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Hard)];
+        let mut seen_nodes = std::collections::BTreeSet::new();
+        let mut seen_mut = std::collections::BTreeSet::new();
+        let mut seen_arty = std::collections::BTreeSet::new();
+        let mut seen_exp = std::collections::BTreeSet::new();
+        while w.tick() < 36_000 && w.result().is_none() {
+            for ai in &mut ais {
+                ai.think(&mut w);
+            }
+            w.step();
+            if w.tick().is_multiple_of(50) {
+                for u in w.units().filter(|u| u.alive && u.army == 0) {
+                    match u.type_id.as_str() {
+                        "BLOOM_ROOT_NODE" => {
+                            seen_nodes.insert(u.id);
+                        }
+                        "BLOOM_RIPPER" | "BLOOM_BULWARK" | "BLOOM_SIEGESHELL" | "BLOOM_HORNET_NEST" => {
+                            seen_mut.insert(u.id);
+                        }
+                        "BLOOM_MORTAR_BLOOM" | "BLOOM_BOOMER_POD" => {
+                            seen_arty.insert(u.id);
+                        }
+                        "BLOOM_WANDERING_GROVE" => {
+                            seen_exp.insert(u.id);
+                        }
+                        _ => {}
+                    }
+                    if u.lay.cocoon.is_some() {
+                        cocooned += 1;
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "bloom vs {}: {:?} at {} | root nodes {} | mutants {} | counter-battery arty {} | groves {}",
+            cat.factions[opp].key,
+            w.result(),
+            w.tick(),
+            seen_nodes.len(),
+            seen_mut.len(),
+            seen_arty.len(),
+            seen_exp.len()
+        );
+        nodes += seen_nodes.len();
+        mutants += seen_mut.len();
+        arty += seen_arty.len();
+        exps += seen_exp.len();
+        if opp == 1 {
+            // Determinism on real data: the same match on 4 threads ends identically.
+            let mut w4 = mk();
+            w4.set_worker_pool(Some(Arc::new(WorkerPool::new(4))));
+            let mut ais =
+                [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Hard)];
+            while w4.tick() < 36_000 && w4.result().is_none() {
+                for ai in &mut ais {
+                    ai.think(&mut w4);
+                }
+                w4.step();
+            }
+            assert_eq!((w.result(), w.tick(), w.state_hash()), (w4.result(), w4.tick(), w4.state_hash()));
+        }
+    }
+    eprintln!("totals: nodes {nodes} mutants {mutants} cocoon-samples {cocooned} arty {arty} groves {exps}");
+    assert!(nodes >= 8, "the AI plants Root Nodes ({nodes})");
+    assert!(mutants >= 1 && cocooned >= 1, "the AI mutates units ({mutants})");
+    assert!(arty >= 1, "counter-battery artillery against Cybran / Aeon ({arty})");
+}
+
+/// Phase 124: with the income for it, the hard AI builds the Wandering Grove (Phase 81
+/// experimental planner) and the Grove plants Root Nodes as it walks.
+#[test]
+fn hard_ai_fields_the_wandering_grove_with_the_income_for_it() {
+    let mut w = bloom_world(81);
+    let acu = w.commander_of(0).unwrap().id;
+    w.script_set_unit_eco(acu, 0, 150 * U / TICK_HZ as i64);
+    w.script_set_unit_eco(acu, 1, 6_000 * U / TICK_HZ as i64);
+    w.script_set_unit_eco(acu, 2, 50_000 * U);
+    w.script_set_unit_eco(acu, 3, 500_000 * U);
+    // The opponent's commander cannot die, so the match runs long enough to see the Grove walk.
+    let foe = w.commander_of(1).unwrap().id;
+    w.units.get_mut(&foe).unwrap().invulnerable = true;
+    let mut ais = [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Easy)];
+    let mut grove = None;
+    let mut planted = 0;
+    while w.tick() < 30_000 && w.result().is_none() {
+        for ai in &mut ais {
+            ai.think(&mut w);
+        }
+        w.step();
+        if let Some(g) = w.units().find(|u| u.alive && u.army == 0 && u.type_id == "BLOOM_WANDERING_GROVE") {
+            grove.get_or_insert(w.tick());
+            planted = planted.max(g.lay.planted.len());
+        }
+        if planted >= 2 {
+            break;
+        }
+    }
+    eprintln!("grove fielded at {grove:?}, planted {planted} nodes by tick {}", w.tick());
+    assert!(grove.is_some(), "no Wandering Grove in {} ticks", w.tick());
+    assert!(planted >= 1, "the Grove planted no Root Node");
 }

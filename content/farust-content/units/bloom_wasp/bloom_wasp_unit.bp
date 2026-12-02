@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Wasp',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'ANTIAIR' },
     Defense = {
-        MaxHealth = 260,
-        Health = 260,
+        MaxHealth = 343,
+        Health = 343,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'Stinger',
-            Damage = 12,
+            Damage = 13.2,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 2.5,

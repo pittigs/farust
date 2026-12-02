@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Eel',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'SUBMERSIBLE' },
     Defense = {
-        MaxHealth = 1200,
-        Health = 1200,
+        MaxHealth = 1584,
+        Health = 1584,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'EelTorpedo',
-            Damage = 120,
+            Damage = 132,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.25,

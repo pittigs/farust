@@ -4667,24 +4667,164 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
 
 ### Arc X — Three new factions (124–128)
 
-### Phase 124 — The Verdant Bloom (planned)
-- Bio-engineered colonists. Structures are grown from a root network that must reach
-  the build site; mass extractors spread biomass that slowly heals Bloom units and
-  slows enemies on it; units can mutate in the field into one of two upgrade branches;
-  weak static defence, strong regeneration, expensive to scout through (spore clouds).
-- Roster: T1–T3 land/air, light naval, ACU with 6 enhancements, one experimental (a
-  walking seed-tree that plants forward root nodes).
-- Art: core roster done in `content/farust-content/` (procedural Python scripts under
-  `src/bloom/`, shared `bloom_common.py`, strict zero-warning imports, LODs, clips, PBR +
-  normal textures, 32×32 icons, synthesised sounds): `bloom_gardener` (ACU), `bloom_seedling`
-  (T1 engineer), `bloom_land_nursery` (T1 land factory), `bloom_tap_root` (T1 mass extractor),
-  `bloom_sun_spire` (T1 power generator), `bloom_thornback` (T1 main tank), `bloom_puffball`
-  (T1 mobile AA), `bloom_wasp` (T1 air interceptor), alongside the Phase 123 `bloom_gnat`
-  sample (T1 scout). Art leftovers: `bloom_root_node`, `bloom_mortar_bloom`, `bloom_spitter`,
-  mutation branch meshes (`_ripper` / `_bulwark` + `bloom_cocoon_s`), T2/T3/naval/experimental
-  units, ground decals (roots / biomass), 128×128 build cards, and faction UI/voice kit.
-- Exit: full roster playable; AI plays Bloom; Bloom vs each FA faction 45–55 % win rate
+### Phase 124 — The Verdant Bloom (done; Cybran pairing on the 55 % band edge, several roster details simplified)
+- Planned: bio-engineered colonists. Structures are grown from a root network that must reach
+  the build site; mass extractors spread biomass that slowly heals Bloom units and slows enemies
+  on it; units can mutate in the field into one of two upgrade branches; weak static defence,
+  strong regeneration, expensive to scout through (spore clouds). Roster: T1–T3 land/air, light
+  naval, ACU with 6 enhancements, one experimental (a walking seed-tree that plants forward root
+  nodes). Exit: full roster playable; AI plays Bloom; Bloom vs each FA faction 45–55 % win rate
   in 200 hard-AI games per pairing.
+- **Content** (`content/farust-content/`, the Phase 123 package, enabled like a mod with
+  `--mod content/farust-content` or installed from its bundle): faction file
+  `factions/bloom/bloom_faction.bp` (key `bloom`, category `BLOOM`, wire id 4 when it is the
+  first mod faction), 66 gameplay blueprints `units/bloom_*/bloom_*_unit.bp` generated from one
+  stat table (`src/bloom/gameplay/gen_bloom_units.py`; whole-faction and per-tier knobs, the
+  Phase 124 tuned values committed), unit strings `loc/us/bloom_units.lua` (`<id>_desc`,
+  `<id>_help`), art for every unit. The package's own `units/` folder only adds `BLOOM`
+  blueprints; FA rosters are unchanged (tested). The installer now hashes the package's mod text
+  files into the installed mod identity (`content_pack::install_bundle`).
+- **Roster** (62 playable + 4 mutation branches; T2/T3 eco structures and factories are
+  upgrades):
+
+  | | T1 | T2 | T3 / Exp |
+  |---|---|---|---|
+  | Command | Gardener (ACU: thorn cannon, root reach 10 m; Engineering Graft T2 → Advanced T3, Thorn Lance, Seed Launcher, Deep Roots, Symbiotic Carapace, Pollinator) | | |
+  | Engineers | Seedling | Grafter | Arborist |
+  | Land | Gnat (scout, death biomass), Thornback (→ Ripper / Bulwark), Spitter (raider), Puffball (AA), Mortar Bloom (artillery) | Carapace (→ Siegeshell / Hornet Nest), Strangler Vine (2 s root/stun), Spore Bearer (spore cloud + biomass trail), Lancer Beetle (amphibious assault), Boomer Pod (artillery) | Juggernaut Tusk, Canopy Walker (AA + spores), Ironwood Mortar, Hivemother (sniper) |
+  | Air | Dragonfly (scout), Wasp (interceptor), Dropper (bomber), Sky Pod (transport) | Stinger Swarm (gunship), Pollen Bomber (torpedo), Glider (fighter-bomber) | Monarch (ASF), Blight Bomber, Leviathan Moth (gunship), Great Sky Pod |
+  | Naval | Lilypad (frigate, biomass trail), Eel (sub) | Kraken Seed (destroyer), Kelp Bed (regen aura) | Reef Titan (battleship) |
+  | Structures | Root Node, Tap Root (→ T2 → T3), Sun Spire (→ T2 → T3), Seed Vault, Sap Cistern, Land / Air / Naval Nursery (→ T2 → T3), Briar (PD), Spore Turret, Mycelium Sensor | Hydra Bloom (PD), Spore Turret T2, Canopy (shield + spores), Tendril Launcher (TML) | Antibody Spire (SMD), Rot Seed Silo (nuke) |
+  | Experimental | | | Wandering Grove (plants a Root Node every 20 m, max 8; biomass 16 m; root slam + AA spores; dies into a grove: 25 m permanent biomass + 8 nodes) |
+
+- **Sim layers** (`src/skirmish/layers.rs`, data-driven so Rustborn / Lattice reuse the hooks;
+  file format in `docs/FACTIONS.md`): faction rules `Mechanics.Construction = { Kind =
+  'RootNetwork' }` and `Mechanics.Biomass`, unit keys `FactionLayers` / `Mutation`, enhancement
+  keys `NewRootReach` / `NewBiomassRadius` / `SporeCloudRadius` / `NewBuildRange`.
+  - Root network: per-unit grown reach (static sources +2 m/s, mobile sources carry it), a
+    root grid (army bitmask per 2 m cell, ≤ 512 cells per side) stamped from static sources and
+    the commander at 1 Hz. `Command::Build` (and the start of construction) is refused / waits
+    unless the site touches the grid — except an army's first factory and `RootSeed` structures
+    (Root Node, Tap Root) planted by a mobile root source; issue time also accepts reach still
+    growing and seeds queued earlier by the same builder; a site no live source can reach drops
+    the order. Structures outside the grid are severed after 10 s (no biomass regeneration,
+    factories / builders at 50 %).
+  - Biomass: per-unit grown radius (1 m / 3 s), dead-source patches shrinking 1 m / 2 s, the
+    Gnat's timed death patch, the Grove's permanent grove; biomass grid at 1 Hz. Bloom units on
+    own / allied biomass regenerate the faction's tier share per second (doubled after 5 s
+    undamaged and inside cocoons); enemy land units on it are slowed 15 % (hover 5 %) in
+    `advance_along_path`.
+  - Mutation: damage dealt and taken charges units with a `Mutation` spec (1 per 100); at full
+    charge `Command::Mutate { units, branch }` (replay / net tag 32) pays 15 % of the branch's
+    cost and cocoons the unit for 6 s (stunned) before `complete_upgrade` turns it into the
+    branch type.
+  - Spore clouds stealth own and allied units against radar in `step_intel`.
+  - State is hashed only when non-default (`P124U` per unit, `P124P` patches); grids are a pure
+    function of hashed state. Layers stay `None` until a layered unit / faction spawns, so FA-only
+    games run no new code path. Saves, rejoin and replays carry everything through the command
+    stream (`Command::Mutate` added to the codec, pending-order feedback and audio cue);
+    `StateDump` walks the new unit state through the hash.
+- **AI** (`src/skirmish_ai.rs`, Bloom through its faction data): opening with a `RootNode`
+  step; `find_site` prefers sites the roots reach; `issue_builds` puts a Root Node in front of
+  any site the network will not reach; engineers re-root severed structures before expanding;
+  fully charged units mutate (branch B when hurt or outgunned on the threat map, else A); the
+  hard AI's radar picture ignores blips inside spore clouds; the Grove is built and used by the
+  Phase 81 experimental planner like any land experimental. New faction AI table
+  `Ai.CounterBattery = { MinDps, FullDps, Weight, Units }`: Bloom's artillery (Mortar Bloom,
+  Boomer Pod) is not in its regular land lists and is built only once enemy artillery of at
+  least `MinDps` per unit has been seen, weighted by how strong it was. Reason (found while
+  balancing): under the engine's hard AI the FA factions are far from even on the five 2-player
+  maps — Aeon beats UEF 94 / 100, Seraphim 95 / 100, Cybran 81 / 100; Cybran beats UEF 88 / 100
+  — because Aeon's (100 DPS) and Cybran's (39 DPS) T1 artillery out-trade UEF's (12) and
+  Seraphim's (16). Faction strength is otherwise close to one-dimensional, so no single Bloom
+  stat set lands within 45–55 % of both groups; reacting to the artillery actually seen (never
+  to the faction key) is what makes it possible.
+- **Balance tooling**: `farust faction-balance [--faction bloom] [--vs ..] [--maps ..] [--seeds
+  1-20] [--ai hard] [--json FILE]` (`src/faction_balance.rs`): the Phase 79 deterministic
+  self-play matches, the tested faction from both start positions on every map × seed, per
+  pairing / map / side win rates and per-game hashes. Default maps: the five 2-player FA maps
+  SCMP_012, SCMP_013, SCMP_016, SCMP_019, SCMP_023; seeds 1–20 → 200 games per pairing.
+  `src/bloom/gameplay/tune_bloom.py` is the Phase 79-style (1+1) random-search tuner over
+  Bloom-only knobs (per-tier HP / damage / cost, T1 range / alpha, artillery range / damage,
+  build time, eco, biomass regen / slow, counter-battery weights), screening on seeds 1–10.
+- **Exit — win rates, hard AI both sides, 200 games per pairing** (5 maps × seeds 1–20 × both
+  sides, 60 min tick cap, draws count as non-wins; `farust faction-balance --mod
+  content/farust-content --json ...`):
+
+  | Bloom vs | seeds 1–20 (exit sample, 200 games) | per map 012 / 013 / 016 / 019 / 023 | as army 0 / 1 | held-out seeds 21–40 (200) | all 400 |
+  |---|---|---|---|---|---|
+  | UEF | **97–95–8 = 48.5 %** | 35.0 / 27.5 / 40.0 / 87.5 / 52.5 | 48.0 / 49.0 | 99–94–7 = 49.5 % | 49.0 % |
+  | Cybran | **110–89–1 = 55.0 %** | 80.0 / 42.5 / 17.5 / 70.0 / 65.0 | 59.0 / 51.0 | 106–89–5 = 53.0 % | 54.0 % |
+  | Aeon | **104–95–1 = 52.0 %** | 75.0 / 62.5 / 45.0 / 57.5 / 20.0 | 57.0 / 47.0 | 93–105–2 = 46.5 % | 49.3 % |
+  | Seraphim | **109–87–4 = 54.5 %** | 32.5 / 17.5 / 57.5 / 82.5 / 82.5 | 53.0 / 56.0 | 102–97–1 = 51.0 % | 52.8 % |
+
+  All four pairings are inside 45–55 % on the exit sample (Cybran exactly on the 55 % edge) and
+  on the held-out seeds. Per-game results with hashes: `docs/balance/phase124_bloom_seeds1-20
+  .json`, `docs/balance/phase124_bloom_seeds21-40_heldout.json` (a run takes ~2.5 min on 20
+  threads and reproduces bit-for-bit). Before tuning (first playable version, same sample):
+  57.0 / 14.0 / 8.5 / 65.0 %. Tuned values (committed in `gen_bloom_units.py` and the faction
+  file): mobile combat HP ×1.2 (T1 / T2 a further ×1.1), damage T1 ×1.1 / T2 ×1.2 / T3 ×0.95,
+  T2 cost ×1.15, T1 direct-fire alpha ×1.2 (rate ÷1.2), eco ×1.1, artillery range +6 / +12 m and
+  damage ×2.3 / ×1.8 (T1 / T2), biomass regeneration 0.4 / 0.28 / 0.2 / 0.1 %/s, full mutation
+  charge at 2× max HP of damage, counter-battery `MinDps 25, FullDps 170, Weight 120`. Tuning
+  screened on seeds 1–10 (`tune_bloom.py`, then hand probes over seeds 1–40), so the exit sample
+  is partly in-sample; seeds 21–40 never fed a decision before the final check.
+
+- UI: Bloom is selectable in the skirmish / net lobby when the package is enabled (Phase 122
+  faction cycler); build cards come from the derived build trees; MUTATE A / MUTATE B order
+  buttons with loc strings; unit tooltips show root reach / biomass / spore cloud / mutation
+  branches and the `<id>_help` text (mods may ship `loc/<LANG>/*.lua`); terrain rings for
+  biomass (green), root reach (ochre, with a builder selected), spore clouds (teal, wide),
+  severed structures (red), cocoons (white) and the selected units' mutation charge (gold,
+  bright when ready). Content units render their package art in game (`Display.ContentUnit` →
+  `load_content_unit`, static mesh; content rigs / icons in the strategic icon atlas are Phase
+  128).
+- Art: the 9 hand-authored core units (previous commit) + 44 units from the roster kit
+  `src/bloom/kit/author_bloom_kit.py` (walker / flyer / ship / structure / grove archetypes over
+  `bloom_common.py`, 128² textures, idle / move / death clips, icons with eight new glyphs,
+  synthesised select sounds), every one imported with `--strict` and zero warnings. Placeholders
+  (honest list): all 44 kit units are simple archetype art; T2 / T3 extractors, generators and
+  nurseries reuse their T1 mesh scaled; air and naval nurseries reuse the land nursery mesh;
+  Spore Turret T2 reuses the T1 mesh; ships are authored small and scaled by the engine; no
+  ground decals for roots / biomass (rings instead), no 128² build cards, no faction voice kit.
+- Versions: `RULES_VERSION` 22 → 23 (legacy entry rules 22 = e7d9626), `PROTOCOL_VERSION`
+  27 → 28. FA-only games are bit-identical to rules 22: `sim-run --ticks 10000` =
+  35db8f2bd7a6faf2; hard-AI FA skirmishes on SCMP_013 / 019 / 007 / 016 / 002 give the same
+  hashes as a build of e7d9626, with and without the content package enabled
+  (`fa_matches_ignore_the_bloom_mod` checks the same on the synthetic catalog).
+- Tests (`src/skirmish/layer_tests.rs`, no FA data needed — the in-repo package on the synthetic
+  FA catalog): faction / roster loading (every land / air / naval tier, FA rosters unchanged),
+  root growth and gating (first-factory exemption, seeds, queued seeds, waiting for roots),
+  severing (grace, no regen, 50 % rate), biomass (growth, regen, 15 % slow measured on movement,
+  shrinking patch), mutation (charge from damage, cost, cocoon, both branches, foreign armies
+  refused), spore clouds (radar hidden, vision sees), the Grove (planting, mature grove), a full
+  hard-AI Bloom match 1 thread == 4 threads, mid-game hashes and layer grids equal on 1 and 3
+  threads, FA matches ignoring the mod, the Mutate codec round trip.
+- Leftovers / caveats:
+  - The band is met against the current FA hard AI, which is itself far from even (Aeon beats
+    UEF 94 %); the result depends on Bloom's counter-battery reaction and will move when the FA
+    AI or Phase 127's cross-faction work changes. Per-map spread is large (17.5–87.5 %), which
+    Phase 127's per-map band (35–65 %) does not yet satisfy on SCMP_013 / 016 / 023; Bloom as
+    army 0 vs Cybran wins 59 %, as army 1 51 %.
+  - Mechanics shown in AI play (FA data, 4 hard-AI games on SCMP_019,
+    `phase124_ai_plays_bloom_on_fa_data`): 51 Root Nodes, 106 counter-battery artillery (vs
+    Cybran / Aeon only), but only 3 completed mutations — the AI starts many cocoons out of combat,
+    yet most stall on its empty mass bank and are caught before they finish. Mutation is a minor
+    factor in these results.
+    No faction (FA or Bloom) reaches the hard AI's experimental income bar in these games, so the
+    Wandering Grove only appears with a boosted economy
+    (`hard_ai_fields_the_wandering_grove_with_the_income_for_it`).
+  - Design simplifications (full list in `docs/FACTIONS.md` "Implementation status"): mobile
+    engineer reach only plants seeds; Rotting Ground, Thorn Wall, slowing goo, acid DoT, Rot Seed
+    blight, Canopy artillery halving, Ironwood deploy and the Seed Launcher's node shot are not
+    built; the Rot Seed silo does FA nuke damage (the sim floors strategic missiles).
+  - Presentation: content units render as static meshes in game (their rigs / clips are used by
+    `asset view` only); their strategic icons fall back to the role icons of the game atlas
+    (content icons need the atlas gutter noted in Phase 123); overlays, MUTATE orders and
+    tooltips are code-reviewed and unit-tested through the command-card / tooltip paths, the GPU
+    match view with Bloom was not played interactively in this phase. The FACTIONS.md
+    cost-efficiency bands are not measured for Bloom (Phase 127 harness extension). The package
+    grew to ~30 MB of shipped files (44 kit units at ~320 KB each).
 
 ### Phase 125 — Rustborn Salvage Fleets (planned)
 - Scavenger clans with no fixed bases: crawler factories and mobile refineries;

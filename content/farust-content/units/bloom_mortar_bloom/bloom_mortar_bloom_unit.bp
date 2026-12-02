@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Mortar Bloom',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'INDIRECTFIRE' },
     Defense = {
-        MaxHealth = 200,
-        Health = 200,
+        MaxHealth = 264,
+        Health = 264,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,11 +43,11 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'SeedPod',
-            Damage = 42,
+            Damage = 106.26,
             DamageRadius = 2,
             DamageType = 'Normal',
             RateOfFire = 0.33,
-            MaxRadius = 30,
+            MaxRadius = 36,
             MuzzleVelocity = 14,
             FireTargetLayerCapsTable = {
                 Land = 'Land|Water|Seabed',

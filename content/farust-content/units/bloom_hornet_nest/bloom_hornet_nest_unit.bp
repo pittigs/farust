@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Hornet Nest',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'MUTANT', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 1450,
-        Health = 1450,
+        MaxHealth = 1914,
+        Health = 1914,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 228,
-        BuildCostEnergy = 1140,
+        BuildCostMass = 262,
+        BuildCostEnergy = 1311,
         BuildTime = 900,
     },
     General = {
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'Stingers',
-            Damage = 15,
+            Damage = 18,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 3,

@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Dropper',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'BOMBER' },
     Defense = {
-        MaxHealth = 300,
-        Health = 300,
+        MaxHealth = 396,
+        Health = 396,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'AcidSeeds',
-            Damage = 300,
+            Damage = 330,
             DamageRadius = 4,
             DamageType = 'Normal',
             RateOfFire = 0.25,

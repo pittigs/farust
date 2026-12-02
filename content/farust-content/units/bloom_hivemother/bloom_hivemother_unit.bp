@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Hivemother',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 2000,
-        Health = 2000,
+        MaxHealth = 2400,
+        Health = 2400,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'Barb',
-            Damage = 600,
+            Damage = 570,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.2,

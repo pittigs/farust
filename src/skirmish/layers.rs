@@ -152,8 +152,8 @@ pub struct UnitLayers {
     pub severed_ticks: u32,
     /// Mutation charge, as damage dealt + taken (milli).
     pub charge_dmg: i64,
-    /// Mutating into this type; ticks left.
-    pub cocoon: Option<(String, u32)>,
+    /// Mutating (see [`Cocoon`]).
+    pub cocoon: Option<Cocoon>,
     /// Wandering Grove: where the last node was planted, and the nodes it keeps alive.
     pub plant_from: Option<(i64, i64)>,
     pub planted: Vec<UnitId>,
@@ -178,6 +178,18 @@ impl UnitLayers {
             || !self.planted.is_empty()
     }
 }
+
+/// A unit growing into its mutation branch: the price is paid like construction (a
+/// [`ConstructionProject`] whose affordable fraction of the per-tick cost advances it; the
+/// full cocoon time when resources suffice).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cocoon {
+    pub into: String,
+    pub project: ConstructionProject,
+}
+
+/// Work units per cocoon tick at full payment.
+const COCOON_RATE: i64 = 1_000;
 
 /// A biomass patch whose source is gone (shrinking, or timed / permanent).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,9 +294,11 @@ pub fn mix_unit(h: &mut u64, l: &UnitLayers) {
     for v in [l.root_r, l.bio_r, i64::from(l.severed_ticks), l.charge_dmg] {
         Skirmish::mix(h, &v.to_le_bytes());
     }
-    if let Some((t, left)) = &l.cocoon {
-        Skirmish::mix(h, t.as_bytes());
-        Skirmish::mix(h, &left.to_le_bytes());
+    if let Some(c) = &l.cocoon {
+        Skirmish::mix(h, c.into.as_bytes());
+        for v in [c.project.progress, c.project.work_total, c.project.total_mass, c.project.total_energy] {
+            Skirmish::mix(h, &v.to_le_bytes());
+        }
     }
     if let Some(p) = l.plant_from {
         Skirmish::mix(h, &p.0.to_le_bytes());
@@ -477,7 +491,8 @@ impl Skirmish {
     }
 
     /// `Command::Mutate`: starts the cocoon of every listed own unit that is fully charged;
-    /// true when at least one unit started.
+    /// true when at least one unit started. The branch's `CostPct` share of its cost is paid
+    /// over the cocoon's growth ticks.
     pub(super) fn apply_mutate(&mut self, army: ArmyId, units: &[UnitId], branch: u8) -> bool {
         let mut any = false;
         for &id in units {
@@ -490,15 +505,11 @@ impl Skirmish {
             };
             let Some(target) = spec.branches.get(branch as usize).cloned() else { continue };
             let Some(bt) = self.catalog.get(&target) else { continue };
+            let ticks = spec.cocoon_ticks.max(1);
             let (cm, ce) = (bt.cost_mass * spec.cost_pct / 100, bt.cost_energy * spec.cost_pct / 100);
-            let a = &mut self.armies[army as usize];
-            if a.mass < cm || a.energy < ce {
-                continue;
-            }
-            a.mass -= cm;
-            a.energy -= ce;
             let u = self.units.get_mut(&id).unwrap();
-            u.lay.cocoon = Some((target, spec.cocoon_ticks.max(1)));
+            let project = ConstructionProject::new(u64::from(id), cm, ce, i64::from(ticks) * COCOON_RATE, COCOON_RATE);
+            u.lay.cocoon = Some(Cocoon { into: target, project });
             u.orders.clear();
             u.stunned = u.stunned.max(2);
             any = true;
@@ -540,12 +551,16 @@ impl Skirmish {
             let done = {
                 let u = self.units.get_mut(&id).unwrap();
                 u.stunned = u.stunned.max(2);
-                let (_, left) = u.lay.cocoon.as_mut().unwrap();
-                *left = left.saturating_sub(1);
-                *left == 0
+                let c = u.lay.cocoon.as_mut().unwrap();
+                let a = &mut self.armies[u.army as usize];
+                let mut stock = (a.mass, a.energy);
+                let done = c.project.step(&mut stock);
+                a.mass = stock.0;
+                a.energy = stock.1;
+                done
             };
             if done {
-                let target = self.units.get_mut(&id).unwrap().lay.cocoon.take().unwrap().0;
+                let target = self.units.get_mut(&id).unwrap().lay.cocoon.take().unwrap().into;
                 self.complete_upgrade(id, &target);
                 let u = self.units.get_mut(&id).unwrap();
                 u.lay.charge_dmg = 0;

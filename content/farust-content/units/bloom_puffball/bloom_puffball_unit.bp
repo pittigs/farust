@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Puffball',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 200,
-        Health = 200,
+        MaxHealth = 264,
+        Health = 264,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'FlakSpores',
-            Damage = 10,
+            Damage = 11,
             DamageRadius = 2,
             DamageType = 'Normal',
             RateOfFire = 2,

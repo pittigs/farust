@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Monarch',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER3FACTORY', 'ANTIAIR' },
     Defense = {
-        MaxHealth = 2300,
-        Health = 2300,
+        MaxHealth = 2760,
+        Health = 2760,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'MonarchBarb',
-            Damage = 120,
+            Damage = 114,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1.25,

@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Glider',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 900,
-        Health = 900,
+        MaxHealth = 1188,
+        Health = 1188,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 200,
-        BuildCostEnergy = 6000,
+        BuildCostMass = 230,
+        BuildCostEnergy = 6900,
         BuildTime = 1600,
     },
     General = {
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'GliderStinger',
-            Damage = 20,
+            Damage = 24,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 2,
@@ -61,7 +61,7 @@ UnitBlueprint {
         },
         {
             Label = 'SeedBomb',
-            Damage = 200,
+            Damage = 240,
             DamageRadius = 3,
             DamageType = 'Normal',
             RateOfFire = 0.2,

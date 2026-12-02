@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Siegeshell',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'MUTANT', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 1150,
-        Health = 1150,
+        MaxHealth = 1518,
+        Health = 1518,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 228,
-        BuildCostEnergy = 1140,
+        BuildCostMass = 262,
+        BuildCostEnergy = 1311,
         BuildTime = 900,
     },
     General = {
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'SiegeShell',
-            Damage = 95,
+            Damage = 114,
             DamageRadius = 2,
             DamageType = 'Normal',
             RateOfFire = 0.5,

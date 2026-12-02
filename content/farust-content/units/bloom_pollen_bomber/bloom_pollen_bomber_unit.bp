@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Pollen Bomber',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 750,
-        Health = 750,
+        MaxHealth = 990,
+        Health = 990,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 240,
-        BuildCostEnergy = 7200,
+        BuildCostMass = 276,
+        BuildCostEnergy = 8280,
         BuildTime = 1700,
     },
     General = {
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'PollenTorpedo',
-            Damage = 300,
+            Damage = 360,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.2,

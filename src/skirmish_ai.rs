@@ -2453,6 +2453,9 @@ impl Smart {
         if !is_acu && let Some(job) = self.reroot_job(v) {
             return Some(job);
         }
+        if !is_acu && let Some(job) = self.grow_roots_job(v) {
+            return Some(job);
+        }
         // Phase 80: on a sea-lane map the first naval factory goes before further expansion.
         if v.p.navy
             && !is_acu
@@ -2613,22 +2616,54 @@ impl Smart {
         Some(Work::Build(vec![(node, site)]))
     }
 
-    /// Phase 124: mutates fully charged units — the defensive branch (B) when the unit is
-    /// hurt or outgunned where it stands (threat map), the offensive one (A) otherwise.
+    /// Phase 124: grows the network over the economy — a Root Node beside every own extractor
+    /// that has none within its reach, pushed towards the enemy (biomass + reach forward).
+    fn grow_roots_job(&self, v: &mut View) -> Option<Work> {
+        let w = v.w;
+        let node = v.f.root_node.clone();
+        if w.root_rule(self.army).is_none() || node.is_empty() || !has(w, &node) {
+            return None;
+        }
+        let me = self.army;
+        let nodes: Vec<(i64, i64)> =
+            w.units().filter(|u| u.alive && u.army == me && u.role == Role::NetworkNode).map(pos).collect();
+        let mexes: Vec<(i64, i64)> =
+            w.units().filter(|u| u.alive && u.army == me && u.role == Role::Extractor).map(pos).collect();
+        let planned = v.planned[Role::NetworkNode.code() as usize] as usize;
+        if nodes.len() + planned >= mexes.len() {
+            return None;
+        }
+        let reach = w.catalog().get(&node).map(|t| t.ext.layer.root_reach).unwrap_or(18 * U);
+        let target = v.focus.map(|(_, p)| p).unwrap_or(v.start);
+        let mex = mexes.into_iter().find(|m| {
+            !nodes.iter().any(|n| d2(*n, *m) <= sq(reach))
+                && !v.reserved.iter().any(|rb| d2((rb.x0 / 2 + rb.x1 / 2, rb.z0 / 2 + rb.z1 / 2), *m) <= sq(reach / 2))
+        })?;
+        let site = self.find_site_in(v, &node, toward(mex, target, 7 * U), 2, false)?;
+        Some(Work::Build(vec![(node, site)]))
+    }
+
+    /// Phase 124: mutates fully charged units once they are out of the fight (a cocoon is
+    /// immobile and cannot shoot) — the defensive branch (B) when the unit is hurt or the
+    /// enemy's mobile army out-powers ours nearby on the threat map, the offensive one (A)
+    /// otherwise.
     fn plan_mutations(&mut self, v: &View, out: &mut Out) {
         let w = v.w;
-        if w.layers().is_none() || !v.tick.is_multiple_of(20) {
+        if w.layers().is_none() {
             return;
         }
         let me = self.army;
+        let Some(tm) = self.threat.as_ref() else { return };
         let mut a: Vec<UnitId> = Vec::new();
         let mut b: Vec<UnitId> = Vec::new();
         for u in w.units().filter(|u| u.alive && u.army == me && w.can_mutate(u)) {
+            let p = pos(u);
+            if tm.surface_threat(p, 30 * U) > 0 {
+                continue;
+            }
             let hurt = u.hp * 2 < u.max_hp;
-            let outgunned = self.threat.as_ref().is_some_and(|tm| {
-                let r = 30 * U;
-                tm.surface_threat(pos(u), r) * 2 > tm.sum(&tm.ally, pos(u), r) * 3
-            });
+            let r = 90 * U;
+            let outgunned = tm.surface_threat(p, r) * 2 > tm.sum(&tm.ally, p, r) * 3;
             if hurt || outgunned { b.push(u.id) } else { a.push(u.id) }
         }
         if !a.is_empty() {

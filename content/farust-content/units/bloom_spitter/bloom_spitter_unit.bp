@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Spitter',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 145,
-        Health = 145,
+        MaxHealth = 191,
+        Health = 191,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,10 +43,10 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'Acid',
-            Damage = 9,
+            Damage = 11.88,
             DamageRadius = 0,
             DamageType = 'Normal',
-            RateOfFire = 2,
+            RateOfFire = 1.667,
             MaxRadius = 15,
             MuzzleVelocity = 30,
             FireTargetLayerCapsTable = {

@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Lilypad',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 1600,
-        Health = 1600,
+        MaxHealth = 2112,
+        Health = 2112,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'PadCannon',
-            Damage = 30,
+            Damage = 33,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1,
@@ -57,7 +57,7 @@ UnitBlueprint {
         },
         {
             Label = 'PadFlak',
-            Damage = 6,
+            Damage = 6.6,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1,

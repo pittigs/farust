@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Kraken Seed',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 5500,
-        Health = 5500,
+        MaxHealth = 7260,
+        Health = 7260,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 1800,
-        BuildCostEnergy = 12000,
+        BuildCostMass = 2070,
+        BuildCostEnergy = 13800,
         BuildTime = 6000,
     },
     General = {
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'KrakenCannon',
-            Damage = 100,
+            Damage = 120,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1,
@@ -57,7 +57,7 @@ UnitBlueprint {
         },
         {
             Label = 'KrakenTorpedo',
-            Damage = 60,
+            Damage = 72,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.4,

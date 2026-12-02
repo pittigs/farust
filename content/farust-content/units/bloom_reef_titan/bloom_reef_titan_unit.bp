@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Reef Titan',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 40000,
-        Health = 40000,
+        MaxHealth = 48000,
+        Health = 48000,
         RegenRate = 40,
         ArmorType = 'Normal',
     },
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'ReefCannon',
-            Damage = 1000,
+            Damage = 950,
             DamageRadius = 4,
             DamageType = 'Normal',
             RateOfFire = 0.25,
@@ -57,7 +57,7 @@ UnitBlueprint {
         },
         {
             Label = 'ReefFlak',
-            Damage = 40,
+            Damage = 38,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 2,

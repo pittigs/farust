@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Juggernaut Tusk',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 6500,
-        Health = 6500,
+        MaxHealth = 7800,
+        Health = 7800,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'TuskCannon',
-            Damage = 150,
+            Damage = 142.5,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1,

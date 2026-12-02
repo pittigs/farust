@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Stinger Swarm',
     Categories = { 'SELECTABLE', 'BLOOM', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'GROUNDATTACK' },
     Defense = {
-        MaxHealth = 1000,
-        Health = 1000,
+        MaxHealth = 1320,
+        Health = 1320,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 250,
-        BuildCostEnergy = 8000,
+        BuildCostMass = 288,
+        BuildCostEnergy = 9200,
         BuildTime = 1800,
     },
     General = {
@@ -44,7 +44,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'Stingers',
-            Damage = 30,
+            Damage = 36,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 2,
