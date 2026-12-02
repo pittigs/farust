@@ -76,6 +76,15 @@ pub enum ConstructionRule {
     RootNetwork { growth_milli_per_sec: i64, severed_delay_ticks: u32, severed_build_pct: u32 },
 }
 
+/// Phase 124 AI table: counter-battery production (see [`FactionDef::counter_battery`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CounterBattery {
+    pub min_dps: i32,
+    pub full_dps: i32,
+    pub weight: u32,
+    pub units: Vec<String>,
+}
+
 /// Phase 124 biomass rule (Verdant Bloom): ground layer spread by blueprint
 /// `FactionLayers.BiomassRadius` sources. Own units on it regenerate, enemies are slowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,6 +444,12 @@ pub struct FactionDef {
     pub effects: String,
     pub opening_acu: Vec<Step>,
     pub opening_factory: Vec<FactoryStep>,
+    /// Phase 124: `Ai.CounterBattery = { MinDps, FullDps, Weight, Units = { .. } }` — once the
+    /// AI has seen enemy mobile artillery (`INDIRECTFIRE`) dealing at least `MinDps` damage per
+    /// second per unit, its land factories also build `Units` (counter-battery artillery that
+    /// is not in the regular land lists) with `Weight × min(dps, FullDps) / FullDps`. `None`
+    /// (FA factions) = Phase 52 weights only.
+    pub counter_battery: Option<CounterBattery>,
     /// FNV-1a of the definition's source (and its mod's content hash).
     pub content_hash: u64,
 }
@@ -736,6 +751,25 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         Some(l) => l.string_list().iter().map(|s| parse_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
         None => base.map(|b| b.opening_acu.clone()).unwrap_or_default(),
     };
+    let counter_battery = match ai.and_then(|a| a.get("CounterBattery")) {
+        Some(c) => {
+            let min_dps = c.get_f64("MinDps").unwrap_or(25.0);
+            let weight = c.get_f64("Weight").unwrap_or(40.0);
+            if !(0.0..=10_000.0).contains(&min_dps) || !(0.0..=1000.0).contains(&weight) {
+                return Err(err("Ai.CounterBattery: MinDps 0..10000, Weight 0..1000".into()));
+            }
+            let units: Vec<String> =
+                c.get("Units").map(Value::string_list).unwrap_or_default().iter().map(|s| up(s)).collect();
+            let full_dps = c.get_f64("FullDps").unwrap_or(min_dps).max(min_dps).max(1.0);
+            Some(CounterBattery {
+                min_dps: min_dps.round() as i32,
+                full_dps: full_dps.round() as i32,
+                weight: weight.round() as u32,
+                units,
+            })
+        }
+        None => base.and_then(|b| b.counter_battery.clone()),
+    };
     let opening_factory = match ai.and_then(|a| a.get("OpeningFactory")) {
         Some(l) => l.string_list().iter().map(|s| parse_factory_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
         None => base.map(|b| b.opening_factory.clone()).unwrap_or_default(),
@@ -773,6 +807,7 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         effects,
         opening_acu,
         opening_factory,
+        counter_battery,
         content_hash: h,
     })
 }

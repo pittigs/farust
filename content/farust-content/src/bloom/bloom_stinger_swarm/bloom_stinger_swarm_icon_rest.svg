@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- bloom_stinger_swarm: Bloom air frame, tank glyph (kit). CC-BY-SA-4.0 -->
+  <path d="M16,4.5 C22,5.5 27.5,9 29.5,16.5 L22,15 L16,22.5 L10,15 L2.5,16.5 C4.5,9 10,5.5 16,4.5 Z" fill="#E8EEF5" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M10.5,17.8 L16,9.2 L21.5,17.8 L18.8,17.8 L16,13.4 L13.2,17.8 Z" fill="#12161E"/>
+  <rect x="12.5" y="25.5" width="3" height="2" fill="#E8EEF5" stroke="#10141A" stroke-width="1"/><rect x="16.5" y="25.5" width="3" height="2" fill="#E8EEF5" stroke="#10141A" stroke-width="1"/>
+  
+</svg>

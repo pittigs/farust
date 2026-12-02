@@ -17,7 +17,7 @@ FactionBlueprint {
         Radar = 'bloom_mycelium_sensor',
         Engineer = 'bloom_seedling',
         RootNode = 'bloom_root_node',
-        LandUnits = { 'bloom_thornback', 'bloom_spitter', 'bloom_mortar_bloom', 'bloom_puffball' },
+        LandUnits = { 'bloom_thornback', 'bloom_spitter', 'bloom_puffball' },
         AirFactory = 'bloom_air_nursery',
         NavalFactory = 'bloom_naval_nursery',
         MassStorage = 'bloom_seed_vault',
@@ -41,7 +41,7 @@ FactionBlueprint {
         T2AntiAir = 'bloom_spore_turret_t2',
         T2Engineer = 'bloom_grafter',
         T3Engineer = 'bloom_arborist',
-        T2LandUnits = { 'bloom_carapace', 'bloom_lancer_beetle', 'bloom_boomer_pod', 'bloom_strangler_vine' },
+        T2LandUnits = { 'bloom_carapace', 'bloom_lancer_beetle', 'bloom_strangler_vine' },
         T3LandUnits = { 'bloom_juggernaut_tusk', 'bloom_ironwood_mortar', 'bloom_hivemother', 'bloom_canopy_walker' },
         AirUnits = { 'bloom_wasp', 'bloom_dropper', 'bloom_stinger_swarm', 'bloom_glider', 'bloom_pollen_bomber', 'bloom_monarch', 'bloom_blight_bomber', 'bloom_leviathan_moth' },
         NavalUnits = { 'bloom_lilypad', 'bloom_eel', 'bloom_kraken_seed', 'bloom_kelp_bed', 'bloom_reef_titan' },
@@ -54,7 +54,7 @@ FactionBlueprint {
         Economy = 'Standard',
         Movement = 'Standard',
         Construction = { Kind = 'RootNetwork', GrowthPerSecond = 2, SeveredDelaySeconds = 10, SeveredBuildPct = 50 },
-        Biomass = { RegenPermille = { 10, 7, 5, 2.5 }, IdleMultPct = 200, IdleSeconds = 5, EnemySlowPct = 15, HoverSlowPct = 5, GrowSeconds = 3, ShrinkSeconds = 2 },
+        Biomass = { RegenPermille = { 4, 2.8, 2, 1 }, IdleMultPct = 200, IdleSeconds = 5, EnemySlowPct = 15, HoverSlowPct = 5, GrowSeconds = 3, ShrinkSeconds = 2 },
     },
     Theme = { Primary = '#6FA83A', Border = '#8CC453', Accent = '#52E0B8', PanelBg = { 0.05, 0.09, 0.05, 0.86 } },
     Voice = 'aeon',
@@ -62,5 +62,7 @@ FactionBlueprint {
     Ai = {
         OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'RootNode', 'LandFactory', 'Pgen', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
+        -- Counter-battery: Mortar Bloom / Boomer Pod are built only against an artillery-heavy enemy.
+        CounterBattery = { MinDps = 25, FullDps = 100, Weight = 120, Units = { 'bloom_mortar_bloom', 'bloom_boomer_pod' } },
     },
 }

@@ -1050,6 +1050,23 @@ def _glyph_svg(glyph, ink):
         return f'<path d="M16,7.5 L20.8,13 L16,18.5 L11.2,13 Z M16,9.8 L14.2,13.2 L16.2,13.2 L15.4,16.2 L17.8,12.6 L15.8,12.6 Z" fill="{ink}" fill-rule="evenodd"/>'
     if glyph == "scout":
         return f'<circle cx="16" cy="13.5" r="4.2" fill="none" stroke="{ink}" stroke-width="1.8"/><circle cx="16" cy="13.5" r="1.4" fill="{ink}"/>'
+    # Phase 124 roster kit glyphs.
+    if glyph == "arty":
+        return f'<path d="M10.5,18 L10.5,16.2 L14,16.2 L19.8,9.2 L21.6,10.6 L16.4,16.2 L21.5,16.2 L21.5,18 Z" fill="{ink}"/>'
+    if glyph == "bomb":
+        return f'<path d="M16,7.5 C19,7.5 20.5,10 20.5,12.8 C20.5,15.8 18.5,18.5 16,18.5 C13.5,18.5 11.5,15.8 11.5,12.8 C11.5,10 13,7.5 16,7.5 Z" fill="{ink}"/>'
+    if glyph == "trans":
+        return f'<path d="M10.5,10 L21.5,10 L21.5,11.8 L10.5,11.8 Z M10.5,14 L21.5,14 L21.5,15.8 L10.5,15.8 Z M14.6,8 L17.4,8 L17.4,18 L14.6,18 Z" fill="{ink}"/>'
+    if glyph == "naval":
+        return f'<path d="M9.5,13.5 L22.5,13.5 L19.8,18 L12.2,18 Z M15.2,7.5 L16.8,7.5 L16.8,13.5 L15.2,13.5 Z" fill="{ink}"/>'
+    if glyph == "shield":
+        return f'<path d="M10,16.5 C10,10.5 22,10.5 22,16.5 L20,16.5 C20,12.8 12,12.8 12,16.5 Z" fill="{ink}"/>'
+    if glyph == "missile":
+        return f'<path d="M16,7 L18,10.5 L18,16.5 L19.8,18.5 L12.2,18.5 L14,16.5 L14,10.5 Z" fill="{ink}"/>'
+    if glyph == "def":
+        return f'<path d="M16,8.5 L19.5,10 L19.5,13.2 C19.5,15.4 18,16.8 16,17.5 C14,16.8 12.5,15.4 12.5,13.2 L12.5,10 Z" fill="{ink}"/>'
+    if glyph == "exp":
+        return f'<path d="M16,6.5 L18,11.2 L23,11.6 L19.2,14.8 L20.4,19.6 L16,17 L11.6,19.6 L12.8,14.8 L9,11.6 L14,11.2 Z" fill="{ink}"/>'
     raise ValueError(f"unknown glyph {glyph}")
 
 

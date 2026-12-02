@@ -404,7 +404,32 @@ pub fn item_tooltip(cat: &Catalog, unit_type: &str, build_rate: i64) -> Vec<Stri
     if !extra.is_empty() {
         out.push(extra.join("  "));
     }
-    if let Some(desc) = crate::loc::unit_description(&t.id) {
+    // Phase 124: faction-layer lines (root reach, biomass, spore cloud, mutation branches).
+    let l = &t.ext.layer;
+    let m = |v: i64| v / SCALE;
+    let mut lay = Vec::new();
+    if l.root_reach > 0 {
+        lay.push(format!("{} {} m", crate::loc::tr("tt.root_reach", "Root reach"), m(l.root_reach)));
+    }
+    if l.biomass_radius > 0 {
+        lay.push(format!("{} {} m", crate::loc::tr("tt.biomass", "Biomass"), m(l.biomass_radius)));
+    }
+    if l.spore_radius > 0 {
+        lay.push(format!("{} {} m", crate::loc::tr("tt.spore_cloud", "Spore cloud"), m(l.spore_radius)));
+    }
+    if !lay.is_empty() {
+        out.push(lay.join("  "));
+    }
+    if let Some(mu) = &l.mutation {
+        let names: Vec<String> =
+            mu.branches.iter().map(|b| cat.get(b).map(|bt| bt.name.clone()).unwrap_or_else(|| b.clone())).collect();
+        out.push(format!("{} {}", crate::loc::tr("tt.mutates", "Mutates:"), names.join(" / ")));
+    }
+    if let Some(help) = &t.ext.help {
+        for line in crate::loc::word_wrap(&crate::loc::unit_help(&t.id, help), 48).into_iter().take(4) {
+            out.push(line);
+        }
+    } else if let Some(desc) = crate::loc::unit_description(&t.id) {
         for line in crate::loc::word_wrap(&desc, 48).into_iter().take(4) {
             out.push(line);
         }
@@ -593,6 +618,9 @@ pub enum OrderKind {
     Ferry,
     /// Phase 89: charge the teleporter, then warp to the clicked point.
     Teleport,
+    /// Phase 124: mutate fully charged units into their offensive (A) / defensive (B) branch.
+    MutateA,
+    MutateB,
 }
 
 impl OrderKind {
@@ -621,6 +649,8 @@ impl OrderKind {
             OrderKind::PauseBuild => "HOLD BLD",
             OrderKind::Ferry => "FERRY",
             OrderKind::Teleport => "TELEPORT",
+            OrderKind::MutateA => "MUTATE A",
+            OrderKind::MutateB => "MUTATE B",
         }
     }
 
@@ -650,6 +680,8 @@ impl OrderKind {
             OrderKind::PauseBuild => "pause_construction",
             OrderKind::Ferry => "ferry",
             OrderKind::Teleport => "teleport",
+            OrderKind::MutateA => "mutate_a",
+            OrderKind::MutateB => "mutate_b",
         }
     }
 
@@ -723,7 +755,9 @@ impl OrderKind {
             | OrderKind::FireState
             | OrderKind::PauseBuild
             | OrderKind::Ferry
-            | OrderKind::Teleport => return None,
+            | OrderKind::Teleport
+            | OrderKind::MutateA
+            | OrderKind::MutateB => return None,
         })
     }
 
@@ -738,6 +772,7 @@ impl OrderKind {
             OrderKind::Assist | OrderKind::Guard | OrderKind::Repair => [0.45, 1.0, 0.55],
             OrderKind::Reclaim => [1.0, 0.85, 0.35],
             OrderKind::Teleport => [0.72, 0.50, 1.0],
+            OrderKind::MutateA | OrderKind::MutateB => [1.0, 0.82, 0.25],
             _ => [0.9, 0.92, 0.96],
         }
     }
@@ -1449,6 +1484,14 @@ impl PlaySession {
             push(OrderKind::Overcharge, has_commander);
             push(OrderKind::LaunchMissile, has_silo);
             push(OrderKind::Teleport, has_teleport);
+            // Phase 124: fully charged mutating units.
+            let can_mutate = self
+                .selected
+                .iter()
+                .filter_map(|id| self.world.unit(*id))
+                .any(|u| u.army == self.human_army && self.world.can_mutate(u));
+            push(OrderKind::MutateA, can_mutate);
+            push(OrderKind::MutateB, can_mutate);
             push(OrderKind::AttackGround, has_armed);
             if has_gunners {
                 out.push((OrderKind::FireState, holding_fire));
@@ -1496,6 +1539,19 @@ impl PlaySession {
         match kind {
             OrderKind::Stop => self.trigger_stop(),
             OrderKind::ToggleShield => self.trigger_toggle_shield(),
+            OrderKind::MutateA | OrderKind::MutateB => {
+                let units = self.selected_with(|u| u.lay.cocoon.is_none());
+                let units: Vec<_> = units
+                    .into_iter()
+                    .filter(|id| self.world.unit(*id).is_some_and(|u| self.world.can_mutate(u)))
+                    .collect();
+                if !units.is_empty() {
+                    let branch = u8::from(kind == OrderKind::MutateB);
+                    let n = units.len();
+                    self.issue_local(Command::Mutate { units, branch });
+                    self.status_banner = format!("Mutating {n} unit(s) ({})", if branch == 0 { "A" } else { "B" });
+                }
+            }
             OrderKind::ToggleRepeat => self.trigger_toggle_repeat(),
             OrderKind::Pause => self.toggle_pause(),
             OrderKind::Fog => self.trigger_hud_action(crate::hud::HudAction::ToggleFog, false),

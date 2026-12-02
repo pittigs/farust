@@ -33,7 +33,7 @@ use crate::ai_legacy::LegacyAi;
 use crate::ai_threat::{self, Power, Reach, ThreatMap, VIS_RADAR, VIS_SIGHT};
 use crate::flowfield::NavDomain;
 use crate::pathfinding::PathGrid;
-use crate::sim::SCALE;
+use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{
     ArmyId, Command, Faction, OVERCHARGE_ENERGY_COST, OVERCHARGE_RANGE, Role, Skirmish, Unit, UnitId, UnitOrder,
     UnitType, VictoryCondition, isqrt,
@@ -1118,6 +1118,11 @@ fn kind_of(t: &UnitType) -> Kind {
     }
 }
 
+/// Phase 124: mobile artillery (`INDIRECTFIRE` category, surface weapons).
+fn is_artillery(t: &UnitType) -> bool {
+    !t.role.is_structure() && t.ext.categories.iter().any(|c| c == "INDIRECTFIRE") && t.can_fire_surface()
+}
+
 fn eco_value(w: &Skirmish, u: &Unit) -> i32 {
     let cost = w.catalog().get(&u.type_id).map(|t| t.cost_mass / SCALE).unwrap_or(0) as i32;
     match u.role {
@@ -1418,6 +1423,8 @@ struct Smart {
     enemy_acu: BTreeMap<ArmyId, ((i64, i64), u64)>,
     enemy_air_seen: i32,
     enemy_def_seen: i32,
+    /// Phase 124: highest per-unit DPS of enemy mobile artillery (`INDIRECTFIRE`) seen.
+    enemy_arty_dps: i32,
     base_hit_tick: u64,
     base_hit_peak: i32,
     /// Phase 82: the adaptive controller (only for [`Difficulty::Adaptive`]).
@@ -1475,6 +1482,7 @@ impl Smart {
             enemy_acu: BTreeMap::new(),
             enemy_air_seen: 0,
             enemy_def_seen: 0,
+            enemy_arty_dps: 0,
             base_hit_tick: 0,
             base_hit_peak: 0,
             adapt: (level == Difficulty::Adaptive).then(Box::default),
@@ -1880,6 +1888,20 @@ impl Smart {
         }
         self.enemy_air_seen = ai_threat::decay(self.enemy_air_seen, dt, 6_000).max(air_now);
         self.enemy_def_seen = ai_threat::decay(self.enemy_def_seen, dt, 6_000).max(def_now);
+        // Phase 124: strongest enemy artillery seen (factions with `Ai.CounterBattery`).
+        if v.f.def.as_ref().is_some_and(|d| d.counter_battery.is_some()) {
+            for c in v.contacts.iter().filter(|c| !c.structure && !c.air && !c.naval) {
+                if let Some(t) = w.unit(c.id).and_then(|u| w.catalog().get(&u.type_id)).filter(|t| is_artillery(t)) {
+                    let dps: i64 = t
+                        .weapons
+                        .iter()
+                        .filter(|wp| wp.anti_surface)
+                        .map(|wp| wp.damage * wp.burst.shots() * TICK_HZ as i64 / i64::from(wp.reset.max(1)) / SCALE)
+                        .sum();
+                    self.enemy_arty_dps = self.enemy_arty_dps.max(dps.min(i64::from(i32::MAX)) as i32);
+                }
+            }
+        }
         self.enemy_acu.retain(|a, (_, t)| tick < *t + 3_000 && w.army(*a).is_some_and(|x| !x.defeated));
     }
 
@@ -2875,6 +2897,18 @@ impl Smart {
                 return None;
             }
         }
+        // Phase 124: the faction's counter-battery artillery joins the candidates (weighted below).
+        if let Some(c) = v.f.def.as_ref().and_then(|d| d.counter_battery.as_ref()) {
+            for id in &c.units {
+                if let Some(t) = cat.get(id)
+                    && t.tier <= fac.tier
+                    && cat.builder_can_produce(&fac.type_id, id)
+                    && !cands.iter().any(|(x, _)| *x == id)
+                {
+                    cands.push((id, t));
+                }
+            }
+        }
         if cands.is_empty() {
             return None;
         }
@@ -2886,6 +2920,8 @@ impl Smart {
         let raiders = self.tasks.values().filter(|t| **t == Task::Raid).count();
         let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= v.p.raid_start;
         let escort_aa_short = v.p.exps && self.enemy_air_seen > 0 && self.escort_aa(v) < 2 * self.strat.exps.len();
+        let counter = v.f.def.as_ref().and_then(|d| d.counter_battery.as_ref());
+        let battery = counter.is_some_and(|c| self.enemy_arty_dps > 0 && self.enemy_arty_dps >= c.min_dps);
         let items: Vec<(String, u32)> = cands
             .iter()
             .map(|(id, t)| {
@@ -2899,6 +2935,15 @@ impl Smart {
                 };
                 if k == Kind::Artillery && self.enemy_def_seen > 250 {
                     wgt += 30;
+                }
+                // Phase 124: counter-battery units only against an artillery-heavy enemy.
+                if let Some(c) = counter.filter(|c| c.units.contains(*id)) {
+                    wgt = if battery {
+                        let dps = i64::from(self.enemy_arty_dps.min(c.full_dps));
+                        (i64::from(c.weight) * dps / i64::from(c.full_dps.max(1))) as u32
+                    } else {
+                        0
+                    };
                 }
                 if k == Kind::Fast && raid_short {
                     wgt += 40;

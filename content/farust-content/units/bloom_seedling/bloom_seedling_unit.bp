@@ -31,7 +31,7 @@ UnitBlueprint {
         VisionRadius = 20,
     },
     Physics = {
-        MotionType = 'RULEUMT_Land',
+        MotionType = 'RULEUMT_Amphibious',
         MaxSpeed = 1.9,
         MaxAcceleration = 1.9,
         TurnRate = 120,

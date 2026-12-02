@@ -24,6 +24,26 @@ SCALE_HP = 100       # max health of mobile combat units
 SCALE_DMG = 100      # weapon damage of mobile combat units
 SCALE_COST = 100     # mass / energy cost of mobile combat units
 SCALE_ECO = 100      # extractor / generator output
+# Bloom engineers trail their root tips along river beds (amphibious, like the Gardener).
+ENGINEER_MOTION = "RULEUMT_Amphibious"
+# Per-tier knobs (T1, T2, T3) of mobile combat units, percent; and T1 land direct-fire extras.
+TIER_HP = [100, 100, 100]
+TIER_DMG = [100, 100, 100]
+TIER_COST = [100, 100, 100]
+T1_RANGE_ADD = 0.0      # metres added to T1 land direct-fire ranges
+T1_ALPHA = 100          # T1 land direct-fire damage per shot (percent); rate of fire scales inversely
+BUILD_TIME_PCT = 100    # build time of mobile combat units
+ARTY_RANGE_ADD = [0.0, 0.0, 0.0]   # metres added to mobile artillery (INDIRECTFIRE) range, per tier
+ARTY_DMG = [100, 100, 100]         # mobile artillery damage per shot, per tier (percent)
+RAIDER_SPEED = 100      # T1 raider (Spitter) speed, percent
+
+# Tuning runs (src/bloom/gameplay/tune_bloom.py) override the knobs above through BLOOM_TUNE
+# (a JSON object of knob names); the committed values are the tuned result.
+if os.environ.get("BLOOM_TUNE"):
+    import json as _json
+    for _k, _v in _json.loads(os.environ["BLOOM_TUNE"]).items():
+        assert _k in globals(), _k
+        globals()[_k] = _v
 
 FAC = "BLOOM"
 
@@ -366,13 +386,15 @@ def scaled(v, pct):
 def build(u):
     uid, tier, kind = u["id"], u["tier"], u["kind"]
     combat = u.get("combat", False) and kind in ("land", "air", "naval")
-    hp = scaled(u["hp"], SCALE_HP) if combat else u["hp"]
-    mass = scaled(u["mass"], SCALE_COST) if combat else u["mass"]
-    energy = scaled(u["energy"], SCALE_COST) if combat else u["energy"]
+    ti = min(tier, 3) - 1
+    hp = scaled(u["hp"], SCALE_HP * TIER_HP[ti] / 100.0) if combat else u["hp"]
+    mass = scaled(u["mass"], SCALE_COST * TIER_COST[ti] / 100.0) if combat else u["mass"]
+    energy = scaled(u["energy"], SCALE_COST * TIER_COST[ti] / 100.0) if combat else u["energy"]
+    bt = scaled(u["bt"], BUILD_TIME_PCT) if combat else u["bt"]
     techcat = {1: "TECH1", 2: "TECH2", 3: "TECH3", 4: "EXPERIMENTAL"}[tier]
     cats = ["SELECTABLE", FAC, techcat, "VISIBLETORECON", "RECLAIMABLE"]
     phys = {}
-    econ = {"BuildCostMass": mass, "BuildCostEnergy": energy, "BuildTime": u["bt"]}
+    econ = {"BuildCostMass": mass, "BuildCostEnergy": energy, "BuildTime": bt}
     general = {"UnitName": u["name"], "TechLevel": "RULEUTL_" + ["Basic", "Advanced", "Secret", "Experimental"][tier - 1]}
     bp = {}
     footprint = None
@@ -383,10 +405,12 @@ def build(u):
     elif kind == "engineer":
         cats += ["MOBILE", "LAND", "ENGINEER", "CONSTRUCTION", "REPAIR", "RECLAIM", "PATROLHELPER"]
         cats += ["BUILTBYTIER%dFACTORY" % n for n in tiers_from(tier)]
-        phys.update(MotionType="RULEUMT_Land", MaxSpeed=u["speed"], MaxAcceleration=u["speed"], TurnRate=120)
+        phys.update(MotionType=ENGINEER_MOTION, MaxSpeed=u["speed"], MaxAcceleration=u["speed"], TurnRate=120)
         bp["SizeX"], bp["SizeY"], bp["SizeZ"] = [(0.6, 0.6, 0.7), (0.8, 0.8, 0.9), (1.0, 1.0, 1.2)][tier - 1]
         bp["Transport"] = {"TransportClass": tier}
     elif kind == "land":
+        if uid == "bloom_spitter":
+            u = dict(u, speed=round(u["speed"] * RAIDER_SPEED / 100.0, 3))
         cats += ["MOBILE", "LAND"]
         if u.get("mutant"):
             cats += ["MUTANT"]
@@ -503,7 +527,17 @@ def build(u):
         for w in u["weapons"]:
             w = dict(w)
             if combat and w["Damage"] > 0:
-                w["Damage"] = round(w["Damage"] * SCALE_DMG / 100.0, 2)
+                w["Damage"] = round(w["Damage"] * SCALE_DMG * TIER_DMG[ti] / 10000.0, 2)
+                t1_direct = tier == 1 and kind == "land" and w["FireTargetLayerCapsTable"] == LAYERS["surface"] \
+                    and w["MaxRadius"] < 25
+                if "INDIRECTFIRE" in u["cats"] and kind == "land":
+                    w["MaxRadius"] = round(w["MaxRadius"] + ARTY_RANGE_ADD[ti], 2)
+                    w["Damage"] = round(w["Damage"] * ARTY_DMG[ti] / 100.0, 2)
+                    t1_direct = False
+                if t1_direct:
+                    w["MaxRadius"] = round(w["MaxRadius"] + T1_RANGE_ADD, 2)
+                    w["Damage"] = round(w["Damage"] * T1_ALPHA / 100.0, 2)
+                    w["RateOfFire"] = round(w["RateOfFire"] * 100.0 / T1_ALPHA, 4)
             ws.append(w)
         out["Weapon"] = ws
     if u.get("enhancements"):
@@ -551,6 +585,17 @@ def main():
         keep.add(os.path.abspath(path))
         with open(path, "w", newline="\n") as f:
             f.write(render(u["id"], build(u)))
+    # Unit strings (FA strings_db format): `<id>_desc` (display name) and `<id>_help`.
+    loc_dir = os.path.join(PKG, "loc", "us")
+    os.makedirs(loc_dir, exist_ok=True)
+    esc = lambda t: t.replace("\\", "\\\\").replace('"', '\\"')
+    lines = ["-- Verdant Bloom unit strings (English). Generated by src/bloom/gameplay/gen_bloom_units.py.",
+             "-- Translations: loc/<LANG>/bloom_units.lua with the same keys."]
+    for u in UNITS:
+        lines.append('%s_desc="%s"' % (u["id"], esc(u["name"])))
+        lines.append('%s_help="%s"' % (u["id"], esc(u["desc"])))
+    with open(os.path.join(loc_dir, "bloom_units.lua"), "w", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
     for dirpath, _, files in os.walk(root):
         for fn in files:
             p = os.path.abspath(os.path.join(dirpath, fn))

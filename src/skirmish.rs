@@ -376,6 +376,10 @@ pub struct UnitTypeExt {
     pub missile_projectiles: Vec<(String, String)>,
     /// Phase 124: faction-layer data (`FactionLayers`, `Mutation`).
     pub layer: LayerSpec,
+    /// Phase 124: content-package art unit (`Display.ContentUnit`), e.g. `bloom_thornback`.
+    pub content_art: Option<String>,
+    /// Phase 124: rollover help of content units (blueprint `Help`, localized as `<id>_help`).
+    pub help: Option<String>,
 }
 
 /// Phase 30: air staging platform data (`Transport.DockingSlots`, `AI.Refueling*`,
@@ -1966,8 +1970,10 @@ impl UnitTypeExt {
             }
         }
 
-        // Phase 124: faction layers and mutation.
+        // Phase 124: faction layers and mutation; content-package art.
         out.layer = LayerSpec::from_blueprint(root);
+        out.content_art = root.get("Display").and_then(|d| d.get_str("ContentUnit")).map(str::to_string);
+        out.help = root.get_str("Help").map(str::to_string);
 
         // Phase 89: data-driven abilities.
         out.categories = cats.iter().map(|c| c.to_ascii_uppercase()).collect();
@@ -2334,6 +2340,9 @@ pub struct Catalog {
     pub buffs: BTreeMap<String, Arc<BuffDef>>,
     /// Phase 122: re-skinned unit id -> source FA unit id (meshes, icons, sounds).
     pub art_source: BTreeMap<String, String>,
+    /// Phase 124: directories of the enabled mods / content packages, searched for the
+    /// `Display.ContentUnit` art of content units (presentation only).
+    pub content_dirs: Vec<std::path::PathBuf>,
 }
 
 impl Catalog {
@@ -2675,6 +2684,7 @@ impl Catalog {
         let art = crate::faction::apply_reskins(&mut roots, &defs)?;
         let mut cat = Self::from_roots_with_factions(game_dir, &roots, &defs, art)?;
         cat.mods = mod_list.iter().map(mods::Mod::identity).collect();
+        cat.content_dirs = mod_list.iter().filter_map(|m| m.dir.clone()).collect();
         cat.buffs = mods::buff_blueprints(mod_list)?;
         Ok(cat)
     }
