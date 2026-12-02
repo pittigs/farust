@@ -33,7 +33,10 @@ pub const REPLAY_VERSION_V6: u32 = 6;
 /// Phase 96: header carries the recording build's identity (v7; empty for older files).
 pub const REPLAY_VERSION_V7: u32 = 7;
 /// Phase 103: share condition + game mode source, up to 16 armies (v8).
-pub const REPLAY_VERSION: u32 = 8;
+/// Phase 103: share condition, game mode source, up to 16 armies.
+pub const REPLAY_VERSION_V8: u32 = 8;
+/// Phase 104: session kind + perspective army (achievements are recomputed from replays).
+pub const REPLAY_VERSION: u32 = 9;
 pub const CHECKPOINT_INTERVAL: u64 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +56,65 @@ pub struct ReplayHeader {
     pub build: String,
     /// Phase 103: game mode source with rules (KOTH / survival / mod modes), if any.
     pub mode: Option<String>,
+    /// Phase 104: what kind of session recorded it (header v9; `Unknown` before).
+    pub session: SessionKind,
+    /// Phase 104: the recording player's army (`None` for spectators / headless runs).
+    pub perspective: Option<ArmyId>,
+}
+
+/// Phase 104: the session a replay was recorded in (never read by the sim; achievements use it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum SessionKind {
+    #[default]
+    Unknown,
+    Skirmish,
+    Multiplayer,
+    /// A mission: a campaign operation, the tutorial or a custom mission.
+    Campaign,
+    Challenge,
+}
+
+impl SessionKind {
+    pub const ALL: [SessionKind; 5] = [
+        SessionKind::Unknown,
+        SessionKind::Skirmish,
+        SessionKind::Multiplayer,
+        SessionKind::Campaign,
+        SessionKind::Challenge,
+    ];
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(c: u8) -> Option<Self> {
+        Self::ALL.get(c as usize).copied()
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SessionKind::Unknown => "unknown",
+            SessionKind::Skirmish => "skirmish",
+            SessionKind::Multiplayer => "multiplayer",
+            SessionKind::Campaign => "campaign",
+            SessionKind::Challenge => "challenge",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == s)
+    }
+
+    /// The kind a local (non-network) session running `mission` source is.
+    pub fn for_mission(mission: Option<&str>) -> Self {
+        match mission {
+            None => SessionKind::Skirmish,
+            Some(src) => match crate::mission::Mission::parse(src) {
+                Ok(m) if m.challenge.is_some() => SessionKind::Challenge,
+                _ => SessionKind::Campaign,
+            },
+        }
+    }
 }
 
 impl ReplayHeader {
@@ -156,6 +218,8 @@ impl ReplayRecorder {
                 mission: None,
                 build: crate::crash::build_id(),
                 mode: None,
+                session: SessionKind::Unknown,
+                perspective: None,
             },
             commands: Vec::new(),
             checkpoints: Vec::new(),
@@ -180,6 +244,12 @@ impl ReplayRecorder {
     /// Phase 103: record the game mode source the world runs.
     pub fn set_mode(&mut self, mode: Option<String>) {
         self.header.mode = mode;
+    }
+
+    /// Phase 104: record the session kind and the recording player's army.
+    pub fn set_session(&mut self, session: SessionKind, perspective: Option<ArmyId>) {
+        self.header.session = session;
+        self.header.perspective = perspective;
     }
 
     /// Phase 103: a recorder for `world` at tick 0 — its armies, options, mission and mode.
@@ -672,6 +742,8 @@ impl Replay {
             }
             None => out.push(0),
         }
+        out.push(self.header.session.code());
+        out.push(self.header.perspective.unwrap_or(u8::MAX));
         out.extend_from_slice(&(self.commands.len() as u32).to_le_bytes());
         for c in &self.commands {
             out.extend_from_slice(&c.tick.to_le_bytes());
@@ -700,7 +772,7 @@ impl Replay {
         let map_id = read_str(data, &mut pos)?;
         let seed = read_u64(data, &mut pos)?;
         let n_armies = read_u32(data, &mut pos)? as usize;
-        let max_armies = if ver >= REPLAY_VERSION { crate::skirmish::MAX_ARMIES } else { 8 };
+        let max_armies = if ver >= REPLAY_VERSION_V8 { crate::skirmish::MAX_ARMIES } else { 8 };
         if !(2..=max_armies).contains(&n_armies) {
             return Err(format!("invalid replay army count {n_armies}"));
         }
@@ -718,7 +790,7 @@ impl Replay {
             let victory =
                 VictoryCondition::from_code(code).ok_or_else(|| format!("unknown victory condition {code}"))?;
             let unit_cap = read_u32(data, &mut pos)?;
-            let share = if ver >= REPLAY_VERSION {
+            let share = if ver >= REPLAY_VERSION_V8 {
                 let c = read_u8(data, &mut pos)?;
                 crate::skirmish::ShareCondition::from_code(c).ok_or_else(|| format!("unknown share condition {c}"))?
             } else {
@@ -736,8 +808,22 @@ impl Replay {
             None
         };
         let build = if ver >= REPLAY_VERSION_V7 { read_str(data, &mut pos)? } else { String::new() };
-        let mode =
-            if ver >= REPLAY_VERSION && read_u8(data, &mut pos)? != 0 { Some(read_str(data, &mut pos)?) } else { None };
+        let mode = if ver >= REPLAY_VERSION_V8 && read_u8(data, &mut pos)? != 0 {
+            Some(read_str(data, &mut pos)?)
+        } else {
+            None
+        };
+        let (session, perspective) = if ver >= REPLAY_VERSION {
+            let c = read_u8(data, &mut pos)?;
+            let session = SessionKind::from_code(c).ok_or_else(|| format!("unknown session kind {c}"))?;
+            let p = read_u8(data, &mut pos)?;
+            if p != u8::MAX && usize::from(p) >= n_armies {
+                return Err(format!("replay perspective army {p} out of range"));
+            }
+            (session, (p != u8::MAX).then_some(p))
+        } else {
+            (SessionKind::Unknown, None)
+        };
         let n_cmds = read_u32(data, &mut pos)? as usize;
         let mut commands = Vec::with_capacity(bounded_capacity(n_cmds, data, pos, 14));
         for _ in 0..n_cmds {
@@ -756,7 +842,19 @@ impl Replay {
         let final_tick = read_u64(data, &mut pos)?;
         let final_hash = read_u64(data, &mut pos)?;
         Ok(Replay {
-            header: ReplayHeader { map_id, seed, setups, options, mods, rules, mission, build, mode },
+            header: ReplayHeader {
+                map_id,
+                seed,
+                setups,
+                options,
+                mods,
+                rules,
+                mission,
+                build,
+                mode,
+                session,
+                perspective,
+            },
             commands,
             checkpoints,
             final_tick,
@@ -781,7 +879,24 @@ impl Replay {
     /// Reconstructs `Skirmish` purely from header + command stream (NO AI!), steps to
     /// `final_tick`, and validates every hash checkpoint and the final state hash.
     pub fn verify(&self, catalog: Catalog, map: &MapContext) -> Result<VerifyReport, String> {
+        self.resimulate(catalog, map, None, &mut |_| {}).map(|(_, r)| r)
+    }
+
+    /// Phase 104: [`Replay::verify`] that also hands the world to `observe` at tick 0 and after
+    /// every step (read-only — achievements and challenge scores are computed from it) and
+    /// returns the final world. `pool` runs the sim multi-threaded (same result by design).
+    pub fn resimulate(
+        &self,
+        catalog: Catalog,
+        map: &MapContext,
+        pool: Option<std::sync::Arc<crate::jobs::WorkerPool>>,
+        observe: &mut dyn FnMut(&Skirmish),
+    ) -> Result<(Skirmish, VerifyReport), String> {
         let mut world = self.header.build_world(catalog, map, "this replay")?;
+        if pool.is_some() {
+            world.set_worker_pool(pool);
+        }
+        observe(&world);
 
         let mut cmd_idx = 0usize;
         let mut cp_idx = 0usize;
@@ -793,6 +908,7 @@ impl Replay {
                 cmd_idx += 1;
             }
             world.step();
+            observe(&world);
             while cp_idx < self.checkpoints.len() && self.checkpoints[cp_idx].tick == world.tick() {
                 let cp = &self.checkpoints[cp_idx];
                 let got = world.state_hash();
@@ -817,13 +933,14 @@ impl Replay {
             ));
         }
 
-        Ok(VerifyReport {
+        let report = VerifyReport {
             map_id: self.header.map_id.clone(),
             ticks: world.tick(),
             commands: self.commands.len(),
             checkpoints_verified: cp_idx,
             final_hash: got_final,
-        })
+        };
+        Ok((world, report))
     }
 }
 

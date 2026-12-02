@@ -1,0 +1,25 @@
+# Phase 104 challenge: experimental. Run headless: farust challenge solve colossus
+mission "Colossus"
+map SCMP_013
+victory sandbox
+challenge colossus experimental
+briefing "A Galactic Colossus and four engineers against a UEF firebase. Destroy its Commander."
+briefing "Engineers can repair the Colossus while it fights. Medals count the time it takes."
+score time
+medal bronze 4:00
+medal silver 2:40
+medal gold 2:00
+army 0 faction aeon human at 225,128 no_acu
+army 1 faction uef ai none at ARMY_2
+start 0 UAL0401 x1 at 215,128
+start 0 UAL0105 x4 at 225,128
+start 1 UEB2301 x1 at 60,120
+start 1 UEB2301 x1 at 60,140
+start 1 UEB2301 x1 at 70,130
+start 1 UEB2101 x1 at 50,115
+start 1 UEB2101 x1 at 50,145
+start 1 UEL0202 x6 at 70,130
+objective acu primary "Destroy the UEF Commander"
+when dead commander 1 do objective acu complete; win 0
+when no units 0 do objective acu fail; lose 0
+when at 10:00 do objective acu fail; lose 0

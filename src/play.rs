@@ -692,6 +692,17 @@ pub struct PlaySession {
     pub caster: crate::caster::CasterState,
     /// Phase 74: sim-derived HUD pieces (observer rows, minimap dots), rebuilt per sim change.
     pub hud_cache: std::cell::RefCell<hud::HudCache>,
+    /// Phase 104: live achievement tracker of the human army (`None` for spectators, replays,
+    /// loaded saves and mid-game joins — those games are evaluated from their replay).
+    pub achievements: Option<crate::achievements::Tracker>,
+    /// Phase 104: the game was already counted (ledger + challenge progress).
+    pub achievements_done: bool,
+    /// Phase 104: the challenge this match plays (medal tracker on the HUD).
+    pub challenge: Option<std::sync::Arc<crate::challenge::Challenge>>,
+    /// Phase 104: result of a finished challenge match (for the menu's result screen).
+    pub challenge_result: Option<crate::challenge::MatchResult>,
+    /// Phase 104: achievement unlock toasts.
+    pub toasts: Vec<crate::achievements::Toast>,
 }
 
 impl PlaySession {
@@ -708,7 +719,24 @@ impl PlaySession {
         }
         let mut stats = crate::stats::ScoreSampler::default();
         stats.prime(&world);
+        let challenge = world
+            .mission_source()
+            .and_then(|src| crate::challenge::Challenge::from_source(&src).ok())
+            .map(std::sync::Arc::new);
+        let achievements = (!spectate && world.tick() == 0).then(|| {
+            let mut t = crate::achievements::Tracker::new(
+                human_army,
+                crate::replay::SessionKind::for_mission(world.mission_source().as_deref()),
+            );
+            t.observe(&world);
+            t
+        });
         Self {
+            achievements,
+            achievements_done: false,
+            challenge,
+            challenge_result: None,
+            toasts: Vec::new(),
             world,
             ais,
             human_army,
@@ -751,7 +779,16 @@ impl PlaySession {
         let ui = crate::controls::UiState::for_replay(&world);
         let mut stats = crate::stats::ScoreSampler::default();
         stats.prime(&world);
+        let challenge = world
+            .mission_source()
+            .and_then(|src| crate::challenge::Challenge::from_source(&src).ok())
+            .map(std::sync::Arc::new);
         Self {
+            achievements: None,
+            achievements_done: true,
+            challenge,
+            challenge_result: None,
+            toasts: Vec::new(),
             world,
             ais: Vec::new(),
             human_army: 0,
@@ -891,7 +928,15 @@ impl PlaySession {
             Some(rec) => rec.record_pending(&self.world),
             None => Vec::new(),
         };
+        if let Some(t) = self.achievements.as_mut() {
+            for (a, c) in self.world.pending_view() {
+                t.command(*a, c);
+            }
+        }
         self.world.step();
+        if let Some(t) = self.achievements.as_mut() {
+            t.observe(&self.world);
+        }
         if let Some(rec) = self.recorder.as_mut() {
             rec.after_step(&self.world);
         }
@@ -3201,6 +3246,7 @@ impl PlayApp {
             println!("{}", self.session.latency_probe.format_summary());
         }
         let _ = self.session.write_auto_replay(&self.map.map_id);
+        self.session.finish_achievements(&self.map);
         self.exit = Some(target);
         if !self.embedded || target == PlayExit::Quit {
             event_loop.exit();
@@ -3838,6 +3884,7 @@ impl ApplicationHandler for PlayApp {
                     self.session.end_shown = true;
                     self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
                     let _ = self.session.write_auto_replay(&self.map.map_id);
+                    self.session.finish_achievements(&self.map);
                 }
                 st.dirty_dynamic = true;
                 st.window.set_title(&self.session.window_title(&self.map.map_name));
@@ -3850,6 +3897,7 @@ impl ApplicationHandler for PlayApp {
             self.session.end_shown = true;
             self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
             let _ = self.session.write_auto_replay(&self.map.map_id);
+            self.session.finish_achievements(&self.map);
             st.dirty_dynamic = true;
             st.window.request_redraw();
         }

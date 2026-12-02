@@ -1,0 +1,21 @@
+# Phase 104 challenge: naval. Run headless: farust challenge solve broadside
+mission "Broadside"
+map X1MP_004
+victory sandbox
+challenge broadside naval
+briefing "A Cybran destroyer and its frigate squadron is patrolling the western channel of Haven Reef. Your destroyer and frigates are in position to the north."
+briefing "Sink every ship. Concentrate fire and keep the destroyer's guns busy. Medals count ships lost."
+score lost
+medal bronze 3
+medal silver 1
+medal gold 0
+army 0 faction uef human at 160,170 no_acu
+army 1 faction cybran ai none at 160,330 no_acu
+start 0 UES0201 x1 at 160,180
+start 0 UES0103 x3 at 160,170
+start 1 URS0103 x6 at 155,300 attack 160,180
+start 1 URS0201 x1 at 160,315 attack 160,180
+objective sink primary "Sink the Cybran squadron"
+when no units 1 do objective sink complete; win 0
+when no units 0 do objective sink fail; lose 0
+when at 6:00 do objective sink fail; lose 0

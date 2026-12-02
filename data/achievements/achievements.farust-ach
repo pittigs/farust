@@ -1,0 +1,63 @@
+# farust local achievements (Phase 104). Compiled into the binary; see src/achievements.rs.
+#
+#   achievement ID "NAME" "DESCRIPTION" [kind K[,K...]] [if STAT OP N [and STAT OP N ...]] AGG OP N
+#
+# Every achievement is evaluated over the per-game facts the ledger holds (each fact is
+# recomputed from the game's replay by `farust achievements recompute`):
+#   kind      skirmish | multiplayer | campaign | challenge (default: every game)
+#   if        per-game conditions on STAT (all must hold for the game to count)
+#   AGG       sum STAT   — total over the counted games
+#             best STAT  — largest value in one counted game
+#             games      — number of counted games
+#             distinct key|map|faction — different challenges/operations/maps, maps, factions
+# STAT: finished won defeat draw seconds built lost kills damage experimentals tech3 peak_mass
+#       peak_energy peak_units enemy_acus acu_alive commands overcharges medal difficulty
+#       enemies allies
+# IDs are stable: each maps 1:1 to a Steam achievement API name `ACH_<ID in upper case>`.
+
+# --- Challenges ---------------------------------------------------------------------
+achievement challenge_medal "Proving Grounds" "Earn a medal in any challenge." kind challenge if medal >= 1 games >= 1
+achievement challenge_gold "Gold Standard" "Earn a gold medal in any challenge." kind challenge if medal >= 3 games >= 1
+achievement challenge_gold_5 "Gilded" "Earn gold in five different challenges." kind challenge if medal >= 3 distinct key >= 5
+achievement challenge_gold_all "Perfectionist" "Earn gold in all fifteen challenges." kind challenge if medal >= 3 distinct key >= 15
+achievement challenge_medal_all "Decorated" "Earn a medal in all fifteen challenges." kind challenge if medal >= 1 distinct key >= 15
+achievement challenge_flawless "Flawless" "Win a challenge without losing a single unit." kind challenge if won == 1 and lost == 0 games >= 1
+achievement challenge_regular "Regular" "Finish ten challenge attempts." kind challenge if finished == 1 games >= 10
+achievement overcharge_10 "Capacitor Discharge" "Fire Overcharge ten times." sum overcharges >= 10
+
+# --- Campaign -----------------------------------------------------------------------
+achievement campaign_win "Operation Complete" "Win a campaign operation." kind campaign if won == 1 games >= 1
+achievement campaign_all "Liberator" "Win six different campaign operations." kind campaign if won == 1 distinct key >= 6
+achievement campaign_hard "Iron Commander" "Win a campaign operation on hard." kind campaign if won == 1 and difficulty >= 3 games >= 1
+achievement campaign_hard_all "Legend of the Coalition" "Win six different operations on hard." kind campaign if won == 1 and difficulty >= 3 distinct key >= 6
+achievement campaign_swift "Swift Strike" "Win a campaign operation in under 25 minutes." kind campaign if won == 1 and seconds < 1500 games >= 1
+achievement campaign_careful "Every Life Counts" "Win a campaign operation losing fewer than ten units." kind campaign if won == 1 and lost < 10 games >= 1
+
+# --- Skirmish -----------------------------------------------------------------------
+achievement skirmish_win "First Victory" "Win a skirmish." kind skirmish if won == 1 games >= 1
+achievement skirmish_win_10 "Tactician" "Win ten skirmishes." kind skirmish if won == 1 games >= 10
+achievement skirmish_factions "Four Banners" "Win a skirmish with each of the four factions." kind skirmish if won == 1 distinct faction >= 4
+achievement skirmish_blitz "Blitzkrieg" "Win a skirmish in under ten minutes." kind skirmish if won == 1 and seconds < 600 games >= 1
+achievement skirmish_marathon "Marathon" "Play a skirmish lasting more than an hour." kind skirmish if seconds >= 3600 games >= 1
+achievement skirmish_ffa "Last One Standing" "Win a skirmish against three or more enemies." kind skirmish if won == 1 and enemies >= 3 games >= 1
+achievement skirmish_maps "Cartographer" "Play skirmishes on ten different maps." kind skirmish distinct map >= 10
+
+# --- Multiplayer --------------------------------------------------------------------
+achievement mp_play "Online" "Finish a multiplayer game." kind multiplayer if finished == 1 games >= 1
+achievement mp_win "Victorious Commander" "Win a multiplayer game." kind multiplayer if won == 1 games >= 1
+achievement mp_win_10 "Ladder Climber" "Win ten multiplayer games." kind multiplayer if won == 1 games >= 10
+achievement mp_team "Brothers in Arms" "Win a multiplayer game with an ally at your side." kind multiplayer if won == 1 and allies >= 1 games >= 1
+achievement mp_factions "Galactic Envoy" "Play multiplayer games with all four factions." kind multiplayer distinct faction >= 4
+
+# --- Lifetime statistics (every kind of game) ---------------------------------------
+achievement first_blood "First Blood" "Destroy an enemy unit." sum kills >= 1
+achievement kills_100 "Centurion" "Destroy 100 enemy units." sum kills >= 100
+achievement kills_1000 "Warlord" "Destroy 1,000 enemy units." sum kills >= 1000
+achievement assassin "Assassin" "Destroy an enemy Commander." sum enemy_acus >= 1
+achievement built_500 "Industrial Base" "Build 500 units and structures." sum built >= 500
+achievement experimental "Experimental Science" "Field an experimental unit." sum experimentals >= 1
+achievement experimental_10 "Monster Garage" "Field ten experimental units." sum experimentals >= 10
+achievement tech3 "Cutting Edge" "Field a tech-three unit." sum tech3 >= 1
+achievement mass_baron "Mass Baron" "Reach a mass income of 100 per second." best peak_mass >= 100
+achievement games_50 "Dedicated" "Finish fifty games of any kind." if finished == 1 games >= 50
+achievement hours_10 "Long Service" "Play ten hours in total." sum seconds >= 36000

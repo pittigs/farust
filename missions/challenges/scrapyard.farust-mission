@@ -1,0 +1,28 @@
+# Phase 104 challenge: reclaim. Run headless: farust challenge solve scrapyard
+mission "Scrapyard"
+map SCMP_036
+victory sandbox
+challenge scrapyard reclaim
+briefing "Every mass deposit on Blasted Rock is held by an allied mining crew, but the plateau is littered with rock rich in mass."
+briefing "Raise four point defences around the centre. Reclaim the rocks to pay for them."
+score time
+medal bronze 5:00
+medal silver 3:00
+medal gold 2:00
+army 0 faction cybran team 0 human at 128,128
+army 1 faction uef team 0 ai none at 222,80 no_acu
+start 0 URL0105 x4 at 128,134
+start 0 URB1101 x1 at 120,150
+start 0 URB1101 x1 at 124,150
+start 0 URB1101 x1 at 128,150
+start 1 UEB1103 x1 at 137,74
+start 1 UEB1103 x1 at 180,136
+start 1 UEB1103 x1 at 119,179
+start 1 UEB1103 x1 at 73,120
+start 1 UEB1103 x1 at 117,117
+start 1 UEB1103 x1 at 119,138
+start 1 UEB1103 x1 at 139,136
+start 1 UEB1103 x1 at 138,117
+objective pd primary "Build four point defences"
+when count 0 URB2101 >= 4 do objective pd complete; win 0
+when at 12:00 do objective pd fail; lose 0

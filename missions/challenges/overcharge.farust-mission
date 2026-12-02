@@ -1,0 +1,31 @@
+# Phase 104 challenge: Commander micro. Run headless: farust challenge solve overcharge
+mission "Overcharge"
+map SCMP_013
+victory sandbox
+challenge overcharge micro
+briefing "Pillar heavy tanks are rolling at your Commander in pairs for the next four minutes. There is no army, only the generators behind you."
+briefing "Overcharge one-shots a Pillar but drains five thousand energy. Medals count your Commander's remaining health."
+score health
+medal bronze 30
+medal silver 70
+medal gold 95
+army 0 faction seraphim human at ARMY_1
+army 1 faction uef ai none at ARMY_2
+start 0 XSB1101 x1 at 244,104
+start 0 XSB1101 x1 at 244,108
+start 0 XSB1101 x1 at 244,112
+start 0 XSB1101 x1 at 244,116
+start 0 XSB1101 x1 at 244,134
+start 0 XSB1101 x1 at 244,138
+start 0 XSB1101 x1 at 244,142
+start 0 XSB1101 x1 at 244,146
+start 0 XSB1101 x1 at 248,104
+start 0 XSB1101 x1 at 248,146
+start 0 XSB1105 x1 at 250,120
+start 0 XSB1105 x1 at 250,130
+objective hold primary "Survive the Pillar assault"
+objective acu primary "The Commander must survive"
+when at 0:00 do say "Heavy armour inbound. Charge the capacitor."
+when every 0:35 from 0:20 until 4:00 do spawn 1 UEL0202 x2 at 70,128 attack 231,125
+when at 5:00 do objective hold complete; objective acu complete; win 0
+when dead commander 0 do objective acu fail; objective hold fail; lose 0

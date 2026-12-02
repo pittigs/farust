@@ -8,7 +8,7 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v23 — current (protocol v28, replay header v7, settings schema 14)
+### rules v23 — current (protocol v28, replay header v9, settings schema 14)
 
 - Phase 124: **The Verdant Bloom**, the first original faction (content package
   `farust-content`, enabled like a mod): 62 playable units + 4 mutation branches — T1–T3
@@ -21,8 +21,14 @@ of every phase are in `docs/PLAN.md`.
   in-game Bloom art, overlays, MUTATE orders and tooltips. FA-only games simulate exactly as
   rules 22.
 
-### rules v22 (protocol v27, replay header v7, settings schema 14)
+### rules v22 (protocol v27, replay header v9, settings schema 14)
 
+- Phase 104: CHALLENGES — 15 hand-made scenarios (defence, eco races, build orders, micro, air,
+  reclaim, naval, experimentals) with bronze / silver / gold medals shown before, during and
+  after play, best medals per profile and a scripted gold solution for each (WATCH SOLUTION,
+  `farust challenge suite`); 37 local achievements counted live and recomputable from replays
+  (`farust achievements recompute`), ids ready for Steam (`ACH_<ID>`). Replays record the
+  session kind and the player's army (header v9).
 - Phase 99: custom-map `_script.lua` compatibility subset — pure-Rust sandboxed deterministic
   Lua 5.0-dialect interpreter (`src/lua_vm.rs`, `src/map_script.rs`) stepped inside the sim tick
   with ScenarioUtilities, ScenarioFramework, SimObjectives, EntropyLib, Adaptive Maps, survival,

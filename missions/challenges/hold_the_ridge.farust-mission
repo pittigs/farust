@@ -1,0 +1,25 @@
+# Phase 104 challenge: timed defence. Run headless: farust challenge solve hold_the_ridge
+mission "Hold the Ridge"
+map SCMP_013
+victory sandbox
+challenge hold_the_ridge defence
+briefing "Cybran raiders will hit your outpost in waves for the next seven minutes. Your Commander must survive."
+briefing "Point defences are cheap and hit hard. Every unit you lose costs you the medal."
+score lost
+medal bronze 12
+medal silver 6
+medal gold 2
+army 0 faction uef human at ARMY_1
+army 1 faction cybran ai none at ARMY_2
+start 0 UEL0105 x2 at 225,132
+start 0 UEB1103 x1 at 231,113
+start 0 UEB1103 x1 at 232,136
+start 0 UEB1101 x1 at 240,120
+start 0 UEB1101 x1 at 240,124
+objective hold primary "Hold the outpost for seven minutes"
+objective acu primary "The Commander must survive"
+when at 0:00 do say "Raiders are massing in the west. First contact in ninety seconds."
+when every 0:45 from 1:30 until 6:00 do spawn 1 URL0106 x4 at 70,128 attack 228,125; spawn 1 URL0107 x2 at 70,132 attack 228,125
+when every 1:30 from 3:00 until 6:00 do spawn 1 URL0103 x2 at 66,128 attack 228,125
+when at 7:00 do objective hold complete; objective acu complete; win 0
+when dead commander 0 do objective acu fail; objective hold fail; lose 0

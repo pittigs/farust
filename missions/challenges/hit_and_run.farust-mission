@@ -1,0 +1,20 @@
+# Phase 104 challenge: kiting. Run headless: farust challenge solve hit_and_run
+mission "Hit and Run"
+map SCMP_007
+victory sandbox
+challenge hit_and_run micro
+briefing "Five Aurora light tanks meet two Pillar heavy tanks in the open. The Auroras outrange and outrun them: fire, fall back while reloading, fire again."
+briefing "Destroy both Pillars. Every Aurora you bring home counts."
+score lost
+medal bronze 4
+medal silver 2
+medal gold 0
+army 0 faction aeon human at 190,256 no_acu
+army 1 faction uef ai none at 330,256 no_acu
+start 0 UAL0201 x5 at 190,256
+start 1 UEL0202 x2 at 300,256 attack 190,256
+objective kill primary "Destroy both Pillar heavy tanks"
+when at 0:00 do say "Pillars inbound from the east. Keep your distance."
+when no units 1 do objective kill complete; win 0
+when no units 0 do objective kill fail; lose 0
+when at 6:00 do objective kill fail; lose 0

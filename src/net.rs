@@ -3258,8 +3258,14 @@ impl NetHandle {
             // Record what the core applied this step (bundles + shared AI) and sample stats.
             let new = &n.core.recorded[n.recorded_seen..];
             let mut counts = Vec::new();
-            for (_, a, _) in new {
+            for (_, a, c) in new {
                 crate::savegame::bump(&mut counts, *a);
+                if let Some(t) = s.achievements.as_mut() {
+                    t.command(*a, c);
+                }
+            }
+            if let Some(t) = s.achievements.as_mut() {
+                t.observe(&s.world);
             }
             if let Some(rec) = s.recorder.as_mut() {
                 rec.commands.extend(new.iter().cloned());
