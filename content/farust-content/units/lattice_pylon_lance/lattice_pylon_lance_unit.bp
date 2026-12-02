@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Pylon Lance',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER3FACTORY', 'INDIRECTFIRE' },
     Defense = {
-        MaxHealth = 1628,
-        Health = 1628,
+        MaxHealth = 1050,
+        Health = 1050,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'PylonLanceBeam',
-            Damage = 1680,
+            Damage = 1050,
             DamageRadius = 2.5,
             DamageType = 'Normal',
             RateOfFire = 0.22,

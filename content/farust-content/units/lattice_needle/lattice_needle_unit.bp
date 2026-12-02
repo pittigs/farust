@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Needle',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'HIGHALTAIR', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'ANTIAIR' },
     Defense = {
-        MaxHealth = 194,
-        Health = 194,
+        MaxHealth = 125,
+        Health = 125,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -47,7 +47,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'NeedleDart',
-            Damage = 35.2,
+            Damage = 22,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1.3,

@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Halo',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'HIGHALTAIR', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'GROUNDATTACK' },
     Defense = {
-        MaxHealth = 1271,
-        Health = 1271,
+        MaxHealth = 820,
+        Health = 820,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -47,7 +47,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'HaloBeam',
-            Damage = 64,
+            Damage = 40,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1.3,

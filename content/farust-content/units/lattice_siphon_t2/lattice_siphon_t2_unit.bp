@@ -19,7 +19,7 @@ UnitBlueprint {
         BuildCostMass = 860,
         BuildCostEnergy = 6800,
         BuildTime = 900,
-        ProductionPerSecondMass = 6,
+        ProductionPerSecondMass = 5,
     },
     General = {
         UnitName = 'Siphon T2',

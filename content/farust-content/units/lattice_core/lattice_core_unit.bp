@@ -19,7 +19,7 @@ UnitBlueprint {
         BuildCostMass = 72,
         BuildCostEnergy = 850,
         BuildTime = 120,
-        ProductionPerSecondEnergy = 32,
+        ProductionPerSecondEnergy = 26,
     },
     General = {
         UnitName = 'Core',

@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Arc Drone',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 1271,
-        Health = 1271,
+        MaxHealth = 820,
+        Health = 820,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'ArcChain',
-            Damage = 83.2,
+            Damage = 52,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.7,

@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Lancet',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 1178,
-        Health = 1178,
+        MaxHealth = 760,
+        Health = 760,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'LancetBeam',
-            Damage = 140.8,
+            Damage = 88,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.65,

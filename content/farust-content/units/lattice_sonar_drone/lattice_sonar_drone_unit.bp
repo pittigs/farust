@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Sonar Drone',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 2248,
-        Health = 2248,
+        MaxHealth = 1450,
+        Health = 1450,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -41,7 +41,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'SonarPulse',
-            Damage = 200,
+            Damage = 125,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.7,

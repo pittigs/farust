@@ -83,6 +83,9 @@ pub struct CounterBattery {
     pub full_dps: i32,
     pub weight: u32,
     pub units: Vec<String>,
+    /// Phase 126 (`RampFromMin = true`): the weight ramps from `MinDps` (≈ 0) to `FullDps`
+    /// instead of from 0 DPS, so weak artillery barely triggers it (default false: Phase 124).
+    pub ramp_from_min: bool,
 }
 
 /// Phase 125 AI table: salvage economy play (see [`FactionDef::salvage_ai`]).
@@ -984,6 +987,7 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
                 full_dps: full_dps.round() as i32,
                 weight: weight.round() as u32,
                 units,
+                ramp_from_min: c.get_bool("RampFromMin").unwrap_or(false),
             })
         }
         None => base.and_then(|b| b.counter_battery.clone()),

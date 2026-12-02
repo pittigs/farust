@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Spark',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 163,
-        Health = 163,
+        MaxHealth = 105,
+        Health = 105,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'SparkPulse',
-            Damage = 22.4,
+            Damage = 14,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1.35,

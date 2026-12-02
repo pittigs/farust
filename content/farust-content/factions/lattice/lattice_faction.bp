@@ -80,7 +80,8 @@ FactionBlueprint {
     Ai = {
         OpeningAcu = { 'LandFactory', 'RootNode', 'Pgen', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
-        -- Generic counter-battery: Focus Drone / Lancet scale with observed enemy artillery DPS.
-        CounterBattery = { MinDps = 25, FullDps = 170, Weight = 120, Units = { 'lattice_focus_drone', 'lattice_lancet' } },
+        -- Counter-battery: Focus Drones / Lancets once enemy artillery of at least 13 DPS per unit
+        -- has been seen, weighted from 0 at 13 DPS to full at 39 DPS (`RampFromMin`).
+        CounterBattery = { MinDps = 13, FullDps = 39, Weight = 80, RampFromMin = true, Units = { 'lattice_focus_drone', 'lattice_lancet' } },
     },
 }

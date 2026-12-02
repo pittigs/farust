@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Bastion Drone',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 2868,
-        Health = 2868,
+        MaxHealth = 1850,
+        Health = 1850,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'BastionArc',
-            Damage = 121.6,
+            Damage = 76,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.85,

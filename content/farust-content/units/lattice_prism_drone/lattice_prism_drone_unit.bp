@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Prism Drone',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 450,
-        Health = 450,
+        MaxHealth = 290,
+        Health = 290,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'PrismBeam',
-            Damage = 35.2,
+            Damage = 22,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1,

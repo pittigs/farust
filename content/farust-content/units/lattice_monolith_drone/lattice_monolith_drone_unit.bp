@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Monolith Drone',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 8060,
-        Health = 8060,
+        MaxHealth = 5200,
+        Health = 5200,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'MonolithBeam',
-            Damage = 496,
+            Damage = 310,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.65,

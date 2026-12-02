@@ -8,7 +8,22 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v24 — current (protocol v29, replay header v9, settings schema 14)
+### rules v25 — current (protocol v30, replay header v9, settings schema 14)
+
+- Phase 126: **The Lattice**, the third original faction (same `farust-content` package):
+  71 playable units — T1–T3 land / air / naval drones, static and mobile nodes per tier, the
+  Kernel ACU with 7 enhancements, the Conduit experimental. New control-field sim layer
+  (hashed, saved through replays, 1 thread == N threads, only active when a field faction or
+  unit is in play): nodes project fields that power drones (outside they stop within a tick,
+  cannot fire and decay), per-network drone supply (over capacity = half rate of fire), 5 s
+  residual failover, EMP drops fields, Phase Gate transit inside a network
+  (`Command::GateTransit`), Lattice Wells (mass from energy inside the primary network), the
+  Conduit's network tether (`Command::TetherNode`), fields detect cloaked units. Lattice hard
+  AI (field-aware siting, mobile nodes escorting the drone army, gates, wells, counter-battery
+  with the new `RampFromMin` option), field overlay / supply line / GATE and TETHER orders /
+  tooltips. FA-only, Bloom and Rustborn games simulate exactly as rules 24.
+
+### rules v24 (protocol v29, replay header v9, settings schema 14)
 
 - Phase 125: **Rustborn Salvage Fleets**, the second original faction (same `farust-content`
   package): 57 playable units — T1–T3 land (incl. a hover raider), limited air, strong naval,

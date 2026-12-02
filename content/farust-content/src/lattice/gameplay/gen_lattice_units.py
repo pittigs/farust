@@ -21,10 +21,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
 # Faction-wide balance multipliers (percent). Tuned by Phase 126 win-rate runs.
-SCALE_HP = 155           # max health of mobile combat units (non-node drones)
-SCALE_DMG = 160          # weapon damage of mobile combat units
+SCALE_HP = 100           # max health of mobile combat units (non-node drones)
+SCALE_DMG = 100          # weapon damage of mobile combat units
 SCALE_COST = 100         # mass / energy cost of mobile combat units
-SCALE_ECO = 105          # extractor / core output
+SCALE_ECO = 87           # extractor / core output
 NODE_COST_PCT = 60      # cost of mobile & static nodes
 NODE_HP_PCT = 100        # HP of mobile & static nodes
 WELL_ECO_PCT = 100       # Lattice Well mass output multiplier

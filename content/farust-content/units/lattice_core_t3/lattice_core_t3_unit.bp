@@ -19,7 +19,7 @@ UnitBlueprint {
         BuildCostMass = 3000,
         BuildCostEnergy = 68000,
         BuildTime = 5000,
-        ProductionPerSecondEnergy = 3150,
+        ProductionPerSecondEnergy = 2610,
     },
     General = {
         UnitName = 'Core T3',

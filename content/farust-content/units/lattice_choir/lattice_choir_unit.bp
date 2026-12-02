@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Choir',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'HIGHALTAIR', 'BUILTBYTIER3FACTORY', 'GROUNDATTACK' },
     Defense = {
-        MaxHealth = 6820,
-        Health = 6820,
+        MaxHealth = 4400,
+        Health = 4400,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -47,7 +47,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'ChoirBeam',
-            Damage = 208,
+            Damage = 130,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1.3,

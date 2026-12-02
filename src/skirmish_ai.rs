@@ -3005,7 +3005,13 @@ impl Smart {
                 if let Some(c) = counter.filter(|c| c.units.contains(*id)) {
                     wgt = if battery {
                         let dps = i64::from(self.enemy_arty_dps.min(c.full_dps));
-                        (i64::from(c.weight) * dps / i64::from(c.full_dps.max(1))) as u32
+                        if c.ramp_from_min {
+                            // Phase 126: from `MinDps` (just above 0) to `FullDps` (full weight).
+                            let (lo, hi) = (i64::from(c.min_dps), i64::from(c.full_dps.max(c.min_dps)));
+                            (i64::from(c.weight) * (dps - lo + 1).max(0) / (hi - lo + 1)) as u32
+                        } else {
+                            (i64::from(c.weight) * dps / i64::from(c.full_dps.max(1))) as u32
+                        }
                     } else {
                         0
                     };

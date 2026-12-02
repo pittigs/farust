@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Pulse Bomber',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'HIGHALTAIR', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'BOMBER' },
     Defense = {
-        MaxHealth = 271,
-        Health = 271,
+        MaxHealth = 175,
+        Health = 175,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -47,7 +47,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'PulseBomb',
-            Damage = 304,
+            Damage = 190,
             DamageRadius = 3.2,
             DamageType = 'Normal',
             RateOfFire = 0.25,
