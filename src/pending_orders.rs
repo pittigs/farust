@@ -826,6 +826,10 @@ impl PendingOrderTracker {
                 let lead = pick_lead_unit(world, army, units);
                 self.push_ack(army, OrderFeedbackKind::Toggle, lead, None, false);
             }
+            Command::Mutate { units, .. } => {
+                let lead = pick_lead_unit(world, army, units);
+                self.push_ack(army, OrderFeedbackKind::Toggle, lead, None, false);
+            }
             Command::Teleport { units, x, y } => {
                 if units.is_empty() {
                     return;

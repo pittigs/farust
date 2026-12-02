@@ -475,6 +475,11 @@ pub(crate) fn encode_command(out: &mut Vec<u8>, cmd: &Command) {
             }
             out.push(u8::from(*queue));
         }
+        Command::Mutate { units, branch } => {
+            out.push(32);
+            write_ids(out, units);
+            out.push(*branch);
+        }
         Command::Teleport { units, x, y } => {
             out.push(31);
             write_ids(out, units);
@@ -619,6 +624,7 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
             let to = (read_i64(data, pos)?, read_i64(data, pos)?);
             Ok(Command::Ferry { transports, from, to, queue: read_u8(data, pos)? != 0 })
         }
+        32 => Ok(Command::Mutate { units: read_ids(data, pos)?, branch: read_u8(data, pos)? }),
         31 => Ok(Command::Teleport { units: read_ids(data, pos)?, x: read_i64(data, pos)?, y: read_i64(data, pos)? }),
         18 => Ok(Command::Enhance { unit: read_u32(data, pos)?, name: read_str(data, pos)? }),
         19 => Ok(Command::SetRepeat { factories: read_ids(data, pos)?, enabled: read_u8(data, pos)? != 0 }),
@@ -923,6 +929,7 @@ mod tests {
             Command::Unload { transports: vec![3], x: 100, y: 200, queue: true },
             Command::Enhance { unit: 1, name: "Shield".into() },
             Command::Teleport { units: vec![1, 4], x: 51_000, y: -7 },
+            Command::Mutate { units: vec![2, 5], branch: 1 },
             Command::SetRepeat { factories: vec![7], enabled: true },
             Command::Dock { units: vec![11, 12], staging: 40, queue: true },
             Command::SetAutoRefuel { units: vec![11], enabled: false },

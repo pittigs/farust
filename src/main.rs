@@ -27,6 +27,7 @@ mod economy;
 mod effects;
 mod env_vars;
 mod faction;
+mod faction_balance;
 mod first_run;
 mod flowfield;
 mod formation;
@@ -380,6 +381,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "ai-arena" => cmd_ai_arena(args),
         "balance-parity" => balance_parity::cmd_balance_parity(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
+        "faction-balance" => faction_balance::cmd(args, parse_game_options(args)?),
         "inventory" => {
             let game_dir = positional_after(args, 2).unwrap_or_else(scd::default_game_dir);
             let gamedata = scd::gamedata_dir(&game_dir);

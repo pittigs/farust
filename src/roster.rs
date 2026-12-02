@@ -179,6 +179,9 @@ pub fn infer_role(b: &BpInfo) -> Result<Role, &'static str> {
     if h("WALL") {
         return Ok(Role::Wall);
     }
+    if h("NETWORKNODE") {
+        return Ok(Role::NetworkNode);
+    }
     if h("AIRSTAGINGPLATFORM") {
         return Ok(Role::AirStaging);
     }
@@ -278,6 +281,7 @@ impl BuildGroup {
             Role::Factory | Role::AirFactory | Role::NavalFactory | Role::AirStaging => BuildGroup::Factory,
             Role::EngStation => BuildGroup::Engineer,
             Role::Orbital => BuildGroup::Experimental,
+            Role::NetworkNode => BuildGroup::Intel,
             Role::Extractor | Role::Generator | Role::Hydro | Role::MassStorage | Role::EnergyStorage => {
                 BuildGroup::Economy
             }

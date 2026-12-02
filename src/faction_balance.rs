@@ -1,0 +1,222 @@
+//! Phase 124: faction win-rate harness.
+//!
+//! `farust faction-balance [GAME_DIR] --faction KEY --vs uef,cybran,aeon,seraphim
+//! [--maps ..] [--seeds 1-20] [--ai hard] [--max-ticks N] [--threads N] [--json FILE]`
+//! plays the faction against every listed opponent with the same AI level on both sides,
+//! from both start positions on every map × seed (so each pairing gets
+//! `2 × maps × seeds` games), and reports the faction's win rate per pairing, per map and
+//! per side. Games are the deterministic Phase 79 self-play matches (`ai_tune::play_games`):
+//! a run is reproducible from its flags and its per-game hashes. Mod factions come from the
+//! enabled mods (`--mod DIR`).
+//!
+//! The Phase 124 exit uses it on the five two-player FA maps ([`DEFAULT_MAPS`]) with 5 maps × 20 seeds × 2 sides = 200 hard-AI games per
+//! pairing and a 45–55 % band.
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use crate::ai_tune::{Contestant, Game, Outcome, play_games};
+use crate::jobs;
+use crate::skirmish::{Catalog, GameOptions, MapContext, Skirmish};
+use crate::skirmish_ai::Difficulty;
+
+/// Default maps of the Phase 124 runs (two-start-position play on each).
+pub const DEFAULT_MAPS: &str = "SCMP_012,SCMP_013,SCMP_016,SCMP_019,SCMP_023";
+
+/// One pairing's games, from the tested faction's point of view.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PairTally {
+    pub wins: u32,
+    pub losses: u32,
+    pub draws: u32,
+    pub ticks: u64,
+}
+
+impl PairTally {
+    pub fn games(&self) -> u32 {
+        self.wins + self.losses + self.draws
+    }
+
+    pub fn win_pct(&self) -> f64 {
+        100.0 * self.wins as f64 / self.games().max(1) as f64
+    }
+
+    fn add(&mut self, won: Option<bool>, ticks: u64) {
+        match won {
+            Some(true) => self.wins += 1,
+            Some(false) => self.losses += 1,
+            None => self.draws += 1,
+        }
+        self.ticks += ticks;
+    }
+}
+
+/// Games of `faction` vs `opp` on every map × seed from both sides (faction first at army 0).
+pub fn pairing_games(maps: usize, seeds: &[u64], faction: usize, opp: usize) -> Vec<Game> {
+    let mut out = Vec::with_capacity(maps * seeds.len() * 2);
+    for map in 0..maps {
+        for &seed in seeds {
+            out.push(Game { map, seed, factions: (faction, opp), left: 0, right: 0 });
+            out.push(Game { map, seed, factions: (opp, faction), left: 0, right: 0 });
+        }
+    }
+    out
+}
+
+/// Whether the tested faction (`faction`) won game `g` (`None` = draw / tick limit).
+pub fn faction_won(g: &Game, o: &Outcome, faction: usize) -> Option<bool> {
+    let side = if g.factions.0 == faction { 0 } else { 1 };
+    o.winner.map(|w| w == side)
+}
+
+fn value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
+    *i += 1;
+    args.get(*i).map(String::as_str).ok_or_else(|| format!("{flag} needs a value"))
+}
+
+/// `farust faction-balance ...`
+pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
+    let mut game_dir: Option<PathBuf> = None;
+    let mut faction = "bloom".to_string();
+    let mut vs = "uef,cybran,aeon,seraphim".to_string();
+    let mut maps = DEFAULT_MAPS.to_string();
+    let mut seeds = "1-20".to_string();
+    let mut ai = "hard".to_string();
+    let mut max_ticks = 36_000u64;
+    let mut threads = jobs::default_thread_count();
+    let mut json: Option<PathBuf> = None;
+    let mut band = (45.0f64, 55.0f64);
+    let mut i = 2;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--faction" => faction = value(args, &mut i, a)?.to_ascii_lowercase(),
+            "--vs" => vs = value(args, &mut i, a)?.to_ascii_lowercase(),
+            "--maps" => maps = value(args, &mut i, a)?.into(),
+            "--seeds" => seeds = value(args, &mut i, a)?.into(),
+            "--ai" => ai = value(args, &mut i, a)?.into(),
+            "--max-ticks" => max_ticks = value(args, &mut i, a)?.parse().map_err(|_| "invalid --max-ticks")?,
+            "--threads" => threads = value(args, &mut i, a)?.parse::<usize>().map_err(|_| "invalid --threads")?.max(1),
+            "--json" => json = Some(value(args, &mut i, a)?.into()),
+            "--band" => {
+                let v = value(args, &mut i, a)?;
+                let (lo, hi) = v.split_once('-').ok_or("--band expects LO-HI (percent)")?;
+                band = (lo.parse().map_err(|_| "invalid --band")?, hi.parse().map_err(|_| "invalid --band")?);
+            }
+            "--mod" | "--victory" | "--unit-cap" | "--share" | "--mode" => i += 1,
+            f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for faction-balance")),
+            p => {
+                if game_dir.is_some() {
+                    return Err(format!("unexpected argument '{p}'"));
+                }
+                game_dir = Some(PathBuf::from(p));
+            }
+        }
+        i += 1;
+    }
+    let level: Difficulty = ai.parse().map_err(|e| format!("--ai: {e}"))?;
+    let game_dir = game_dir.unwrap_or_else(crate::scd::default_game_dir);
+    let catalog = Catalog::load(&game_dir)?;
+    let fi = catalog
+        .faction_index(&faction)
+        .ok_or_else(|| format!("unknown faction '{faction}' (enable its mod with --mod DIR)"))?;
+    let opps: Vec<(String, usize)> = vs
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|k| catalog.faction_index(k).map(|i| (k.to_string(), i)).ok_or_else(|| format!("unknown faction '{k}'")))
+        .collect::<Result<_, _>>()?;
+    let seed_list = crate::ai_tune::parse_seed_list(&seeds)?;
+    let mut map_ctx = Vec::new();
+    for id in maps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        map_ctx.push(MapContext::load(&game_dir, id)?);
+    }
+    if map_ctx.is_empty() {
+        return Err("--maps lists no maps".into());
+    }
+    let who = vec![Contestant::level(level)];
+    let make = |g: &Game| -> Result<Skirmish, String> {
+        Ok(Skirmish::on_map(catalog.clone(), &map_ctx[g.map], &[(0, g.factions.0), (1, g.factions.1)], g.seed)?
+            .with_options(options))
+    };
+    println!(
+        "faction-balance: {faction} vs {} | {} AI both sides | maps {maps} | seeds {seeds} | 2 sides => {} games per pairing | max {max_ticks} ticks | {threads} threads",
+        opps.iter().map(|o| o.0.as_str()).collect::<Vec<_>>().join(","),
+        level.name(),
+        2 * map_ctx.len() * seed_list.len(),
+    );
+    let mut rows = Vec::new();
+    let mut summary = Vec::new();
+    let mut all_in = true;
+    for (key, oi) in &opps {
+        let games = pairing_games(map_ctx.len(), &seed_list, fi, *oi);
+        let t0 = Instant::now();
+        let out = play_games(&games, &who, threads, max_ticks, &make)?;
+        let mut total = PairTally::default();
+        let mut per_map = vec![PairTally::default(); map_ctx.len()];
+        let mut per_side = [PairTally::default(), PairTally::default()];
+        for (g, o) in games.iter().zip(&out) {
+            let won = faction_won(g, o, fi);
+            total.add(won, o.ticks);
+            per_map[g.map].add(won, o.ticks);
+            per_side[if g.factions.0 == fi { 0 } else { 1 }].add(won, o.ticks);
+            rows.push(format!(
+                "{{\"vs\":\"{key}\",\"map\":\"{}\",\"seed\":{},\"side\":{},\"won\":{},\"ticks\":{},\"hash\":\"{:016x}\"}}",
+                map_ctx[g.map].map_id,
+                g.seed,
+                if g.factions.0 == fi { 0 } else { 1 },
+                match won {
+                    Some(true) => "true",
+                    Some(false) => "false",
+                    None => "null",
+                },
+                o.ticks,
+                o.hash
+            ));
+        }
+        let pct = total.win_pct();
+        let inside = pct >= band.0 && pct <= band.1;
+        all_in &= inside;
+        println!(
+            "{faction} vs {key:<9} {:>3}-{:<3}-{:<2} ({} games)  win {pct:5.1} %  {}  avg {:.1} min  [{:.0}s]",
+            total.wins,
+            total.losses,
+            total.draws,
+            total.games(),
+            if inside { "IN BAND" } else { "OUT OF BAND" },
+            total.ticks as f64 / total.games().max(1) as f64 / 600.0,
+            t0.elapsed().as_secs_f64()
+        );
+        for (m, t) in per_map.iter().enumerate() {
+            println!("    {:<9} {:>2}-{:<2}-{:<2} {:5.1} %", map_ctx[m].map_id, t.wins, t.losses, t.draws, t.win_pct());
+        }
+        println!("    as army 0: {:5.1} %   as army 1: {:5.1} %", per_side[0].win_pct(), per_side[1].win_pct());
+        summary.push(format!(
+            "{{\"vs\":\"{key}\",\"wins\":{},\"losses\":{},\"draws\":{},\"games\":{},\"win_pct\":{pct:.2},\"in_band\":{inside}}}",
+            total.wins,
+            total.losses,
+            total.draws,
+            total.games()
+        ));
+    }
+    println!(
+        "result: {} pairing(s) {} the {:.0}-{:.0} % band",
+        opps.len(),
+        if all_in { "all inside" } else { "NOT all inside" },
+        band.0,
+        band.1
+    );
+    if let Some(path) = json {
+        let mut f = std::fs::File::create(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
+        writeln!(
+            f,
+            "{{\"faction\":\"{faction}\",\"ai\":\"{}\",\"maps\":\"{maps}\",\"seeds\":\"{seeds}\",\"max_ticks\":{max_ticks},\"pairings\":[{}],\"games\":[{}]}}",
+            level.name(),
+            summary.join(","),
+            rows.join(",")
+        )
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    Ok(())
+}

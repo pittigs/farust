@@ -19,9 +19,11 @@ pub enum Step {
     EnergyStorage,
     Radar,
     PointDefense,
+    /// Phase 124: a network node (Bloom Root Node) that extends the root network.
+    RootNode,
 }
 
-pub const STEP_KINDS: usize = 9;
+pub const STEP_KINDS: usize = 10;
 
 impl Step {
     pub fn index(self) -> usize {

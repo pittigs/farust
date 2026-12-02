@@ -37,12 +37,16 @@ mod abilities;
 #[cfg(test)]
 mod ability_tests;
 #[cfg(test)]
+mod layer_tests;
+pub mod layers;
+#[cfg(test)]
 mod movement_tests;
 mod state_dump;
 pub use abilities::{
     ActiveBuff, AuraSpec, BuffAffect, BuffDef, BuffMod, BuffRef, BuffStacks, MissileSpec, ShieldSpec, ShieldTiming,
     TeleportSpec, buff_calc,
 };
+pub use layers::{EnhLayers, LayerSpec, LayerState, UnitLayers};
 #[cfg(test)]
 pub use state_dump::DebugPerturb;
 pub use state_dump::{FieldDiff, StateDump};
@@ -294,6 +298,8 @@ pub struct EnhancementSpec {
     pub teleport: bool,
     /// Phase 89: periodic area buffs (FA Restoration Field, farust `Aura` / `Auras`).
     pub auras: Vec<AuraSpec>,
+    /// Phase 124: root reach / biomass / spore cloud / build range granted.
+    pub layer: EnhLayers,
 }
 
 impl EnhancementSpec {
@@ -368,6 +374,8 @@ pub struct UnitTypeExt {
     /// Phase 89: `(weapon label, projectile blueprint path)` of launchers whose missile cost
     /// is read from the projectile's `Economy` when the catalog loads.
     pub missile_projectiles: Vec<(String, String)>,
+    /// Phase 124: faction-layer data (`FactionLayers`, `Mutation`).
+    pub layer: LayerSpec,
 }
 
 /// Phase 30: air staging platform data (`Transport.DockingSlots`, `AI.Refueling*`,
@@ -414,6 +422,8 @@ pub struct EnhancementState {
     pub teleport: bool,
     pub missile: Option<MissileSpec>,
     pub auras: Vec<AuraSpec>,
+    /// Phase 124: layer values of the installed enhancements.
+    pub layer: EnhLayers,
 }
 
 /// Strips a `<LOC key>` prefix from a blueprint display string.
@@ -465,6 +475,9 @@ pub enum Role {
     EngStation,
     /// Phase 33: orbital launch centre (Novax) — keeps its satellite in orbit.
     Orbital,
+    /// Phase 124: network node — a cheap structure whose job is to extend a faction layer
+    /// (the Verdant Bloom Root Node; blueprint category `NETWORKNODE`).
+    NetworkNode,
 }
 
 impl Role {
@@ -489,6 +502,7 @@ impl Role {
                 | Role::AirStaging
                 | Role::EngStation
                 | Role::Orbital
+                | Role::NetworkNode
         )
     }
     pub fn is_factory(self) -> bool {
@@ -521,6 +535,7 @@ impl Role {
             Role::AirStaging => 19,
             Role::EngStation => 20,
             Role::Orbital => 21,
+            Role::NetworkNode => 22,
         }
     }
 }
@@ -753,7 +768,10 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      run through a sandboxed deterministic Lua 5.0 interpreter stepped after the game mode
 ///      (alliances, build restrictions, dynamic resources, script spawns/hooks). Unscripted
 ///      stock maps and built-in missions simulate identically to rules 21.
-pub const RULES_VERSION: u32 = 22;
+/// 23 = Phase 124 faction sim layers (Verdant Bloom): root network gating construction and
+///      severing structures, biomass regeneration / enemy slow, mutation (`Command::Mutate`)
+///      and spore clouds. Games without layered factions or units simulate as rules 22.
+pub const RULES_VERSION: u32 = 23;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -1457,6 +1475,7 @@ fn default_strategic_icon(role: Role, tier: u8) -> &'static str {
         Role::AirStaging => "icon_structure2_air",
         Role::EngStation => "icon_structure2_engineer",
         Role::Orbital => "icon_experimental_generic",
+        Role::NetworkNode => "icon_structure1_intel",
     }
 }
 
@@ -1947,6 +1966,9 @@ impl UnitTypeExt {
             }
         }
 
+        // Phase 124: faction layers and mutation.
+        out.layer = LayerSpec::from_blueprint(root);
+
         // Phase 89: data-driven abilities.
         out.categories = cats.iter().map(|c| c.to_ascii_uppercase()).collect();
         let defense = root.get("Defense");
@@ -2102,6 +2124,7 @@ impl UnitTypeExt {
                     cloak_field_radius,
                     teleport,
                     auras,
+                    layer: EnhLayers::from_enhancement(e),
                 });
             }
         }
@@ -2169,6 +2192,8 @@ pub struct Faction {
     pub t3_shield: String,
     pub t2_engineer: String,
     pub t3_engineer: String,
+    /// Phase 124: network node the AI plants (empty: none).
+    pub root_node: String,
     pub t2_land_units: Vec<String>,
     pub t3_land_units: Vec<String>,
     pub air_units: Vec<String>,
@@ -2215,6 +2240,7 @@ impl Faction {
             t3_shield: r.t3_shield.clone(),
             t2_engineer: r.t2_engineer.clone(),
             t3_engineer: r.t3_engineer.clone(),
+            root_node: r.root_node.clone(),
             t2_land_units: r.t2_land_units.clone(),
             t3_land_units: r.t3_land_units.clone(),
             air_units: r.air_units.clone(),
@@ -2561,6 +2587,22 @@ impl Catalog {
                 && let Some(root) = roots.get(&id)
                 && let Some(Ok(role)) = Some(roster::infer_role(&infos[&id]))
             {
+                self.types.insert(id.clone(), UnitType::from_blueprint(&id, role, root));
+            }
+        }
+        // Phase 124: mutation branches and planted / grove nodes are never built directly.
+        let mut layer_ids: Vec<String> = Vec::new();
+        for t in self.types.values() {
+            let l = &t.ext.layer;
+            layer_ids.extend(l.mutation.iter().flat_map(|m| m.branches.iter().cloned()));
+            layer_ids.extend(l.plant_nodes.iter().map(|p| p.unit.clone()));
+            layer_ids.extend(l.death_grove.iter().map(|g| g.2.clone()).filter(|u| !u.is_empty()));
+        }
+        for id in layer_ids {
+            if !self.types.contains_key(&id)
+                && let (Some(root), Some(info)) = (roots.get(&id), infos.get(&id))
+            {
+                let role = roster::infer_role(info).unwrap_or(Role::Mobile);
                 self.types.insert(id.clone(), UnitType::from_blueprint(&id, role, root));
             }
         }
@@ -3008,6 +3050,12 @@ pub enum Command {
         x: i64,
         y: i64,
     },
+    /// Phase 124: fully charged units with a `Mutation` spec cocoon and turn into branch
+    /// `branch` (0 = A, 1 = B) of their blueprint, paying its `CostPct`.
+    Mutate {
+        units: Vec<UnitId>,
+        branch: u8,
+    },
     /// Phase 18: `transports` fly to `(x, y)` and drop their cargo.
     Unload {
         transports: Vec<UnitId>,
@@ -3251,6 +3299,8 @@ pub struct Unit {
     pub invulnerable: bool,
     /// Phase 99: suppress wreckage on death (e.g. survival auto-reclaim override).
     pub no_wreck: bool,
+    /// Phase 124: root / biomass / mutation state.
+    pub lay: UnitLayers,
 }
 
 impl Unit {
@@ -3742,6 +3792,8 @@ pub struct Skirmish {
     script_army_caps: BTreeMap<ArmyId, u32>,
     /// Phase 99: units that died during the current tick's `step_cleanup` (consumed by `map_script`).
     script_unit_deaths: Vec<ScriptUnitDeath>,
+    /// Phase 124: faction layer grids (`None` until a layered unit / faction is in play).
+    layers: Option<Box<LayerState>>,
 }
 
 /// Phase 38: rolling window of the observer APM readout (one minute).
@@ -3826,6 +3878,7 @@ impl Skirmish {
             script_ignore_unit_cap: 0,
             script_army_caps: BTreeMap::new(),
             script_unit_deaths: Vec::new(),
+            layers: None,
             playable: None,
             scripting: false,
             mission_eco: Vec::new(),
@@ -6005,6 +6058,10 @@ impl Skirmish {
                 if self.restricted(x, y) {
                     return false;
                 }
+                // Phase 124: root-network factions build only where roots reach (or will).
+                if !self.root_site_ok(army, Some(builder), &unit_type, x, y, true) {
+                    return false;
+                }
                 self.push_order(builder, UnitOrder::Build { unit_type, x, y }, queue);
                 true
             }
@@ -6128,6 +6185,12 @@ impl Skirmish {
                 }
                 self.push_order(unit, UnitOrder::LaunchMissile { x: p.0, y: p.1 }, false);
                 true
+            }
+            Command::Mutate { units, branch } => {
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                self.apply_mutate(army, &ids, branch)
             }
             Command::Teleport { units, x, y } => {
                 let p = self.clamp_cmd(x, y);
@@ -6558,8 +6621,10 @@ impl Skirmish {
                 shield_refill: false,
                 invulnerable: false,
                 no_wreck: false,
+                lay: UnitLayers::default(),
             },
         );
+        self.layers_note_spawn(army, !t.ext.layer.is_empty());
         // Phase 31: a finished engineering station comes with its pod drones.
         for pod in spawn_pods {
             self.spawn_pod(id, &pod);
@@ -6786,6 +6851,8 @@ impl Skirmish {
         for u in self.units.values_mut() {
             u.stunned = u.stunned.saturating_sub(1);
         }
+        // Phase 124: cocoons (inert without layered units).
+        self.step_cocoons();
         if self.tick == 1 || self.tick.is_multiple_of(10) {
             let _p = scope("sim.adjacency");
             self.recompute_adjacency();
@@ -6803,6 +6870,10 @@ impl Skirmish {
             self.step_eng_stations();
             self.step_construction();
             self.sync_walls();
+        }
+        {
+            let _p = scope("sim.layers");
+            self.step_layers();
         }
         {
             let _p = scope("sim.spatial");
@@ -7433,6 +7504,7 @@ impl Skirmish {
         let build_rate = (buff_calc(t.build_rate * SCALE, of(BuffAffect::BuildRate)) + SCALE / 2).div_euclid(SCALE);
         st.build_rate = if build_rate != t.build_rate { build_rate.max(0) } else { 0 };
         for s in &specs {
+            st.layer = st.layer.max(s.layer);
             st.engineering_tier = st.engineering_tier.max(s.engineering_tier);
             st.upkeep_per_tick += s.upkeep_per_tick;
             st.radar_stealth |= s.radar_stealth;
@@ -7559,7 +7631,7 @@ impl Skirmish {
     fn unit_build_stats(&self, u: &Unit) -> Option<(i64, i64)> {
         self.catalog.get(&u.type_id).map(|t| {
             let rate = if u.enh.build_rate > 0 { u.enh.build_rate } else { t.build_rate };
-            (rate, t.build_range)
+            (rate, t.build_range.max(u.enh.layer.build_range))
         })
     }
 
@@ -7708,6 +7780,17 @@ impl Skirmish {
 
             let (mobile_factory, mobile_builder) =
                 self.catalog.get(&type_id).map_or((false, false), |t| (t.ext.mobile_factory, t.ext.mobile_builder));
+            // Phase 124: severed structures (and builders working outside the roots) work slower.
+            if self.layers.is_some() {
+                let site = match &head {
+                    Some(UnitOrder::Build { unit_type, x, y }) => Some((unit_type.as_str(), *x, *y)),
+                    _ => None,
+                };
+                let pct = self.root_rate_pct(&self.units[&id], site);
+                if pct != 100 {
+                    assisted_rate = (assisted_rate * pct / 100).max(1);
+                }
+            }
             if role.is_factory() || mobile_factory {
                 if self.units[&id].build.is_none() && !capped(&cap_counts, army) {
                     let next = self.units.get_mut(&id).unwrap().production.pop_front();
@@ -7775,6 +7858,17 @@ impl Skirmish {
                         }
                         if self.units[&id].build.is_none() && capped(&cap_counts, army) {
                             // Phase 18 unit cap: wait in place until a slot frees up.
+                            continue;
+                        }
+                        // Phase 124: roots must have grown to the site; wait while they will,
+                        // give the order up when no live source can reach it any more.
+                        if self.units[&id].build.is_none()
+                            && self.layers.is_some()
+                            && !self.root_site_ok(army, Some(id), &unit_type, x, y, false)
+                        {
+                            if !self.root_site_ok(army, Some(id), &unit_type, x, y, true) {
+                                self.units.get_mut(&id).unwrap().orders.pop_front();
+                            }
                             continue;
                         }
                         if self.units[&id].build.is_none() {
@@ -8101,7 +8195,11 @@ impl Skirmish {
             u.cur_speed = (u.cur_speed - u.motion.brake_per_tick.max(1)).max(0);
             return true;
         }
-        let max_speed = u.speed.min(cap);
+        let mut max_speed = u.speed.min(cap);
+        // Phase 124: enemy biomass underfoot.
+        if u.lay.slow_pct > 0 {
+            max_speed = max_speed * (100 - u.lay.slow_pct) / 100;
+        }
         if max_speed <= 0 {
             return false;
         }
@@ -9655,6 +9753,29 @@ impl Skirmish {
                 omni.push((u.army, u.pos.x, u.pos.y, u.omni_radius));
             }
         }
+        // Phase 124: spore clouds stealth own and allied units against radar.
+        let spores = self.spore_clouds();
+        if !spores.is_empty() {
+            let allied: Vec<Vec<bool>> = (0..self.armies.len())
+                .map(|a| (0..self.armies.len()).map(|b| self.are_allies(a as ArmyId, b as ArmyId)).collect())
+                .collect();
+            for u in self.units.values_mut() {
+                if !u.alive || u.carried_by.is_some() {
+                    continue;
+                }
+                let p = (u.pos.x, u.pos.y);
+                if spores.iter().any(|&(army, x, y, r)| {
+                    allied
+                        .get(army as usize)
+                        .and_then(|row| row.get(u.army as usize))
+                        .copied()
+                        .unwrap_or(army == u.army)
+                        && dist_sq((x, y), p) <= (r as i128) * (r as i128)
+                }) {
+                    u.radar_stealth = true;
+                }
+            }
+        }
         if !fields.is_empty() {
             for u in self.units.values_mut() {
                 if !u.alive || u.carried_by.is_some() {
@@ -9815,12 +9936,16 @@ impl Skirmish {
         if remaining > 0
             && let Some(t) = self.units.get_mut(&target_id)
         {
-            if !t.invulnerable {
+            let hurt = !t.invulnerable;
+            if hurt {
                 self.armies[attacker_army as usize].damage_dealt += remaining;
                 combat::apply_hit(&mut t.hp, remaining);
             }
             t.last_hit_by = Some(attacker_army);
             t.last_hit_by_unit = attacker_unit;
+            if hurt {
+                self.layers_on_damage(target_id, attacker_unit, remaining);
+            }
         }
     }
 
@@ -10685,6 +10810,9 @@ impl Skirmish {
         let mut killed_by: Vec<Option<ArmyId>> = vec![None; self.armies.len()];
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         let track_script_deaths = self.map_script.is_some();
+        // Phase 124: (army, pos, type, grown biomass) of layered deaths.
+        let mut layer_deaths: Vec<(ArmyId, (i64, i64), String, i64)> = Vec::new();
+        let track_layers = self.layers.is_some();
         for id in &ids {
             let (army, killer, killer_unit, role, pos, type_id, died, naval, no_wreck) = {
                 let u = self.units.get_mut(id).unwrap();
@@ -10708,6 +10836,12 @@ impl Skirmish {
                     (0, None, None, Role::Mobile, Vec2 { x: 0, y: 0 }, String::new(), false, false, false)
                 }
             };
+            if died && track_layers {
+                let bio = self.units.get(id).map(|u| u.lay.bio_r).unwrap_or(0);
+                if bio > 0 || self.catalog.get(&type_id).is_some_and(|t| !t.ext.layer.is_empty()) {
+                    layer_deaths.push((army, (pos.x, pos.y), type_id.clone(), bio));
+                }
+            }
             if died && track_script_deaths {
                 self.script_unit_deaths.push(ScriptUnitDeath {
                     id: *id,
@@ -10776,6 +10910,7 @@ impl Skirmish {
                 }
             }
         }
+        self.layers_on_deaths(&layer_deaths);
         // Phase 33: death weapons hit everything around the wreck (chain deaths resolve next
         // tick); on-death EMP stuns enemy mobiles.
         if !death_fx.is_empty() {
@@ -11068,6 +11203,11 @@ impl Skirmish {
                 m(&mut h, b"P99U");
                 m(&mut h, &[u8::from(u.invulnerable), u8::from(u.no_wreck)]);
             }
+            // Phase 124 layer state, mixed only when non-default (FA games keep their hashes).
+            layers::mix_unit(&mut h, &u.lay);
+        }
+        if let Some(l) = &self.layers {
+            l.mix_patches(&mut h);
         }
         // Phase 98: formation anchors (mixed only while formations exist).
         if !self.formations.is_empty() {

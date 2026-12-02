@@ -52,7 +52,7 @@ const STALL_TICKS: u64 = 1_200;
 const ACU_LEASH: i64 = 60 * U;
 const ACU_MEX_RANGE: i64 = 60 * U;
 /// Number of [`Role`] codes (`Role::code` is 0..ROLES).
-const ROLES: usize = 22;
+const ROLES: usize = 23;
 /// Raids start after 4 minutes of game time.
 const RAID_START: u64 = 2_400;
 /// Air units at least this fast (milli per tick) are used for strikes, otherwise kept home.
@@ -1633,6 +1633,7 @@ impl Smart {
         let mut out = Out { cmds: Vec::new(), budget: p.max_cmds };
 
         self.plan_acu(&mut v, &bt, &mut out);
+        self.plan_mutations(&v, &mut out);
         self.answer_pings(&v, &mut out);
         self.plan_army(&v, &bt, &mut out);
         if p.exps {
@@ -1872,7 +1873,8 @@ impl Smart {
                     }
                     v.contacts.push(c);
                 }
-                VIS_RADAR => tm.add_blip(p),
+                // Phase 124: spore clouds are radar-transparent.
+                VIS_RADAR if !w.in_spore_cloud(u) => tm.add_blip(p),
                 _ => {}
             }
         }
@@ -2162,6 +2164,24 @@ impl Smart {
     /// Ring search for a free, reachable, unreserved site around `anchor` (Phase 60:
     /// grid-snapped rectangular box placement).
     fn find_site(&self, v: &mut View, type_id: &str, anchor: (i64, i64), max_ring: i64) -> Option<(i64, i64)> {
+        // Phase 124: a root-network faction prefers sites its roots reach (or will); failing
+        // that any free site — `issue_builds` then plants a Root Node in front of it.
+        if v.w.root_rule(self.army).is_some() {
+            if let Some(s) = self.find_site_in(v, type_id, anchor, max_ring, true) {
+                return Some(s);
+            }
+        }
+        self.find_site_in(v, type_id, anchor, max_ring, false)
+    }
+
+    fn find_site_in(
+        &self,
+        v: &mut View,
+        type_id: &str,
+        anchor: (i64, i64),
+        max_ring: i64,
+        rooted: bool,
+    ) -> Option<(i64, i64)> {
         let w = v.w;
         let t = w.catalog().get(type_id)?;
         let naval = t.role == Role::NavalFactory || t.ext.water_only;
@@ -2186,6 +2206,9 @@ impl Smart {
                         continue;
                     }
                     if !naval && self.amph.as_ref().is_some_and(|a| !a.near((x, y), 1)) {
+                        continue;
+                    }
+                    if rooted && !w.root_site_ok(self.army, None, type_id, x, y, true) {
                         continue;
                     }
                     if v.site_budget == 0 {
@@ -2292,6 +2315,7 @@ impl Smart {
             c(Role::EnergyStorage),
             c(Role::Radar),
             c(Role::PointDefense),
+            c(Role::NetworkNode),
         ])
     }
 
@@ -2306,6 +2330,7 @@ impl Smart {
             Step::EnergyStorage => &f.energy_storage,
             Step::Radar => &f.radar,
             Step::PointDefense => &f.point_defense,
+            Step::RootNode => &f.root_node,
         }
     }
 
@@ -2343,6 +2368,11 @@ impl Smart {
             Step::PointDefense => {
                 let a = self.forward(v, 22 * U);
                 self.find_site(v, &ty, a, 8)?
+            }
+            // Phase 124: a Root Node ahead of the base widens the network.
+            Step::RootNode => {
+                let a = self.forward(v, 18 * U);
+                self.find_site_in(v, &ty, a, 6, false)?
             }
             _ => self.find_site(v, &ty, v.start, 14)?,
         };
@@ -2395,6 +2425,10 @@ impl Smart {
         }
         // Phase 81: an anti-nuke against a seen nuke goes before expansion.
         if let Some(job) = self.strat_urgent_job(v, b, is_acu) {
+            return Some(job);
+        }
+        // Phase 124: re-root severed structures before expanding further.
+        if !is_acu && let Some(job) = self.reroot_job(v) {
             return Some(job);
         }
         // Phase 80: on a sea-lane map the first naval factory goes before further expansion.
@@ -2487,6 +2521,7 @@ impl Smart {
     }
 
     fn issue_builds(&mut self, v: &mut View, builder: UnitId, items: Vec<(String, (i64, i64))>, out: &mut Out) {
+        let items = self.with_root_nodes(v, builder, items);
         let w = v.w;
         let mut job = Job { tick: v.tick, items: Vec::new() };
         for (k, (ty, (x, y))) in items.into_iter().enumerate() {
@@ -2502,6 +2537,83 @@ impl Smart {
         if !job.items.is_empty() {
             self.jobs.insert(builder, job);
             self.mark(&[builder], v.tick);
+        }
+    }
+
+    /// Phase 124: puts a Root Node in front of every item the builder's root network does
+    /// not (and will not) reach, so the structure can grow once the node's roots arrive.
+    fn with_root_nodes(
+        &self,
+        v: &mut View,
+        builder: UnitId,
+        items: Vec<(String, (i64, i64))>,
+    ) -> Vec<(String, (i64, i64))> {
+        let w = v.w;
+        let node = v.f.root_node.clone();
+        if w.root_rule(self.army).is_none() || node.is_empty() || !has(w, &node) {
+            return items;
+        }
+        let reach = w.catalog().get(&node).map(|t| t.ext.layer.root_reach).unwrap_or(0);
+        let mut planted: Vec<(i64, i64)> = Vec::new();
+        let mut out = Vec::with_capacity(items.len() + 1);
+        for (ty, site) in items {
+            let half = box_half_of(w, &ty);
+            let r = (reach + half.0.max(half.1) - 2 * U) as i128;
+            let by_plan = planted.iter().any(|p| d2(*p, site) <= r * r);
+            if !by_plan && !w.root_site_ok(self.army, Some(builder), &ty, site.0, site.1, true) {
+                // Between the site and home, close enough for its roots to reach the site.
+                let toward_home = toward(site, v.start, (reach / 2).max(4 * U));
+                if let Some(n) = self.find_site_in(v, &node, toward_home, 3, false) {
+                    v.reserved.push(crate::skirmish::RectBox::from_center(n.0, n.1, box_half_of(w, &node)));
+                    planted.push(n);
+                    out.push((node.clone(), n));
+                }
+            }
+            out.push((ty, site));
+        }
+        out
+    }
+
+    /// Phase 124: a Root Node next to the first severed own structure (roots lost).
+    fn reroot_job(&self, v: &mut View) -> Option<Work> {
+        let w = v.w;
+        let node = v.f.root_node.clone();
+        if w.root_rule(self.army).is_none() || node.is_empty() || !has(w, &node) {
+            return None;
+        }
+        let me = self.army;
+        let cut = w
+            .units()
+            .filter(|u| u.alive && u.army == me && u.role.is_structure() && u.lay.severed_ticks > 0)
+            .map(|u| (pos(u), u.half_extents))
+            .find(|(p, _)| !v.reserved.iter().any(|rb| rb.contains_point(p.0, p.1)))?;
+        let site = self.find_site_in(v, &node, toward(cut.0, v.start, cut.1.0.max(cut.1.1) + 3 * U), 3, false)?;
+        Some(Work::Build(vec![(node, site)]))
+    }
+
+    /// Phase 124: mutates fully charged units — the defensive branch (B) when the unit is
+    /// hurt or outgunned where it stands (threat map), the offensive one (A) otherwise.
+    fn plan_mutations(&mut self, v: &View, out: &mut Out) {
+        let w = v.w;
+        if w.layers().is_none() || !v.tick.is_multiple_of(20) {
+            return;
+        }
+        let me = self.army;
+        let mut a: Vec<UnitId> = Vec::new();
+        let mut b: Vec<UnitId> = Vec::new();
+        for u in w.units().filter(|u| u.alive && u.army == me && w.can_mutate(u)) {
+            let hurt = u.hp * 2 < u.max_hp;
+            let outgunned = self.threat.as_ref().is_some_and(|tm| {
+                let r = 30 * U;
+                tm.surface_threat(pos(u), r) * 2 > tm.sum(&tm.ally, pos(u), r) * 3
+            });
+            if hurt || outgunned { b.push(u.id) } else { a.push(u.id) }
+        }
+        if !a.is_empty() {
+            out.push(Command::Mutate { units: a, branch: 0 });
+        }
+        if !b.is_empty() {
+            out.push(Command::Mutate { units: b, branch: 1 });
         }
     }
 

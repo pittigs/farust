@@ -320,6 +320,7 @@ impl<'a> MeshLookup<'a> {
                 Role::AirFactory | Role::NavalFactory => Role::Factory,
                 Role::Hydro | Role::MassStorage | Role::EnergyStorage => Role::Generator,
                 Role::AirStaging | Role::EngStation | Role::Orbital => Role::Factory,
+                Role::NetworkNode => Role::Radar,
                 Role::Shield | Role::AntiAir | Role::MissileSilo | Role::MissileDefense => Role::PointDefense,
                 Role::Experimental => Role::Mobile,
                 r => r,
@@ -554,7 +555,8 @@ fn procedural_role_mesh(role: Role, span: f32) -> NormalizedMesh {
         | Role::MissileDefense
         | Role::AirStaging
         | Role::EngStation
-        | Role::Orbital => {
+        | Role::Orbital
+        | Role::NetworkNode => {
             append_local_box(
                 &mut positions,
                 &mut normals,
