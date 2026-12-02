@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Shard',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 5600,
-        Health = 5600,
+        MaxHealth = 8680,
+        Health = 8680,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 1650,
-        BuildCostEnergy = 19500,
+        BuildCostMass = 1485,
+        BuildCostEnergy = 17550,
         BuildTime = 6800,
     },
     General = {
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'ShardLance',
-            Damage = 250,
+            Damage = 400,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.48,
@@ -57,7 +57,7 @@ UnitBlueprint {
         },
         {
             Label = 'ShardTorp',
-            Damage = 110,
+            Damage = 176,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.5,

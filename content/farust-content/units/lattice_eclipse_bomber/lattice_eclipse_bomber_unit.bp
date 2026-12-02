@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Eclipse Bomber',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'HIGHALTAIR', 'BUILTBYTIER3FACTORY', 'BOMBER' },
     Defense = {
-        MaxHealth = 3800,
-        Health = 3800,
+        MaxHealth = 5890,
+        Health = 5890,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 1750,
-        BuildCostEnergy = 125000,
+        BuildCostMass = 2012,
+        BuildCostEnergy = 143750,
         BuildTime = 9200,
     },
     General = {
@@ -47,7 +47,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'EclipseBeamBomb',
-            Damage = 2850,
+            Damage = 4560,
             DamageRadius = 7.5,
             DamageType = 'Normal',
             RateOfFire = 0.14,

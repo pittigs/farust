@@ -32,8 +32,11 @@ struct Src {
 /// Mobile nodes stand this share of their radius ahead of the drone centroid, towards the
 /// nearest enemy around the front (percent; negative = behind).
 const NODE_LEAD_PCT: i64 = 50;
+/// Energy income (per unit of mass income) above which no more power generators are built
+/// and Lattice Wells start converting.
+const E_PER_M: i64 = 25;
 /// Land factories keep one mobile node per this many drones (at least one).
-const DRONES_PER_NODE: i64 = 8;
+const DRONES_PER_NODE: i64 = 10;
 /// Enemy contacts this close (m) to the drone centroid steer the nodes.
 const FRONT_FOE: i64 = 60;
 /// Drones are leashed to this share of a source's radius beyond it (percent).
@@ -173,6 +176,16 @@ impl Smart {
         out
     }
 
+    /// Energy-heavy economy guard for a field faction: no more power generators once energy
+    /// income exceeds `E_PER_M` × mass income (drone spawners and T3 drones would otherwise
+    /// drain any amount of power and keep every engineer on generators); past that point mass
+    /// comes from extractors and Lattice Wells.
+    pub(super) fn field_wants(&self, v: &mut View) {
+        if self.field_faction(v.w) && v.inc_e > self.field_knob(4, E_PER_M) * v.inc_m.max(100) {
+            v.want.pgens = 0;
+        }
+    }
+
     /// Field economy jobs for builder `b`: a static node over the rally point (drones gather
     /// there), Lattice Wells while the energy surplus pays for them, Phase Gates (home and
     /// forward). `None` when nothing is due.
@@ -192,44 +205,62 @@ impl Smart {
         {
             return Some(Work::Build(vec![(node, s)]));
         }
-        if is_acu || v.mass_stall() {
+        if is_acu {
             return None;
         }
-        // 2. Lattice Wells: mass from the energy surplus (T3 well with a T3 builder).
-        let surplus = v.inc_e - v.dem_e;
-        let wells: [(fn(&crate::faction::RosterSlots) -> &String, u8); 2] =
-            [(|r| &r.t3_lattice_well, 3), (|r| &r.lattice_well, 2)];
-        for (pick, tier) in wells {
-            let Some(ty) = slot(w, f, pick) else { continue };
-            let Some(t) = w.catalog().get(&ty) else { continue };
-            let Some((e_need, _)) = t.ext.layer.field.lattice_well else { continue };
-            if b.tier < tier || !builder_may_build(w, f, b, &ty) {
-                continue;
-            }
-            // Keep a third of the surplus for gates, shields and production.
-            if surplus * 2 < e_need * 3 || v.energy * 10 < v.energy_cap * 5 {
-                continue;
-            }
-            let a = self.pgen_anchor(v);
-            if let Some(s) = self.find_site(v, &ty, a, 10) {
-                v.inc_e -= e_need;
-                return Some(Work::Build(vec![(ty, s)]));
+        // 1b. Push the net over the economy: a static node beside the first own extractor no
+        //     static field covers (towards the enemy), up to one node per two extractors.
+        if let Some(node) = resolve_type(w, &f.root_node).map(str::to_string)
+            && builder_may_build(w, f, b, &node)
+            && v.planned[Role::NetworkNode.code() as usize] == 0
+        {
+            let r = w.catalog().get(&node).map(|t| t.ext.layer.field.field_radius).unwrap_or(0);
+            let statics = w
+                .units()
+                .filter(|u| u.alive && u.army == me && u.role.is_structure())
+                .filter(|u| w.catalog().get(&u.type_id).is_some_and(|t| field_radius_of(t, u) > 0))
+                .count();
+            let target = v.focus.map(|(_, p)| p).unwrap_or(v.start);
+            let bare = v
+                .mexes
+                .iter()
+                .filter(|m| !self.static_covers(w, pos(m), 2 * U))
+                .min_by_key(|m| (d2(pos(m), pos(b)), m.id))
+                .map(|m| pos(m));
+            if r > 0
+                && statics < 2 + v.mexes.len() / 2
+                && let Some(m) = bare
+                && self.tm().surface_threat(m, 30 * U) <= v.p.mex_danger
+                && let Some(s) = self.find_site_in(v, &node, toward(m, target, r / 3), 2, false)
+            {
+                return Some(Work::Build(vec![(node, s)]));
             }
         }
-        // 3. Phase Gates: one at home, one forward at the most advanced static node.
+        // 2. Phase Gates: one at home, one forward at the most advanced static node.
         if let Some(gate) = slot(w, f, |r| &r.phase_gate)
             && b.tier >= 2
             && builder_may_build(w, f, b, &gate)
             && v.inc_m_s() >= 20
         {
-            let gates: Vec<(i64, i64)> = w
+            let mut gates: Vec<(i64, i64)> = w
                 .units()
                 .filter(|u| u.alive && u.army == me && field_spec(w, u).is_some_and(|s| s.phase_gate))
                 .map(pos)
                 .collect();
+            // Gates already ordered count as built (one builder per gate).
+            for u in w.units().filter(|u| u.alive && u.army == me && u.role.is_builder()) {
+                for o in &u.orders {
+                    if let UnitOrder::Build { unit_type, x, y } = o
+                        && *unit_type == gate
+                    {
+                        gates.push((*x, *y));
+                    }
+                }
+            }
             let target = v.focus.map(|(_, p)| p).unwrap_or(v.start);
             let anchor = if gates.is_empty() {
-                Some(v.start)
+                // Home gate at the rally point (drones gather there; open ground).
+                Some(v.gather)
             } else if gates.len() == 1 {
                 // The static node closest to the enemy, far enough from the home gate.
                 w.units()
@@ -245,10 +276,30 @@ impl Smart {
             } else {
                 None
             };
-            if let Some(a) = anchor
-                && let Some(s) = self.find_site(v, &gate, a, 6)
-            {
+            let site = anchor.and_then(|a| self.find_site(v, &gate, a, 14));
+            if let Some(s) = site {
                 return Some(Work::Build(vec![(gate, s)]));
+            }
+        }
+        // 3. Lattice Wells: mass from energy once the economy is energy-rich (T3 well with a
+        //    T3 builder); the wells' drain lowers the energy income again.
+        let ratio = self.field_knob(4, E_PER_M);
+        let wells: [(fn(&crate::faction::RosterSlots) -> &String, u8); 2] =
+            [(|r| &r.t3_lattice_well, 3), (|r| &r.lattice_well, 2)];
+        for (pick, tier) in wells {
+            let Some(ty) = slot(w, f, pick) else { continue };
+            let Some(t) = w.catalog().get(&ty) else { continue };
+            let Some((e_need, _)) = t.ext.layer.field.lattice_well else { continue };
+            if b.tier < tier || !builder_may_build(w, f, b, &ty) {
+                continue;
+            }
+            if v.inc_e - e_need < ratio * v.inc_m.max(100) * 8 / 10 {
+                continue;
+            }
+            let a = self.pgen_anchor(v);
+            if let Some(s) = self.find_site(v, &ty, a, 10) {
+                v.inc_e -= e_need;
+                return Some(Work::Build(vec![(ty, s)]));
             }
         }
         None

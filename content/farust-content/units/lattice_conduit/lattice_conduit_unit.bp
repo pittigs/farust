@@ -83,7 +83,7 @@ UnitBlueprint {
         },
     },
     FactionLayers = {
-        FieldRadius = 60,
+        FieldRadius = 90,
         FieldSupply = 200,
         NetworkTether = {
             Range = 120,

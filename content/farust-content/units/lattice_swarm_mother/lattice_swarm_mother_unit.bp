@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Swarm Mother',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER3FACTORY', 'DIRECTFIRE' },
     Defense = {
-        MaxHealth = 3800,
-        Health = 3800,
+        MaxHealth = 5890,
+        Health = 5890,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 720,
-        BuildCostEnergy = 9200,
+        BuildCostMass = 828,
+        BuildCostEnergy = 10580,
         BuildTime = 3400,
     },
     General = {
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'MotherPulse',
-            Damage = 120,
+            Damage = 192,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.8,

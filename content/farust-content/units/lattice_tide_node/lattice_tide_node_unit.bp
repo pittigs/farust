@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 640,
-        BuildCostEnergy = 8200,
+        BuildCostMass = 384,
+        BuildCostEnergy = 4920,
         BuildTime = 2600,
     },
     General = {
@@ -57,7 +57,7 @@ UnitBlueprint {
         },
     },
     FactionLayers = {
-        FieldRadius = 30,
+        FieldRadius = 45,
         FieldSupply = 60,
     },
     Veteran = {

@@ -16,9 +16,9 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 520,
-        BuildCostEnergy = 7200,
-        BuildTime = 1400,
+        BuildCostMass = 320,
+        BuildCostEnergy = 4800,
+        BuildTime = 900,
     },
     General = {
         UnitName = 'Phase Gate',

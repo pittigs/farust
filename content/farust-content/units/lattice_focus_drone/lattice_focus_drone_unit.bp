@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Focus Drone',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'INDIRECTFIRE' },
     Defense = {
-        MaxHealth = 165,
-        Health = 165,
+        MaxHealth = 256,
+        Health = 256,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -43,11 +43,11 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'FocusShell',
-            Damage = 36,
+            Damage = 115.2,
             DamageRadius = 1.8,
             DamageType = 'Normal',
             RateOfFire = 0.36,
-            MaxRadius = 30,
+            MaxRadius = 38,
             MuzzleVelocity = 20,
             FireTargetLayerCapsTable = {
                 Land = 'Land|Water|Seabed',

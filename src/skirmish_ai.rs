@@ -1634,6 +1634,7 @@ impl Smart {
             self.strat_intel(&v);
         }
         self.compute_wants(&mut v);
+        self.field_wants(&mut v);
         self.assign_tasks(&v);
         let bt = self.base_threat(&v);
         if Self::strat_on(&p) {

@@ -44,7 +44,7 @@ UnitBlueprint {
         TransportClass = 1,
     },
     FactionLayers = {
-        FieldRadius = 8,
+        FieldRadius = 12,
         FieldSupply = 6,
     },
     Veteran = {

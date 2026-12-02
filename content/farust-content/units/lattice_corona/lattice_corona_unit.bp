@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Corona',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'HIGHALTAIR', 'BUILTBYTIER3FACTORY', 'ANTIAIR' },
     Defense = {
-        MaxHealth = 1550,
-        Health = 1550,
+        MaxHealth = 2402,
+        Health = 2402,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 340,
-        BuildCostEnergy = 31000,
+        BuildCostMass = 391,
+        BuildCostEnergy = 35650,
         BuildTime = 2800,
     },
     General = {
@@ -47,7 +47,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'CoronaLance',
-            Damage = 118,
+            Damage = 188.8,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1.35,

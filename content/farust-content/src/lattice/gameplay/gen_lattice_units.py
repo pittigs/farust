@@ -21,24 +21,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
 # Faction-wide balance multipliers (percent). Tuned by Phase 126 win-rate runs.
-SCALE_HP = 100           # max health of mobile combat units (non-node drones)
-SCALE_DMG = 100          # weapon damage of mobile combat units
+SCALE_HP = 155           # max health of mobile combat units (non-node drones)
+SCALE_DMG = 160          # weapon damage of mobile combat units
 SCALE_COST = 100         # mass / energy cost of mobile combat units
-SCALE_ECO = 100          # extractor / core output
-NODE_COST_PCT = 100      # cost of mobile & static nodes
+SCALE_ECO = 105          # extractor / core output
+NODE_COST_PCT = 60      # cost of mobile & static nodes
 NODE_HP_PCT = 100        # HP of mobile & static nodes
 WELL_ECO_PCT = 100       # Lattice Well mass output multiplier
 ENGINEER_MOTION = "RULEUMT_Amphibious"
 TIER_HP = [100, 100, 100]
 TIER_DMG = [100, 100, 100]
-TIER_COST = [100, 100, 100]
+TIER_COST = [100, 90, 115]
 T1_RANGE_ADD = 0.0       # metres added to T1 land direct-fire ranges
 T1_ALPHA = 100           # T1 land direct-fire damage per shot (percent); RoF scales inversely
 BUILD_TIME_PCT = 100     # build time of mobile combat units
-ARTY_RANGE_ADD = [0.0, 0.0, 0.0]   # metres added to mobile artillery (INDIRECTFIRE) range
-ARTY_DMG = [100, 100, 100]         # mobile artillery damage per shot, per tier (percent)
+ARTY_RANGE_ADD = [8.0, 0.0, 0.0]   # metres added to mobile artillery (INDIRECTFIRE) range
+ARTY_DMG = [200, 100, 100]         # mobile artillery damage per shot, per tier (percent)
 RAIDER_SPEED = 100       # T1 raider (Spark) speed, percent
-FIELD_PCT = 100          # control-field radius of every node (mobile, static, commander, experimental)
+FIELD_PCT = 150          # control-field radius of every node (mobile, static, commander, experimental)
 
 if os.environ.get("LATTICE_TUNE"):
     import json as _json
@@ -411,7 +411,7 @@ unit("lattice_node_nexus", "Node Nexus",
 
 unit("lattice_phase_gate", "Phase Gate",
      "T2 teleport logistics gate. Teleports T1-T3 units between any two gates in the same live network.",
-     "lattice_phase_gate", tier=2, kind="structure", hp=2800, mass=520, energy=7200, bt=1400,
+     "lattice_phase_gate", tier=2, kind="structure", hp=2800, mass=320, energy=4800, bt=900,
      cats=["NETWORKNODE"], vision=22, fp=3,
      layers={"FieldBuild": True, "PhaseGate": True})
 
@@ -424,13 +424,13 @@ for layer, art, name_p, fp in (
     id1, id2, id3 = f"lattice_{layer}_matrix", f"lattice_{layer}_matrix_t2", f"lattice_{layer}_matrix_t3"
     unit(id1, name_p, f"T1 {layer} drone factory. Must stand inside a control field to produce.",
          art, tier=1, kind="factory", layer=layer, hp=3000, mass=215, energy=2600, bt=300,
-         build_rate=20, upgrades=id2, fp=fp, layers={"FieldBuild": True, "NeedsField": True})
+         build_rate=20, upgrades=id2, fp=fp + 1, layers={"FieldBuild": True, "NeedsField": True})
     unit(id2, name_p + " T2", f"T2 {layer} drone factory. Must stand inside a control field to produce.",
          art, tier=2, kind="factory", layer=layer, hp=6000, mass=720, energy=7200, bt=1550, art_scale=1.15,
-         build_rate=40, upgrades=id3, fp=fp, build_tiers=False, layers={"FieldBuild": True, "NeedsField": True})
+         build_rate=40, upgrades=id3, fp=fp + 2, build_tiers=False, layers={"FieldBuild": True, "NeedsField": True})
     unit(id3, name_p + " T3", f"T3 {layer} drone factory. Must stand inside a control field to produce.",
          art, tier=3, kind="factory", layer=layer, hp=12000, mass=2850, energy=31000, bt=4400, art_scale=1.3,
-         build_rate=90, fp=fp, build_tiers=False, layers={"FieldBuild": True, "NeedsField": True})
+         build_rate=90, fp=fp + 3, build_tiers=False, layers={"FieldBuild": True, "NeedsField": True})
 
 # --- Defences, Intel & Strategic Structures --------------------------------------------------
 unit("lattice_spike_tower", "Spike Tower",

@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Bastion Hull',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 38000,
-        Health = 38000,
+        MaxHealth = 58900,
+        Health = 58900,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 7400,
-        BuildCostEnergy = 66000,
+        BuildCostMass = 8510,
+        BuildCostEnergy = 75900,
         BuildTime = 26000,
     },
     General = {
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'BastionBattery',
-            Damage = 640,
+            Damage = 1024,
             DamageRadius = 3,
             DamageType = 'Normal',
             RateOfFire = 0.45,
@@ -57,7 +57,7 @@ UnitBlueprint {
         },
         {
             Label = 'BastionAA',
-            Damage = 56,
+            Damage = 89.6,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1.5,
@@ -74,7 +74,7 @@ UnitBlueprint {
         },
     },
     FactionLayers = {
-        FieldRadius = 15,
+        FieldRadius = 22.5,
         FieldSupply = 30,
     },
     Veteran = {

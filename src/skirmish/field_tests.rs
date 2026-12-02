@@ -663,6 +663,79 @@ fn gate_and_tether_commands_roundtrip_through_the_replay_codec() {
     }
 }
 
+/// Phase 126, FA data (skipped without it): the hard AI plays the Lattice on a real map
+/// against each FA faction and uses the faction's mechanics — static and mobile nodes, Phase
+/// Gates and transits, Lattice Wells, counter-battery Focus Drones.
+#[test]
+fn phase126_ai_plays_lattice_on_fa_data() {
+    let game_dir = crate::scd::default_game_dir();
+    if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+        return;
+    }
+    let roots = Catalog::read_blueprints(&game_dir).unwrap();
+    let cat = Catalog::from_roots_with_mods(&game_dir, roots, &[content_mod()]).unwrap();
+    let li = cat.faction_index("lattice").unwrap();
+    let Ok(map) = MapContext::load(&game_dir, "SCMP_019") else {
+        return;
+    };
+    let mut total = [0usize; 7];
+    for (opp, seed) in [(0usize, 3u64), (1, 4), (2, 5), (3, 6)] {
+        let mut w = Skirmish::on_map(cat.clone(), &map, &[(0, li), (1, opp)], seed).unwrap();
+        let mut ais =
+            [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Hard)];
+        let mut seen: [std::collections::BTreeSet<UnitId>; 7] = Default::default();
+        while w.tick() < 36_000 && w.result().is_none() {
+            for ai in &mut ais {
+                ai.think(&mut w);
+            }
+            w.step();
+            if w.tick().is_multiple_of(25) {
+                for u in w.units().filter(|u| u.alive && u.army == 0) {
+                    let f = &w.catalog().get(&u.type_id).unwrap().ext.layer.field;
+                    let k = if u.role.is_structure() && f.field_radius > 0 {
+                        Some(0)
+                    } else if !u.role.is_structure() && f.field_radius > 0 && u.role == Role::Mobile {
+                        Some(1)
+                    } else if f.phase_gate {
+                        Some(2)
+                    } else if matches!(u.orders.front(), Some(UnitOrder::GateTransit { .. })) {
+                        Some(3)
+                    } else if f.lattice_well.is_some() && u.lay.field.well_online {
+                        Some(4)
+                    } else if u.type_id == "LATTICE_FOCUS_DRONE" {
+                        Some(5)
+                    } else if u.role == Role::Experimental {
+                        Some(6)
+                    } else {
+                        None
+                    };
+                    if let Some(k) = k {
+                        seen[k].insert(u.id);
+                    }
+                }
+            }
+        }
+        let n: Vec<usize> = seen.iter().map(|s| s.len()).collect();
+        eprintln!(
+            "lattice vs {}: {:?} at {} | static nodes {} | mobile nodes {} | gates {} | gate transits {} | wells online {} | focus drones {} | experimentals {}",
+            cat.factions[opp].key,
+            w.result(),
+            w.tick(),
+            n[0],
+            n[1],
+            n[2],
+            n[3],
+            n[4],
+            n[5],
+            n[6]
+        );
+        for k in 0..7 {
+            total[k] += n[k];
+        }
+    }
+    assert!(total[0] >= 8 && total[1] >= 8, "nodes: {total:?}");
+}
+
 /// Debug trace (not a test of record): a hard-AI Lattice game on FA data, printing the
 /// commander's and engineers' orders. `cargo test --release field_trace -- --ignored --nocapture`.
 #[test]
@@ -677,7 +750,8 @@ fn field_trace() {
     let until: u64 = std::env::var("TRACE_TICKS").ok().and_then(|s| s.parse().ok()).unwrap_or(3000);
     let every: u64 = std::env::var("TRACE_EVERY").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
     let map = MapContext::load(&game_dir, &map_id).unwrap();
-    let mut w = Skirmish::on_map(cat.clone(), &map, &[(0, li), (1, opp)], 1).unwrap();
+    let seed: u64 = std::env::var("TRACE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let mut w = Skirmish::on_map(cat.clone(), &map, &[(0, li), (1, opp)], seed).unwrap();
     let mut ais = [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Hard)];
     while w.tick() < until && w.result().is_none() {
         for ai in &mut ais {
@@ -738,7 +812,31 @@ fn field_trace() {
                     )
                 })
                 .collect();
+            if let Ok(around) = std::env::var("TRACE_AROUND") {
+                let v: Vec<i64> = around.split(',').map(|x| x.parse().unwrap()).collect();
+                for u in w.units().filter(|u| u.alive && u.role.is_structure()) {
+                    let (dx, dy) = (u.pos.x / U - v[0], u.pos.y / U - v[1]);
+                    if dx * dx + dy * dy <= v[2] * v[2] {
+                        eprintln!(
+                            "    S {} {} ({},{}) half {:?}",
+                            u.army,
+                            u.type_id,
+                            u.pos.x / U,
+                            u.pos.y / U,
+                            (u.half_extents.0 / U, u.half_extents.1 / U)
+                        );
+                    }
+                }
+            }
             st.sort();
+            st.dedup_by(|a, b| {
+                if a == b {
+                    b.push('+');
+                    true
+                } else {
+                    false
+                }
+            });
             eprintln!("  structures: {}", st.join(" "));
         }
     }

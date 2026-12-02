@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Sonar Drone',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 1450,
-        Health = 1450,
+        MaxHealth = 2248,
+        Health = 2248,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 380,
-        BuildCostEnergy = 5200,
+        BuildCostMass = 342,
+        BuildCostEnergy = 4680,
         BuildTime = 1700,
     },
     General = {
@@ -41,7 +41,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'SonarPulse',
-            Damage = 125,
+            Damage = 200,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.7,

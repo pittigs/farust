@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Pylon Lance',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH3', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'BUILTBYTIER3FACTORY', 'INDIRECTFIRE' },
     Defense = {
-        MaxHealth = 1050,
-        Health = 1050,
+        MaxHealth = 1628,
+        Health = 1628,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 680,
-        BuildCostEnergy = 8400,
+        BuildCostMass = 782,
+        BuildCostEnergy = 9660,
         BuildTime = 3200,
     },
     General = {
@@ -43,7 +43,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'PylonLanceBeam',
-            Damage = 1050,
+            Damage = 1680,
             DamageRadius = 2.5,
             DamageType = 'Normal',
             RateOfFire = 0.22,

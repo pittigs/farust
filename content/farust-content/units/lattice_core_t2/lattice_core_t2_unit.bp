@@ -19,7 +19,7 @@ UnitBlueprint {
         BuildCostMass = 1120,
         BuildCostEnergy = 14500,
         BuildTime = 1550,
-        ProductionPerSecondEnergy = 650,
+        ProductionPerSecondEnergy = 682,
     },
     General = {
         UnitName = 'Core T2',

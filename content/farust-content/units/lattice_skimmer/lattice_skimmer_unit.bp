@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Skimmer',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'NAVAL', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
     Defense = {
-        MaxHealth = 1900,
-        Health = 1900,
+        MaxHealth = 2945,
+        Health = 2945,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -40,7 +40,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'SkimmerBeam',
-            Damage = 58,
+            Damage = 92.8,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.85,
@@ -57,7 +57,7 @@ UnitBlueprint {
         },
         {
             Label = 'SkimmerAA',
-            Damage = 14,
+            Damage = 22.4,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1.2,

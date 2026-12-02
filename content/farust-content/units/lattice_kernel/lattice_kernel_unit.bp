@@ -146,7 +146,7 @@ UnitBlueprint {
         },
     },
     FactionLayers = {
-        FieldRadius = 25,
+        FieldRadius = 37.5,
         FieldSupply = 40,
         OverchargeStun = 1,
     },

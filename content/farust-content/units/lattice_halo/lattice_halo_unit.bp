@@ -6,8 +6,8 @@ UnitBlueprint {
     Description = 'Halo',
     Categories = { 'SELECTABLE', 'LATTICE', 'TECH2', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'AIR', 'HIGHALTAIR', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY', 'GROUNDATTACK' },
     Defense = {
-        MaxHealth = 820,
-        Health = 820,
+        MaxHealth = 1271,
+        Health = 1271,
         RegenRate = 0,
         ArmorType = 'Normal',
     },
@@ -16,8 +16,8 @@ UnitBlueprint {
         UniformScale = 1,
     },
     Economy = {
-        BuildCostMass = 205,
-        BuildCostEnergy = 6200,
+        BuildCostMass = 184,
+        BuildCostEnergy = 5580,
         BuildTime = 1450,
     },
     General = {
@@ -47,7 +47,7 @@ UnitBlueprint {
     Weapon = {
         {
             Label = 'HaloBeam',
-            Damage = 40,
+            Damage = 64,
             DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 1.3,
