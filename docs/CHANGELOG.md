@@ -8,7 +8,21 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v23 — current (protocol v28, replay header v9, settings schema 14)
+### rules v24 — current (protocol v29, replay header v9, settings schema 14)
+
+- Phase 126: **The Lattice**, the second original faction (same `farust-content` package):
+  71 playable units — T1–T3 land / air / naval drones, static and mobile nodes per tier, the
+  Kernel ACU with 7 enhancements, the Conduit experimental. New control-field sim layer
+  (hashed, saved through replays, 1 thread == N threads): nodes project fields that power
+  drones (outside they stop within a tick, cannot fire and decay), per-network drone supply
+  (over capacity = half rate of fire), 5 s residual failover, EMP drops fields, Phase Gate
+  transit inside a network (`Command::GateTransit`), Lattice Wells (mass from energy inside the
+  primary network), the Conduit's network tether (`Command::TetherNode`), fields detect cloaked
+  units. Lattice hard AI (field-aware siting, mobile nodes escorting the drone army, gates,
+  wells, counter-battery), field overlay / supply line / GATE and TETHER orders / tooltips.
+  FA-only and Bloom games simulate exactly as rules 23.
+
+### rules v23 (protocol v28, replay header v9, settings schema 14)
 
 - Phase 124: **The Verdant Bloom**, the first original faction (content package
   `farust-content`, enabled like a mod): 62 playable units + 4 mutation branches — T1–T3

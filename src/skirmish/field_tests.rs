@@ -299,6 +299,41 @@ fn roster_mechanics_ramp_chain_redirect_spawn_relay_broadcast() {
     assert!(r1 > r0, "Broadcast {r0} -> {r1}");
 }
 
+/// The Cascade Silo's EMP missile stuns everything in its radius (nodes included: their fields
+/// drop) and zeroes enemy shields.
+#[test]
+fn cascade_silo_emp_drops_shields_and_fields() {
+    let mut w = lattice_world(27);
+    run(&mut w, 1);
+    let silo = spawn(&mut w, 0, "LATTICE_CASCADE_SILO", (150 * U, 300 * U));
+    w.units.get_mut(&silo).unwrap().silo_missiles = 1;
+    let c = (300 * U, 300 * U);
+    let shield = spawn(&mut w, 1, "LATTICE_FIREWALL_PYLON", (c.0 + 10 * U, c.1));
+    let node = spawn(&mut w, 1, PYLON, (c.0 - 10 * U, c.1));
+    let tank = spawn(&mut w, 1, DRONE, (c.0, c.1 + 12 * U));
+    for id in [shield, node, tank] {
+        let t = w.units.get_mut(&id).unwrap();
+        (t.hp, t.max_hp) = (10_000_000 * U, 10_000_000 * U);
+    }
+    run(&mut w, 20);
+    assert!(w.unit(shield).unwrap().shield_hp > 0, "shield up before the strike");
+    assert!(w.in_own_field(1, (c.0 - 10 * U, c.1)), "enemy node field up before the strike");
+    w.issue(0, Command::LaunchMissile { unit: silo, x: c.0, y: c.1 });
+    let mut hit = None;
+    for _ in 0..600 {
+        w.step();
+        if w.unit(tank).unwrap().stunned > 0 {
+            hit = Some(w.tick());
+            break;
+        }
+    }
+    assert!(hit.is_some(), "the EMP never landed");
+    assert_eq!(w.unit(shield).unwrap().shield_hp, 0, "enemy shield collapsed");
+    assert!(w.unit(node).unwrap().stunned > 0, "enemy node stunned");
+    run(&mut w, 6);
+    assert!(!w.in_own_field(1, (c.0 - 10 * U, c.1)), "the stunned node projects no field");
+}
+
 /// Shots unit `d` fires at a target in range over `ticks` (cooldown resets counted).
 fn shots(w: &mut Skirmish, d: UnitId, ticks: u64) -> u32 {
     let mut n = 0;
