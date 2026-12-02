@@ -275,7 +275,7 @@ fn print_usage() {
     );
     eprintln!("  farust ai-tune water [GAME_DIR] [--maps M1,M2]");
     eprintln!(
-        "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
+        "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
     );
     eprintln!(
         "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--caster graphs,pip,follow[=ID|acu:A],pov=A,series=value|mass|energy|units]"

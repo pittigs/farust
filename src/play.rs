@@ -1490,7 +1490,10 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let selected_set = &session.selected;
     let fow_viewer = session.fog_viewer();
     let alive: Vec<&crate::skirmish::Unit> = world.units().collect();
-    session.interp.borrow_mut().sync_world_with_alive(world, &alive);
+    {
+        let _p = crate::profiler::scope("render.interp_sync");
+        session.interp.borrow_mut().sync_world_with_alive(world, &alive);
+    }
     let interp = session.interp.borrow();
     {
         let _p = crate::profiler::scope("render.begin_frame");
