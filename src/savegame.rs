@@ -539,6 +539,7 @@ impl PlaySession {
         }
         let _ = self.world.drain_events();
         let _ = self.world.drain_audio_events();
+        self.interp.borrow_mut().reset();
         if !job.done(&self.world) {
             self.load = Some(job);
             return None;

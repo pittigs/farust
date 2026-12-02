@@ -297,8 +297,10 @@ pub fn run(
                 }
                 // The game simulates at 10 Hz: one sim step every 6th frame keeps effects alive.
                 if f % 6 == 0 {
+                    session.interp.borrow_mut().capture_before_step(&session.world);
                     session.world.step();
                 }
+                session.interp.borrow_mut().set_alpha((f % 6) as f32 / 6.0);
                 let t0 = Instant::now();
                 play::upload_frame_resources(
                     &device,

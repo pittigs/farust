@@ -684,6 +684,7 @@ pub(super) fn catch_up_burst(n: &mut NetPlay, s: &mut PlaySession, target: u64) 
             }
         }
     }
+    s.interp.borrow_mut().reset();
     s.selected.retain(|id| s.world.unit(*id).is_some());
     flush_events(n, s);
 }

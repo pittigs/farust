@@ -425,6 +425,8 @@ pub(crate) struct WakeTracker {
     observed: bool,
     /// Bumped whenever [`Self::geometry`] would change.
     pub revision: u64,
+    /// Bit pattern of the sub-tick `alpha` last uploaded via [`Self::geometry_at`].
+    pub last_alpha_bits: u32,
 }
 
 impl WakeTracker {
@@ -487,8 +489,21 @@ impl WakeTracker {
         self.trails.values().map(|t| t.pts.len()).sum()
     }
 
+    /// True when no ship has a drawable wake ribbon yet (avoids per-frame rebuilds on land maps).
+    pub(crate) fn is_empty(&self) -> bool {
+        self.trails.values().all(|t| t.pts.len() < 2)
+    }
+
     /// Ribbon mesh of every trail at water height `water_y` (see [`WAKE_WGSL`]).
+    #[allow(dead_code)]
     pub(crate) fn geometry(&self, water_y: f32) -> (Vec<GpuVertex>, Vec<u32>) {
+        self.geometry_at(water_y, 1.0)
+    }
+
+    /// Ribbon mesh of every trail at water height `water_y` and sub-tick blend factor `alpha`
+    /// (`0.0..=1.0`), interpolating the leading bow sample and trail age smoothly between ticks.
+    pub(crate) fn geometry_at(&self, water_y: f32, alpha: f32) -> (Vec<GpuVertex>, Vec<u32>) {
+        let alpha = alpha.clamp(0.0, 1.0);
         let mut v = Vec::new();
         let mut idx = Vec::new();
         let y = water_y + 0.05;
@@ -500,6 +515,16 @@ impl WakeTracker {
             let base = v.len() as u32;
             // Newest (bow) first, so `along` counts metres behind the ship.
             let pts: Vec<&WakePoint> = tr.pts.iter().rev().collect();
+            let active_bow = pts[0].born == self.last_tick && pts[1].born + 1 == self.last_tick && alpha < 1.0;
+            let raw: Vec<(f32, f32)> = (0..n)
+                .map(|i| {
+                    if i == 0 && active_bow {
+                        (crate::interp::lerp(pts[1].x, pts[0].x, alpha), crate::interp::lerp(pts[1].z, pts[0].z, alpha))
+                    } else {
+                        (pts[i].x, pts[i].z)
+                    }
+                })
+                .collect();
             // Centreline smoothed over ±2 samples (ships jitter tick to tick when they bunch up;
             // the raw polyline would fold the widened ribbon); the bow stays exact.
             let sm: Vec<(f32, f32)> = (0..n)
@@ -507,8 +532,8 @@ impl WakeTracker {
                     let k = i.min(2).min(n - 1 - i);
                     let (lo, hi) = (i - k, i + k);
                     let c = (hi - lo + 1) as f32;
-                    let sx: f32 = pts[lo..=hi].iter().map(|p| p.x).sum();
-                    let sz: f32 = pts[lo..=hi].iter().map(|p| p.z).sum();
+                    let sx: f32 = raw[lo..=hi].iter().map(|p| p.0).sum();
+                    let sz: f32 = raw[lo..=hi].iter().map(|p| p.1).sum();
                     (sx / c, sz / c)
                 })
                 .collect();
@@ -517,14 +542,21 @@ impl WakeTracker {
                 let p = pts[i];
                 let (x, z) = sm[i];
                 let (a, b) = (sm[i.saturating_sub(1)], sm[(i + 1).min(n - 1)]);
-                let (dx, dz) = (a.0 - b.0, a.1 - b.1);
-                let dl = (dx * dx + dz * dz).sqrt().max(1e-4);
+                let (mut dx, mut dz) = (a.0 - b.0, a.1 - b.1);
+                let mut dl = (dx * dx + dz * dz).sqrt();
+                if dl < 1e-4 && i == 0 {
+                    dx = pts[0].x - pts[1].x;
+                    dz = pts[0].z - pts[1].z;
+                    dl = (dx * dx + dz * dz).sqrt();
+                }
+                let dl = dl.max(1e-4);
                 let (px, pz) = (dz / dl, -dx / dl);
                 if i > 0 {
                     along += ((x - sm[i - 1].0).powi(2) + (z - sm[i - 1].1).powi(2)).sqrt();
                 }
-                let age_s = self.last_tick.saturating_sub(p.born) as f32 / crate::sim::TICK_HZ as f32;
-                let age = (age_s * crate::sim::TICK_HZ as f32 / WAKE_LIFE_TICKS as f32).min(1.0);
+                let age_ticks = (self.last_tick.saturating_sub(p.born) as f32 - (1.0 - alpha)).max(0.0);
+                let age_s = age_ticks / crate::sim::TICK_HZ as f32;
+                let age = (age_ticks / WAKE_LIFE_TICKS as f32).min(1.0);
                 let hw = (p.radius * 0.4 + age_s * p.speed * KELVIN_TAN).min(p.radius * 4.0);
                 // Bend of the smoothed course: never wider than the local turning radius
                 // (segment length / turn angle), and faded where it turns sharply.
@@ -1250,6 +1282,33 @@ mod tests {
         let mut lone = WakeTracker::default();
         lone.trails.entry(1).or_default().pts.push_back(WakePoint { x: 0.0, z: 0.0, born: 0, speed: 3.0, radius: 1.0 });
         assert!(lone.geometry(0.0).0.is_empty());
+    }
+
+    #[test]
+    fn wake_geometry_interpolates_bow_smoothly_across_sub_tick_alpha() {
+        let mut t = WakeTracker { last_tick: 40, observed: true, ..WakeTracker::default() };
+        let mut tr = Trail::default();
+        for k in 0..=40u64 {
+            tr.pts.push_back(WakePoint { x: k as f32 * 0.5, z: 10.0, born: k, speed: 5.0, radius: 2.0 });
+        }
+        t.trails.insert(7, tr);
+        let bow_x = |v: &[GpuVertex]| 0.5 * (v[0].position[0] + v[1].position[0]);
+        let bow_w = |v: &[GpuVertex]| (v[0].position[2] - v[1].position[2]).abs();
+
+        let (v0, _) = t.geometry_at(17.5, 0.0);
+        let (v5, _) = t.geometry_at(17.5, 0.5);
+        let (v1, _) = t.geometry_at(17.5, 1.0);
+        assert!((bow_x(&v0) - 19.5).abs() < 1e-4, "alpha=0.0 bow at prev tick: {}", bow_x(&v0));
+        assert!((bow_x(&v5) - 19.75).abs() < 1e-4, "alpha=0.5 bow at midpoint: {}", bow_x(&v5));
+        assert!((bow_x(&v1) - 20.0).abs() < 1e-4, "alpha=1.0 bow at curr tick: {}", bow_x(&v1));
+        assert!(bow_w(&v0) > 1.0, "bow normal stays non-degenerate at alpha=0.0: {}", bow_w(&v0));
+
+        // Advancing one tick to 41 at alpha=0.0 matches tick 40 at alpha=1.0 seamlessly.
+        t.last_tick = 41;
+        t.trails.get_mut(&7).unwrap().pts.push_back(WakePoint { x: 20.5, z: 10.0, born: 41, speed: 5.0, radius: 2.0 });
+        let (v_next0, _) = t.geometry_at(17.5, 0.0);
+        assert!((bow_x(&v_next0) - bow_x(&v1)).abs() < 1e-4, "continuous bow across tick boundary");
+        assert!(v_next0[2].color[0].abs() < 1e-5, "continuous point age across tick boundary");
     }
 
     #[test]
