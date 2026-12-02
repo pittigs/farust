@@ -102,6 +102,51 @@ pub struct BiomassRule {
     pub shrink_milli_per_sec: i64,
 }
 
+/// Phase 126 control-field rule (The Lattice): nodes project control fields; overlapping
+/// fields form networks; drones only act inside an own field (outside they stop and decay);
+/// over-capacity networks slow drone fire rate; phase gates teleport within a network;
+/// lattice wells convert energy to mass inside the primary network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlFieldRule {
+    /// Periodic field grid rebuild cadence in ticks (also rebuilt on node state changes).
+    pub update_ticks: u64,
+    /// Decay outside a field, in permille (1/1000) of max HP per second (default 10 = 1 %/s).
+    pub decay_permille: i64,
+    /// Speed percentage when an unpowered drone moves back into a field (default 50).
+    pub outside_speed_pct: i64,
+    /// Fire rate percentage when a drone's network is over supply capacity (default 50).
+    pub overcap_rof_pct: i64,
+    /// Residual failover field duration in ticks after a node dies (default 50 = 5 s).
+    pub residual_ticks: u32,
+    /// Phase Gate charge duration in ticks (default 20 = 2 s).
+    pub gate_charge_ticks: u32,
+    /// Phase Gate energy price as percent of the transiting unit's energy cost (default 50).
+    pub gate_energy_pct: i64,
+    /// Phase Gate cooldown ticks after transit by unit tier [T1, T2, T3] (default [30, 80, 200]).
+    pub gate_cooldown_ticks: [u32; 3],
+    /// Whether live control fields reveal enemy stealthed / cloaked units inside them.
+    pub field_detect: bool,
+    /// Extra adjacency energy bonus (%) for power generators adjacent to field nodes (default 20).
+    pub node_adj_energy_pct: i64,
+}
+
+impl Default for ControlFieldRule {
+    fn default() -> Self {
+        Self {
+            update_ticks: 5,
+            decay_permille: 10,
+            outside_speed_pct: 50,
+            overcap_rof_pct: 50,
+            residual_ticks: 50,
+            gate_charge_ticks: 20,
+            gate_energy_pct: 50,
+            gate_cooldown_ticks: [30, 80, 200],
+            field_detect: true,
+            node_adj_energy_pct: 20,
+        }
+    }
+}
+
 /// Movement rule hook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MovementRule {
@@ -138,12 +183,14 @@ pub struct Mechanics {
     pub movement: MovementRule,
     /// Phase 124: biomass layer (`None` = the faction's units ignore biomass).
     pub biomass: Option<BiomassRule>,
+    /// Phase 126: control-field layer (`None` = no control-field network).
+    pub control_field: Option<ControlFieldRule>,
 }
 
 impl Mechanics {
-    /// Phase 124: the faction uses a sim layer (root network or biomass).
+    /// Phase 124 / 126: the faction uses a sim layer (root network, biomass, or control fields).
     pub fn has_layers(&self) -> bool {
-        self.construction.is_root_network() || self.biomass.is_some()
+        self.construction.is_root_network() || self.biomass.is_some() || self.control_field.is_some()
     }
 }
 
@@ -213,8 +260,17 @@ pub struct RosterSlots {
     pub t2_anti_air: String,
     pub t2_engineer: String,
     pub t3_engineer: String,
-    /// Phase 124: network-starting structure (Bloom Root Node) the AI plants.
+    /// Phase 124: network-starting structure (Bloom Root Node / Lattice Node Pylon) the AI plants.
     pub root_node: String,
+    /// Phase 126: optional control-field network slots (Lattice nodes, gates, wells).
+    pub t2_node: String,
+    pub t3_node: String,
+    pub mobile_node: String,
+    pub t2_mobile_node: String,
+    pub t3_mobile_node: String,
+    pub phase_gate: String,
+    pub lattice_well: String,
+    pub t3_lattice_well: String,
     pub t2_land_units: Vec<String>,
     pub t3_land_units: Vec<String>,
     pub air_units: Vec<String>,
@@ -274,7 +330,15 @@ macro_rules! single_slots {
             ("T2AntiAir", t2_anti_air, AntiAir, Optional),
             ("T2Engineer", t2_engineer, Engineer, Optional),
             ("T3Engineer", t3_engineer, Engineer, Optional),
-            ("RootNode", root_node, NetworkNode, Optional)
+            ("RootNode", root_node, NetworkNode, Optional),
+            ("T2Node", t2_node, NetworkNode, Optional),
+            ("T3Node", t3_node, NetworkNode, Optional),
+            ("MobileNode", mobile_node, Mobile, Optional),
+            ("T2MobileNode", t2_mobile_node, Mobile, Optional),
+            ("T3MobileNode", t3_mobile_node, Mobile, Optional),
+            ("PhaseGate", phase_gate, NetworkNode, Optional),
+            ("LatticeWell", lattice_well, Generator, Optional),
+            ("T3LatticeWell", t3_lattice_well, Generator, Optional)
         )
     };
 }
@@ -583,7 +647,68 @@ fn parse_mechanics(v: &Value) -> Result<Mechanics, String> {
         Some(t @ Value::Table { .. }) => Some(parse_biomass(t)?),
         Some(_) => return Err("Biomass must be a table or 'None'".into()),
     };
-    Ok(Mechanics { economy, construction, movement, biomass })
+    let control_field = match v.get("ControlField") {
+        None => None,
+        Some(Value::Str(s)) if s.eq_ignore_ascii_case("none") => None,
+        Some(t @ Value::Table { .. }) => Some(parse_control_field(t)?),
+        Some(_) => return Err("ControlField must be a table or 'None'".into()),
+    };
+    Ok(Mechanics { economy, construction, movement, biomass, control_field })
+}
+
+/// Phase 126: `ControlField = { UpdateTicks, DecayPermille, OutsideSpeedPct, OvercapRofPct,
+/// ResidualSeconds, GateChargeSeconds, GateEnergyPct, GateCooldownSeconds = { t1, t2, t3 },
+/// FieldDetect, NodeAdjEnergyPct }`.
+fn parse_control_field(t: &Value) -> Result<ControlFieldRule, String> {
+    let d = ControlFieldRule::default();
+    let f = |key: &str, def: f64| t.get_f64(key).unwrap_or(def);
+    let update = f("UpdateTicks", d.update_ticks as f64);
+    let decay = f("DecayPermille", d.decay_permille as f64);
+    let out_spd = f("OutsideSpeedPct", d.outside_speed_pct as f64);
+    let overcap = f("OvercapRofPct", d.overcap_rof_pct as f64);
+    let residual = f("ResidualSeconds", d.residual_ticks as f64 / crate::sim::TICK_HZ as f64);
+    let gcharge = f("GateChargeSeconds", d.gate_charge_ticks as f64 / crate::sim::TICK_HZ as f64);
+    let genergy = f("GateEnergyPct", d.gate_energy_pct as f64);
+    let adj = f("NodeAdjEnergyPct", d.node_adj_energy_pct as f64);
+    if !(1.0..=100.0).contains(&update)
+        || !(0.0..=500.0).contains(&decay)
+        || !(0.0..=100.0).contains(&out_spd)
+        || !(10.0..=100.0).contains(&overcap)
+        || !(0.0..=120.0).contains(&residual)
+        || !(0.1..=60.0).contains(&gcharge)
+        || !(0.0..=500.0).contains(&genergy)
+        || !(0.0..=100.0).contains(&adj)
+    {
+        return Err("ControlField parameter out of valid range".into());
+    }
+    let cds: Vec<f64> = match t.get("GateCooldownSeconds") {
+        Some(Value::Table { entries, .. }) => entries
+            .iter()
+            .filter(|e| e.key.is_none())
+            .filter_map(|e| if let Value::Number(n) = e.value { Some(n) } else { None })
+            .collect(),
+        _ => vec![3.0, 8.0, 20.0],
+    };
+    if cds.len() != 3 || cds.iter().any(|c| !(0.0..=300.0).contains(c)) {
+        return Err("ControlField.GateCooldownSeconds needs 3 values 0..300 (T1, T2, T3)".into());
+    }
+    let hz = crate::sim::TICK_HZ as f64;
+    Ok(ControlFieldRule {
+        update_ticks: update.round() as u64,
+        decay_permille: decay.round() as i64,
+        outside_speed_pct: out_spd.round() as i64,
+        overcap_rof_pct: overcap.round() as i64,
+        residual_ticks: (residual * hz).round() as u32,
+        gate_charge_ticks: (gcharge * hz).round().max(1.0) as u32,
+        gate_energy_pct: genergy.round() as i64,
+        gate_cooldown_ticks: [
+            (cds[0] * hz).round() as u32,
+            (cds[1] * hz).round() as u32,
+            (cds[2] * hz).round() as u32,
+        ],
+        field_detect: t.get_bool("FieldDetect").unwrap_or(d.field_detect),
+        node_adj_energy_pct: adj.round() as i64,
+    })
 }
 
 /// Phase 124: `Biomass = { RegenPermille = { t1, t2, t3, exp }, IdleMultPct, IdleSeconds,

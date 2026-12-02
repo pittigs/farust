@@ -310,6 +310,7 @@ fn order_cue(cmd: &Command) -> &'static str {
         Command::GiveUnits { .. } => UI_ORDER_STOP,
         Command::Teleport { .. } => UI_ORDER_MOVE,
         Command::Mutate { .. } => UI_ORDER_MOVE,
+        Command::GateTransit { .. } | Command::TetherNode { .. } => UI_ORDER_MOVE,
     }
 }
 
