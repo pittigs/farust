@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use super::fields::field_radius_of;
 use super::layer_tests::{bloom_catalog as content_catalog, bloom_mod as content_mod, world_with};
 use super::*;
 use crate::jobs::WorkerPool;
@@ -215,6 +216,87 @@ fn unpowered_drones_hold_fire() {
     run(&mut w, 60);
     assert!(!unpowered(&w, d));
     assert!(w.armies[0].damage_dealt > 0, "a powered drone holds fire");
+}
+
+/// Unit mechanics of the roster: the Prism Drone's beam ramps up on one target, the Arc
+/// Drone's lightning chains to nearby enemies, a Bastion Drone takes a share of the damage a
+/// nearby node takes, the Swarm Mother builds Sparks from energy, a Relay Drone extends a
+/// field, and the Kernel's Broadcast enhancement widens its field.
+#[test]
+fn roster_mechanics_ramp_chain_redirect_spawn_relay_broadcast() {
+    let big = |w: &mut Skirmish, id: UnitId| {
+        let t = w.units.get_mut(&id).unwrap();
+        (t.hp, t.max_hp) = (1_000_000 * U, 1_000_000 * U);
+    };
+    // Beam ramp: damage per shot grows while the Prism stays on one target.
+    let mut w = lattice_world(21);
+    run(&mut w, 1);
+    spawn(&mut w, 0, PYLON, (280 * U, 300 * U));
+    let target = spawn(&mut w, 1, PYLON, (296 * U, 300 * U));
+    big(&mut w, target);
+    let prism = spawn(&mut w, 0, DRONE, (284 * U, 300 * U));
+    let mut hits = Vec::new();
+    let mut last = w.unit(target).unwrap().hp;
+    for _ in 0..80 {
+        w.step();
+        let hp = w.unit(target).unwrap().hp;
+        if hp < last {
+            hits.push(last - hp);
+        }
+        last = hp;
+    }
+    assert!(hits.len() >= 4 && hits.last() > hits.first(), "beam ramp {hits:?}");
+    let _ = prism;
+    // Arc chain: one shot also damages the enemies around the target.
+    let mut w = lattice_world(22);
+    run(&mut w, 1);
+    spawn(&mut w, 0, PYLON, (280 * U, 300 * U));
+    let foes: Vec<UnitId> = (0..3).map(|i| spawn(&mut w, 1, PYLON, (300 * U, 296 * U + i * 4 * U))).collect();
+    for f in &foes {
+        big(&mut w, *f);
+    }
+    spawn(&mut w, 0, "LATTICE_ARC_DRONE", (284 * U, 300 * U));
+    run(&mut w, 60);
+    let hurt = foes.iter().filter(|f| w.unit(**f).unwrap().hp < 1_000_000 * U).count();
+    assert!(hurt >= 2, "chain lightning hit {hurt} of 3");
+    // Bastion redirect: part of a node's damage lands on the Bastion Drone next to it.
+    let mut w = lattice_world(23);
+    run(&mut w, 1);
+    let node = spawn(&mut w, 0, PYLON, (300 * U, 300 * U));
+    let bastion = spawn(&mut w, 0, "LATTICE_BASTION_DRONE", (304 * U, 300 * U));
+    run(&mut w, 6);
+    let (redirected, dealt) = (w.node_damage_redirect(node, 1000 * U), 1000 * U);
+    assert_eq!(redirected.map(|r| r.0), Some(bastion));
+    assert!(redirected.unwrap().1 > 0 && redirected.unwrap().1 < dealt);
+    // Swarm Mother: Sparks from energy, up to its limit.
+    let mut w = lattice_world(24);
+    run(&mut w, 1);
+    spawn(&mut w, 0, PYLON, (300 * U, 300 * U));
+    let mother = spawn(&mut w, 0, "LATTICE_SWARM_MOTHER", (304 * U, 300 * U));
+    w.armies[0].energy = 4_000 * U;
+    run(&mut w, 300);
+    let kids = w.unit(mother).unwrap().lay.field.spawned.len();
+    assert!(kids >= 2, "swarm mother spawned {kids}");
+    assert!(w.unit(w.unit(mother).unwrap().lay.field.spawned[0]).unwrap().type_id == "LATTICE_SPARK");
+    // Relay: a Relay Drone inside a field extends it.
+    let mut w = lattice_world(25);
+    run(&mut w, 1);
+    let r = radius(&w, PYLON);
+    spawn(&mut w, 0, PYLON, (300 * U, 300 * U));
+    let ext = w.catalog().get("LATTICE_RELAY_DRONE").unwrap().ext.layer.field.relay_extend;
+    let edge = (300 * U + r - 2 * U, 300 * U);
+    spawn(&mut w, 0, "LATTICE_RELAY_DRONE", edge);
+    run(&mut w, 6);
+    assert!(w.in_own_field(0, (edge.0 + ext - 2 * U, edge.1)), "relay extension");
+    assert!(!w.in_own_field(0, (edge.0 + ext + 4 * U, edge.1)));
+    // Broadcast: the Kernel's field grows.
+    let mut w = lattice_world(26);
+    run(&mut w, 1);
+    let acu = w.commander_of(0).unwrap().id;
+    let r0 = field_radius_of(w.catalog().get("LATTICE_KERNEL").unwrap(), w.unit(acu).unwrap());
+    w.complete_enhancement(acu, "Broadcast");
+    let r1 = field_radius_of(w.catalog().get("LATTICE_KERNEL").unwrap(), w.unit(acu).unwrap());
+    assert!(r1 > r0, "Broadcast {r0} -> {r1}");
 }
 
 /// Shots unit `d` fires at a target in range over `ticks` (cooldown resets counted).

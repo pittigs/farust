@@ -75,7 +75,10 @@ fn mobile_node_r(w: &Skirmish, u: &Unit) -> i64 {
 }
 
 /// Faction slot from the definition (`T2Node`, `MobileNode`, ...), resolved in the catalog.
-fn slot(w: &Skirmish, f: &Faction, pick: fn(&crate::faction::RosterSlots) -> &String) -> Option<String> {
+/// Picks one roster slot of a faction definition.
+type SlotPick = fn(&crate::faction::RosterSlots) -> &String;
+
+fn slot(w: &Skirmish, f: &Faction, pick: SlotPick) -> Option<String> {
     let id = pick(&f.def.as_ref()?.roster);
     resolve_type(w, id).map(str::to_string)
 }
@@ -296,8 +299,7 @@ impl Smart {
         // 3. Lattice Wells: mass from energy once the economy is energy-rich (T3 well with a
         //    T3 builder); the wells' drain lowers the energy income again.
         let ratio = self.field_knob(4, E_PER_M);
-        let wells: [(fn(&crate::faction::RosterSlots) -> &String, u8); 2] =
-            [(|r| &r.t3_lattice_well, 3), (|r| &r.lattice_well, 2)];
+        let wells: [(SlotPick, u8); 2] = [(|r| &r.t3_lattice_well, 3), (|r| &r.lattice_well, 2)];
         for (pick, tier) in wells {
             let Some(ty) = slot(w, f, pick) else { continue };
             let Some(t) = w.catalog().get(&ty) else { continue };

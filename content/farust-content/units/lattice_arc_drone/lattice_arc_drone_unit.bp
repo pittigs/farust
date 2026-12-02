@@ -57,6 +57,7 @@ UnitBlueprint {
             WeaponCategory = 'Direct Fire',
             TurretBoneYaw = 'body',
             TurretYawSpeed = 140,
+            BeamLifetime = 0.2,
             Buffs = {
                 {
                     BuffType = 'STUN',

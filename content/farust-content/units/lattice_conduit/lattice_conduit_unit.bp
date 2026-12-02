@@ -50,7 +50,7 @@ UnitBlueprint {
         {
             Label = 'ArcLattice',
             Damage = 460,
-            DamageRadius = 2.5,
+            DamageRadius = 0,
             DamageType = 'Normal',
             RateOfFire = 0.75,
             MaxRadius = 28,
@@ -63,6 +63,7 @@ UnitBlueprint {
             WeaponCategory = 'Direct Fire',
             TurretBoneYaw = 'body',
             TurretYawSpeed = 140,
+            BeamLifetime = 0.2,
         },
         {
             Label = 'ConduitAA',

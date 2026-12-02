@@ -236,7 +236,7 @@ unit("lattice_bastion_drone", "Bastion Drone",
 unit("lattice_arc_drone", "Arc Drone",
      "T2 support drone. Chain lightning arcs to 3 nearby enemies and stuns mobile targets for 0.5 s.",
      "lattice_arc_drone", tier=2, kind="land", hp=820, mass=195, energy=1900, bt=920, speed=2.9, combat=True,
-     weapons=[weapon("ArcChain", 52, 0.70, 25, mv=44, **stun(0.5, 1.5))],
+     weapons=[weapon("ArcChain", 52, 0.70, 25, mv=44, BeamLifetime=0.2, **stun(0.5, 1.5))],
      layers=drone_layers(3, ChainArc=dict(Targets=3, Radius=10.0, StunSeconds=0.5)))
 unit("lattice_mirror_drone", "Mirror Drone",
      "T2 mobile shield drone. Projects a protective dome shield over advancing nodes and drones.",
@@ -516,7 +516,7 @@ unit("lattice_conduit", "The Conduit",
      speed=2.1, vision=48, regen=40,
      shield=dict(ShieldMaxHealth=16000, ShieldRegenRate=140, ShieldSize=22), upkeep=450,
      weapons=[
-         weapon("ArcLattice", 460, 0.75, 28, mv=56, splash=2.5),
+         weapon("ArcLattice", 460, 0.75, 28, mv=56, BeamLifetime=0.2),
          weapon("ConduitAA", 28, 1.2, 34, mv=52, layer="air"),
      ],
      layers={

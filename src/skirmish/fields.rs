@@ -394,9 +394,7 @@ fn stamp_disc_net(cells: &mut [u16], w: usize, h: usize, cell: i64, p: (i64, i64
 /// Stamps an integer capsule corridor of half-width `hw` between `a` and `b` with `net_id`.
 fn stamp_corridor_net(
     cells: &mut [u16],
-    w: usize,
-    h: usize,
-    cell: i64,
+    (w, h, cell): (usize, usize, i64),
     a: (i64, i64),
     b: (i64, i64),
     hw: i64,
@@ -597,7 +595,7 @@ impl Skirmish {
         let Some(fl) = self.fields() else {
             return false;
         };
-        for (&army, _) in &fl.grids {
+        for &army in fl.grids.keys() {
             if !self.are_allies(viewer_army, army) {
                 continue;
             }
@@ -690,7 +688,9 @@ impl Skirmish {
         }
         let mut primaries: Vec<Source> = Vec::new();
         let mut relays: Vec<(UnitId, ArmyId, (i64, i64), i64)> = Vec::new();
-        let mut projectors: Vec<(UnitId, ArmyId, (i64, i64), i64, i64, Option<UnitId>)> = Vec::new();
+        // (id, army, pos, tether range, corridor half width, explicit target)
+        type Projector = (UnitId, ArmyId, (i64, i64), i64, i64, Option<UnitId>);
+        let mut projectors: Vec<Projector> = Vec::new();
 
         for u in self.units.values() {
             if !u.alive || u.carried_by.is_some() {
@@ -712,10 +712,8 @@ impl Skirmish {
                         is_relay: false,
                     });
                 }
-            } else if relay > 0 {
-                if u.stunned == 0 {
-                    relays.push((u.id, u.army, (u.pos.x, u.pos.y), relay));
-                }
+            } else if relay > 0 && u.stunned == 0 {
+                relays.push((u.id, u.army, (u.pos.x, u.pos.y), relay));
             }
             if let Some((trng, thw)) = t.ext.layer.field.tether
                 && u.stunned == 0
@@ -851,9 +849,9 @@ impl Skirmish {
             // Canonical network IDs (1..=K) ordered by lowest UnitId in each component.
             let mut root_to_net: BTreeMap<usize, u16> = BTreeMap::new();
             let mut comp_min_id: BTreeMap<usize, UnitId> = BTreeMap::new();
-            for i in 0..n {
+            for (i, s) in srcs.iter().enumerate() {
                 let r = uf_find(&mut parent, i);
-                comp_min_id.entry(r).and_modify(|m| *m = (*m).min(srcs[i].id)).or_insert(srcs[i].id);
+                comp_min_id.entry(r).and_modify(|m| *m = (*m).min(s.id)).or_insert(s.id);
             }
             let mut ordered_roots: Vec<(UnitId, usize)> = comp_min_id.into_iter().map(|(r, m)| (m, r)).collect();
             ordered_roots.sort_unstable();
@@ -882,7 +880,7 @@ impl Skirmish {
             }
             for (pi, ti, thw) in army_tethers {
                 let net_id = root_to_net[&uf_find(&mut parent, pi)];
-                stamp_corridor_net(&mut cells, w, h, cell, srcs[pi].pos, srcs[ti].pos, thw, net_id);
+                stamp_corridor_net(&mut cells, (w, h, cell), srcs[pi].pos, srcs[ti].pos, thw, net_id);
                 all_tethers.push(TetherLink {
                     army,
                     from_unit: srcs[pi].id,
@@ -1147,10 +1145,10 @@ impl Skirmish {
             let (army, well, net_id) = {
                 let u = &self.units[&id];
                 if !u.alive || u.stunned > 0 {
-                    if u.lay.field.well_online {
-                        if let Some(um) = self.units.get_mut(&id) {
-                            um.lay.field.well_online = false;
-                        }
+                    if u.lay.field.well_online
+                        && let Some(um) = self.units.get_mut(&id)
+                    {
+                        um.lay.field.well_online = false;
                     }
                     continue;
                 }
@@ -1422,9 +1420,7 @@ impl Skirmish {
     pub fn field_hud_line(&self, army: ArmyId) -> Option<String> {
         let fl = self.fields()?;
         let g = fl.grids.get(&army)?;
-        if self.field_rule(army).is_none() {
-            return None;
-        }
+        self.field_rule(army)?;
         let used: i32 = g.networks.iter().map(|n| n.used).sum();
         let cap: i32 = g.networks.iter().map(|n| n.cap).sum();
         let overcap = g.networks.iter().any(|n| n.used > n.cap);

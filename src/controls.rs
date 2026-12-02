@@ -1706,7 +1706,10 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
 /// Conduit's tether corridors (violet lines, returned separately) and own drones standing
 /// outside every field (red ring: stopped, decaying). Width and hue differ from the Bloom
 /// rings so both read in colour-blind mode.
-pub fn field_overlay(session: &PlaySession) -> (Vec<LayerRing>, Vec<((f32, f32), (f32, f32))>) {
+/// Phase 126: one tether corridor line (world metres, end points).
+pub type FieldLine = ((f32, f32), (f32, f32));
+
+pub fn field_overlay(session: &PlaySession) -> (Vec<LayerRing>, Vec<FieldLine>) {
     let world = &session.world;
     let mut rings = Vec::new();
     let mut lines = Vec::new();

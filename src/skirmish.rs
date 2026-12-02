@@ -11161,12 +11161,13 @@ impl Skirmish {
                     layer_deaths.push((army, (pos.x, pos.y), type_id.clone(), bio));
                 }
             }
-            if died && track_fields {
-                if let (Some(u), Some(t)) = (self.units.get(id), self.catalog.get(&type_id)) {
-                    let fr = fields::field_radius_of(t, u);
-                    if fr > 0 {
-                        field_deaths.push((army, (pos.x, pos.y), fr, u.enh.layer.field.residual_ticks));
-                    }
+            if died
+                && track_fields
+                && let (Some(u), Some(t)) = (self.units.get(id), self.catalog.get(&type_id))
+            {
+                let fr = fields::field_radius_of(t, u);
+                if fr > 0 {
+                    field_deaths.push((army, (pos.x, pos.y), fr, u.enh.layer.field.residual_ticks));
                 }
             }
             if died && track_script_deaths {
