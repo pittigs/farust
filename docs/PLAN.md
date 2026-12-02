@@ -4432,7 +4432,9 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   the three screens also go through the existing 4-resolution × 6-scale layout check and the
   classic-theme pass). CLI: `farust challenge suite --threads 4` → "15 of 15 solutions reach
   gold (verified replays)"; `farust achievements recompute <15 suite replays> --threads 4
-  --compare` → 15 games, 12 unlocked, 0 mismatches.
+  --compare` → 15 games, 12 unlocked, 0 mismatches. `FA_PATH=/nonexistent cargo test --release --locked` 813/813
+  (1 ignored, as before) and with the FA install 813/813; clippy `-D warnings` (also
+  `--features steam`) and fmt clean; a tampered replay → `rejected: replay final mismatch`.
 - **Limits / caveats**: thresholds were calibrated against these solutions and the hard AI, not
   against human players; in `overcharge` the hard AI also reaches gold. `experimentals` counts
   experimentals *fielded* — a challenge that starts with one counts (Experimental Science
