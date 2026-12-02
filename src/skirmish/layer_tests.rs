@@ -221,13 +221,17 @@ fn biomass_heals_bloom_slows_enemies_and_fades_after_its_source() {
     assert!((9 * U..=11 * U).contains(&r), "biomass grows 1 m / 3 s: {r}");
     run(&mut w, 200);
     assert_eq!(w.unit(tap).unwrap().lay.bio_r, 14 * U);
-    // A hurt Thornback on own biomass regenerates 1 %/s, twice that while undamaged.
+    // A hurt Thornback on own biomass regenerates its tier share of max health per second
+    // (faction data), doubled while undamaged: two passes in 20 ticks.
+    let rule = w.biomass_rule(0).unwrap();
     let tank = w.spawn_unit(0, "BLOOM_THORNBACK", (206 * U, 200 * U)).unwrap();
     let max = w.unit(tank).unwrap().max_hp;
     w.units.get_mut(&tank).unwrap().hp = max / 2;
     run(&mut w, 20);
     let healed = w.unit(tank).unwrap().hp - max / 2;
-    assert!(healed >= max * 2 / 100 && healed <= max * 5 / 100, "healed {healed} of {max}");
+    let per_pass = (max as i128 * rule.regen_bp[0] as i128 / 10_000) as i64 * rule.idle_mult_pct / 100;
+    assert!(per_pass > 0);
+    assert!(healed >= per_pass && healed <= 3 * per_pass, "healed {healed} of {max} (pass {per_pass})");
     // Off biomass: nothing.
     let far = w.spawn_unit(0, "BLOOM_THORNBACK", (300 * U, 120 * U)).unwrap();
     w.units.get_mut(&far).unwrap().hp = max / 2;

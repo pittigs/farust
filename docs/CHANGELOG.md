@@ -8,7 +8,20 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v22 — current (protocol v27, replay header v7, settings schema 14)
+### rules v23 — current (protocol v28, replay header v7, settings schema 14)
+
+- Phase 124: **The Verdant Bloom**, the first original faction (content package
+  `farust-content`, enabled like a mod): 62 playable units + 4 mutation branches — T1–T3
+  land / air, light naval, the Gardener ACU with 6 enhancements, the Wandering Grove
+  experimental. New sim layers (hashed, saved through replays, 1 thread == N threads): the
+  root network gates construction and severs structures, extractors and Root Nodes spread
+  biomass (regeneration for Bloom, slow for enemies), fully charged units mutate in the field
+  (`Command::Mutate`), spore clouds hide units from radar. Bloom hard AI (root planning,
+  mutation choices, counter-battery artillery), `farust faction-balance` win-rate harness,
+  in-game Bloom art, overlays, MUTATE orders and tooltips. FA-only games simulate exactly as
+  rules 22.
+
+### rules v22 (protocol v27, replay header v7, settings schema 14)
 
 - Phase 99: custom-map `_script.lua` compatibility subset — pure-Rust sandboxed deterministic
   Lua 5.0-dialect interpreter (`src/lua_vm.rs`, `src/map_script.rs`) stepped inside the sim tick

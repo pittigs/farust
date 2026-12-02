@@ -183,6 +183,48 @@ planted nodes.
 - Known risks: turtling. Answer: no T3 static artillery, nodes are cheap to kill (T1 HP 600),
   biomass grows slowly, Rot Seed is weaker than FA nukes.
 
+### Implementation status (Phase 124)
+
+Shipped in the `farust-content` package (`content/farust-content/`): faction file
+`factions/bloom/bloom_faction.bp`, gameplay blueprints `units/bloom_*/` generated from the stat
+table in `src/bloom/gameplay/gen_bloom_units.py`, art in `factions/bloom/` (9 hand-authored core
+units + 44 from the roster kit `src/bloom/kit/author_bloom_kit.py`), unit strings in
+`loc/us/bloom_units.lua`. Sim code: `src/skirmish/layers.rs`. What differs from the design
+above, and why:
+
+- **Roots.** Every root source (Root Node 18 m, nurseries 12 m, Tap Roots 8 m, the Gardener
+  10 m, engineers 6 m, the Grove 16 m) is its own root, so "a path of root cells back to an
+  alive source" is the union of the sources' grown discs (2 m cells, ≤ 512 per side). Mobile
+  reach of engineers lets them *plant seeds* (Root Node, Tap Root) anywhere they stand, but
+  other structures need the static network or the Gardener — otherwise engineers carrying
+  roots would make the rule a no-op. Severed jobs of builders are slowed at once (no 10 s
+  grace); severed structures get the grace. Enemy units never block growth (as designed).
+- **Biomass** as designed (1 Hz pass), incl. patches that shrink after the source dies, the
+  Gnat's 4 m death patch and the Grove's permanent 25 m grove. Hover units are slowed 5 %.
+  The regeneration share and slow are faction data (`Mechanics.Biomass`), tuned down to
+  0.4 %/s at T1 by the win-rate runs.
+- **Mutation** as designed (charge from damage dealt and taken, 15 % of the branch's cost, 6 s
+  cocoon at double regen); branches are separate blueprints. Hornet Nest has a fast stinger
+  weapon instead of spawning drones; Ripper / Bulwark / Siegeshell are stat variants.
+- **Spore clouds** stealth own and allied units against radar (vision and omni still see
+  them); the hard AI's radar picture ignores blips inside them. The Pollinator's omni denial
+  is not modelled.
+- **Not built:** Rotting Ground (wreck-to-mass on biomass), Thorn Wall, the Strangler / Bramble
+  "root" is a 2 s stun (FA `STUN` buff), Mortar Bloom's slowing goo, Dropper's acid DoT, the
+  Ironwood Mortar's deploy time, the Rot Seed's regen-blocking blight (its silo is a weaker
+  nuke on paper but the sim floors strategic missiles at FA nuke damage), the Canopy's
+  "halve artillery damage" dome (it is a weak regenerating shield bubble inside a spore cloud),
+  T3 Sun Spire's biomass requirement, the Seed Launcher's 40 m node shot (it raises the
+  Gardener's build range to 40 m instead).
+- **Roster:** 62 playable units + 4 mutation branches (design: 47 first-version units; the T2 /
+  T3 extractors, generators and nurseries are upgrades of their T1 art, the Arborist T3
+  engineer was added so the AI can reach T3, the second-tier Spore Turret is a scaled T1).
+- **AI:** the generic hard AI plays Bloom from the faction's roster slots and opening tables;
+  Bloom-specific: root-aware site search, a Root Node queued in front of every site the
+  network will not reach, re-rooting severed structures, a `RootNode` opening step, mutation
+  choices from the threat map (defensive branch when hurt or outgunned), and the
+  `Ai.CounterBattery` table (below).
+
 ---
 
 ## Rustborn Salvage Fleets
@@ -461,11 +503,30 @@ FactionBlueprint {
 }
 ```
 
+Phase 124 additions (generic, for Phases 125–126 too):
+
+- `Mechanics.Construction = { Kind = 'RootNetwork', GrowthPerSecond, SeveredDelaySeconds,
+  SeveredBuildPct }` and `Mechanics.Biomass = { RegenPermille = { t1, t2, t3, exp }, IdleMultPct,
+  IdleSeconds, EnemySlowPct, HoverSlowPct, GrowSeconds, ShrinkSeconds }`.
+- `Ai.OpeningAcu` step `'RootNode'`; roster slot `RootNode` (role `NetworkNode`, blueprint
+  category `NETWORKNODE`).
+- `Ai.CounterBattery = { MinDps, FullDps, Weight, Units = { .. } }`: once enemy mobile
+  artillery with at least `MinDps` per unit has been seen, land factories also build `Units`
+  with `Weight × min(dps, FullDps) / FullDps` (the units are not in the regular land lists).
+- Unit blueprints: `FactionLayers = { RootReach, RootMobile, RootSeed, BiomassRadius,
+  SporeCloudRadius, DeathBiomass = { Radius, Seconds }, PlantNodes = { Unit, Every, Max },
+  DeathGrove = { Radius, Nodes, Unit } }`, `Mutation = { Branches = { A, B }, CostPct,
+  CocoonSeconds, Charge, DamagePerCharge }`, `Display.ContentUnit` (art unit in the content
+  package), `Help` (tooltip, localized as `<id>_help`). Enhancement keys `NewRootReach`,
+  `NewBiomassRadius`, `SporeCloudRadius`, `NewBuildRange`.
+- A mod / content package may ship `loc/<LANG>/*.lua` string tables (loaded like the loose
+  `loc/` folders of the game directory).
+
 Roster slots: `Commander Factory Extractor Generator PointDefense Radar Engineer LandUnits`
 (required, directly or through `Base`), `AirFactory NavalFactory Hydro MassStorage EnergyStorage
 Shield AntiAir TacticalMissile StrategicMissile TacticalDefense StrategicDefense Experimental
 T2/T3LandFactory T2/T3AirFactory T2/T3NavalFactory T2/T3Extractor T2/T3Generator T3Shield
-T2AntiAir T2/T3Engineer T2LandUnits T3LandUnits AirUnits NavalUnits ExtraProducible
+T2AntiAir T2/T3Engineer RootNode T2LandUnits T3LandUnits AirUnits NavalUnits ExtraProducible
 ExtraBuildable`. Build trees per factory / engineer tier are not listed: they are derived from
 the units' `BuildableCategory` (Phase 24) within the faction's `Category`, so a mod faction's own
 unit blueprints (with Phase 89 buffs, auras, teleport, enhancement weapons) join it through their

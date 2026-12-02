@@ -1638,7 +1638,10 @@ fn terrain_ring(
 /// sources while a builder is selected; the selected unit's mutation charge as a gold arc
 /// that closes at full charge, and a white ring around cocoons. Colour + width differ per
 /// layer so the overlay stays readable in colour-blind mode.
-pub fn layer_overlay_rings(session: &PlaySession) -> Vec<((f32, f32), f32, f32, [f32; 4])> {
+/// One overlay ring: centre (world metres), radius, width factor, RGBA.
+pub type LayerRing = ((f32, f32), f32, f32, [f32; 4]);
+
+pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
     let world = &session.world;
     let mut out = Vec::new();
     if world.layers().is_none() {
@@ -1664,6 +1667,10 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<((f32, f32), f32, f32, 
             if r > 0 && world.are_allies(me, u.army) {
                 out.push((c, r as f32 / scale, 1.6, [0.32, 0.88, 0.72, 0.22]));
             }
+        }
+        // Severed own structures (roots lost): a red warning ring.
+        if u.army == me && u.role.is_structure() && world.is_severed(u) {
+            out.push((c, (u.radius as f32 / scale).max(1.0) * 1.4, 1.2, [1.0, 0.30, 0.22, 0.55]));
         }
         if u.lay.cocoon.is_some() && visible(u) {
             out.push((c, (u.radius as f32 / scale).max(1.0) * 1.6, 1.4, [0.95, 0.95, 0.90, 0.55]));

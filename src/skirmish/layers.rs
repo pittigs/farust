@@ -223,10 +223,6 @@ impl LayerState {
         (x < self.w && y < self.h).then_some(y * self.w + x)
     }
 
-    pub fn root_at(&self, p: (i64, i64)) -> u16 {
-        self.idx(p).map(|i| self.root[i]).unwrap_or(0)
-    }
-
     pub fn bio_at(&self, p: (i64, i64)) -> u16 {
         self.idx(p).map(|i| self.bio[i]).unwrap_or(0)
     }

@@ -2188,10 +2188,10 @@ impl Smart {
     fn find_site(&self, v: &mut View, type_id: &str, anchor: (i64, i64), max_ring: i64) -> Option<(i64, i64)> {
         // Phase 124: a root-network faction prefers sites its roots reach (or will); failing
         // that any free site — `issue_builds` then plants a Root Node in front of it.
-        if v.w.root_rule(self.army).is_some() {
-            if let Some(s) = self.find_site_in(v, type_id, anchor, max_ring, true) {
-                return Some(s);
-            }
+        if v.w.root_rule(self.army).is_some()
+            && let Some(s) = self.find_site_in(v, type_id, anchor, max_ring, true)
+        {
+            return Some(s);
         }
         self.find_site_in(v, type_id, anchor, max_ring, false)
     }
