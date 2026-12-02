@@ -1475,7 +1475,9 @@ fn unit_yaw(world: &Skirmish, u: &crate::skirmish::Unit) -> f32 {
             world.unit(*tid).map(|t| ((t.pos.x - u.pos.x) as f32).atan2((t.pos.y - u.pos.y) as f32)).unwrap_or(0.0)
         }
         Some(UnitOrder::Unload { x, y }) => ((x - u.pos.x) as f32).atan2((y - u.pos.y) as f32),
-        Some(UnitOrder::Board(_) | UnitOrder::Enhance(_) | UnitOrder::Teleport { .. } | UnitOrder::GateTransit { .. }) => 0.0,
+        Some(
+            UnitOrder::Board(_) | UnitOrder::Enhance(_) | UnitOrder::Teleport { .. } | UnitOrder::GateTransit { .. },
+        ) => 0.0,
         Some(UnitOrder::AttackGround { x, y }) => ((x - u.pos.x) as f32).atan2((y - u.pos.y) as f32),
         Some(UnitOrder::Ferry { from, to }) => {
             let g = if u.cargo.is_empty() { *from } else { *to };

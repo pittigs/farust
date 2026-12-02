@@ -819,9 +819,7 @@ impl Skirmish {
                         srcs.iter()
                             .enumerate()
                             .take(n_primary)
-                            .find(|&(idx, s)| {
-                                idx != pi && s.id == tid && dist_sq(ppos, s.pos) <= trng2
-                            })
+                            .find(|&(idx, s)| idx != pi && s.id == tid && dist_sq(ppos, s.pos) <= trng2)
                             .map(|(idx, _)| idx)
                     })
                     .or_else(|| {
@@ -1004,9 +1002,7 @@ impl Skirmish {
             let is_residual = (raw & RESIDUAL_BIT) != 0;
             let covered = live_net != 0 || is_residual;
             let overcap = if needs && live_net != 0 {
-                self.fields()
-                    .and_then(|fl| fl.grids.get(&army))
-                    .is_some_and(|g| g.is_overcap(live_net))
+                self.fields().and_then(|fl| fl.grids.get(&army)).is_some_and(|g| g.is_overcap(live_net))
             } else {
                 false
             };
@@ -1030,10 +1026,8 @@ impl Skirmish {
     /// Per-tick control-field pass: residual failover timers, grid rebuilds, out-of-field
     /// drone decay, and periodic combat drone spawners (Swarm Mother / Kernel Swarm Core).
     pub(super) fn step_fields(&mut self) {
-        let Some((cell, mut dirty)) = self
-            .layers
-            .as_deref()
-            .and_then(|l| l.fields.as_ref().map(|fl| (l.cell, fl.dirty)))
+        let Some((cell, mut dirty)) =
+            self.layers.as_deref().and_then(|l| l.fields.as_ref().map(|fl| (l.cell, fl.dirty)))
         else {
             return;
         };
@@ -1051,13 +1045,8 @@ impl Skirmish {
         }
 
         // 2. Check if periodic cadence hit or any node moved across cells / changed stun / radius.
-        let min_cadence = self
-            .armies
-            .iter()
-            .filter_map(|a| self.field_rule(a.id).map(|r| r.update_ticks))
-            .min()
-            .unwrap_or(5)
-            .max(1);
+        let min_cadence =
+            self.armies.iter().filter_map(|a| self.field_rule(a.id).map(|r| r.update_ticks)).min().unwrap_or(5).max(1);
         let periodic = self.tick == 1 || self.tick.is_multiple_of(min_cadence);
         if !dirty && !periodic {
             let prev = &self.fields().unwrap().last_sources;
@@ -1190,11 +1179,7 @@ impl Skirmish {
                 let Some(well) = t.ext.layer.field.lattice_well else { continue };
                 (u.army, well, u.lay.field.net_id)
             };
-            let primary = self
-                .fields()
-                .and_then(|fl| fl.grids.get(&army))
-                .map(|g| g.primary_net)
-                .unwrap_or(0);
+            let primary = self.fields().and_then(|fl| fl.grids.get(&army)).map(|g| g.primary_net).unwrap_or(0);
             let in_primary = net_id != 0 && net_id == primary;
             if !in_primary {
                 self.units.get_mut(&id).unwrap().lay.field.well_online = false;
@@ -1234,9 +1219,7 @@ impl Skirmish {
         }
         let valid_gate = |gid: UnitId| {
             self.units.get(&gid).is_some_and(|g| {
-                g.alive
-                    && g.army == army
-                    && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
+                g.alive && g.army == army && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
             })
         };
         if !valid_gate(from_gate) || !valid_gate(to_gate) {
@@ -1275,9 +1258,7 @@ impl Skirmish {
                 && self.catalog.get(&u.type_id).is_some_and(|t| t.ext.layer.field.tether.is_some())
         });
         let valid_dst = self.units.get(&target).is_some_and(|t| {
-            t.alive
-                && t.army == army
-                && self.catalog.get(&t.type_id).is_some_and(|ut| field_radius_of(ut, t) > 0)
+            t.alive && t.army == army && self.catalog.get(&t.type_id).is_some_and(|ut| field_radius_of(ut, t) > 0)
         });
         if !valid_src || !valid_dst {
             return false;
@@ -1334,11 +1315,23 @@ impl Skirmish {
                 continue;
             }
             let gate_info = |gid: UnitId| {
-                self.units.get(&gid).filter(|g| {
-                    g.alive
-                        && g.army == army
-                        && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
-                }).map(|g| ((g.pos.x, g.pos.y), g.radius, g.half_extents, g.stunned > 0, g.lay.field.gate_cooldown, g.lay.field.net_id))
+                self.units
+                    .get(&gid)
+                    .filter(|g| {
+                        g.alive
+                            && g.army == army
+                            && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
+                    })
+                    .map(|g| {
+                        (
+                            (g.pos.x, g.pos.y),
+                            g.radius,
+                            g.half_extents,
+                            g.stunned > 0,
+                            g.lay.field.gate_cooldown,
+                            g.lay.field.net_id,
+                        )
+                    })
             };
             let (Some((fpos, frad, _, fstun, fcd, fnet)), Some((tpos, trad, thalf, tstun, _, tnet))) =
                 (gate_info(from_gate), gate_info(to_gate))
@@ -1427,8 +1420,7 @@ impl Skirmish {
         let army = target.army;
         let mut best: Option<(i128, UnitId, i64)> = None;
         for u in self.units.values() {
-            if u.id == target_id || !u.alive || u.army != army || u.carried_by.is_some() || u.stunned > 0 || u.hp <= 1
-            {
+            if u.id == target_id || !u.alive || u.army != army || u.carried_by.is_some() || u.stunned > 0 || u.hp <= 1 {
                 continue;
             }
             let Some(ut) = self.catalog.get(&u.type_id) else { continue };

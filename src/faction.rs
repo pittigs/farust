@@ -701,11 +701,7 @@ fn parse_control_field(t: &Value) -> Result<ControlFieldRule, String> {
         residual_ticks: (residual * hz).round() as u32,
         gate_charge_ticks: (gcharge * hz).round().max(1.0) as u32,
         gate_energy_pct: genergy.round() as i64,
-        gate_cooldown_ticks: [
-            (cds[0] * hz).round() as u32,
-            (cds[1] * hz).round() as u32,
-            (cds[2] * hz).round() as u32,
-        ],
+        gate_cooldown_ticks: [(cds[0] * hz).round() as u32, (cds[1] * hz).round() as u32, (cds[2] * hz).round() as u32],
         field_detect: t.get_bool("FieldDetect").unwrap_or(d.field_detect),
         node_adj_energy_pct: adj.round() as i64,
     })

@@ -7799,7 +7799,11 @@ impl Skirmish {
                 ),
                 None => continue,
             };
-            if !alive || self.units[&id].stunned > 0 || self.units[&id].build_paused || self.units[&id].lay.field.unpowered {
+            if !alive
+                || self.units[&id].stunned > 0
+                || self.units[&id].build_paused
+                || self.units[&id].lay.field.unpowered
+            {
                 continue;
             }
 
@@ -9030,12 +9034,10 @@ impl Skirmish {
                 UnitOrder::GateTransit { from_gate, to_gate } => {
                     let ok = from_gate != to_gate
                         && self.unit(from_gate).is_some_and(|g| {
-                            g.army == army
-                                && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
+                            g.army == army && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
                         })
                         && self.unit(to_gate).is_some_and(|g| {
-                            g.army == army
-                                && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
+                            g.army == army && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
                         });
                     if !ok {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
@@ -10422,8 +10424,12 @@ impl Skirmish {
                         let me = self.units.get_mut(&id).unwrap();
                         if me.lay.field.ramp_target == Some(tid) {
                             let step = next_cd.min(u32::from(u16::MAX)) as u16;
-                            me.lay.field.ramp_ticks =
-                                me.lay.field.ramp_ticks.saturating_add(step).min(ramp_ticks.min(u32::from(u16::MAX)) as u16);
+                            me.lay.field.ramp_ticks = me
+                                .lay
+                                .field
+                                .ramp_ticks
+                                .saturating_add(step)
+                                .min(ramp_ticks.min(u32::from(u16::MAX)) as u16);
                         } else {
                             me.lay.field.ramp_target = Some(tid);
                             me.lay.field.ramp_ticks = 0;
@@ -10931,7 +10937,8 @@ impl Skirmish {
                     for tid in targets {
                         if let Some(u) = self.units.get_mut(&tid) {
                             u.shield_hp = 0;
-                            u.shield_recharge_cd = u.shield_recharge_cd.max(u.shield_timing.recharge_ticks.max(p.stun_ticks));
+                            u.shield_recharge_cd =
+                                u.shield_recharge_cd.max(u.shield_timing.recharge_ticks.max(p.stun_ticks));
                             u.shield_refill = true;
                         }
                     }
