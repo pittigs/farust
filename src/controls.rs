@@ -1287,6 +1287,17 @@ impl PlaySession {
         true
     }
 
+    /// Phase 105: seeks a replay to `tick`, focuses the camera on `pos` (when given) once
+    /// the seek arrives, and displays `label` on the status banner.
+    pub fn seek_and_focus(&mut self, tick: u64, pos: Option<(i64, i64)>, label: &str) {
+        self.request_seek_tick(tick);
+        if let Some(ref mut ui) = self.ui.replay {
+            ui.active_bookmark = None;
+            ui.camera_jump = pos;
+        }
+        self.status_banner = format!("{} - {label}", fmt_ticks(tick));
+    }
+
     /// Jumps to the next (`forward = true`) or previous (`forward = false`) event bookmark.
     pub fn jump_adjacent_bookmark(&mut self, forward: bool) -> bool {
         let bms = self.replay_bookmarks();

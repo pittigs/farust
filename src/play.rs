@@ -2930,6 +2930,8 @@ fn filter_reclaimed_props(
 pub enum PlayExit {
     /// Return to the main menu / lobby (standalone windows simply exit).
     ToMenu,
+    /// Phase 105: return to the menu's post-game Analysis screen for this match's replay.
+    ToAnalysis,
     /// Quit the program.
     Quit,
 }
@@ -2944,6 +2946,8 @@ pub(crate) struct PlayApp {
     init_err: Option<String>,
     /// Set when the player asked to leave the match; see [`PlayExit`].
     pub(crate) exit: Option<PlayExit>,
+    /// Phase 105: replay handed off to the Analysis screen on [`PlayExit::ToAnalysis`].
+    pub(crate) analysis_replay: Option<(Replay, Option<ArmyId>)>,
     /// True when hosted inside another app (menu/lobby) on the same event loop: a
     /// `PlayExit::ToMenu` request must then NOT call `event_loop.exit()`.
     pub(crate) embedded: bool,
@@ -2975,6 +2979,7 @@ impl PlayApp {
             state: None,
             init_err: None,
             exit: None,
+            analysis_replay: None,
             embedded: false,
             pads: crate::gamepad::Gamepads::new(),
             pad_cfg: None,
@@ -3089,6 +3094,11 @@ impl PlayApp {
     #[allow(dead_code)]
     pub(crate) fn take_exit(&mut self) -> Option<PlayExit> {
         self.exit.take()
+    }
+
+    /// Phase 105: replay handed off to the post-game Analysis screen.
+    pub(crate) fn take_analysis_replay(&mut self) -> Option<(Replay, Option<ArmyId>)> {
+        self.analysis_replay.take()
     }
 
     /// Phase 67: the running session (the shell builds the campaign debrief from it).
@@ -3354,6 +3364,43 @@ impl PlayApp {
                 }
                 Err(e) => self.session.status_banner = format!("REPLAY ERROR: {e}"),
             },
+            // Standalone `farust play` has no menu to return to: keep the match open, save the
+            // replay and point at the headless coach instead of quitting the program.
+            hud::MatchMenuAction::OpenAnalysis if !self.embedded => {
+                let saved = match self.session.write_auto_replay(&self.map.map_id) {
+                    Ok(Some(p)) => Some(p),
+                    _ => self.session.recorder.as_ref().and_then(|r| r.replay_path.clone()),
+                };
+                self.session.status_banner = match saved {
+                    Some(p) => {
+                        println!("analysis: farust coach {}", p.display());
+                        crate::coach::fmt_loc(
+                            &crate::loc::tr("coach.standalone", "ANALYSIS: run 'farust coach {p}'"),
+                            &[("p", &p.display().to_string())],
+                        )
+                    }
+                    None => crate::loc::tr("coach.no_replay_recorded", "NO REPLAY RECORDED FOR ANALYSIS"),
+                };
+            }
+            hud::MatchMenuAction::OpenAnalysis => {
+                let rep = self
+                    .session
+                    .replay
+                    .as_ref()
+                    .map(|(r, _)| r.clone())
+                    .or_else(|| self.session.match_replay(&self.map.map_id));
+                match rep {
+                    Some(r) => {
+                        let focus = (!self.session.spectate).then_some(self.session.human_army);
+                        self.analysis_replay = Some((r, focus));
+                        self.leave_match(event_loop, PlayExit::ToAnalysis);
+                    }
+                    None => {
+                        self.session.status_banner =
+                            crate::loc::tr("coach.no_replay_recorded", "NO REPLAY RECORDED FOR ANALYSIS");
+                    }
+                }
+            }
             hud::MatchMenuAction::ContinueWatching => {
                 self.session.end_shown = true;
                 self.session.menu = hud::MatchMenu::None;

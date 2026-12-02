@@ -27,6 +27,12 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v23 (protocol v28, replay header v9, settings schema 14)
 
+- Phase 105: MATCH ANALYSIS (AI coach) — after a match (score screen) or from the Replay
+  Vault: economy curves against the hard AI playing the same setup, idle factories and
+  engineers, overflow / unspent / stalled resources, army trades per engagement, build timings
+  and the three biggest leaks; click any finding to open the replay at that moment. Headless
+  `farust coach REPLAY [--json]` and the `farust coach suite` exit check (20 games, injected
+  mistakes found within 2 s, no false positives). Read-only: no sim or protocol change.
 - Phase 124: **The Verdant Bloom**, the first original faction (content package
   `farust-content`, enabled like a mod): 62 playable units + 4 mutation branches — T1–T3
   land / air, light naval, the Gardener ACU with 6 enhancements, the Wandering Grove

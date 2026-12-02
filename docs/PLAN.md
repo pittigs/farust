@@ -4447,11 +4447,141 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   mission). Live multiplayer achievements are covered by the same tracker but were not tested
   over a real two-machine match.
 
-### Phase 105 — AI coach & post-game analysis (planned)
+### Phase 105 — AI coach & post-game analysis (done)
 - Post-match report: eco curves vs a reference, idle factories/engineers, unspent
   resources, army trades, with timestamps that jump into the replay.
 - Exit: on 20 recorded games the report flags injected mistakes (idle factory 2 min,
   mass overflow 1 min) with their correct timestamps.
+- **Analyzer** (`src/coach.rs`, `coach::analyze_replay`): a pure function of the replay. It
+  re-simulates through `Replay::resimulate` (the Phase 104 observer hook), so every checkpoint
+  and the final hash must match — a tampered replay is rejected; other sim rules get the Phase 96
+  legacy message (archived builds have no coach). The observer only reads the world after each
+  step: no sim change, rules 23 / protocol 28 unchanged, `sim-run --ticks 10000 --hash` still
+  `35db8f2bd7a6faf2`. All report numbers are integers in BTree order; 1 thread and 4 threads give
+  the same `CoachReport` and byte-identical JSON (tested, also on a Verdant Bloom game).
+- **Reference** (named in the UI header, the chart legend and the CLI): the built-in **hard AI
+  replaying the same game setup** — same map, start spots, factions, seed, options and mods
+  from the replay header, every army driven by `ScriptedAi` at Hard (for a mission replay: the
+  mission's own AI armies at hard) — simulated for the replay's length, capped at 60 min
+  (`reference_max_ticks`). The player's curves and timings are compared with the reference army
+  in the same slot. It is a benchmark of "what the hard AI does from this start", not an optimal
+  build; when the player *is* the hard AI (AI-vs-AI replays) it matches 100 %. `--no-reference`
+  skips it.
+- **Report per player**: mass / energy income, spend, storage and army value every 5 s, plus
+  the reference curve; totals (collected / spent / wasted, the score screen's
+  `stats::spent_and_waste` formula), average income vs reference, APM; idle factory and idle
+  engineer intervals (unit, position, estimated mass of unused build power); mass / energy
+  overflow, unspent-mass float, mass / energy stall intervals; army trades per engagement
+  (deaths clustered within 80 m and 15 s, mass lost / killed, efficiency, verdict); milestones
+  (first extractor, generator, factory, air / naval factory, first T2 / T3 unit and factory,
+  first experimental) for player and reference; the first 16 structures / T2+ units built; and
+  the **findings**: every interval above its threshold becomes a finding with severity, time
+  range, map position, plain-language text and a tip, ranked by severity then estimated mass
+  impact — the first three are the "top leaks".
+- **Thresholds** (`data/coach/thresholds.ini`, compiled in, documented inline, `--thresholds
+  FILE` override; unknown keys / bad numbers / duplicates rejected with line numbers):
+
+  | finding | condition (per tick) | minimum | high severity |
+  |---|---|---|---|
+  | idle factory | no build, empty queue, no upgrade order (or paused while the army is not stalling); not at unit cap | 60 s, ≥ 85 % of the span idle, 1 s gaps | ≥ 100 s |
+  | idle engineer | no orders, not building, not a drone | 45 s | (medium at ≥ 100 s) |
+  | mass overflow | mass wasted at full storage | 35 s and ≥ 150 mass; 2 s gaps bridged while storage ≥ 95 % | ≥ 55 s or ≥ 400 mass |
+  | energy overflow | energy wasted at full storage | 120 s and ≥ 40 000 energy | — (low / medium) |
+  | unspent mass | storage ≥ 80 % and ≥ 1000 mass, spending ≤ 70 % of income | 60 s | — |
+  | mass stall | storage ≤ 2 %, build demand ≥ 140 % of income | 45 s, 2 s gaps | — (medium at ≥ 90 s) |
+  | energy stall | storage ≤ 5 %, demand ≥ 110 % of income or a shield / enhancement power-stalled | 15 s, 2 s gaps | ≥ 30 s |
+  | bad trade | engagement with ≥ 600 mass lost, ≥ 350 more lost than killed, efficiency ≤ 65 % | — | deficit ≥ 1200 |
+  | eco behind | after 3:00, income < 65 % of the reference while the reference makes ≥ 6 mass/s | 2 min | ≤ 50 % and ≥ 800 mass short |
+
+- **UI** (`src/menu/analysis_screen.rs`): MATCH ANALYSIS screen — player tabs; ECONOMY VS
+  REFERENCE chart with six series (mass / energy income and spend, mass stored, army value),
+  the player line, the dashed reference line and the finding intervals shaded by severity;
+  TIMINGS & BUILD / ARMY TRADES / SUMMARY tabs; KEY FINDINGS & LEAKS list (paged). Clicking a
+  finding, milestone, build step or engagement opens the replay **at that tick** (the existing
+  replay seek, `PlaySession::seek_and_focus`) with the camera on the finding's position and the
+  findings added as timeline bookmarks; WATCH REPLAY opens it from the start. Reached from the
+  score screen's new ANALYSIS button (match → menu `PlayExit::ToAnalysis`; the five score
+  buttons got shorter labels, "CONTINUE WATCHING" is now "CONTINUE") and from the Replay
+  Vault's ANALYSIS button (disabled for legacy-rules replays). Analysis runs on a worker
+  thread; the menu stays responsive. Standalone `farust play` has no menu, so there ANALYSIS
+  saves the replay and shows / prints the `farust coach FILE` command instead of quitting.
+  `farust menu --screen analysis --replay FILE --snapshot OUT.png` renders it headless. The
+  chart copies the caster graph's look (grid, peak labels, minute ticks); the caster's own
+  `draw_graph_panel` reads a live `PlaySession` on the HUD canvas, so the menu canvas got a
+  `line` primitive (same quad as `hud::push_line`) instead. All UI text and finding texts go
+  through loc (87 new keys, 11 tables; non-English entries are machine-translated).
+- **CLI**: `farust coach REPLAY [GAME_DIR] [--player N] [--threads N] [--no-reference]
+  [--thresholds FILE] [--json]` (text report: summary, top leaks with tips, all findings,
+  timings vs reference, engagements; `--json` = schema `farust-coach-1`, every curve and
+  interval). 0.2 s for a 2.5-min challenge replay, 2.7 s for a 14-min hard-AI game with the reference.
+  `farust coach suite [GAME_DIR] [--synthetic] [--threads N] [--json]` runs the exit check and
+  fails (exit 1) unless everything passes.
+- **Exit harness** (`src/coach/suite.rs`): 20 games generated at test time (no binary replays
+  committed), hard AI vs hard AI, 5 FA maps (SCMP_007 / 012 / 013 / 016 / 019), all four FA
+  factions, target army 0 or 1, 7 idle-factory games, 7 mass-overflow games, 6 games with both.
+  Mistakes are injected by recording extra commands and filtering the AI's commands for the
+  target army: *idle factory* = `Stop` + repeat off on its oldest factory and no new orders for
+  2:00; *mass overflow* = pause every factory / builder ~40 s ahead so storage fills, then
+  block spending for 1:00 of actual overflow and release. Ground truth is measured in the
+  recording sim (the tick the Stop was issued / the first and last tick mass was wasted), the
+  replay is round-tripped through the binary codec and analysed without the reference (faster;
+  the reference is covered by unit tests). Each game is also recorded **unmodified** (same
+  seed) as a control. Pass = the matching finding (same unit for idle factories) within
+  **±5 s** at both ends, and zero idle-factory / mass-overflow findings in the controls, for
+  the other army in both games, or outside the injection windows in the injected game.
+  FA result (`farust coach suite --threads 4`, 62 s):
+
+  | # | map | faction | army | mistake | injected | detected | Δ start / end |
+  |---|---|---|---|---|---|---|---|
+  | 1 | SCMP_012 | UEF | 0 | idle factory | 2:00–4:00 | 2:00–4:01 | 0.0 / 1.0 s |
+  | 2 | SCMP_013 | Aeon | 1 | idle factory | 2:30–4:30 | 2:29–4:31 | 0.5 / 1.7 s |
+  | 3 | SCMP_016 | Aeon | 0 | idle factory | 3:00–5:00 | 2:59–5:00 | 0.6 / 0.0 s |
+  | 4 | SCMP_007 | UEF | 1 | idle factory | 3:30–5:30 | 3:30–5:30 | 0.0 / 0.7 s |
+  | 5 | SCMP_019 | UEF | 0 | idle factory | 4:00–6:00 | 4:00–6:01 | 0.0 / 1.0 s |
+  | 6 | SCMP_012 | Seraphim | 1 | idle factory | 3:00–5:00 | 3:00–5:00 | 0.0 / 0.7 s |
+  | 7 | SCMP_007 | Aeon | 0 | idle factory | 4:30–6:30 | 4:30–6:31 | 0.0 / 1.0 s |
+  | 8 | SCMP_013 | Seraphim | 0 | mass overflow | 4:21–5:21 | 4:21–5:21 | 0.0 / 0.1 s |
+  | 9 | SCMP_016 | Seraphim | 1 | mass overflow | 3:58–4:58 | 3:58–4:58 | 0.0 / 0.1 s |
+  | 10 | SCMP_007 | Cybran | 0 | mass overflow | 4:48–5:48 | 4:48–5:48 | 0.0 / 0.1 s |
+  | 11 | SCMP_019 | Cybran | 1 | mass overflow | 6:05–7:05 | 6:05–7:05 | 0.0 / 0.1 s |
+  | 12 | SCMP_012 | Seraphim | 0 | mass overflow | 4:58–5:58 | 4:58–5:58 | 0.0 / 0.1 s |
+  | 13 | SCMP_013 | Cybran | 1 | mass overflow | 5:33–6:33 | 5:33–6:33 | 0.0 / 0.1 s |
+  | 14 | SCMP_019 | Cybran | 0 | mass overflow | 6:15–7:15 | 6:15–7:15 | 0.0 / 0.1 s |
+  | 15 | SCMP_012 | Aeon | 0 | idle factory + overflow | 2:00–4:00, 6:20–7:20 | 1:59–4:00, 6:20–7:20 | ≤ 0.2 / 0.1 s |
+  | 16 | SCMP_013 | UEF | 1 | overflow + idle factory | 3:45–4:45, 5:30–7:30 | 3:45–4:45, 5:30–7:30 | 0.0 / ≤ 0.7 s |
+  | 17 | SCMP_016 | UEF | 0 | idle factory + overflow | 2:30–4:30, 6:51–7:51 | 2:30–4:31, 6:51–7:52 | 0.0 / ≤ 1.0 s |
+  | 18 | SCMP_007 | Seraphim | 1 | overflow + idle factory | 4:52–5:52, 6:00–8:00 | 4:52–5:52, 6:00–8:00 | 0.0 / ≤ 0.7 s |
+  | 19 | SCMP_019 | Aeon | 0 | idle factory + overflow | 3:00–5:00, 6:47–7:47 | 3:00–5:01, 6:47–7:49 | 0.0 / ≤ 1.5 s |
+  | 20 | SCMP_007 | Cybran | 1 | overflow + idle factory | 4:20–5:20, 6:00–8:00 | 4:20–5:20, 6:00–8:00 | 0.0 / ≤ 0.7 s |
+
+  **26 / 26 injected mistakes detected**, worst error 0.6 s at the start and 1.7 s at the end
+  (tolerance 5 s). False positives: **0** idle-factory / mass-overflow findings in the 20 control
+  games, 0 for the untouched army, 0 stray ones in the injected games. Other findings in the
+  control games (target army): 43 mass stalls, 58 energy stalls, 7 bad trades (108 in 20 games) — real hard-AI behaviour (it stalls power
+  while teching), not injected, reported so the noise level is visible. The synthetic version
+  (`--synthetic`, two synthetic factions on four generated maps, no FA install; runs in
+  `FA_PATH=/nonexistent cargo test`) also detects 26 / 26 (≤ 0.0 / 1.0 s, 0 false positives;
+  20 mass + 20 energy stalls in its controls), 11 s.
+- **Tests** (`src/coach/tests.rs`, menu tests): thresholds parsing; 1 vs 4 threads identical
+  report + JSON; tampered checkpoint / final hash and legacy rules refused; both 20-game suites
+  (the FA one skips with a message without an install); idle engineer detected at the right
+  time; a scripted lopsided attack clustered into engagements, flagged as a bad trade for the
+  attacker and favourable for the defender (synthetic thresholds via the override); a Verdant
+  Bloom vs UEF game (FA install + content pack, otherwise skipped) with an injected idle
+  factory found and 1 vs 4 threads identical; Analysis screen in every menu snapshot / classic
+  theme / scale sweep; Replays → ANALYSIS → tabs → finding click emits `StartReplayAt` and the
+  replay seek lands on exactly that tick → BACK; score screen ANALYSIS button hit-test.
+- **Limits / caveats**: the injected mistakes come from filtering a scripted AI, not from human
+  play, and the overflow ground truth uses the same waste formula as the detector, so that
+  check validates the interval logic (start, end, gaps, thresholds), not the waste formula
+  itself. Thresholds were set by hand on hard-AI games, not tuned on human replays; energy
+  stalls are frequent for the hard AI and can crowd the top-3 list. The estimated mass of an
+  idle factory / engineer is a rough build-power conversion. Engagement clustering follows a
+  moving centroid, so a long base siege can become one large engagement. The reference is the
+  hard AI, which is weak at some things (e.g. it rarely overflows, it stalls power), and only
+  covers 60 min. Advice is generic — no faction-specific tips, and content factions (Bloom)
+  get the same generic analysis (they work, they are not specialised). The CLI's text labels
+  are English; the findings are localized. Non-English strings are machine-translated.
 
 ### Arc T — Community (106–110)
 
