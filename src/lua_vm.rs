@@ -121,12 +121,14 @@ impl CatExpr {
         }
     }
 
-    pub fn matches_str_slice(&self, cats: &[&str]) -> bool {
+    pub fn matches_with_id(&self, cats: &[String], unit_id: &str) -> bool {
         match self {
-            CatExpr::Atom(a) => a == "ALLUNITS" || cats.iter().any(|c| c.eq_ignore_ascii_case(a)),
-            CatExpr::Union(a, b) => a.matches_str_slice(cats) || b.matches_str_slice(cats),
-            CatExpr::Diff(a, b) => a.matches_str_slice(cats) && !b.matches_str_slice(cats),
-            CatExpr::Intersect(a, b) => a.matches_str_slice(cats) && b.matches_str_slice(cats),
+            CatExpr::Atom(a) => {
+                a == "ALLUNITS" || unit_id.eq_ignore_ascii_case(a) || cats.iter().any(|c| c.eq_ignore_ascii_case(a))
+            }
+            CatExpr::Union(a, b) => a.matches_with_id(cats, unit_id) || b.matches_with_id(cats, unit_id),
+            CatExpr::Diff(a, b) => a.matches_with_id(cats, unit_id) && !b.matches_with_id(cats, unit_id),
+            CatExpr::Intersect(a, b) => a.matches_with_id(cats, unit_id) && b.matches_with_id(cats, unit_id),
         }
     }
 }
@@ -254,11 +256,7 @@ pub fn fmt_lua_num(n: f64) -> String {
     if n.is_infinite() {
         return if n.is_sign_positive() { "inf".into() } else { "-inf".into() };
     }
-    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
-        format!("{}", n as i64)
-    } else {
-        format!("{n}")
-    }
+    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 { format!("{}", n as i64) } else { format!("{n}") }
 }
 
 /// Deterministic, totally-ordered Lua table key.
@@ -380,15 +378,15 @@ pub enum Op {
     SetGlobal(u32),
 
     NewTable,
-    GetTable,               // pops key, pops tbl -> pushes tbl[key]
-    GetField(u32),          // pops tbl -> pushes tbl[const_str]
-    SetTable,               // pops val, pops key, pops tbl (pushes nothing)
-    SetField(u32),          // pops val, pops tbl
-    InitField(u32),         // pops val, peeks tbl at top -> rawset tbl[str] = val
-    InitKeyVal,             // pops val, pops key, peeks tbl at top -> rawset tbl[key] = val
-    InitArray(u32),         // pops val, peeks tbl at top -> rawset tbl[idx] = val
-    InitArrayMulti(u32),    // pops multi results starting at multi_base, rawsets tbl[idx..]
-    GetMethod(u32),         // pops obj -> pushes method, pushes obj (for `obj:method(...)`)
+    GetTable,            // pops key, pops tbl -> pushes tbl[key]
+    GetField(u32),       // pops tbl -> pushes tbl[const_str]
+    SetTable,            // pops val, pops key, pops tbl (pushes nothing)
+    SetField(u32),       // pops val, pops tbl
+    InitField(u32),      // pops val, peeks tbl at top -> rawset tbl[str] = val
+    InitKeyVal,          // pops val, pops key, peeks tbl at top -> rawset tbl[key] = val
+    InitArray(u32),      // pops val, peeks tbl at top -> rawset tbl[idx] = val
+    InitArrayMulti(u32), // pops multi results starting at multi_base, rawsets tbl[idx..]
+    GetMethod(u32),      // pops obj -> pushes method, pushes obj (for `obj:method(...)`)
 
     Add,
     Sub,
@@ -407,29 +405,53 @@ pub enum Op {
     Ge,
 
     Jump(i32),
-    JumpIfFalse(i32),       // pops cond
-    JumpIfFalseKeep(i32),   // peeks cond: jumps if falsy (keeps value), else pops
-    JumpIfTrueKeep(i32),    // peeks cond: jumps if truthy (keeps value), else pops
+    JumpIfFalse(i32),     // pops cond
+    JumpIfFalseKeep(i32), // peeks cond: jumps if falsy (keeps value), else pops
+    JumpIfTrueKeep(i32),  // peeks cond: jumps if truthy (keeps value), else pops
 
     Closure(ProtoId),
-    Call { argc: u16, want: u16 },       // want = MULTI_RET means keep all results + set multi_base
-    CallMulti { fixed: u16, want: u16 }, // args from (top - fixed) + multi tail
-    GetVararg { want: u16 },             // pushes `...` values from frame.varargs
-    Return(u16),                         // returns fixed count values from stack top
-    ReturnMulti(u16),                    // returns fixed + multi tail values
+    Call {
+        argc: u16,
+        want: u16,
+    }, // want = MULTI_RET means keep all results + set multi_base
+    CallMulti {
+        fixed: u16,
+        want: u16,
+    }, // args from (top - fixed) + multi tail
+    GetVararg {
+        want: u16,
+    }, // pushes `...` values from frame.varargs
+    Return(u16),      // returns fixed count values from stack top
+    ReturnMulti(u16), // returns fixed + multi tail values
 
     /// Numeric for: slots `base` (var), `base+1` (limit), `base+2` (step).
     /// Prep validates numbers, subtracts step from var, and jumps to the loop test.
-    ForNumPrep { base: u16, jump_to_step: i32 },
+    ForNumPrep {
+        base: u16,
+        jump_to_step: i32,
+    },
     /// Adds step to var; if still in bounds, copies var to `loop_var` (boxed or plain) and jumps back.
-    ForNumStep { base: u16, loop_var: u16, boxed: bool, jump_back: i32 },
+    ForNumStep {
+        base: u16,
+        loop_var: u16,
+        boxed: bool,
+        jump_back: i32,
+    },
 
     /// Generic for: slots `base` (iter), `base+1` (state), `base+2` (ctrl).
     /// Lua 5.0: if `slots[base]` is a table, converts to deterministic table iterator!
-    ForInPrep { base: u16 },
+    ForInPrep {
+        base: u16,
+    },
     /// Calls `iter(state, ctrl)` -> stores results into `vars_start..vars_start+nvars`;
     /// if first result is nil, jumps out; else copies first result into `ctrl`.
-    ForInStep { base: u16, vars_start: u16, nvars: u16, boxed_mask: u32, jump_out: i32 },
+    ForInStep {
+        base: u16,
+        vars_start: u16,
+        nvars: u16,
+        boxed_mask: u32,
+        jump_out: i32,
+    },
 }
 
 /// Sentinel for `want` meaning "keep all returned values and record `multi_base`".
@@ -472,7 +494,6 @@ pub struct Closure {
 pub struct CallFrame {
     pub closure: ClosureId,
     pub pc: usize,
-    pub stack_base: usize,
     pub locals_base: usize,
     /// Map from local slot index (relative to frame) to heap `UpvalueId` for captured locals.
     pub boxes: Vec<Option<UpvalueId>>,
@@ -504,7 +525,6 @@ pub enum ThreadState {
 /// A resumable coroutine thread (created for `OnPopulate`, `OnStart`, and `ForkThread`).
 #[derive(Debug, Clone)]
 pub struct Thread {
-    pub id: ThreadId,
     pub state: ThreadState,
     pub frames: Vec<CallFrame>,
     pub stack: Vec<Val>,
@@ -516,15 +536,8 @@ pub struct Thread {
 }
 
 impl Thread {
-    fn new(id: ThreadId) -> Self {
-        Self {
-            id,
-            state: ThreadState::Ready,
-            frames: Vec::new(),
-            stack: Vec::new(),
-            multi_base: 0,
-            yield_want: None,
-        }
+    fn new() -> Self {
+        Self { state: ThreadState::Ready, frames: Vec::new(), stack: Vec::new(), multi_base: 0, yield_want: None }
     }
 }
 
@@ -643,6 +656,10 @@ pub struct LuaVm {
     pub heap_bytes: usize,
     pub steps_used: u64,
     pub total_steps: u64,
+    free_tables: Vec<TableId>,
+    free_closures: Vec<ClosureId>,
+    free_upvalues: Vec<UpvalueId>,
+    proto_bytes: usize,
 }
 
 impl LuaVm {
@@ -660,11 +677,174 @@ impl LuaVm {
             heap_bytes: 0,
             steps_used: 0,
             total_steps: 0,
+            free_tables: Vec::new(),
+            free_closures: Vec::new(),
+            free_upvalues: Vec::new(),
+            proto_bytes: 0,
         };
         let g = vm.alloc_table().expect("globals table");
         vm.globals = g;
         vm.install_stdlib();
         vm
+    }
+
+    pub fn live_table_count(&self) -> usize {
+        self.tables.len().saturating_sub(self.free_tables.len())
+    }
+
+    /// Deterministic mark-and-sweep garbage collector over `tables`, `closures`, and `upvalues`.
+    /// Sweeps in ascending index order so free lists and future allocations are bit-identical across runs.
+    pub fn collect_garbage(&mut self, extra_roots: &[TableId]) {
+        let n_tbl = self.tables.len();
+        let n_cls = self.closures.len();
+        let n_upv = self.upvalues.len();
+        let mut m_tbl = vec![false; n_tbl];
+        let mut m_cls = vec![false; n_cls];
+        let mut m_upv = vec![false; n_upv];
+
+        let mut q_tbl: Vec<TableId> = Vec::new();
+        let mut q_cls: Vec<ClosureId> = Vec::new();
+        let mut q_upv: Vec<UpvalueId> = Vec::new();
+
+        let mark_val =
+            |v: &Val, m_tbl: &mut [bool], m_cls: &mut [bool], q_tbl: &mut Vec<TableId>, q_cls: &mut Vec<ClosureId>| {
+                match v {
+                    Val::Table(t) => {
+                        let i = *t as usize;
+                        if i < m_tbl.len() && !m_tbl[i] {
+                            m_tbl[i] = true;
+                            q_tbl.push(*t);
+                        }
+                    }
+                    Val::Func(c) => {
+                        let i = *c as usize;
+                        if i < m_cls.len() && !m_cls[i] {
+                            m_cls[i] = true;
+                            q_cls.push(*c);
+                        }
+                    }
+                    _ => {}
+                }
+            };
+
+        // 1. Seed roots: globals, host root tables, and all non-dead coroutine threads.
+        if (self.globals as usize) < n_tbl {
+            m_tbl[self.globals as usize] = true;
+            q_tbl.push(self.globals);
+        }
+        for &rt in extra_roots {
+            let i = rt as usize;
+            if i < n_tbl && !m_tbl[i] {
+                m_tbl[i] = true;
+                q_tbl.push(rt);
+            }
+        }
+        for th in &self.threads {
+            if th.state == ThreadState::Dead {
+                continue;
+            }
+            for v in &th.stack {
+                mark_val(v, &mut m_tbl, &mut m_cls, &mut q_tbl, &mut q_cls);
+            }
+            for fr in &th.frames {
+                let ci = fr.closure as usize;
+                if ci < n_cls && !m_cls[ci] {
+                    m_cls[ci] = true;
+                    q_cls.push(fr.closure);
+                }
+                for v in &fr.varargs {
+                    mark_val(v, &mut m_tbl, &mut m_cls, &mut q_tbl, &mut q_cls);
+                }
+                for b in &fr.boxes {
+                    if let Some(uv) = *b {
+                        let ui = uv as usize;
+                        if ui < n_upv && !m_upv[ui] {
+                            m_upv[ui] = true;
+                            q_upv.push(uv);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Transitively mark reachable tables, closures, and upvalues.
+        while !q_tbl.is_empty() || !q_cls.is_empty() || !q_upv.is_empty() {
+            while let Some(tid) = q_tbl.pop() {
+                let tbl = &self.tables[tid as usize];
+                if let Some(mt) = tbl.metatable {
+                    let mi = mt as usize;
+                    if mi < n_tbl && !m_tbl[mi] {
+                        m_tbl[mi] = true;
+                        q_tbl.push(mt);
+                    }
+                }
+                for (k, v) in &tbl.map {
+                    if let TableKey::Table(kt) = k {
+                        let ki = *kt as usize;
+                        if ki < n_tbl && !m_tbl[ki] {
+                            m_tbl[ki] = true;
+                            q_tbl.push(*kt);
+                        }
+                    }
+                    mark_val(v, &mut m_tbl, &mut m_cls, &mut q_tbl, &mut q_cls);
+                }
+            }
+            while let Some(cid) = q_cls.pop() {
+                let cl = &self.closures[cid as usize];
+                let ei = cl.env as usize;
+                if ei < n_tbl && !m_tbl[ei] {
+                    m_tbl[ei] = true;
+                    q_tbl.push(cl.env);
+                }
+                for &uv in &cl.upvalues {
+                    let ui = uv as usize;
+                    if ui < n_upv && !m_upv[ui] {
+                        m_upv[ui] = true;
+                        q_upv.push(uv);
+                    }
+                }
+            }
+            while let Some(uv) = q_upv.pop() {
+                mark_val(&self.upvalues[uv as usize], &mut m_tbl, &mut m_cls, &mut q_tbl, &mut q_cls);
+            }
+        }
+
+        // 3. Deterministic sweep + exact live heap byte recomputation.
+        self.free_tables.clear();
+        self.free_closures.clear();
+        self.free_upvalues.clear();
+        let mut live_bytes = self.proto_bytes;
+
+        for i in (0..n_tbl).rev() {
+            if m_tbl[i] {
+                let tbl = &self.tables[i];
+                live_bytes = live_bytes.saturating_add(64);
+                for (k, v) in &tbl.map {
+                    live_bytes = live_bytes.saturating_add(k.approx_bytes() + v.approx_bytes());
+                }
+            } else {
+                self.tables[i].map.clear();
+                self.tables[i].metatable = None;
+                self.free_tables.push(i as TableId);
+            }
+        }
+        for i in (0..n_cls).rev() {
+            if m_cls[i] {
+                live_bytes = live_bytes.saturating_add(32 + self.closures[i].upvalues.len() * 4);
+            } else {
+                self.closures[i].upvalues.clear();
+                self.free_closures.push(i as ClosureId);
+            }
+        }
+        for i in (0..n_upv).rev() {
+            if m_upv[i] {
+                live_bytes = live_bytes.saturating_add(self.upvalues[i].approx_bytes());
+            } else {
+                self.upvalues[i] = Val::Nil;
+                self.free_upvalues.push(i as UpvalueId);
+            }
+        }
+        self.heap_bytes = live_bytes;
     }
 
     /// Deterministic xorshift64* PRNG (never touches OS entropy).
@@ -695,19 +875,20 @@ impl LuaVm {
     fn charge_bytes(&mut self, bytes: usize) -> Result<(), VmError> {
         self.heap_bytes = self.heap_bytes.saturating_add(bytes);
         if self.heap_bytes > self.limits.max_heap_bytes {
-            return Err(VmError::MemoryLimit(format!(
-                "heap {} > cap {}",
-                self.heap_bytes, self.limits.max_heap_bytes
-            )));
+            return Err(VmError::MemoryLimit(format!("heap {} > cap {}", self.heap_bytes, self.limits.max_heap_bytes)));
         }
         Ok(())
     }
 
     pub fn alloc_table(&mut self) -> Result<TableId, VmError> {
-        if self.tables.len() >= self.limits.max_tables {
+        if self.live_table_count() >= self.limits.max_tables {
             return Err(VmError::MemoryLimit(format!("table count exceeded {}", self.limits.max_tables)));
         }
         self.charge_bytes(64)?;
+        if let Some(id) = self.free_tables.pop() {
+            self.tables[id as usize] = Table::default();
+            return Ok(id);
+        }
         let id = self.tables.len() as TableId;
         self.tables.push(Table::default());
         Ok(id)
@@ -715,27 +896,38 @@ impl LuaVm {
 
     pub fn alloc_upvalue(&mut self, val: Val) -> Result<UpvalueId, VmError> {
         self.charge_bytes(val.approx_bytes())?;
+        if let Some(id) = self.free_upvalues.pop() {
+            self.upvalues[id as usize] = val;
+            return Ok(id);
+        }
         let id = self.upvalues.len() as UpvalueId;
         self.upvalues.push(val);
         Ok(id)
     }
 
-    pub fn alloc_closure(&mut self, proto: ProtoId, upvalues: Vec<UpvalueId>, env: TableId) -> Result<ClosureId, VmError> {
+    pub fn alloc_closure(
+        &mut self,
+        proto: ProtoId,
+        upvalues: Vec<UpvalueId>,
+        env: TableId,
+    ) -> Result<ClosureId, VmError> {
         self.charge_bytes(32 + upvalues.len() * 4)?;
+        if let Some(id) = self.free_closures.pop() {
+            self.closures[id as usize] = Closure { proto, upvalues, env };
+            return Ok(id);
+        }
         let id = self.closures.len() as ClosureId;
         self.closures.push(Closure { proto, upvalues, env });
         Ok(id)
     }
 
+    #[allow(dead_code)]
     pub fn set_global(&mut self, name: &str, val: Val) -> Result<(), VmError> {
         self.rawset(self.globals, Val::Str(name.to_string()), val)
     }
 
     pub fn get_global(&self, name: &str) -> Val {
-        self.tables
-            .get(self.globals as usize)
-            .map(|t| t.get_str(name))
-            .unwrap_or(Val::Nil)
+        self.tables.get(self.globals as usize).map(|t| t.get_str(name)).unwrap_or(Val::Nil)
     }
 
     pub fn rawget(&self, tid: TableId, key: &Val) -> Val {
@@ -985,6 +1177,7 @@ impl LuaVm {
         for p in &self.protos[root_proto as usize..] {
             proto_bytes += p.code.len() * 16 + p.strings.iter().map(|s| s.len() + 24).sum::<usize>();
         }
+        self.proto_bytes = self.proto_bytes.saturating_add(proto_bytes);
         self.charge_bytes(proto_bytes)?;
         self.alloc_closure(root_proto, Vec::new(), env)
     }
@@ -996,7 +1189,7 @@ impl LuaVm {
             return Err(VmError::MemoryLimit(format!("live thread limit {} exceeded", self.limits.max_threads)));
         }
         let tid = self.threads.len() as ThreadId;
-        let mut th = Thread::new(tid);
+        let mut th = Thread::new();
         self.push_entry_call(&mut th, callee, args, MULTI_RET, false)?;
         self.threads.push(th);
         Ok(tid)
@@ -1111,11 +1304,7 @@ impl LuaVm {
         for _ in num_params..num_locals {
             th.stack.push(Val::Nil);
         }
-        let varargs = if is_vararg && args.len() > num_params {
-            args[num_params..].to_vec()
-        } else {
-            Vec::new()
-        };
+        let varargs = if is_vararg && args.len() > num_params { args[num_params..].to_vec() } else { Vec::new() };
         // Lua 5.0 implicit `arg` table for vararg functions.
         if let Some(slot) = arg_slot {
             let arg_tbl = self.alloc_table()?;
@@ -1134,11 +1323,9 @@ impl LuaVm {
                 boxes[idx] = Some(uv);
             }
         }
-        let stack_base = th.stack.len();
         th.frames.push(CallFrame {
             closure: cid,
             pc: 0,
-            stack_base,
             locals_base,
             boxes,
             varargs,
@@ -1159,7 +1346,7 @@ impl LuaVm {
         }
         th.state = ThreadState::Ready;
         // Take thread temporarily out of `self.threads` so native calls can inspect/mutate `self`.
-        let mut th = std::mem::replace(th, Thread::new(tid));
+        let mut th = std::mem::replace(th, Thread::new());
         let prev_cur = self.current_thread.replace(tid);
 
         // If resuming from a yield (`WaitSeconds`/`WaitTicks`), push the expected Nil results.
@@ -1240,7 +1427,18 @@ impl LuaVm {
                         };
                         self.deliver_results(th, vec![Val::Bool(false), Val::Str(msg)], pframe.want_results);
                     } else {
-                        return Err(err);
+                        let annotated = match err {
+                            VmError::Runtime(msg) => {
+                                let proto = &self.protos[proto_id as usize];
+                                if !msg.contains("(pc=") {
+                                    VmError::Runtime(format!("{}(pc={pc}): {msg}", proto.name))
+                                } else {
+                                    VmError::Runtime(msg)
+                                }
+                            }
+                            other => other,
+                        };
+                        return Err(annotated);
                     }
                 }
             }
@@ -1568,12 +1766,10 @@ impl LuaVm {
                 let init = th.stack[lb]
                     .as_f64()
                     .ok_or_else(|| VmError::Runtime("'for' initial value must be a number".into()))?;
-                let limit = th.stack[lb + 1]
-                    .as_f64()
-                    .ok_or_else(|| VmError::Runtime("'for' limit must be a number".into()))?;
-                let step = th.stack[lb + 2]
-                    .as_f64()
-                    .ok_or_else(|| VmError::Runtime("'for' step must be a number".into()))?;
+                let limit =
+                    th.stack[lb + 1].as_f64().ok_or_else(|| VmError::Runtime("'for' limit must be a number".into()))?;
+                let step =
+                    th.stack[lb + 2].as_f64().ok_or_else(|| VmError::Runtime("'for' step must be a number".into()))?;
                 th.stack[lb] = Val::num(init - step);
                 th.stack[lb + 1] = Val::num(limit);
                 th.stack[lb + 2] = Val::num(step);
@@ -1648,6 +1844,7 @@ impl LuaVm {
         Ok(OpFlow::Continue)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_for_in_results(
         &mut self,
         th: &mut Thread,
@@ -1877,10 +2074,7 @@ impl LuaVm {
                 return Ok(OpFlow::Continue);
             }
             let mt = self.get_metatable(tid);
-            let ni = mt
-                .and_then(|m| self.tables.get(m as usize))
-                .map(|m| m.get_str("__newindex"))
-                .unwrap_or(Val::Nil);
+            let ni = mt.and_then(|m| self.tables.get(m as usize)).map(|m| m.get_str("__newindex")).unwrap_or(Val::Nil);
             match ni {
                 Val::Nil => {
                     self.rawset(tid, key, val)?;
@@ -1952,11 +2146,7 @@ impl LuaVm {
             (Val::Num(x), Val::Num(y)) => f_num(*x, *y),
             (Val::Str(x), Val::Str(y)) => f_str(x, y),
             _ => {
-                return Err(VmError::Runtime(format!(
-                    "attempt to compare {} with {}",
-                    a.type_name(),
-                    b.type_name()
-                )));
+                return Err(VmError::Runtime(format!("attempt to compare {} with {}", a.type_name(), b.type_name())));
             }
         };
         th.stack.push(Val::Bool(res));
@@ -2063,11 +2253,8 @@ impl LuaVm {
                 } else {
                     let idx = a0.as_i64().unwrap_or(1);
                     let rest = &args[1.min(args.len())..];
-                    let pos = if idx < 0 {
-                        (rest.len() as i64 + idx).max(0) as usize
-                    } else {
-                        (idx - 1).max(0) as usize
-                    };
+                    let pos =
+                        if idx < 0 { (rest.len() as i64 + idx).max(0) as usize } else { (idx - 1).max(0) as usize };
                     Ok(NativeResult::Values(rest.get(pos..).unwrap_or(&[]).to_vec()))
                 }
             }
@@ -2108,7 +2295,9 @@ impl LuaVm {
             }
             NAT_GETFENV => {
                 let out = match a0 {
-                    Val::Func(c) => self.closures.get(c as usize).map(|cl| Val::Table(cl.env)).unwrap_or(Val::Table(self.globals)),
+                    Val::Func(c) => {
+                        self.closures.get(c as usize).map(|cl| Val::Table(cl.env)).unwrap_or(Val::Table(self.globals))
+                    }
                     _ => Val::Table(self.globals),
                 };
                 Ok(NativeResult::Values(vec![out]))
@@ -2455,7 +2644,8 @@ impl LuaVm {
         if depth > 32 {
             return Ok(Val::Table(tid));
         }
-        let pairs: Vec<(Val, Val)> = self.tables[tid as usize].map.iter().map(|(k, v)| (k.to_val(), v.clone())).collect();
+        let pairs: Vec<(Val, Val)> =
+            self.tables[tid as usize].map.iter().map(|(k, v)| (k.to_val(), v.clone())).collect();
         let mt = self.tables[tid as usize].metatable;
         let out = self.alloc_table()?;
         self.set_metatable(out, mt);
@@ -2577,8 +2767,8 @@ fn lua_string_format(fmt: &str, args: &[Val]) -> Result<String, VmError> {
         if i >= bytes.len() {
             break;
         }
-        let spec = bytes[i] as char;
-        i += 1;
+        let spec = fmt[i..].chars().next().unwrap();
+        i += spec.len_utf8();
         let arg = args.get(ai).cloned().unwrap_or(Val::Nil);
         ai += 1;
         let formatted = match spec {
@@ -2596,13 +2786,8 @@ fn lua_string_format(fmt: &str, args: &[Val]) -> Result<String, VmError> {
             }
             'g' | 'G' => fmt_lua_num(arg.as_f64().unwrap_or(0.0)),
             's' => {
-                let mut s = arg.to_lua_string();
-                if let Some(p) = prec
-                    && s.len() > p
-                {
-                    s.truncate(p);
-                }
-                s
+                let s = arg.to_lua_string();
+                if let Some(p) = prec { s.chars().take(p).collect() } else { s }
             }
             'q' => format!("{:?}", arg.to_lua_string()),
             'c' => ((arg.as_i64().unwrap_or(0) & 0xFF) as u8 as char).to_string(),
@@ -2649,11 +2834,14 @@ fn lua_string_find(s: &str, pat: &str, init: i64, plain: bool) -> Vec<Val> {
     if start > bytes.len() {
         return vec![Val::Nil];
     }
-    if plain || !pat.bytes().any(|b| matches!(b, b'^' | b'$' | b'%' | b'.' | b'[' | b'(' | b'*' | b'+' | b'-' | b'?'))
-    {
-        if let Some(pos) = s[start..].find(pat) {
+    if plain || !pat.bytes().any(|b| matches!(b, b'^' | b'$' | b'%' | b'.' | b'[' | b'(' | b'*' | b'+' | b'-' | b'?')) {
+        let pb = pat.as_bytes();
+        if pb.is_empty() {
+            return vec![Val::num((start + 1) as f64), Val::num(start as f64)];
+        }
+        if let Some(pos) = bytes[start..].windows(pb.len()).position(|w| w == pb) {
             let s1 = start + pos + 1;
-            let e1 = start + pos + pat.len();
+            let e1 = start + pos + pb.len();
             return vec![Val::num(s1 as f64), Val::num(e1 as f64)];
         }
         return vec![Val::Nil];
@@ -2681,16 +2869,20 @@ fn lua_string_gsub(s: &str, pat: &str, repl: &str, limit: Option<usize>) -> Resu
         let mut out = String::new();
         let mut count = 0usize;
         let mut rest = s;
+        if pat.is_empty() {
+            if max_n > 0 {
+                out.push_str(repl);
+                count += 1;
+            }
+            out.push_str(s);
+            return Ok((out, count));
+        }
         while count < max_n {
             if let Some(pos) = rest.find(pat) {
                 out.push_str(&rest[..pos]);
                 out.push_str(repl);
                 count += 1;
-                let adv = pos + pat.len().max(1);
-                rest = &rest[adv.min(rest.len())..];
-                if pat.is_empty() {
-                    break;
-                }
+                rest = &rest[pos + pat.len()..];
             } else {
                 break;
             }
@@ -2783,14 +2975,7 @@ fn match_single(ch: u8, p: &[u8], pi: usize) -> (bool, usize) {
     }
 }
 
-fn pat_match(
-    s: &[u8],
-    si: usize,
-    p: &[u8],
-    pi: usize,
-    caps: &mut Vec<(usize, usize)>,
-    depth: usize,
-) -> Option<usize> {
+fn pat_match(s: &[u8], si: usize, p: &[u8], pi: usize, caps: &mut Vec<(usize, usize)>, depth: usize) -> Option<usize> {
     if depth > 64 {
         return None;
     }
@@ -3134,9 +3319,8 @@ fn lex(src: &str) -> Result<Vec<Tok>, VmError> {
                     }
                 }
                 let ns = &src[start..pos];
-                let val = ns
-                    .parse::<f64>()
-                    .map_err(|_| VmError::Parse(format!("line {tok_line}: bad number '{ns}'")))?;
+                let val =
+                    ns.parse::<f64>().map_err(|_| VmError::Parse(format!("line {tok_line}: bad number '{ns}'")))?;
                 out.push(Tok { kind: TokKind::Num(val), line: tok_line });
             }
             continue;
@@ -3317,7 +3501,6 @@ fn lex(src: &str) -> Result<Vec<Tok>, VmError> {
 struct LocalVar {
     name: String,
     slot: u16,
-    scope_depth: u32,
     is_captured: bool,
     /// Instruction indices where this local was accessed as plain `GetLocal`/`SetLocal`, patched
     /// to `GetBoxedLocal`/`SetBoxedLocal` if a nested closure later captures it.
@@ -3428,7 +3611,6 @@ impl FuncCompiler {
         self.locals.push(LocalVar {
             name,
             slot,
-            scope_depth: self.scope_depth,
             is_captured: false,
             get_sites: Vec::new(),
             set_sites: Vec::new(),
@@ -4329,11 +4511,10 @@ impl<'a> Parser<'a> {
     }
 
     fn set_last_call_want(&mut self, new_want: u16) {
-        if let Some(op) = self.f().code.last_mut() {
-            match op {
-                Op::Call { want, .. } | Op::CallMulti { want, .. } | Op::GetVararg { want } => *want = new_want,
-                _ => {}
-            }
+        if let Some(Op::Call { want, .. } | Op::CallMulti { want, .. } | Op::GetVararg { want }) =
+            self.f().code.last_mut()
+        {
+            *want = new_want;
         }
     }
 
@@ -4528,7 +4709,11 @@ impl<'a> Parser<'a> {
                 self.expect(&TokKind::RParen)?;
             }
             other => {
-                return Err(VmError::Parse(format!("line {}: unexpected token {:?} in expression", self.line(), other)));
+                return Err(VmError::Parse(format!(
+                    "line {}: unexpected token {:?} in expression",
+                    self.line(),
+                    other
+                )));
             }
         }
 
@@ -4836,8 +5021,7 @@ mod tests {
 
     #[test]
     fn sandbox_enforces_instruction_budget_memory_and_stack_depth() {
-        let mut limits = Limits::default();
-        limits.step_budget = 5_000;
+        let limits = Limits { step_budget: 5_000, ..Limits::default() };
         let mut vm = LuaVm::new(1, limits);
         let cl = vm.compile("while true do end", "<inf>", vm.globals).unwrap();
         let mut h = TestHost { log: Vec::new() };
@@ -4845,9 +5029,7 @@ mod tests {
 
         // Memory bomb via string concatenation.
         let mut vm2 = LuaVm::new(1, Limits { max_heap_bytes: 256 * 1024, ..Limits::default() });
-        let cl2 = vm2
-            .compile("local s = 'aaaaaaaa'; for i = 1, 30 do s = s .. s end", "<mem>", vm2.globals)
-            .unwrap();
+        let cl2 = vm2.compile("local s = 'aaaaaaaa'; for i = 1, 30 do s = s .. s end", "<mem>", vm2.globals).unwrap();
         assert!(matches!(vm2.call_sync(Val::Func(cl2), Vec::new(), &mut h), Err(VmError::MemoryLimit(_))));
 
         // Recursion bomb.

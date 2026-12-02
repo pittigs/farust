@@ -4694,6 +4694,36 @@ impl ApplicationHandler for PlayApp {
                         st.dirty_dynamic = true;
                     }
                 }
+                // Phase 99: custom map-script announcements and unsupported-call / disable notices.
+                if let Some(ms) = self.session.world.map_script() {
+                    let anns = ms.announcements();
+                    if anns.len() > self.session.ui.script_announced {
+                        if let Some((_, text)) = anns.last() {
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty() {
+                                self.session.status_banner = trimmed.to_string();
+                            }
+                        }
+                        self.session.ui.script_announced = anns.len();
+                    }
+                    let rep = ms.report();
+                    if let Some(ref reason) = rep.disabled_reason
+                        && !self.session.ui.script_warned_disabled
+                    {
+                        self.session.ui.script_warned_disabled = true;
+                        let msg = format!("Map script disabled: {reason}");
+                        eprintln!("[mapscript] {msg}");
+                        self.session.status_banner = msg;
+                    } else if rep.unsupported_calls.len() > self.session.ui.script_warned_unsup {
+                        self.session.ui.script_warned_unsup = rep.unsupported_calls.len();
+                        let names: Vec<&str> = rep.unsupported_calls.keys().take(4).map(String::as_str).collect();
+                        eprintln!(
+                            "[mapscript] {} unsupported script call(s): {}",
+                            rep.unsupported_calls.len(),
+                            names.join(", ")
+                        );
+                    }
+                }
                 // Phase 34: hide reclaimed trees / rocks (also restores them after a seek back).
                 let gone = self.session.world.props_gone();
                 if gone.len() != st.props_hidden && st.props_filtered_at.elapsed().as_secs_f32() >= 1.0 {

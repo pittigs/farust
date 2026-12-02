@@ -70,18 +70,30 @@ impl ReplayHeader {
 
     /// The tick-0 world this header describes (map, mods and rules checked; options and
     /// mission installed), as [`Replay::verify`] and `farust desync-bisect` re-simulate it.
-    pub fn build_world(&self, catalog: Catalog, map: &MapContext, what: &str) -> Result<Skirmish, String> {
+    pub fn build_world(&self, mut catalog: Catalog, map: &MapContext, what: &str) -> Result<Skirmish, String> {
         if !map.map_id.eq_ignore_ascii_case(&self.map_id) {
             return Err(format!("{what}: map '{}' does not match loaded map '{}'", self.map_id, map.map_id));
         }
         crate::mods::check_match(&self.mods, &catalog.mods, what)?;
         self.check_rules(what)?;
+        let use_map_script =
+            self.mission.is_none() && self.mode.is_none() && crate::map_script::map_has_custom_script(map);
+        if use_map_script {
+            crate::map_script::preload_map_unit_types(map, &mut catalog);
+        }
         let mut world =
             Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &self.setups, self.seed)?;
         world.attach_map(map);
         world.set_options(self.options);
         self.apply_mission(&mut world, map)?;
         crate::game_mode::install_source(self.mode.as_deref(), &mut world, Some(map))?;
+        if use_map_script {
+            crate::map_script::MapScriptRuntime::install_for_world(
+                &mut world,
+                map,
+                &std::collections::BTreeMap::new(),
+            )?;
+        }
         Ok(world)
     }
 

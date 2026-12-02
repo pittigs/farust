@@ -109,7 +109,10 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// v26 (Phase 103): the handshake carries the game options (victory condition, unit cap,
 /// share condition) and the game mode source; the lobby state carries the options and the
 /// mode id / name. Sim rules v19.
-pub const PROTOCOL_VERSION: u32 = 26;
+/// v27 (Phase 99): custom-map `_script.lua` compatibility subset (sandboxed deterministic
+/// Lua VM stepped inside the sim tick; `map_hash` already covers map scripts and modules).
+/// Sim rules v22.
+pub const PROTOCOL_VERSION: u32 = 27;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -3454,7 +3457,7 @@ fn format_status(n: &NetPlay) -> String {
 
 /// Builds the deterministic world every peer simulates from the handshake.
 pub fn world_from_handshake(
-    catalog: crate::skirmish::Catalog,
+    mut catalog: crate::skirmish::Catalog,
     map: &crate::skirmish::MapContext,
     hs: &Handshake,
 ) -> Result<Skirmish, String> {
@@ -3463,6 +3466,11 @@ pub fn world_from_handshake(
     }
     // Phase 122: mod factions must be the same definitions on every peer.
     crate::faction::verify_wire(&catalog, &hs.factions)?;
+    let use_map_script =
+        hs.mission.is_none() && hs.game_mode.is_none() && crate::map_script::map_has_custom_script(map);
+    if use_map_script {
+        crate::map_script::preload_map_unit_types(map, &mut catalog);
+    }
     let mut world = Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &hs.setups, hs.seed)?;
     world.attach_map(map);
     // Phase 70: a co-op operation installs its script (victory condition, starting units,
@@ -3473,6 +3481,13 @@ pub fn world_from_handshake(
         // Phase 103: skirmish options and game mode (the setups already hold its wave army).
         world.set_options(hs.options);
         crate::game_mode::install_source(hs.game_mode.as_deref(), &mut world, Some(map))?;
+        if use_map_script {
+            crate::map_script::MapScriptRuntime::install_for_world(
+                &mut world,
+                map,
+                &std::collections::BTreeMap::new(),
+            )?;
+        }
     }
     Ok(world)
 }
@@ -3483,7 +3498,7 @@ pub fn handshake_mission(hs: &Handshake) -> Result<Option<crate::mission::Missio
     hs.mission.as_deref().map(crate::mission::Mission::parse).transpose().map_err(|e| format!("co-op mission: {e}"))
 }
 
-/// Phase 70: loads the campaign / civilian blueprints a co-op mission references.
+/// Phase 70/99: loads the campaign / civilian blueprints a co-op mission or custom map script references.
 pub fn ensure_handshake_types(
     catalog: &mut crate::skirmish::Catalog,
     game_dir: &std::path::Path,
@@ -3491,7 +3506,18 @@ pub fn ensure_handshake_types(
 ) -> Result<(), String> {
     match handshake_mission(hs)? {
         Some(m) => m.ensure_catalog_types(catalog, game_dir),
-        None => Ok(()),
+        None => {
+            if hs.game_mode.is_none()
+                && let Some(dir) = hs.map_dir.as_deref()
+            {
+                for id in crate::map_script::scan_map_referenced_unit_ids(dir) {
+                    if catalog.get(&id).is_none() {
+                        let _ = catalog.ensure_mission_types(game_dir, &[id]);
+                    }
+                }
+            }
+            Ok(())
+        }
     }
 }
 

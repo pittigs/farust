@@ -759,11 +759,7 @@ pub const RULES_VERSION: u32 = 22;
 #[derive(Debug, Clone)]
 pub struct ScriptUnitDeath {
     pub id: UnitId,
-    pub army: ArmyId,
-    pub killer_army: Option<ArmyId>,
     pub killer_unit: Option<UnitId>,
-    pub type_id: String,
-    pub pos: (i64, i64),
 }
 
 /// Phase 99: pairwise diplomatic relation stored in `Skirmish::alliances`.
@@ -4164,7 +4160,7 @@ impl Skirmish {
         if a == b || (a as usize) >= self.armies.len() || (b as usize) >= self.armies.len() {
             return;
         }
-        let mat = self.alliances.get_or_insert_with(|| [[ALLIANCE_DEFAULT; MAX_ARMIES]; MAX_ARMIES]);
+        let mat = self.alliances.get_or_insert([[ALLIANCE_DEFAULT; MAX_ARMIES]; MAX_ARMIES]);
         mat[a as usize][b as usize] = rel;
         mat[b as usize][a as usize] = rel;
     }
@@ -4211,9 +4207,7 @@ impl Skirmish {
 
     /// Phase 99: whether `type_id` is build-restricted for `army`.
     pub fn is_build_restricted(&self, army: ArmyId, type_id: &str) -> bool {
-        self.build_restrictions
-            .get(&army)
-            .is_some_and(|set| set.contains(&type_id.to_ascii_uppercase()))
+        self.build_restrictions.get(&army).is_some_and(|set| set.contains(&type_id.to_ascii_uppercase()))
     }
 
     /// Phase 99: clears map mass & hydro points (when a script overrides `ScenarioUtils.CreateResources`).
@@ -4237,7 +4231,13 @@ impl Skirmish {
     }
 
     /// Phase 99: spawns a unit for a map script with clamping & initial heading.
-    pub fn script_spawn_unit(&mut self, army: ArmyId, type_id: &str, pos: (i64, i64), heading_mrad: i64) -> Option<UnitId> {
+    pub fn script_spawn_unit(
+        &mut self,
+        army: ArmyId,
+        type_id: &str,
+        pos: (i64, i64),
+        heading_mrad: i64,
+    ) -> Option<UnitId> {
         if (army as usize) >= self.armies.len() {
             return None;
         }
@@ -4250,11 +4250,7 @@ impl Skirmish {
             if self.catalog.get(&up).is_some() {
                 up
             } else {
-                self.catalog
-                    .types
-                    .values()
-                    .find(|t| t.id.eq_ignore_ascii_case(type_id))
-                    .map(|t| t.id.clone())?
+                self.catalog.types.values().find(|t| t.id.eq_ignore_ascii_case(type_id)).map(|t| t.id.clone())?
             }
         };
         let id = self.spawn_unit(army, &resolved, p)?;
@@ -5987,7 +5983,11 @@ impl Skirmish {
                         && (self.catalog.faction_can_produce(fi, &unit_type)
                             || self.catalog.builder_can_produce(&u.type_id, &unit_type))
                 });
-                if !ok || count == 0 || self.at_unit_cap(army) || (!self.scripting && self.is_build_restricted(army, &unit_type)) {
+                if !ok
+                    || count == 0
+                    || self.at_unit_cap(army)
+                    || (!self.scripting && self.is_build_restricted(army, &unit_type))
+                {
                     return false;
                 }
                 if let Some(u) = self.units.get_mut(&factory) {
@@ -10668,14 +10668,7 @@ impl Skirmish {
                 }
             };
             if died && track_script_deaths {
-                self.script_unit_deaths.push(ScriptUnitDeath {
-                    id: *id,
-                    army,
-                    killer_army: killer,
-                    killer_unit,
-                    type_id: type_id.clone(),
-                    pos: (pos.x, pos.y),
-                });
+                self.script_unit_deaths.push(ScriptUnitDeath { id: *id, killer_unit });
             }
             if died && naval {
                 self.naval_lost += 1;
@@ -10865,12 +10858,43 @@ impl Skirmish {
         let mut distinct_teams: Vec<u8> = alive_armies.iter().map(|&(_, t)| t).collect();
         distinct_teams.sort_unstable();
         distinct_teams.dedup();
-        self.result = match distinct_teams.len() {
-            _ if victory == VictoryCondition::Sandbox => None,
-            0 => Some(GameResult::Draw),
-            1 => Some(GameResult::Victory(alive_armies[0].0)),
-            _ => None,
-        };
+        if has_map_script {
+            let mut total_player_teams: Vec<u8> =
+                self.armies.iter().filter(|a| !self.is_scripted_army(a.id)).map(|a| a.team).collect();
+            total_player_teams.sort_unstable();
+            total_player_teams.dedup();
+            if total_player_teams.len() <= 1 {
+                // Single-team co-op / survival map: players win only via script EndGame/OnVictory;
+                // players lose immediately when all non-scripted player armies are defeated.
+                if alive_armies.is_empty() && victory != VictoryCondition::Sandbox {
+                    let p0 = self.armies.iter().find(|a| !self.is_scripted_army(a.id)).map(|a| a.id).unwrap_or(0);
+                    let enemy = self
+                        .armies
+                        .iter()
+                        .find(|a| self.is_scripted_army(a.id) && !a.defeated && self.are_enemies(p0, a.id))
+                        .or_else(|| self.armies.iter().find(|a| self.is_scripted_army(a.id) && !a.defeated))
+                        .map(|a| a.id);
+                    self.result = Some(match enemy {
+                        Some(e) => GameResult::Victory(e),
+                        None => GameResult::Draw,
+                    });
+                }
+            } else {
+                self.result = match distinct_teams.len() {
+                    _ if victory == VictoryCondition::Sandbox => None,
+                    0 => Some(GameResult::Draw),
+                    1 => Some(GameResult::Victory(alive_armies[0].0)),
+                    _ => None,
+                };
+            }
+        } else {
+            self.result = match distinct_teams.len() {
+                _ if victory == VictoryCondition::Sandbox => None,
+                0 => Some(GameResult::Draw),
+                1 => Some(GameResult::Victory(alive_armies[0].0)),
+                _ => None,
+            };
+        }
     }
 
     // ----- hashing -------------------------------------------------------------
@@ -11031,7 +11055,8 @@ impl Skirmish {
                 m(&mut h, row);
             }
         }
-        if !self.build_restrictions.is_empty() || self.script_ignore_unit_cap != 0 || !self.script_army_caps.is_empty() {
+        if !self.build_restrictions.is_empty() || self.script_ignore_unit_cap != 0 || !self.script_army_caps.is_empty()
+        {
             m(&mut h, b"P99R");
             m(&mut h, &self.script_ignore_unit_cap.to_le_bytes());
             for (&a, &c) in &self.script_army_caps {

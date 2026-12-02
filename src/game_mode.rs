@@ -1092,8 +1092,11 @@ impl ModeRuntime {
 
 /// Phase 103: builds a skirmish world in `mode` — `setups` are the lobby armies (the mode
 /// may ally them and append its wave army), options as chosen, the mode installed.
+/// Phase 99: when no custom game mode is active and the map carries a non-trivial custom
+/// `_script.lua`, prepares extra/co-op armies, preloads referenced blueprints, and installs
+/// the sandboxed map-script runtime.
 pub fn build_world(
-    catalog: Catalog,
+    mut catalog: Catalog,
     map: &MapContext,
     mut setups: Vec<ArmySetup>,
     seed: u64,
@@ -1102,6 +1105,14 @@ pub fn build_world(
 ) -> Result<Skirmish, String> {
     if let Some(m) = mode {
         m.prepare_setups(&mut setups, &catalog, map)?;
+    } else if crate::map_script::map_has_custom_script(map) {
+        let prepared = crate::map_script::prepare_for_map(map, &setups, &mut catalog);
+        let mut w =
+            Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &prepared.setups, seed)?;
+        w.attach_map(map);
+        w.set_options(options);
+        crate::map_script::MapScriptRuntime::install(&mut w, map, &prepared, &BTreeMap::new())?;
+        return Ok(w);
     }
     let mut w = Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &setups, seed)?;
     w.attach_map(map);
@@ -1115,10 +1126,18 @@ pub fn build_world(
 /// Phase 103: applies the handshake's game mode to its armies (once, on the host, before the
 /// handshake is sent): survival allies the players and appends the wave army; the peer list
 /// is unchanged (the wave army comes after every player and AI slot).
+/// Phase 99: when no game mode or mission overrides the map and the map has a custom
+/// `_script.lua`, appends its `ExtraArmies` / co-op armies to `hs.setups` so every peer
+/// builds the exact same army table.
 pub fn prepare_handshake(hs: &mut crate::net::Handshake, catalog: &Catalog, map: &MapContext) -> Result<(), String> {
     if let Some(src) = &hs.game_mode {
         let m = GameMode::parse(src).map_err(|e| format!("game mode: {e}"))?;
         m.prepare_setups(&mut hs.setups, catalog, map)?;
+        hs.factions = crate::faction::catalog_wire_entries(catalog, hs.setups.iter().map(|s| s.faction));
+    } else if hs.mission.is_none() && crate::map_script::map_has_custom_script(map) {
+        let mut scratch = catalog.clone();
+        let prepared = crate::map_script::prepare_for_map(map, &hs.setups, &mut scratch);
+        hs.setups = prepared.setups;
         hs.factions = crate::faction::catalog_wire_entries(catalog, hs.setups.iter().map(|s| s.faction));
     }
     Ok(())

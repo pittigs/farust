@@ -210,6 +210,10 @@ pub struct UiState {
     pub nis_skipped: Option<u64>,
     /// Phase 67: mission phase changes already announced.
     pub mission_phases: usize,
+    /// Phase 99: map-script announcements & unsupported/disabled notices already surfaced.
+    pub script_announced: usize,
+    pub script_warned_unsup: usize,
+    pub script_warned_disabled: bool,
     // ----- Phase 100 interface parity -----
     /// Live Ctrl modifier (selection-grid Ctrl+click).
     pub ctrl_held: bool,

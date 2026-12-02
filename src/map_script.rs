@@ -135,6 +135,14 @@ const N_UNIT_WPN_ADD_DMG: NativeId = HOST_NATIVE_BASE + 105;
 const N_UNIT_WPN_SET_ROF: NativeId = HOST_NATIVE_BASE + 106;
 const N_UNIT_NOOP: NativeId = HOST_NATIVE_BASE + 107;
 const N_UNIT_GET_HEADING: NativeId = HOST_NATIVE_BASE + 108;
+const N_UNIT_GET_POS_XYZ: NativeId = HOST_NATIVE_BASE + 109;
+const N_UNIT_GET_LAYER: NativeId = HOST_NATIVE_BASE + 110;
+const N_UNIT_IS_STATE: NativeId = HOST_NATIVE_BASE + 111;
+const N_UNIT_GET_PROD_MASS: NativeId = HOST_NATIVE_BASE + 112;
+const N_UNIT_GET_PROD_ENGY: NativeId = HOST_NATIVE_BASE + 113;
+const N_UNIT_GET_CONS_MASS: NativeId = HOST_NATIVE_BASE + 114;
+const N_UNIT_GET_CONS_ENGY: NativeId = HOST_NATIVE_BASE + 115;
+const N_UNIT_WPN_GET_BP: NativeId = HOST_NATIVE_BASE + 116;
 
 // Brain methods
 const N_BRAIN_GET_INDEX: NativeId = HOST_NATIVE_BASE + 120;
@@ -183,7 +191,7 @@ pub struct ScriptObjective {
 }
 
 /// Summary report for CLI / UI inspection (`farust mapscript check|report`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ScriptReport {
     pub map_id: String,
     pub has_custom_script: bool,
@@ -194,6 +202,12 @@ pub struct ScriptReport {
     pub thread_errors: Vec<String>,
     pub announcements: Vec<(u64, String)>,
     pub objectives: Vec<ScriptObjective>,
+}
+
+impl ScriptReport {
+    pub fn unsupported_total(&self) -> u64 {
+        self.unsupported_calls.values().map(|&c| u64::from(c)).sum()
+    }
 }
 
 /// Returns `true` when `src` is a trivial stock/RMG skirmish script (only imports
@@ -338,10 +352,9 @@ fn extract_bp_ids(bytes: &[u8], out: &mut BTreeSet<String>) {
             && matches!(s[1].to_ascii_lowercase(), b'a' | b'e' | b'r' | b's' | b'c' | b'b')
             && matches!(s[2].to_ascii_lowercase(), b'a' | b'b' | b'l' | b's' | b'c' | b'd')
             && s[3..7].iter().all(u8::is_ascii_digit)
+            && let Ok(txt) = std::str::from_utf8(s)
         {
-            if let Ok(txt) = std::str::from_utf8(s) {
-                out.insert(txt.to_ascii_uppercase());
-            }
+            out.insert(txt.to_ascii_uppercase());
         }
     }
 }
@@ -356,15 +369,79 @@ pub struct PreparedMapScript {
     pub has_script: bool,
 }
 
+/// Preloads any non-roster civilian/campaign unit blueprints referenced by a custom map's `.lua` files.
+pub fn preload_map_unit_types(map: &MapContext, catalog: &mut Catalog) {
+    let Some(info) = map.script_info.as_ref() else {
+        return;
+    };
+    for id in scan_map_referenced_unit_ids(&info.map_dir) {
+        if catalog.get(&id).is_none() {
+            let _ = catalog.ensure_mission_types(&info.game_dir, &[id]);
+        }
+    }
+}
+
+/// Reconstructs a [`PreparedMapScript`] from an already-populated world's army list (used when
+/// replaying, loading a save, or constructing a lockstep multiplayer world from a handshake).
+pub fn prepared_from_world(world: &Skirmish, map: &MapContext) -> PreparedMapScript {
+    let has_script = map_has_custom_script(map);
+    let setups: Vec<ArmySetup> = world
+        .armies()
+        .iter()
+        .map(|a| ArmySetup { name: a.name.clone(), faction: a.faction, start: a.start, team: a.team })
+        .collect();
+    let army_names: Vec<String> = setups.iter().map(|s| s.name.clone()).collect();
+    if !has_script {
+        let pmask = (0..setups.len().min(MAX_ARMIES)).fold(0u16, |m, i| m | (1u16 << i));
+        return PreparedMapScript { setups, army_names, scripted_mask: 0, player_mask: pmask, has_script: false };
+    }
+    let info = map.script_info.as_ref().unwrap();
+    let is_coop =
+        info.scenario_type.eq_ignore_ascii_case("campaign_coop") || info.scenario_type.eq_ignore_ascii_case("campaign");
+    let mut scripted_mask = 0u16;
+    let mut player_mask = 0u16;
+    for (i, s) in setups.iter().enumerate().take(MAX_ARMIES) {
+        let lower = s.name.to_ascii_lowercase();
+        let is_extra = info.extra_armies.iter().any(|e| e.eq_ignore_ascii_case(&s.name));
+        let is_coop_npc = is_coop && !lower.starts_with("player") && !lower.starts_with("xplayer");
+        if is_extra || is_coop_npc {
+            scripted_mask |= 1u16 << i;
+        } else {
+            player_mask |= 1u16 << i;
+        }
+    }
+    PreparedMapScript { setups, army_names, scripted_mask, player_mask, has_script: true }
+}
+
+/// Sandboxed fuzzing entry point: compiles and executes untrusted Lua bytes under tight step,
+/// memory, table, thread, and recursion caps. Never panics or hangs.
+pub fn fuzz_lua_script(bytes: &[u8]) -> bool {
+    if bytes.len() > 256 * 1024 {
+        return false;
+    }
+    let src = String::from_utf8_lossy(bytes);
+    let limits =
+        Limits { step_budget: 1_500, max_heap_bytes: 128 * 1024, max_tables: 128, max_threads: 8, max_call_depth: 32 };
+    let mut vm = LuaVm::new(0xF022_9900, limits);
+    let Ok(cl) = vm.compile(&src, "<fuzz>", vm.globals) else {
+        return false;
+    };
+    struct FuzzHost;
+    impl NativeHost for FuzzHost {
+        fn call_native(&mut self, _vm: &mut LuaVm, _id: NativeId, _args: Vec<Val>) -> Result<NativeResult, VmError> {
+            Ok(NativeResult::Values(Vec::new()))
+        }
+    }
+    let mut host = FuzzHost;
+    let _ = vm.call_sync(Val::Func(cl), Vec::new(), &mut host);
+    true
+}
+
 /// Prepares `ArmySetup`s (appending `ExtraArmies` or co-op faction armies in `_scenario.lua` order)
 /// and preloads any extra blueprints referenced by the map script.
 ///
 /// When `map` has no custom `_script.lua`, returns `base_setups` untouched with `has_script = false`.
-pub fn prepare_for_map(
-    map: &MapContext,
-    base_setups: &[ArmySetup],
-    catalog: &mut Catalog,
-) -> PreparedMapScript {
+pub fn prepare_for_map(map: &MapContext, base_setups: &[ArmySetup], catalog: &mut Catalog) -> PreparedMapScript {
     if !map_has_custom_script(map) {
         let names = base_setups.iter().map(|s| s.name.clone()).collect();
         let pmask = (0..base_setups.len().min(MAX_ARMIES)).fold(0u16, |m, i| m | (1u16 << i));
@@ -379,12 +456,7 @@ pub fn prepare_for_map(
 
     let info = map.script_info.as_ref().unwrap();
     // Preload any civilian / campaign blueprints referenced by the map (ignore unknown typos).
-    let refs = scan_map_referenced_unit_ids(&info.map_dir);
-    for id in refs {
-        if catalog.get(&id).is_none() {
-            let _ = catalog.ensure_mission_types(&info.game_dir, &[id]);
-        }
-    }
+    preload_map_unit_types(map, catalog);
 
     let meta = scenario::parse_scenario_file(&info.scenario_path, &map.map_id).ok();
     let center = (map.size.0 / 2, map.size.1 / 2);
@@ -393,8 +465,8 @@ pub fn prepare_for_map(
     let mut scripted_mask = 0u16;
     let mut player_mask = 0u16;
 
-    let is_coop = info.scenario_type.eq_ignore_ascii_case("campaign_coop")
-        || info.scenario_type.eq_ignore_ascii_case("campaign");
+    let is_coop =
+        info.scenario_type.eq_ignore_ascii_case("campaign_coop") || info.scenario_type.eq_ignore_ascii_case("campaign");
 
     if is_coop && let Some(ref m) = meta {
         // Co-op scenario maps declare fixed army index order (`Player1`, `UEF`, `Civilian`, `Cybran`, ...).
@@ -660,7 +732,47 @@ impl MapScriptRuntime {
         Ok(report)
     }
 
+    /// Installs the map script on an already-constructed `world` (deriving scripted/player masks
+    /// from `world.armies()` and `map.script_info`). Used by replays, saves, and lockstep handshakes.
+    pub fn install_for_world(
+        world: &mut Skirmish,
+        map: &MapContext,
+        extra_options: &BTreeMap<String, String>,
+    ) -> Result<Option<ScriptReport>, String> {
+        if !map_has_custom_script(map) {
+            return Ok(None);
+        }
+        let prepared = prepared_from_world(world, map);
+        let rep = Self::install(world, map, &prepared, extra_options)?;
+        Ok(Some(rep))
+    }
+
+    /// Map script announcements recorded so far (`(tick, text)`).
+    pub fn announcements(&self) -> &[(u64, String)] {
+        &self.state.announcements
+    }
+
+    /// Compact HUD status line for scripted maps (disabled notice, unsupported-call warning, or
+    /// active objective / recent announcement).
+    pub fn status_line(&self) -> Option<String> {
+        if let Some(ref reason) = self.state.disabled_reason {
+            return Some(format!("MAP SCRIPT DISABLED: {reason}"));
+        }
+        let unsup = self.state.unsupported_calls.len();
+        if unsup > 0 {
+            let sample: Vec<&str> = self.state.unsupported_calls.keys().take(3).map(String::as_str).collect();
+            let more = if unsup > 3 { format!(" +{}", unsup - 3) } else { String::new() };
+            return Some(format!("MAP SCRIPT: {unsup} UNSUPPORTED ({}{more})", sample.join(", ")));
+        }
+        if let Some(obj) = self.state.objectives.iter().rev().find(|o| o.status == ScriptObjStatus::Active) {
+            return Some(format!("OBJECTIVE: {}", obj.title));
+        }
+        self.state.announcements.last().map(|(_, s)| format!("MAP SCRIPT: {}", s.trim()))
+    }
+
     /// Installs an inline Lua script (for unit tests and synthetic fixtures under `tests/`).
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     pub fn install_inline(
         world: &mut Skirmish,
         map_id: &str,
@@ -823,7 +935,21 @@ impl MapScriptRuntime {
             ("IssueDestroySelf", N_ISSUE_KILL_SELF),
             ("IssueKillSelf", N_ISSUE_KILL_SELF),
             ("IssueBuildMobile", N_ISSUE_BUILD_MOB),
+            ("IssueBuildAllMobile", N_ISSUE_BUILD_MOB),
             ("IssueFactoryRallyPoint", N_ISSUE_RALLY),
+            ("IssueClearFactoryCommands", N_ISSUE_CLEAR),
+            ("IssueFactoryAssist", N_ISSUE_GUARD),
+            ("IssueBuildFactory", N_UNIT_NOOP),
+            ("IssueReclaim", N_UNIT_NOOP),
+            ("IssueCapture", N_UNIT_NOOP),
+            ("IssueRepair", N_UNIT_NOOP),
+            ("IssueSacrifice", N_UNIT_NOOP),
+            ("IssueUpgrade", N_UNIT_NOOP),
+            ("IssueOverCharge", N_UNIT_NOOP),
+            ("IssueFormMove", N_ISSUE_MOVE),
+            ("IssueFormAggressiveMove", N_ISSUE_AGG_MOVE),
+            ("IssueFormPatrol", N_ISSUE_PATROL),
+            ("IssueFormAttack", N_ISSUE_ATTACK),
             ("EndGame", N_END_GAME),
             ("GetTerrainHeight", N_TERRAIN_HEIGHT),
             ("GetSurfaceHeight", N_SURFACE_HEIGHT),
@@ -864,7 +990,13 @@ impl MapScriptRuntime {
             ("GetAIBrain", N_UNIT_GET_BRAIN),
             ("GetBlueprint", N_UNIT_GET_BP),
             ("GetPosition", N_UNIT_GET_POS),
-            ("GetPositionXYZ", N_UNIT_GET_POS),
+            ("GetPositionXYZ", N_UNIT_GET_POS_XYZ),
+            ("GetCurrentLayer", N_UNIT_GET_LAYER),
+            ("IsUnitState", N_UNIT_IS_STATE),
+            ("GetProductionPerSecondMass", N_UNIT_GET_PROD_MASS),
+            ("GetProductionPerSecondEnergy", N_UNIT_GET_PROD_ENGY),
+            ("GetConsumptionPerSecondMass", N_UNIT_GET_CONS_MASS),
+            ("GetConsumptionPerSecondEnergy", N_UNIT_GET_CONS_ENGY),
             ("GetHealth", N_UNIT_GET_HP),
             ("GetMaxHealth", N_UNIT_GET_MAX_HP),
             ("GetHealthPercent", N_UNIT_GET_HP_PCT),
@@ -922,6 +1054,7 @@ impl MapScriptRuntime {
         self.vm.rawset_str(wp, "ChangeDamage", Val::Native(N_UNIT_WPN_SET_DMG))?;
         self.vm.rawset_str(wp, "AddDamageMod", Val::Native(N_UNIT_WPN_ADD_DMG))?;
         self.vm.rawset_str(wp, "ChangeRateOfFire", Val::Native(N_UNIT_WPN_SET_ROF))?;
+        self.vm.rawset_str(wp, "GetBlueprint", Val::Native(N_UNIT_WPN_GET_BP))?;
         self.vm.rawset_str(wp, "SetEnabled", Val::Native(N_UNIT_NOOP))?;
 
         // Brain prototype methods.
@@ -947,6 +1080,20 @@ impl MapScriptRuntime {
             ("GetCurrentUnits", N_BRAIN_GET_CUR_UNITS),
             ("SetResourceSharing", N_UNIT_NOOP),
             ("DisbandPlatoon", N_UNIT_NOOP),
+            ("BuildPlatoon", N_UNIT_NOOP),
+            ("BuildUnit", N_UNIT_NOOP),
+            ("GetAvailableFactories", N_BRAIN_GET_UNITS),
+            ("PlatoonExists", N_UNIT_NOOP),
+            ("GetPlatoonUniquelyNamed", N_UNIT_NOOP),
+            ("GetUnitsAroundPoint", N_BRAIN_GET_UNITS),
+            ("GetNumUnitsAroundPoint", N_BRAIN_GET_CUR_UNITS),
+            ("SetCurrentPlan", N_UNIT_NOOP),
+            ("SetCurrentEnemy", N_UNIT_NOOP),
+            ("SetArmyShowScore", N_UNIT_NOOP),
+            ("GiveAllResources", N_UNIT_NOOP),
+            ("OnPlayCommanderUnderAttackVO", N_UNIT_NOOP),
+            ("OnPlayNoStagingPlatformsVO", N_UNIT_NOOP),
+            ("OnPlayBusyStagingPlatformsVO", N_UNIT_NOOP),
         ];
         for &(name, id) in brain_methods {
             self.vm.rawset_str(bp, name, Val::Native(id))?;
@@ -1020,9 +1167,14 @@ impl MapScriptRuntime {
         self.vm.rawset_str(g, "__unit_proto", Val::Nil)?;
 
         // Register virtual standard FA modules in `module_cache`.
-        self.register_virtual_module(world, "/lua/sim/scenarioutilities.lua", SCENARIO_UTILS_LUA, Some(self.state.scenario_utils_tbl))?;
-        self.register_virtual_module(world, "/lua/scenarioframework.lua", SCENARIO_FRAMEWORK_LUA, None)?;
+        self.register_virtual_module(
+            world,
+            "/lua/sim/scenarioutilities.lua",
+            SCENARIO_UTILS_LUA,
+            Some(self.state.scenario_utils_tbl),
+        )?;
         self.register_virtual_module(world, "/lua/simobjectives.lua", SIM_OBJECTIVES_LUA, None)?;
+        self.register_virtual_module(world, "/lua/scenarioframework.lua", SCENARIO_FRAMEWORK_LUA, None)?;
         self.register_virtual_module(world, "/lua/utilities.lua", UTILITIES_LUA, None)?;
         self.register_virtual_module(world, "/lua/scenarioplatoonai.lua", SCENARIO_PLATOON_AI_LUA, None)?;
         self.register_virtual_module(world, "/lua/ai/opai/basemanager.lua", BASE_MANAGER_LUA, None)?;
@@ -1033,10 +1185,14 @@ impl MapScriptRuntime {
         self.register_virtual_module(world, "/lua/tauntmanager.lua", TAUNT_MANAGER_LUA, None)?;
         self.register_virtual_module(world, "/lua/effecttemplates.lua", EFFECT_TEMPLATES_LUA, None)?;
         if let Some(&et_tid) = self.state.module_cache.get("/lua/effecttemplates.lua") {
-            let empty_tbl = self.vm.alloc_table()?;
-            let mt = self.vm.alloc_table()?;
-            self.vm.rawset_str(mt, "__index", Val::Table(empty_tbl))?;
-            self.vm.set_metatable(et_tid, Some(mt));
+            let fn_cl = self.vm.compile("return function(t, k) return {} end", "<et-mt>", g)?;
+            let mut host = ScriptHost { state: &mut self.state, world };
+            let ret = self.vm.call_sync(Val::Func(fn_cl), Vec::new(), &mut host)?;
+            if let Some(idx_fn) = ret.into_iter().next() {
+                let mt = self.vm.alloc_table()?;
+                self.vm.rawset_str(mt, "__index", idx_fn)?;
+                self.vm.set_metatable(et_tid, Some(mt));
+            }
         }
         self.register_virtual_module(world, "/lua/victory.lua", VICTORY_LUA, None)?;
         self.register_virtual_module(world, "/lua/sim/entity.lua", ENTITY_LUA, None)?;
@@ -1092,9 +1248,8 @@ impl MapScriptRuntime {
     }
 
     fn run_init(&mut self, world: &mut Skirmish, info: &MapScriptInfo, script_src: &str) {
-        let scen_src = std::fs::read(&info.scenario_path)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default();
+        let scen_src =
+            std::fs::read(&info.scenario_path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let save_src = info
             .save_path
             .as_deref()
@@ -1138,11 +1293,8 @@ impl MapScriptRuntime {
                 if self.vm.call_sync(Val::Func(cl), Vec::new(), &mut host).is_ok()
                     && let Val::Table(src_info) = self.vm.rawget(env, &Val::Str("ScenarioInfo".into()))
                 {
-                    let pairs: Vec<(Val, Val)> = self.vm.tables[src_info as usize]
-                        .map
-                        .iter()
-                        .map(|(k, v)| (k.to_val(), v.clone()))
-                        .collect();
+                    let pairs: Vec<(Val, Val)> =
+                        self.vm.tables[src_info as usize].map.iter().map(|(k, v)| (k.to_val(), v.clone())).collect();
                     for (k, v) in pairs {
                         let _ = self.vm.rawset(self.state.scenario_info_tbl, k, v);
                     }
@@ -1157,7 +1309,8 @@ impl MapScriptRuntime {
                 let mut host = ScriptHost { state: &mut self.state, world: w };
                 if self.vm.call_sync(Val::Func(cl), Vec::new(), &mut host).is_ok()
                     && let Val::Table(opt_list) = self.vm.rawget(env, &Val::Str("options".into()))
-                    && let Val::Table(si_opts) = self.vm.rawget(self.state.scenario_info_tbl, &Val::Str("Options".into()))
+                    && let Val::Table(si_opts) =
+                        self.vm.rawget(self.state.scenario_info_tbl, &Val::Str("Options".into()))
                 {
                     let n = self.vm.tables[opt_list as usize].getn();
                     for i in 1..=n {
@@ -1281,7 +1434,7 @@ impl MapScriptRuntime {
         let deaths = world.take_script_unit_deaths();
         for d in deaths {
             self.state.dead_units.insert(d.id);
-            if let Some(&utid) = self.state.unit_tables.get(&d.id) {
+            if let Some(utid) = self.state.unit_tables.remove(&d.id) {
                 // Only fire if script explicitly installed an own `OnKilled` handler on the unit table!
                 let hook = self.vm.rawget(utid, &Val::Str("OnKilled".into()));
                 if !matches!(hook, Val::Nil) {
@@ -1301,6 +1454,32 @@ impl MapScriptRuntime {
         self.step_ready_threads(world, tick);
         self.sync_victory_option(world);
         self.check_outcome(world);
+
+        // 3. Deterministic periodic mark-and-sweep GC so long games never accumulate dead temporary
+        // tables/closures while genuine live-memory bombs still trip `max_heap_bytes` / `max_tables`.
+        if tick.is_multiple_of(25)
+            || self.vm.heap_bytes > self.vm.limits.max_heap_bytes / 2
+            || self.vm.live_table_count() > self.vm.limits.max_tables / 2
+        {
+            self.collect_garbage();
+        }
+    }
+
+    fn collect_garbage(&mut self) {
+        let mut roots = Vec::with_capacity(
+            8 + self.state.module_cache.len() + self.state.brain_tables.len() + self.state.unit_tables.len(),
+        );
+        roots.push(self.state.scenario_info_tbl);
+        roots.push(self.state.scenario_utils_tbl);
+        roots.push(self.state.sync_tbl);
+        roots.push(self.state.unit_proto);
+        roots.push(self.state.brain_proto);
+        roots.push(self.state.platoon_proto);
+        roots.push(self.state.weapon_proto);
+        roots.extend(self.state.module_cache.values().copied());
+        roots.extend(self.state.brain_tables.values().copied());
+        roots.extend(self.state.unit_tables.values().copied());
+        self.vm.collect_garbage(&roots);
     }
 
     fn step_ready_threads(&mut self, world: &mut Skirmish, tick: u64) {
@@ -1368,8 +1547,18 @@ impl MapScriptRuntime {
         }
         // All players defeated -> Enemy scripted army wins (or Draw).
         if (self.state.defeated_mask & players) == players {
+            let p0 = (0..MAX_ARMIES).find(|&a| ((players >> a) & 1) != 0).unwrap_or(0) as ArmyId;
             let enemy = (0..self.state.army_names.len().min(MAX_ARMIES))
-                .find(|&a| ((self.state.scripted_mask >> a) & 1) != 0 && ((self.state.defeated_mask >> a) & 1) == 0);
+                .find(|&a| {
+                    ((self.state.scripted_mask >> a) & 1) != 0
+                        && ((self.state.defeated_mask >> a) & 1) == 0
+                        && world.are_enemies(p0, a as ArmyId)
+                })
+                .or_else(|| {
+                    (0..self.state.army_names.len().min(MAX_ARMIES)).find(|&a| {
+                        ((self.state.scripted_mask >> a) & 1) != 0 && ((self.state.defeated_mask >> a) & 1) == 0
+                    })
+                });
             self.outcome = Some(match enemy {
                 Some(e) => GameResult::Victory(e as ArmyId),
                 None => GameResult::Draw,
@@ -1482,15 +1671,32 @@ impl<'a> ScriptHost<'a> {
     }
 
     /// Sandboxed VFS resolution for `import()` and `doscript()`.
-    /// Strictly refuses path traversal (`..`, Windows drive letters, escapes outside `map_dir` or `<game_dir>/maps`).
+    /// Normalizes `.` and `..` logically within VFS roots and strictly refuses any traversal
+    /// that escapes the map folder or `<game_dir>/maps/` (or contains Windows drive letters).
     fn resolve_vfs_script(&self, vfs: &str) -> Option<PathBuf> {
         let norm = vfs.replace('\\', "/");
         let trimmed = norm.trim_start_matches('/');
         if trimmed.is_empty() || trimmed.contains(':') {
             return None;
         }
-        let segs: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
-        if segs.is_empty() || segs.iter().any(|&s| s == "." || s == "..") {
+        let mut segs: Vec<&str> = Vec::new();
+        for s in trimmed.split('/').filter(|s| !s.is_empty()) {
+            match s {
+                "." => {}
+                ".." => {
+                    if segs.is_empty() {
+                        return None;
+                    }
+                    // Never allow `..` to escape above `/maps/<folder>/`!
+                    if segs.len() <= 2 && segs[0].eq_ignore_ascii_case("maps") {
+                        return None;
+                    }
+                    segs.pop();
+                }
+                _ => segs.push(s),
+            }
+        }
+        if segs.is_empty() {
             return None;
         }
         // 1. `/maps/<any_folder>/<rel...>` -> check current `map_dir/<rel...>` first!
@@ -1503,17 +1709,20 @@ impl<'a> ScriptHost<'a> {
             }
         }
         // 2. Direct relative path under `map_dir`.
-        if let Some(found) = resolve_ci_under(&self.state.map_dir, trimmed)
+        let rel_all = segs.join("/");
+        if let Some(found) = resolve_ci_under(&self.state.map_dir, &rel_all)
             && found.is_file()
         {
             return Some(found);
         }
         // 3. Read-only lookup under `<game_dir>/maps/` (e.g. `/maps/X1CA_001/X1CA_001_strings.lua`).
-        if segs[0].eq_ignore_ascii_case("maps")
-            && let Some(found) = scenario::resolve_vfs_path(&self.state.game_dir, &norm)
-            && found.is_file()
-        {
-            return Some(found);
+        if segs.len() >= 3 && segs[0].eq_ignore_ascii_case("maps") {
+            let clean_vfs = format!("/{}", segs.join("/"));
+            if let Some(found) = scenario::resolve_vfs_path(&self.state.game_dir, &clean_vfs)
+                && found.is_file()
+            {
+                return Some(found);
+            }
         }
         None
     }
@@ -1526,15 +1735,28 @@ impl<'a> ScriptHost<'a> {
             .or_else(|| self.world.catalog().types.values().find(|x| x.id.eq_ignore_ascii_case(bp_id)))
             .cloned()
         else {
-            return Ok(Val::Nil);
+            // Return an empty stub blueprint table (with empty `Economy`/`Defense`/`Intel`) so
+            // FA scripts checking optional mods via `GetUnitBlueprintByName("eal0001").Economy.BuildTime ~= nil`
+            // evaluate cleanly to `false` instead of crashing on nil indexing.
+            let tbl = vm.alloc_table()?;
+            vm.rawset_str(tbl, "BlueprintId", Val::Str(bp_id.to_string()))?;
+            for sub in ["Categories", "CategoriesHash", "Defense", "Economy", "Physics", "Intel", "Interface", "Weapon"]
+            {
+                let st = vm.alloc_table()?;
+                vm.rawset_str(tbl, sub, Val::Table(st))?;
+            }
+            return Ok(Val::Table(tbl));
         };
         let tbl = vm.alloc_table()?;
         vm.rawset_str(tbl, "BlueprintId", Val::Str(t.id.clone()))?;
         let cats = vm.alloc_table()?;
+        let cats_hash = vm.alloc_table()?;
         for (i, c) in t.ext.categories.iter().enumerate() {
             vm.rawset_int(cats, (i + 1) as i64, Val::Str(c.clone()))?;
+            vm.rawset_str(cats_hash, c, Val::Bool(true))?;
         }
         vm.rawset_str(tbl, "Categories", Val::Table(cats))?;
+        vm.rawset_str(tbl, "CategoriesHash", Val::Table(cats_hash))?;
         let def = vm.alloc_table()?;
         vm.rawset_str(def, "MaxHealth", Val::num(t.max_hp as f64))?;
         vm.rawset_str(def, "Health", Val::num(t.max_hp as f64))?;
@@ -1543,7 +1765,11 @@ impl<'a> ScriptHost<'a> {
         vm.rawset_str(eco, "BuildCostMass", Val::num(t.cost_mass as f64 / SCALE as f64))?;
         vm.rawset_str(eco, "BuildCostEnergy", Val::num(t.cost_energy as f64 / SCALE as f64))?;
         vm.rawset_str(eco, "BuildTime", Val::num(t.build_work as f64 / TICK_HZ as f64))?;
-        vm.rawset_str(eco, "ProductionPerSecondMass", Val::num((t.mass_per_tick * TICK_HZ as i64) as f64 / SCALE as f64))?;
+        vm.rawset_str(
+            eco,
+            "ProductionPerSecondMass",
+            Val::num((t.mass_per_tick * TICK_HZ as i64) as f64 / SCALE as f64),
+        )?;
         vm.rawset_str(
             eco,
             "ProductionPerSecondEnergy",
@@ -1557,6 +1783,10 @@ impl<'a> ScriptHost<'a> {
         vm.rawset_str(intel, "VisionRadius", Val::num(t.vision_radius as f64 / SCALE as f64))?;
         vm.rawset_str(intel, "RadarRadius", Val::num(t.radar_radius as f64 / SCALE as f64))?;
         vm.rawset_str(tbl, "Intel", Val::Table(intel))?;
+        let iface = vm.alloc_table()?;
+        vm.rawset_str(tbl, "Interface", Val::Table(iface))?;
+        let wpns = vm.alloc_table()?;
+        vm.rawset_str(tbl, "Weapon", Val::Table(wpns))?;
         Ok(Val::Table(tbl))
     }
 
@@ -1568,11 +1798,10 @@ impl<'a> ScriptHost<'a> {
             return false;
         };
         match cat_val {
-            Val::Category(expr) => expr.matches(&t.ext.categories),
-            Val::Str(s) => CatExpr::atom(s).matches(&t.ext.categories),
+            Val::Category(expr) => expr.matches_with_id(&t.ext.categories, &t.id),
+            Val::Str(s) => CatExpr::atom(s).matches_with_id(&t.ext.categories, &t.id),
             Val::Nil => true,
             _ => {
-                // Unknown category object: check if it's a blueprint id string or ignore.
                 let _ = vm;
                 false
             }
@@ -1592,10 +1821,8 @@ fn resolve_ci_under(root: &Path, rel: &str) -> Option<PathBuf> {
             continue;
         }
         let rd = std::fs::read_dir(&cur).ok()?;
-        let found = rd
-            .flatten()
-            .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(seg))
-            .map(|e| e.path())?;
+        let found =
+            rd.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(seg)).map(|e| e.path())?;
         cur = found;
     }
     Some(cur)
@@ -2089,10 +2316,7 @@ impl<'a> NativeHost for ScriptHost<'a> {
             }
             N_MAP_SIZE => {
                 let (w, h) = self.world.size();
-                Ok(NativeResult::Values(vec![
-                    Val::num(w as f64 / SCALE as f64),
-                    Val::num(h as f64 / SCALE as f64),
-                ]))
+                Ok(NativeResult::Values(vec![Val::num(w as f64 / SCALE as f64), Val::num(h as f64 / SCALE as f64)]))
             }
             N_HOST_INIT_ARMIES => {
                 // Detect if the script replaced `ScenarioUtils.CreateResources` with a custom function
@@ -2224,10 +2448,8 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 Ok(NativeResult::Values(vec![bt]))
             }
             N_UNIT_GET_BP => {
-                let bp_id = self
-                    .unit_id_from_val(vm, &a0)
-                    .and_then(|uid| self.world.unit(uid))
-                    .map(|u| u.type_id.clone());
+                let bp_id =
+                    self.unit_id_from_val(vm, &a0).and_then(|uid| self.world.unit(uid)).map(|u| u.type_id.clone());
                 match bp_id {
                     Some(id) => Ok(NativeResult::Values(vec![self.build_bp_table(vm, &id)?])),
                     None => Ok(NativeResult::Values(vec![Val::Nil])),
@@ -2246,7 +2468,106 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 vm.rawset_int(tbl, 1, Val::num(x))?;
                 vm.rawset_int(tbl, 2, Val::num(y))?;
                 vm.rawset_int(tbl, 3, Val::num(z))?;
+                vm.rawset_str(tbl, "x", Val::num(x))?;
+                vm.rawset_str(tbl, "y", Val::num(y))?;
+                vm.rawset_str(tbl, "z", Val::num(z))?;
                 Ok(NativeResult::Values(vec![Val::Table(tbl)]))
+            }
+            N_UNIT_GET_POS_XYZ => {
+                let (x, y, z) = self
+                    .unit_id_from_val(vm, &a0)
+                    .and_then(|uid| self.world.unit(uid))
+                    .map(|u| {
+                        let th = self.world.terrain().height_at(u.pos.x, u.pos.y) + u.altitude;
+                        (u.pos.x as f64 / SCALE as f64, th as f64 / SCALE as f64, u.pos.y as f64 / SCALE as f64)
+                    })
+                    .unwrap_or((0.0, 0.0, 0.0));
+                Ok(NativeResult::Values(vec![Val::num(x), Val::num(y), Val::num(z)]))
+            }
+            N_UNIT_GET_LAYER => {
+                let layer = self
+                    .unit_id_from_val(vm, &a0)
+                    .and_then(|uid| self.world.unit(uid))
+                    .map(|u| {
+                        use crate::flowfield::NavDomain;
+                        match u.domain {
+                            NavDomain::Air => "Air",
+                            NavDomain::Naval => "Water",
+                            NavDomain::Amphibious => {
+                                let (cx, cz) = self.world.grid().world_to_cell(u.pos.x, u.pos.y);
+                                if self.world.grid().is_blocked(cx, cz) { "Seabed" } else { "Land" }
+                            }
+                            NavDomain::Land => "Land",
+                        }
+                    })
+                    .unwrap_or("Land");
+                Ok(NativeResult::Values(vec![Val::Str(layer.to_string())]))
+            }
+            N_UNIT_IS_STATE => {
+                let want = a1.to_lua_string();
+                let res = self.unit_id_from_val(vm, &a0).and_then(|uid| self.world.unit(uid)).is_some_and(|u| {
+                    use crate::skirmish::UnitOrder;
+                    match want.as_str() {
+                        "Moving" | "TransportLoading" | "TransportUnloading" => {
+                            matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
+                        }
+                        "Attacking" => {
+                            matches!(u.orders.front(), Some(UnitOrder::Attack(_) | UnitOrder::AttackMove { .. }))
+                        }
+                        "Building" => matches!(u.orders.front(), Some(UnitOrder::Build { .. })),
+                        "Upgrading" => matches!(u.orders.front(), Some(UnitOrder::Upgrade(_))),
+                        "Assisting" | "Guarding" => matches!(u.orders.front(), Some(UnitOrder::Assist(_))),
+                        "Attached" => u.carried_by.is_some(),
+                        "BeingBuilt" => false,
+                        "Idle" => u.orders.is_empty(),
+                        _ => false,
+                    }
+                });
+                Ok(NativeResult::Values(vec![Val::Bool(res)]))
+            }
+            N_UNIT_GET_PROD_MASS => {
+                let v = self
+                    .unit_id_from_val(vm, &a0)
+                    .and_then(|uid| self.world.unit(uid))
+                    .map(|u| {
+                        let base = self.world.catalog().get(&u.type_id).map_or(0, |t| t.mass_per_tick);
+                        ((base + u.enh.mass_per_tick).max(0) * TICK_HZ as i64) as f64 / SCALE as f64
+                    })
+                    .unwrap_or(0.0);
+                Ok(NativeResult::Values(vec![Val::num(v)]))
+            }
+            N_UNIT_GET_PROD_ENGY => {
+                let v = self
+                    .unit_id_from_val(vm, &a0)
+                    .and_then(|uid| self.world.unit(uid))
+                    .map(|u| {
+                        let base = self.world.catalog().get(&u.type_id).map_or(0, |t| t.energy_per_tick);
+                        ((base + u.enh.energy_per_tick).max(0) * TICK_HZ as i64) as f64 / SCALE as f64
+                    })
+                    .unwrap_or(0.0);
+                Ok(NativeResult::Values(vec![Val::num(v)]))
+            }
+            N_UNIT_GET_CONS_MASS => {
+                let v = self
+                    .unit_id_from_val(vm, &a0)
+                    .and_then(|uid| self.world.unit(uid))
+                    .map(|u| {
+                        let base = self.world.catalog().get(&u.type_id).map_or(0, |t| t.mass_per_tick);
+                        ((-(base + u.enh.mass_per_tick)).max(0) * TICK_HZ as i64) as f64 / SCALE as f64
+                    })
+                    .unwrap_or(0.0);
+                Ok(NativeResult::Values(vec![Val::num(v)]))
+            }
+            N_UNIT_GET_CONS_ENGY => {
+                let v = self
+                    .unit_id_from_val(vm, &a0)
+                    .and_then(|uid| self.world.unit(uid))
+                    .map(|u| {
+                        let base = self.world.catalog().get(&u.type_id).map_or(0, |t| t.energy_per_tick);
+                        ((-(base + u.enh.energy_per_tick)).max(0) * TICK_HZ as i64) as f64 / SCALE as f64
+                    })
+                    .unwrap_or(0.0);
+                Ok(NativeResult::Values(vec![Val::num(v)]))
             }
             N_UNIT_GET_HP => {
                 let hp = self.unit_id_from_val(vm, &a0).and_then(|uid| self.world.unit(uid)).map_or(0, |u| u.hp);
@@ -2424,10 +2745,8 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 Ok(NativeResult::Values(vec![Val::Bool(has)]))
             }
             N_UNIT_GET_WPN_CNT => {
-                let n = self
-                    .unit_id_from_val(vm, &a0)
-                    .and_then(|uid| self.world.unit(uid))
-                    .map_or(0, |u| u.weapons.len());
+                let n =
+                    self.unit_id_from_val(vm, &a0).and_then(|uid| self.world.unit(uid)).map_or(0, |u| u.weapons.len());
                 Ok(NativeResult::Values(vec![Val::num(n as f64)]))
             }
             N_UNIT_GET_WPN => {
@@ -2446,6 +2765,27 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 vm.rawset_str(wt, "__unit_id", Val::num(uid as f64))?;
                 vm.rawset_str(wt, "__wpn_idx", Val::num(widx as f64))?;
                 Ok(NativeResult::Values(vec![Val::Table(wt)]))
+            }
+            N_UNIT_WPN_GET_BP => {
+                let bp = vm.alloc_table()?;
+                if let Val::Table(wt) = a0 {
+                    let uid = vm.tables[wt as usize].get_str("__unit_id").as_i64().unwrap_or(0) as UnitId;
+                    let widx = vm.tables[wt as usize].get_str("__wpn_idx").as_i64().unwrap_or(0) as usize;
+                    if let Some(u) = self.world.unit(uid)
+                        && let Some(w) = u.weapons.get(widx)
+                    {
+                        vm.rawset_str(bp, "Damage", Val::num(w.damage as f64))?;
+                        vm.rawset_str(bp, "MaxRadius", Val::num((w.range_sq as f64).sqrt() / SCALE as f64))?;
+                        let rof = if w.reset > 0 { TICK_HZ as f64 / w.reset as f64 } else { 1.0 };
+                        vm.rawset_str(bp, "RateOfFire", Val::num(rof))?;
+                        vm.rawset_str(bp, "Label", Val::Str(format!("Weapon{widx}")))?;
+                    } else {
+                        vm.rawset_str(bp, "Damage", Val::num(0.0))?;
+                        vm.rawset_str(bp, "MaxRadius", Val::num(0.0))?;
+                        vm.rawset_str(bp, "RateOfFire", Val::num(1.0))?;
+                    }
+                }
+                Ok(NativeResult::Values(vec![Val::Table(bp)]))
             }
             N_UNIT_WPN_SET_RAD | N_UNIT_WPN_SET_DMG | N_UNIT_WPN_ADD_DMG | N_UNIT_WPN_SET_ROF => {
                 if let Val::Table(wt) = a0 {
@@ -2729,7 +3069,9 @@ impl<'a> NativeHost for ScriptHost<'a> {
                         .unwrap_or_default();
                     if let Some((x, y)) = self.pos_from_val(vm, &a1) {
                         match id {
-                            N_PLAT_MOVE => self.issue_group_cmd(live, |u| Command::Move { units: u, x, y, queue: true }),
+                            N_PLAT_MOVE => {
+                                self.issue_group_cmd(live, |u| Command::Move { units: u, x, y, queue: true })
+                            }
                             N_PLAT_AGG_MOVE => {
                                 self.issue_group_cmd(live, |u| Command::AttackMove { units: u, x, y, queue: true })
                             }
@@ -2802,8 +3144,14 @@ function STRING(s) return s end
 function FLOAT(n) return n end
 function BOOLEAN(b) return b end
 function GROUP(t) return t end
-function VECTOR3(x, y, z) return { x or 0, y or 0, z or 0 } end
-function VECTOR2(x, z) return { x or 0, z or 0 } end
+function VECTOR3(x, y, z)
+    local vx, vy, vz = x or 0, y or 0, z or 0
+    return { vx, vy, vz, x = vx, y = vy, z = vz }
+end
+function VECTOR2(x, z)
+    local vx, vz = x or 0, z or 0
+    return { vx, vz, x = vx, y = vz, z = vz }
+end
 function ORIENTATION(x, y, z) return { x or 0, y or 0, z or 0 } end
 function RECTANGLE(x0, z0, x1, z1) return { x0 or 0, z0 or 0, x1 or 0, z1 or 0 } end
 function Rect(x0, z0, x1, z1) return { x0 = x0 or 0, y0 = z0 or 0, x1 = x1 or 0, y1 = z1 or 0 } end
@@ -2974,20 +3322,38 @@ function FindUnit(unitName, tbl)
     return FindUnitGroup(unitName, tbl)
 end
 
-local function spawnGroupRec(army, tbl, out, isWreckage)
+local function registerUnitName(aname, unitName, u)
+    if not u or not unitName or not ScenarioInfo then return end
+    if not ScenarioInfo.UnitNames then ScenarioInfo.UnitNames = {} end
+    if not ScenarioInfo.UnitNames[aname] then ScenarioInfo.UnitNames[aname] = {} end
+    ScenarioInfo.UnitNames[aname][unitName] = u
+    local brain = GetArmyBrain(aname)
+    if brain then
+        local idx = brain:GetArmyIndex()
+        if idx then
+            if not ScenarioInfo.UnitNames[idx] then ScenarioInfo.UnitNames[idx] = {} end
+            ScenarioInfo.UnitNames[idx][unitName] = u
+        end
+    end
+end
+
+local function spawnGroupRec(army, tbl, out, isWreckage, unitName)
     if type(tbl) ~= 'table' then return end
     if tbl.type and tbl.Position then
         if not isWreckage then
             local p = tbl.Position
             local o = tbl.Orientation or { 0, 0, 0 }
             local u = CreateUnitHPR(tbl.type, army, p[1] or 0, p[2] or 0, p[3] or 0, o[1] or 0, o[2] or 0, o[3] or 0)
-            if u then table.insert(out, u) end
+            if u then
+                table.insert(out, u)
+                registerUnitName(army, unitName, u)
+            end
         end
         return
     end
     if tbl.Units then
-        for _, sub in tbl.Units do
-            spawnGroupRec(army, sub, out, isWreckage)
+        for subName, sub in tbl.Units do
+            spawnGroupRec(army, sub, out, isWreckage, subName)
         end
     end
 end
@@ -3000,7 +3366,9 @@ function CreateArmyUnit(army, unitName)
     if entry and entry.type and entry.Position then
         local p = entry.Position
         local o = entry.Orientation or { 0, 0, 0 }
-        return CreateUnitHPR(entry.type, aname, p[1] or 0, p[2] or 0, p[3] or 0, o[1] or 0, o[2] or 0, o[3] or 0)
+        local u = CreateUnitHPR(entry.type, aname, p[1] or 0, p[2] or 0, p[3] or 0, o[1] or 0, o[2] or 0, o[3] or 0)
+        registerUnitName(aname, unitName, u)
+        return u
     end
     return nil
 end
@@ -3012,7 +3380,7 @@ function CreateArmyGroup(army, groupName, isWreckage)
     local root = Scenario.Armies[aname].Units
     local grp = FindUnitGroup(groupName, root and root.Units or root)
     if grp then
-        spawnGroupRec(aname, grp, out, isWreckage)
+        spawnGroupRec(aname, grp, out, isWreckage, groupName)
     end
     return out
 end
@@ -3043,10 +3411,110 @@ end
 
 const SCENARIO_FRAMEWORK_LUA: &str = r#"
 local ScenarioUtils = import('/lua/sim/ScenarioUtilities.lua')
+Objectives = import('/lua/SimObjectives.lua')
 
 PingGroups = {
     AddPingGroup = function(...) __host_unsupported('PingGroups.AddPingGroup'); return { Destroy = function() end, AddCallback = function() end } end,
 }
+
+function StartOperationJessZoom(marker, cb, duration)
+    if cb then
+        return ForkThread(function()
+            WaitSeconds(0.5)
+            cb()
+        end)
+    end
+end
+
+function CreateGroupDeathTrigger(cb, group)
+    return ForkThread(function()
+        while true do
+            local anyAlive = false
+            for _, u in group or {} do
+                if u and not u:IsDead() then anyAlive = true; break end
+            end
+            if not anyAlive then
+                if cb then cb() end
+                return
+            end
+            WaitSeconds(0.5)
+        end
+    end)
+end
+
+function CreatePlatoonDeathTrigger(cb, platoon)
+    return ForkThread(function()
+        while platoon do
+            local units = platoon:GetPlatoonUnits() or {}
+            local anyAlive = false
+            for _, u in units do
+                if u and not u:IsDead() then anyAlive = true; break end
+            end
+            if not anyAlive then
+                if cb then cb() end
+                return
+            end
+            WaitSeconds(0.5)
+        end
+    end)
+end
+
+function CreateUnitToUnitDistanceTrigger(cb, u1, u2, dist)
+    local d = dist or 20
+    return ForkThread(function()
+        while u1 and u2 and not u1:IsDead() and not u2:IsDead() do
+            local p1 = u1:GetPosition()
+            local p2 = u2:GetPosition()
+            if VDist2(p1[1], p1[3], p2[1], p2[3]) <= d then
+                if cb then cb(u1, u2) end
+                return
+            end
+            WaitSeconds(0.5)
+        end
+    end)
+end
+
+function RemoveRestrictionForAllHumans(cat)
+    for idx in ListArmies() do RemoveBuildRestriction(idx, cat) end
+end
+
+function RestrictEnhancements(list) end
+
+function PlayerLose(dialogue, objectives, ignore)
+    if dialogue then Dialogue(dialogue) end
+    EndOperation(false, false, false, false)
+end
+
+function PlayerWin(dialogue)
+    if dialogue then Dialogue(dialogue) end
+    EndOperation(true, true, false, false)
+end
+
+function ClearIntel(pos, radius) end
+function PauseUnitDeath(unit) end
+function UnPauseUnitDeath(unit) end
+function GetNumOfHumanUnits(cat, brain)
+    local total = 0
+    for i, name in ListArmies() do
+        local b = GetArmyBrain(i)
+        if b and b.BrainType == 'Human' then
+            total = total + table.getn(b:GetListOfUnits(cat, false) or {})
+        end
+    end
+    return total
+end
+function GetListOfHumanUnits(cat)
+    local out = {}
+    for i, name in ListArmies() do
+        local b = GetArmyBrain(i)
+        if b and b.BrainType == 'Human' then
+            for _, u in b:GetListOfUnits(cat, false) or {} do
+                table.insert(out, u)
+            end
+        end
+    end
+    return out
+end
 
 function SetPlayableArea(area, voice)
     __host_set_playable_area(area)

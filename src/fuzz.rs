@@ -23,11 +23,22 @@ pub enum Kind {
     /// Phase 95: XACT audio banks.
     Xwb,
     Xsb,
+    /// Phase 99: sandboxed Lua 5.0 map-script interpreter.
+    MapScript,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] =
-        [Kind::Scm, Kind::Sca, Kind::ScMap, Kind::Dds, Kind::EffectBp, Kind::Loc, Kind::Xwb, Kind::Xsb];
+    pub const ALL: [Kind; 9] = [
+        Kind::Scm,
+        Kind::Sca,
+        Kind::ScMap,
+        Kind::Dds,
+        Kind::EffectBp,
+        Kind::Loc,
+        Kind::Xwb,
+        Kind::Xsb,
+        Kind::MapScript,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -39,6 +50,7 @@ impl Kind {
             Kind::Loc => "loc",
             Kind::Xwb => "xwb",
             Kind::Xsb => "xsb",
+            Kind::MapScript => "mapscript",
         }
     }
 }
@@ -302,6 +314,7 @@ pub fn exercise(kind: Kind, data: &[u8]) -> bool {
             }
             Err(_) => false,
         },
+        Kind::MapScript => crate::map_script::fuzz_lua_script(data),
     }
 }
 
@@ -708,7 +721,51 @@ pub fn synthetic_seeds() -> Vec<Seed> {
     }
     v.push(Seed { kind: Kind::Xwb, label: "synthetic.xwb".into(), bytes: crate::xact::synthetic_xwb() });
     v.push(Seed { kind: Kind::Xsb, label: "synthetic.xsb".into(), bytes: crate::xact::synthetic_xsb() });
+    for (label, bytes) in synthetic_map_scripts() {
+        v.push(Seed { kind: Kind::MapScript, label, bytes });
+    }
     v
+}
+
+/// Synthetic Lua 5.0-dialect map-script seeds for `Kind::MapScript`.
+pub fn synthetic_map_scripts() -> Vec<(String, Vec<u8>)> {
+    vec![
+        (
+            "synthetic_survival.lua".into(),
+            br#"# FA dialect comment
+local t = { a = 1, b = { 2, 3 } }
+local sum = 0
+for k, v in t.b do
+    if v != 2 then sum += v else continue end
+end
+local function fact(n)
+    if n <= 1 then return 1 end
+    return n * fact(n - 1)
+end
+return fact(5) + sum
+"#
+            .to_vec(),
+        ),
+        (
+            "synthetic_metatable.lua".into(),
+            br#"local mt = { __index = function(t, k) return k end }
+local obj = setmetatable({}, mt)
+local ok, err = pcall(function() error("boom") end)
+local s = string.format("%s=%d", tostring(obj.hello), ok and 1 or 0)
+return s
+"#
+            .to_vec(),
+        ),
+        (
+            "synthetic_abuse.lua".into(),
+            br#"local a = {}
+while true do
+    table.insert(a, "xxxxxxxxxxxxxxxx")
+end
+"#
+            .to_vec(),
+        ),
+    ]
 }
 
 /// A few small real files from the install (`units.scd` meshes/clips/textures and the
