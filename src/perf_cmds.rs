@@ -1433,6 +1433,7 @@ pub fn synthetic_probe_map_and_catalog() -> (MapContext, Catalog) {
         props: Vec::new(),
         markers: std::collections::BTreeMap::new(),
         areas: std::collections::BTreeMap::new(),
+        script_info: None,
     };
 
     (map, cat)

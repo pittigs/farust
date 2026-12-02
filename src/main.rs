@@ -53,8 +53,11 @@ mod lobby;
 mod lobby_ii;
 mod loc;
 mod low_end;
+mod lua_vm;
 mod map_author;
 mod map_pack;
+mod map_script;
+mod map_script_check;
 mod mapgen;
 mod mapgen_check;
 mod menu;
@@ -174,6 +177,7 @@ fn print_usage() {
     eprintln!(
         "  farust modes | farust mode-lint <FILE.farust-mode|ID> [GAME_DIR] [--map ID]   (Phase 103: game modes)"
     );
+    eprintln!("  farust mapscript fetch|check|report|suite ...   (Phase 99: community map Lua scripts)");
     eprintln!(
         "  farust mission-lint <FILE> [GAME_DIR] [--map DIR|ID] [--run TICKS] [--human-ai D] [--trace MIN]   (Phase 88: mission validation, unreachable objectives)"
     );
@@ -519,6 +523,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "mission-lint" => pack_lint::cmd_mission_lint(args),
         "mode-lint" => game_mode::cmd_mode_lint(args),
         "modes" => game_mode::cmd_modes(args),
+        "mapscript" => map_script_check::cmd_mapscript(args),
         "map-editor" => map_author::cmd_map_editor(args),
         "meshes" => cmd_meshes(args),
         "mesh" => cmd_mesh(args),
@@ -2075,17 +2080,7 @@ fn cmd_replay(args: &[String]) -> Result<(), String> {
             let vault_dir = flag_str(args, "--vault").map(PathBuf::from).unwrap_or_else(vault::default_vault_dir);
             let bookmarks = vault::VaultIndex::bookmarks_for_path(&vault_dir, &replay_path);
             let meshes = play::UnitMeshCache::load(Some(&game_dir), &catalog);
-            let mut world = skirmish::Skirmish::new(
-                catalog,
-                map.grid.clone(),
-                map.size,
-                map.mass_points.clone(),
-                &rep.header.setups,
-                rep.header.seed,
-            )?;
-            world.attach_map(&map);
-            world.set_options(rep.header.options);
-            rep.header.apply_mission(&mut world, &map)?;
+            let world = rep.header.build_world(catalog, &map, "replay")?;
             let final_tick = rep.final_tick;
             let mut session = play::PlaySession::new_replay(world, rep, speed);
             if !bookmarks.is_empty() {

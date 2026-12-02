@@ -749,7 +749,51 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// 21 = Phase 101b campaign retune: an attack-moving / patrolling unit whose direct line of
 ///      fire to the target it acquired is soaked by the terrain keeps closing in instead of
 ///      stopping in range (flat maps and lobbed weapons simulate exactly as rules 20).
-pub const RULES_VERSION: u32 = 21;
+/// 22 = Phase 99 map script compatibility subset: custom maps with a non-trivial `_script.lua`
+///      run through a sandboxed deterministic Lua 5.0 interpreter stepped after the game mode
+///      (alliances, build restrictions, dynamic resources, script spawns/hooks). Unscripted
+///      stock maps and built-in missions simulate identically to rules 21.
+pub const RULES_VERSION: u32 = 22;
+
+/// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
+#[derive(Debug, Clone)]
+pub struct ScriptUnitDeath {
+    pub id: UnitId,
+    pub army: ArmyId,
+    pub type_id: String,
+    pub is_commander: bool,
+    pub killer_unit: Option<UnitId>,
+}
+
+/// Phase 99: pairwise diplomatic relation stored in `Skirmish::alliances`.
+pub const ALLIANCE_DEFAULT: u8 = 0;
+pub const ALLIANCE_ALLY: u8 = 1;
+pub const ALLIANCE_ENEMY: u8 = 2;
+pub const ALLIANCE_NEUTRAL: u8 = 3;
+
+#[inline]
+fn is_enemy_with_matrix(
+    alliances: Option<&[[u8; MAX_ARMIES]; MAX_ARMIES]>,
+    a_army: ArmyId,
+    a_team: u8,
+    b_army: ArmyId,
+    b_team: u8,
+) -> bool {
+    if a_army == b_army {
+        return false;
+    }
+    if let Some(mat) = alliances
+        && (a_army as usize) < MAX_ARMIES
+        && (b_army as usize) < MAX_ARMIES
+    {
+        match mat[a_army as usize][b_army as usize] {
+            ALLIANCE_ENEMY => return true,
+            ALLIANCE_ALLY | ALLIANCE_NEUTRAL => return false,
+            _ => {}
+        }
+    }
+    a_team != b_team
+}
 
 /// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
 /// operations that already declare 8 armies).
@@ -3203,6 +3247,10 @@ pub struct Unit {
     path_snap: Option<(i64, i64)>,
     /// Phase 98: (factory) units rolled off so far — spreads them around the rally point.
     rolloff_n: u32,
+    /// Phase 99: script-set invulnerability (`SetCanTakeDamage(false)` / `SetCanBeKilled(false)`).
+    pub invulnerable: bool,
+    /// Phase 99: suppress wreckage on death (e.g. survival auto-reclaim override).
+    pub no_wreck: bool,
 }
 
 impl Unit {
@@ -3442,6 +3490,8 @@ pub struct MapContext {
     pub markers: BTreeMap<String, (i64, i64)>,
     /// Phase 49: named rectangular areas `(x0, z0, x1, z1)` in milli-units from `_save.lua`.
     pub areas: BTreeMap<String, (i64, i64, i64, i64)>,
+    /// Phase 99: map-script metadata & file paths (`None` for synthetic test maps).
+    pub script_info: Option<scenario::MapScriptInfo>,
 }
 
 impl MapContext {
@@ -3541,7 +3591,9 @@ impl MapContext {
             .iter()
             .map(|m| (m.name.clone(), (q(m.position[0]), q(m.position[2]))))
             .collect::<Vec<_>>();
-        if starts.len() < 2 && !meta.scenario_type.eq_ignore_ascii_case("campaign") {
+        let is_campaign = meta.scenario_type.eq_ignore_ascii_case("campaign")
+            || meta.scenario_type.eq_ignore_ascii_case("campaign_coop");
+        if starts.len() < 2 && !is_campaign {
             return Err(format!("map '{}' has fewer than 2 start spots", files.id));
         }
         let mdata = scenario::parse_save_mission_data_file(save).unwrap_or_default();
@@ -3564,6 +3616,16 @@ impl MapContext {
             scmap.water.has_water && naval_grid.blocked_count() < (naval_grid.width * naval_grid.height) as usize;
         let size = (q(scmap.map_width), q(scmap.map_height));
         let props = Self::load_props(game_dir, &scmap);
+        let script_info = Some(scenario::MapScriptInfo {
+            map_dir: files.dir.clone(),
+            game_dir: game_dir.to_path_buf(),
+            scenario_path: files.scenario_path.clone(),
+            save_path: files.save_path.clone(),
+            script_path: files.script_path.clone(),
+            scenario_type: meta.scenario_type.clone(),
+            extra_armies: meta.extra_armies.clone(),
+            adaptive_map: meta.adaptive_map,
+        });
         Ok(Self {
             map_id: files.id.clone(),
             map_name: meta.name.clone(),
@@ -3579,6 +3641,7 @@ impl MapContext {
             props,
             markers: named_markers,
             areas,
+            script_info,
         })
     }
 }
@@ -3667,6 +3730,18 @@ pub struct Skirmish {
     options: GameOptions,
     /// Phase 103: rules of the game mode (`None` = plain skirmish / victory-only mode).
     mode: Option<Box<crate::game_mode::ModeRuntime>>,
+    /// Phase 99: sandboxed deterministic Lua map-script runtime (`None` on stock/unscripted maps).
+    map_script: Option<Box<crate::map_script::MapScriptRuntime>>,
+    /// Phase 99: optional pairwise diplomatic matrix (`ALLIANCE_*`), `None` outside scripted maps.
+    alliances: Option<[[u8; MAX_ARMIES]; MAX_ARMIES]>,
+    /// Phase 99: per-army build restrictions added by map scripts (`AddBuildRestriction`).
+    build_restrictions: BTreeMap<ArmyId, std::collections::BTreeSet<String>>,
+    /// Phase 99: bitmask of armies exempt from unit cap (`SetIgnoreArmyUnitCap`).
+    script_ignore_unit_cap: u16,
+    /// Phase 99: per-army unit cap overrides (`SetArmyUnitCap`).
+    script_army_caps: BTreeMap<ArmyId, u32>,
+    /// Phase 99: units that died during the current tick's `step_cleanup` (consumed by `map_script`).
+    script_unit_deaths: Vec<ScriptUnitDeath>,
 }
 
 /// Phase 38: rolling window of the observer APM readout (one minute).
@@ -3745,6 +3820,12 @@ impl Skirmish {
             props_gone: Vec::new(),
             mission: None,
             mode: None,
+            map_script: None,
+            alliances: None,
+            build_restrictions: BTreeMap::new(),
+            script_ignore_unit_cap: 0,
+            script_army_caps: BTreeMap::new(),
+            script_unit_deaths: Vec::new(),
             playable: None,
             scripting: false,
             mission_eco: Vec::new(),
@@ -4052,9 +4133,284 @@ impl Skirmish {
         self.mode.as_ref().map(|m| m.mode.source.clone())
     }
 
-    /// Phase 103: whether `army` is driven by the mode (survival wave army: no AI).
+    /// Phase 103: whether `army` is driven by the mode or map script (no skirmish AI).
     pub fn is_scripted_army(&self, army: ArmyId) -> bool {
         self.mode.as_ref().is_some_and(|m| m.is_scripted(army))
+            || self.map_script.as_ref().is_some_and(|ms| ms.is_scripted_army(army))
+    }
+
+    /// Phase 99: attaches a map script runtime to this world.
+    pub fn set_map_script(&mut self, runtime: crate::map_script::MapScriptRuntime) {
+        self.map_script = Some(Box::new(runtime));
+    }
+
+    /// Phase 99: read-only access to the active map script runtime.
+    pub fn map_script(&self) -> Option<&crate::map_script::MapScriptRuntime> {
+        self.map_script.as_deref()
+    }
+
+    /// Phase 99: runs a closure with `scripting = true` so script spawns/orders bypass playable-area clamps.
+    pub fn with_scripting<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.scripting;
+        self.scripting = true;
+        let r = f(self);
+        self.scripting = prev;
+        r
+    }
+
+    /// Phase 99: sets symmetric diplomatic relation (`ALLIANCE_ALLY`/`ENEMY`/`NEUTRAL`) between two armies.
+    pub fn set_alliance(&mut self, a: ArmyId, b: ArmyId, rel: u8) {
+        if a == b || (a as usize) >= self.armies.len() || (b as usize) >= self.armies.len() {
+            return;
+        }
+        let mat = self.alliances.get_or_insert([[ALLIANCE_DEFAULT; MAX_ARMIES]; MAX_ARMIES]);
+        mat[a as usize][b as usize] = rel;
+        mat[b as usize][a as usize] = rel;
+    }
+
+    /// Phase 99: sets one-way diplomatic relation (`SetAllianceOneWay`) from `a` toward `b`.
+    pub fn set_alliance_one_way(&mut self, a: ArmyId, b: ArmyId, rel: u8) {
+        if a == b || (a as usize) >= self.armies.len() || (b as usize) >= self.armies.len() {
+            return;
+        }
+        let mat = self.alliances.get_or_insert([[ALLIANCE_DEFAULT; MAX_ARMIES]; MAX_ARMIES]);
+        mat[a as usize][b as usize] = rel;
+    }
+
+    /// Phase 99: updates `options.victory` from a map script (e.g. `ScenarioInfo.Options.Victory = 'sandbox'`).
+    pub fn set_victory_condition(&mut self, victory: VictoryCondition) {
+        self.options.victory = victory;
+    }
+
+    /// Phase 99: sets or clears unit-cap exemption for `army` (`SetIgnoreArmyUnitCap`).
+    pub fn set_army_ignore_cap(&mut self, army: ArmyId, ignore: bool) {
+        if (army as usize) < MAX_ARMIES {
+            if ignore {
+                self.script_ignore_unit_cap |= 1u16 << army;
+            } else {
+                self.script_ignore_unit_cap &= !(1u16 << army);
+            }
+        }
+    }
+
+    /// Phase 99: sets a per-army unit cap override (`SetArmyUnitCap`).
+    pub fn set_army_unit_cap(&mut self, army: ArmyId, cap: u32) {
+        if (army as usize) < self.armies.len() {
+            self.script_army_caps.insert(army, cap);
+        }
+    }
+
+    /// Phase 99: restricts `army` from building `type_id` (`AddBuildRestriction`).
+    pub fn add_build_restriction(&mut self, army: ArmyId, type_id: String) {
+        if (army as usize) < self.armies.len() {
+            self.build_restrictions.entry(army).or_default().insert(type_id.to_ascii_uppercase());
+        }
+    }
+
+    /// Phase 99: lifts a build restriction (`RemoveBuildRestriction`).
+    pub fn remove_build_restriction(&mut self, army: ArmyId, type_id: &str) {
+        if let Some(set) = self.build_restrictions.get_mut(&army) {
+            set.remove(&type_id.to_ascii_uppercase());
+            if set.is_empty() {
+                self.build_restrictions.remove(&army);
+            }
+        }
+    }
+
+    /// Phase 99: whether `type_id` is build-restricted for `army`.
+    pub fn is_build_restricted(&self, army: ArmyId, type_id: &str) -> bool {
+        self.build_restrictions.get(&army).is_some_and(|set| set.contains(&type_id.to_ascii_uppercase()))
+    }
+
+    /// Phase 99: clears map mass & hydro points (when a script overrides `ScenarioUtils.CreateResources`).
+    pub fn clear_resources(&mut self) {
+        self.mass_points.clear();
+        self.mass_claims.clear();
+        self.hydro_points.clear();
+        self.hydro_claims.clear();
+    }
+
+    /// Phase 99: adds a dynamic mass or hydrocarbon resource deposit (`CreateResourceDeposit`).
+    pub fn add_resource_deposit(&mut self, is_hydro: bool, pos: (i64, i64)) {
+        let p = self.clamp_to_map(pos.0, pos.1);
+        if is_hydro {
+            self.hydro_points.push(p);
+            self.hydro_claims.push(None);
+        } else {
+            self.mass_points.push(p);
+            self.mass_claims.push(None);
+        }
+    }
+
+    /// Phase 99: spawns a unit for a map script with clamping & initial heading.
+    pub fn script_spawn_unit(
+        &mut self,
+        army: ArmyId,
+        type_id: &str,
+        pos: (i64, i64),
+        heading_mrad: i64,
+    ) -> Option<UnitId> {
+        if (army as usize) >= self.armies.len() {
+            return None;
+        }
+        let p = self.clamp_to_map(pos.0, pos.1);
+        // Resolve type_id case-insensitively against catalog.
+        let resolved = if self.catalog.get(type_id).is_some() {
+            type_id.to_string()
+        } else {
+            let up = type_id.to_ascii_uppercase();
+            if self.catalog.get(&up).is_some() {
+                up
+            } else {
+                self.catalog.types.values().find(|t| t.id.eq_ignore_ascii_case(type_id)).map(|t| t.id.clone())?
+            }
+        };
+        let id = self.spawn_unit(army, &resolved, p)?;
+        if let Some(u) = self.units.get_mut(&id) {
+            u.heading_mrad = combat::wrap_mrad(heading_mrad);
+            u.heading_init = true;
+        }
+        Some(id)
+    }
+
+    /// Phase 99: kills a unit (triggers cleanup, death weapon, wreck unless `no_wreck`, and `OnKilled`).
+    pub fn script_kill_unit(&mut self, id: UnitId, killer_army: Option<ArmyId>, killer_unit: Option<UnitId>) {
+        if let Some(u) = self.units.get_mut(&id)
+            && u.alive
+        {
+            u.invulnerable = false;
+            u.hp = 0;
+            if killer_army.is_some() {
+                u.last_hit_by = killer_army;
+            }
+            if killer_unit.is_some() {
+                u.last_hit_by_unit = killer_unit;
+            }
+        }
+    }
+
+    /// Phase 99: silently removes a unit without wreck or explosion (`unit:Destroy()`).
+    pub fn script_destroy_unit(&mut self, id: UnitId) {
+        if let Some(u) = self.units.remove(&id) {
+            if u.role.is_structure() {
+                self.walls_dirty = true;
+            }
+            for slot in &mut self.mass_claims {
+                if *slot == Some(id) {
+                    *slot = None;
+                }
+            }
+            for slot in &mut self.hydro_claims {
+                if *slot == Some(id) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// Phase 99: transfers a single unit to `new_army` (`ChangeUnitArmy` / `GiveUnitToArmy`).
+    pub fn script_transfer_unit(&mut self, id: UnitId, new_army: ArmyId) -> Option<UnitId> {
+        let from = self.unit(id)?.army;
+        if (new_army as usize) >= self.armies.len() || from == new_army {
+            return Some(id);
+        }
+        if let Some(u) = self.units.get_mut(&id) {
+            u.army = new_army;
+            u.orders.clear();
+            u.path.clear();
+            u.path_goal = None;
+            u.production.clear();
+            u.build = None;
+            u.formation = 0;
+        }
+        Some(id)
+    }
+
+    /// Phase 99: installs an enhancement immediately on `id` (`unit:CreateEnhancement(name)`).
+    pub fn script_apply_enhancement(&mut self, id: UnitId, name: &str) -> bool {
+        let spec = self.units.get(&id).and_then(|u| {
+            let t = self.catalog.get(&u.type_id)?;
+            t.ext.enhancements.iter().find(|e| e.name.eq_ignore_ascii_case(name)).cloned()
+        });
+        let Some(spec) = spec else {
+            return false;
+        };
+        if let Some(u) = self.units.get_mut(&id) {
+            if spec.is_removal() {
+                u.enh.installed.retain(|(s, _)| *s != spec.slot);
+            } else {
+                u.enh.installed.retain(|(s, _)| *s != spec.slot);
+                u.enh.installed.push((spec.slot.clone(), spec.name.clone()));
+            }
+            u.enh.installed.sort();
+        }
+        self.refresh_abilities(id);
+        true
+    }
+
+    /// Phase 99: attaches/configures a shield on a unit (`unit:CreateShield(spec)`).
+    pub fn script_create_shield(&mut self, id: UnitId, max_hp: i64, radius: i64, regen_per_tick: i64, upkeep: i64) {
+        if let Some(u) = self.units.get_mut(&id) {
+            u.shield_max_hp = max_hp.max(1);
+            u.shield_hp = u.shield_max_hp;
+            u.shield_radius = radius.max(SCALE);
+            u.shield_regen = regen_per_tick.max(0);
+            u.shield_upkeep = upkeep.max(0);
+            u.shield_on = true;
+            u.shield_recharge_cd = 0;
+        }
+    }
+
+    /// Phase 99: direct mutable unit access for script unit-handle methods.
+    pub fn script_unit_mut(&mut self, id: UnitId) -> Option<&mut Unit> {
+        self.units.get_mut(&id).filter(|u| u.alive)
+    }
+
+    /// Phase 99: reads a unit's current per-tick `[mass, energy, mass_cap, energy_cap]` array.
+    pub fn script_unit_eco(&self, id: UnitId) -> Option<[i64; 4]> {
+        self.units.get(&id).map(|u| u.eco)
+    }
+
+    /// Phase 99: updates `u.eco` from `SetProductionPerSecondMass`/`Energy`.
+    pub fn script_set_unit_eco(&mut self, id: UnitId, idx: usize, val_per_tick: i64) {
+        if let Some(u) = self.units.get_mut(&id)
+            && idx < 4
+        {
+            u.eco[idx] = val_per_tick;
+        }
+    }
+
+    /// Phase 99: updates energy/mass consumption without erasing positive production when set to 0.
+    pub fn script_set_unit_consumption(&mut self, id: UnitId, idx: usize, cons_per_tick: i64) {
+        if let Some(u) = self.units.get_mut(&id)
+            && idx < 4
+        {
+            let c = cons_per_tick.abs();
+            if c == 0 {
+                if u.eco[idx] < 0 {
+                    u.eco[idx] = 0;
+                }
+            } else {
+                u.eco[idx] = -c;
+            }
+        }
+    }
+
+    /// Phase 99: direct mutable army access for script brain methods (`GiveResource`, `GiveStorage`, etc.).
+    pub fn script_army_mut(&mut self, army: ArmyId) -> Option<&mut Army> {
+        self.armies.get_mut(army as usize)
+    }
+
+    /// Phase 99: drains the list of units killed in the last `step_cleanup`.
+    pub fn take_script_unit_deaths(&mut self) -> Vec<ScriptUnitDeath> {
+        std::mem::take(&mut self.script_unit_deaths)
+    }
+
+    /// Phase 99: sets the match outcome from a map script (`OnVictory`/`OnDefeat`/`EndGame`).
+    pub fn set_script_result(&mut self, res: GameResult) {
+        if self.result.is_none() {
+            self.result = Some(res);
+        }
     }
 
     /// Phase 67: sets the mission playable area (`None` = whole map), clamped to the map.
@@ -4493,8 +4849,39 @@ impl Skirmish {
         if a == b {
             return true;
         }
+        if let Some(mat) = &self.alliances
+            && (a as usize) < MAX_ARMIES
+            && (b as usize) < MAX_ARMIES
+        {
+            match mat[a as usize][b as usize] {
+                ALLIANCE_ALLY => return true,
+                ALLIANCE_ENEMY | ALLIANCE_NEUTRAL => return false,
+                _ => {}
+            }
+        }
         match (self.army(a), self.army(b)) {
             (Some(aa), Some(bb)) => aa.team == bb.team,
+            _ => false,
+        }
+    }
+
+    /// Phase 99: whether `a` and `b` are hostile (honours `SetAlliance` neutral/enemy/ally).
+    pub fn are_enemies(&self, a: ArmyId, b: ArmyId) -> bool {
+        if a == b {
+            return false;
+        }
+        if let Some(mat) = &self.alliances
+            && (a as usize) < MAX_ARMIES
+            && (b as usize) < MAX_ARMIES
+        {
+            match mat[a as usize][b as usize] {
+                ALLIANCE_ENEMY => return true,
+                ALLIANCE_ALLY | ALLIANCE_NEUTRAL => return false,
+                _ => {}
+            }
+        }
+        match (self.army(a), self.army(b)) {
+            (Some(aa), Some(bb)) => aa.team != bb.team,
             _ => false,
         }
     }
@@ -4650,7 +5037,11 @@ impl Skirmish {
         let pick_sq = (pick_radius as i128) * (pick_radius as i128);
         self.spatial.for_each_in_radius(p.0, p.1, pick_radius + 12 * SCALE, |idx| {
             let u = &self.spatial_snap[idx as usize];
-            if army_filter.is_some_and(|a| u.army != a) || host_team.is_some_and(|t| u.team == t) {
+            if army_filter.is_some_and(|a| u.army != a)
+                || hostile_to.is_some_and(|ha| {
+                    !is_enemy_with_matrix(self.alliances.as_ref(), ha, host_team.unwrap_or(ha), u.army, u.team)
+                })
+            {
                 return;
             }
             let hit = if u.is_struct {
@@ -4808,9 +5199,13 @@ impl Skirmish {
         u.build.is_some() && !matches!(u.orders.front(), Some(UnitOrder::Upgrade(_) | UnitOrder::Enhance(_)))
     }
 
-    /// Phase 18: whether `army` is at its unit cap.
+    /// Phase 18: whether `army` is at its unit cap (honours Phase 99 `SetIgnoreArmyUnitCap` / `SetArmyUnitCap`).
     pub fn at_unit_cap(&self, army: ArmyId) -> bool {
-        self.options.unit_cap > 0 && self.army_unit_count(army) >= self.options.unit_cap
+        if (army as usize) < MAX_ARMIES && ((self.script_ignore_unit_cap >> army) & 1) != 0 {
+            return false;
+        }
+        let cap = self.script_army_caps.get(&army).copied().unwrap_or(self.options.unit_cap);
+        cap > 0 && self.army_unit_count(army) >= cap
     }
 
     /// Phase 18: enhancements unit `id` could start right now (blueprint order).
@@ -5576,6 +5971,9 @@ impl Skirmish {
                 {
                     return false;
                 }
+                if !self.scripting && self.is_build_restricted(army, &unit_type) {
+                    return false;
+                }
                 // Phase 122: the faction's construction rule hook (FA: every legal site).
                 if !self.catalog.factions.get(fi).is_none_or(|f| f.mechanics().construction.allows_site()) {
                     return false;
@@ -5618,7 +6016,11 @@ impl Skirmish {
                         && (self.catalog.faction_can_produce(fi, &unit_type)
                             || self.catalog.builder_can_produce(&u.type_id, &unit_type))
                 });
-                if !ok || count == 0 || self.at_unit_cap(army) {
+                if !ok
+                    || count == 0
+                    || self.at_unit_cap(army)
+                    || (!self.scripting && self.is_build_restricted(army, &unit_type))
+                {
                     return false;
                 }
                 if let Some(u) = self.units.get_mut(&factory) {
@@ -6154,6 +6556,8 @@ impl Skirmish {
                 shield_timing: t.ext.shield_timing,
                 shield_regen_wait: 0,
                 shield_refill: false,
+                invulnerable: false,
+                no_wreck: false,
             },
         );
         // Phase 31: a finished engineering station comes with its pod drones.
@@ -6468,6 +6872,18 @@ impl Skirmish {
                 self.result = Some(r);
             }
             self.mode = Some(md);
+        }
+        if self.result.is_none()
+            && let Some(mut ms) = self.map_script.take()
+        {
+            let _p = scope("sim.map_script");
+            self.scripting = true;
+            ms.step(self);
+            self.scripting = false;
+            if let Some(r) = ms.outcome {
+                self.result = Some(r);
+            }
+            self.map_script = Some(ms);
         }
         {
             let _p = scope("sim.spatial");
@@ -8026,7 +8442,17 @@ impl Skirmish {
         can_surface: bool,
     ) -> Option<UnitId> {
         let team = self.armies.get(army as usize).map(|a| a.team).unwrap_or(army);
-        Self::nearest_enemy_in(&self.spatial, &self.spatial_snap, team, army, p, radius, can_aa, can_surface)
+        Self::nearest_enemy_in(
+            &self.spatial,
+            &self.spatial_snap,
+            team,
+            army,
+            p,
+            radius,
+            can_aa,
+            can_surface,
+            self.alliances.as_ref(),
+        )
     }
 
     /// Pure spatial-snapshot form of [`Self::nearest_enemy_filtered`] (usable from workers).
@@ -8040,14 +8466,15 @@ impl Skirmish {
         radius: i64,
         can_aa: bool,
         can_surface: bool,
+        alliances: Option<&[[u8; MAX_ARMIES]; MAX_ARMIES]>,
     ) -> Option<UnitId> {
         let lim = (radius as i128) * (radius as i128);
         let mut best_mobile: Option<(i128, UnitId)> = None;
         let mut best_struct: Option<(i128, UnitId)> = None;
         let mut best_wall: Option<(i128, UnitId)> = None;
-        spatial.for_each_enemy_in_radius(p.0, p.1, radius + 6 * SCALE, team, |idx| {
+        let mut consider = |idx: u32| {
             let u = &snap[idx as usize];
-            if u.team == team || u.hidden_from(army) {
+            if !is_enemy_with_matrix(alliances, army, team, u.army, u.team) || u.hidden_from(army) {
                 return;
             }
             let is_air = u.domain == NavDomain::Air;
@@ -8068,7 +8495,12 @@ impl Skirmish {
             if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && u.id < bid)) {
                 *slot = Some((d, u.id));
             }
-        });
+        };
+        if alliances.is_some() {
+            spatial.for_each_in_radius(p.0, p.1, radius + 6 * SCALE, consider);
+        } else {
+            spatial.for_each_enemy_in_radius(p.0, p.1, radius + 6 * SCALE, team, &mut consider);
+        }
         best_mobile.or(best_struct).or(best_wall).map(|(_, id)| id)
     }
 
@@ -8091,8 +8523,9 @@ impl Skirmish {
                 (u.id, team, u.army, (u.pos.x, u.pos.y), u.max_range + ACQUIRE_BONUS, u.can_fire_aa, u.can_fire_surface)
             })
             .collect();
-        let solve = |sp: &SpatialGrid, sn: &[UnitSpatialSnap], r: &AcquireReq| {
-            Self::nearest_enemy_in(sp, sn, r.1, r.2, r.3, r.4, r.5, r.6)
+        let alliances = self.alliances;
+        let solve = move |sp: &SpatialGrid, sn: &[UnitSpatialSnap], r: &AcquireReq| {
+            Self::nearest_enemy_in(sp, sn, r.1, r.2, r.3, r.4, r.5, r.6, alliances.as_ref())
         };
         let results: Vec<Option<UnitId>> = match self.pool.as_ref() {
             Some(pool) if pool.threads() > 1 && reqs.len() >= 128 => {
@@ -9382,8 +9815,10 @@ impl Skirmish {
         if remaining > 0
             && let Some(t) = self.units.get_mut(&target_id)
         {
-            self.armies[attacker_army as usize].damage_dealt += remaining;
-            combat::apply_hit(&mut t.hp, remaining);
+            if !t.invulnerable {
+                self.armies[attacker_army as usize].damage_dealt += remaining;
+                combat::apply_hit(&mut t.hp, remaining);
+            }
             t.last_hit_by = Some(attacker_army);
             t.last_hit_by_unit = attacker_unit;
         }
@@ -9394,7 +9829,12 @@ impl Skirmish {
         self.units.values().filter(|s| s.alive && s.shield_radius > 0).map(|s| s.id).collect()
     }
 
-    fn nearest_snap_target(idx: usize, snap: &[UnitSpatialSnap], grid: &SpatialGrid) -> (UnitId, Option<UnitId>) {
+    fn nearest_snap_target(
+        idx: usize,
+        snap: &[UnitSpatialSnap],
+        grid: &SpatialGrid,
+        alliances: Option<&[[u8; MAX_ARMIES]; MAX_ARMIES]>,
+    ) -> (UnitId, Option<UnitId>) {
         let u = &snap[idx];
         let lim_r = u.max_range + 8 * SCALE;
         let lim_sq = (lim_r as i128) * (lim_r as i128);
@@ -9402,9 +9842,9 @@ impl Skirmish {
         let mut best_mobile: Option<(i128, UnitId)> = None;
         let mut best_struct: Option<(i128, UnitId)> = None;
         let mut best_wall: Option<(i128, UnitId)> = None;
-        grid.for_each_enemy_in_radius(p.0, p.1, lim_r + 6 * SCALE, u.team, |oidx| {
+        let mut consider = |oidx: u32| {
             let o = &snap[oidx as usize];
-            if o.team == u.team || o.hidden_from(u.army) {
+            if !is_enemy_with_matrix(alliances, u.army, u.team, o.army, o.team) || o.hidden_from(u.army) {
                 return;
             }
             let o_air = o.domain == NavDomain::Air;
@@ -9429,7 +9869,12 @@ impl Skirmish {
             if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && o.id < bid)) {
                 *slot = Some((d, o.id));
             }
-        });
+        };
+        if alliances.is_some() {
+            grid.for_each_in_radius(p.0, p.1, lim_r + 6 * SCALE, consider);
+        } else {
+            grid.for_each_enemy_in_radius(p.0, p.1, lim_r + 6 * SCALE, u.team, &mut consider);
+        }
         (u.id, best_mobile.or(best_struct).or(best_wall).map(|(_, id)| id))
     }
 
@@ -9439,6 +9884,7 @@ impl Skirmish {
         let armed_snaps: Vec<usize> =
             self.spatial_snap.iter().enumerate().filter(|(_, s)| s.max_range > 0).map(|(i, _)| i).collect();
 
+        let alliances = self.alliances;
         let acquired: Vec<(UnitId, Option<UnitId>)> = if armed_snaps.len() >= 128
             && let Some(ref pool) = self.pool
             && pool.threads() > 1
@@ -9447,12 +9893,14 @@ impl Skirmish {
             let grid_arc = Arc::clone(&self.spatial);
             pool.par_map_ordered_arc(
                 Arc::new(armed_snaps),
-                Arc::new(move |_: usize, &sidx: &usize| Self::nearest_snap_target(sidx, &snap_arc, &grid_arc)),
+                Arc::new(move |_: usize, &sidx: &usize| {
+                    Self::nearest_snap_target(sidx, &snap_arc, &grid_arc, alliances.as_ref())
+                }),
             )
         } else {
             let snap = &self.spatial_snap;
             let grid = &self.spatial;
-            armed_snaps.iter().map(|&sidx| Self::nearest_snap_target(sidx, snap, grid)).collect()
+            armed_snaps.iter().map(|&sidx| Self::nearest_snap_target(sidx, snap, grid, alliances.as_ref())).collect()
         };
 
         let mut target_map: BTreeMap<UnitId, UnitId> = BTreeMap::new();
@@ -9557,10 +10005,18 @@ impl Skirmish {
                     .and_then(|t| self.unit(t))
                     .and_then(|u| self.catalog.get(&u.type_id))
                     .is_some_and(|ty| ty.ext.categories.iter().any(|c| c == "SUBMERSIBLE"));
-            let (my_height, my_heading, my_heading_init, my_breakoff, my_bomber) = {
+            let (my_height, my_heading, my_heading_init, my_breakoff, my_bomber, my_plain_move) = {
                 let me = &self.units[&id];
-                (me.height, me.heading_mrad, me.heading_init, me.air_breakoff_ticks, me.motion.bomber)
+                (
+                    me.height,
+                    me.heading_mrad,
+                    me.heading_init,
+                    me.air_breakoff_ticks,
+                    me.motion.bomber,
+                    matches!(me.orders.front(), Some(UnitOrder::Move { .. })),
+                )
             };
+            let bomber_plain_move_hold = self.map_script.is_some() && my_bomber && my_plain_move;
             let n = self.units[&id].weapons.len();
             for wi in 0..n {
                 // Phase 29: turrets slew toward the current target (also while reloading)
@@ -9586,7 +10042,7 @@ impl Skirmish {
                                 aimed = false;
                             }
                         }
-                        if my_breakoff > 0 && my_bomber && !t_air {
+                        if (my_breakoff > 0 && my_bomber && !t_air) || (bomber_plain_move_hold && !t_air) {
                             aimed = false;
                         }
                     }
@@ -9881,12 +10337,16 @@ impl Skirmish {
         // (t, id) order and the first one still alive takes the hit.
         let mid = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
         let team = self.armies.get(p.army as usize).map(|a| a.team).unwrap_or(p.army);
+        let alliances = self.alliances;
         let terrain = &self.terrain;
         let snap = &self.spatial_snap;
         let mut hits: Vec<(i128, UnitId)> = Vec::new();
-        self.spatial.for_each_enemy_in_radius(mid.0, mid.1, seg / 2 + DIRECT_HIT_REACH, team, |idx| {
+        let mut visit_proj = |idx: u32| {
             let u = &snap[idx as usize];
-            if u.team == team || u.domain == NavDomain::Air || u.id == p.shooter {
+            if !is_enemy_with_matrix(alliances.as_ref(), p.army, team, u.army, u.team)
+                || u.domain == NavDomain::Air
+                || u.id == p.shooter
+            {
                 return;
             }
             let (px, py) = ((u.x - a.0) as i128, (u.y - a.1) as i128);
@@ -9902,7 +10362,12 @@ impl Skirmish {
                 return;
             }
             hits.push((t, u.id));
-        });
+        };
+        if alliances.is_some() {
+            self.spatial.for_each_in_radius(mid.0, mid.1, seg / 2 + DIRECT_HIT_REACH, visit_proj);
+        } else {
+            self.spatial.for_each_enemy_in_radius(mid.0, mid.1, seg / 2 + DIRECT_HIT_REACH, team, &mut visit_proj);
+        }
         hits.sort_unstable();
         let best =
             hits.into_iter().find(|&(_, id)| self.units.get(&id).is_some_and(|u| u.alive && u.carried_by.is_none()));
@@ -10114,7 +10579,7 @@ impl Skirmish {
                     && u.carried_by.is_none()
                     && !u.untargetable
                     && u.altitude <= 4 * SCALE
-                    && (friendly_fire || !self.are_allies(army, u.army))
+                    && (friendly_fire || self.are_enemies(army, u.army))
                     && dist_sq(p, (u.pos.x, u.pos.y)) <= ((radius + u.radius) as i128).pow(2)
             })
             .map(|u| u.id)
@@ -10219,19 +10684,39 @@ impl Skirmish {
         // Phase 103: the enemy that last killed one of each army's units this tick (share to killer).
         let mut killed_by: Vec<Option<ArmyId>> = vec![None; self.armies.len()];
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
+        let track_script_deaths = self.map_script.is_some();
         for id in &ids {
-            let (army, killer, killer_unit, role, pos, type_id, died, naval) = {
+            let (army, killer, killer_unit, role, pos, type_id, died, naval, no_wreck) = {
                 let u = self.units.get_mut(id).unwrap();
                 if u.alive && u.hp <= 0 {
                     u.hp = 0;
                     u.alive = false;
                     self.kills += 1;
                     let naval = u.domain == NavDomain::Naval;
-                    (u.army, u.last_hit_by, u.last_hit_by_unit, u.role, u.pos, u.type_id.clone(), true, naval)
+                    (
+                        u.army,
+                        u.last_hit_by,
+                        u.last_hit_by_unit,
+                        u.role,
+                        u.pos,
+                        u.type_id.clone(),
+                        true,
+                        naval,
+                        u.no_wreck,
+                    )
                 } else {
-                    (0, None, None, Role::Mobile, Vec2 { x: 0, y: 0 }, String::new(), false, false)
+                    (0, None, None, Role::Mobile, Vec2 { x: 0, y: 0 }, String::new(), false, false, false)
                 }
             };
+            if died && track_script_deaths {
+                self.script_unit_deaths.push(ScriptUnitDeath {
+                    id: *id,
+                    army,
+                    type_id: type_id.clone(),
+                    is_commander: role == Role::Commander,
+                    killer_unit,
+                });
+            }
             if died && naval {
                 self.naval_lost += 1;
                 if killer_unit
@@ -10285,7 +10770,7 @@ impl Skirmish {
                             is_nuke: false,
                         });
                     }
-                    if mass_left > 0 {
+                    if mass_left > 0 && !no_wreck {
                         self.wrecks.insert(*id, Wreck { id: *id, type_id, pos, mass_left });
                     }
                 }
@@ -10410,17 +10895,53 @@ impl Skirmish {
             }
         }
 
-        let alive_armies: Vec<(ArmyId, u8)> =
-            self.armies.iter().filter(|a| !a.defeated).map(|a| (a.id, a.team)).collect();
+        let has_map_script = self.map_script.is_some();
+        let alive_armies: Vec<(ArmyId, u8)> = self
+            .armies
+            .iter()
+            .filter(|a| !a.defeated && (!has_map_script || !self.is_scripted_army(a.id)))
+            .map(|a| (a.id, a.team))
+            .collect();
         let mut distinct_teams: Vec<u8> = alive_armies.iter().map(|&(_, t)| t).collect();
         distinct_teams.sort_unstable();
         distinct_teams.dedup();
-        self.result = match distinct_teams.len() {
-            _ if victory == VictoryCondition::Sandbox => None,
-            0 => Some(GameResult::Draw),
-            1 => Some(GameResult::Victory(alive_armies[0].0)),
-            _ => None,
-        };
+        if has_map_script {
+            let mut total_player_teams: Vec<u8> =
+                self.armies.iter().filter(|a| !self.is_scripted_army(a.id)).map(|a| a.team).collect();
+            total_player_teams.sort_unstable();
+            total_player_teams.dedup();
+            if total_player_teams.len() <= 1 {
+                // Single-team co-op / survival map: players win only via script EndGame/OnVictory;
+                // players lose immediately when all non-scripted player armies are defeated.
+                if alive_armies.is_empty() && victory != VictoryCondition::Sandbox {
+                    let p0 = self.armies.iter().find(|a| !self.is_scripted_army(a.id)).map(|a| a.id).unwrap_or(0);
+                    let enemy = self
+                        .armies
+                        .iter()
+                        .find(|a| self.is_scripted_army(a.id) && !a.defeated && self.are_enemies(p0, a.id))
+                        .or_else(|| self.armies.iter().find(|a| self.is_scripted_army(a.id) && !a.defeated))
+                        .map(|a| a.id);
+                    self.result = Some(match enemy {
+                        Some(e) => GameResult::Victory(e),
+                        None => GameResult::Draw,
+                    });
+                }
+            } else {
+                self.result = match distinct_teams.len() {
+                    _ if victory == VictoryCondition::Sandbox => None,
+                    0 => Some(GameResult::Draw),
+                    1 => Some(GameResult::Victory(alive_armies[0].0)),
+                    _ => None,
+                };
+            }
+        } else {
+            self.result = match distinct_teams.len() {
+                _ if victory == VictoryCondition::Sandbox => None,
+                0 => Some(GameResult::Draw),
+                1 => Some(GameResult::Victory(alive_armies[0].0)),
+                _ => None,
+            };
+        }
     }
 
     // ----- hashing -------------------------------------------------------------
@@ -10543,6 +11064,10 @@ impl Skirmish {
                 m(&mut h, &u.teleport_progress.to_le_bytes());
                 m(&mut h, &u.silo_progress.to_le_bytes());
             }
+            if u.invulnerable || u.no_wreck {
+                m(&mut h, b"P99U");
+                m(&mut h, &[u8::from(u.invulnerable), u8::from(u.no_wreck)]);
+            }
         }
         // Phase 98: formation anchors (mixed only while formations exist).
         if !self.formations.is_empty() {
@@ -10566,6 +11091,32 @@ impl Skirmish {
         if let Some(md) = &self.mode {
             m(&mut h, b"P103M");
             m(&mut h, &md.digest().to_le_bytes());
+        }
+        if let Some(ms) = &self.map_script {
+            m(&mut h, b"P99S");
+            m(&mut h, &ms.digest().to_le_bytes());
+        }
+        if let Some(mat) = &self.alliances {
+            m(&mut h, b"P99A");
+            for row in mat {
+                m(&mut h, row);
+            }
+        }
+        if !self.build_restrictions.is_empty() || self.script_ignore_unit_cap != 0 || !self.script_army_caps.is_empty()
+        {
+            m(&mut h, b"P99R");
+            m(&mut h, &self.script_ignore_unit_cap.to_le_bytes());
+            for (&a, &c) in &self.script_army_caps {
+                m(&mut h, &[a]);
+                m(&mut h, &c.to_le_bytes());
+            }
+            for (&a, set) in &self.build_restrictions {
+                m(&mut h, &[a]);
+                for s in set {
+                    m(&mut h, s.as_bytes());
+                    m(&mut h, &[0]);
+                }
+            }
         }
         for (wid, w) in &self.wrecks {
             m(&mut h, &wid.to_le_bytes());

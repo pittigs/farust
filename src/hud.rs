@@ -2198,8 +2198,13 @@ fn stall_flash() -> [f32; 4] {
 
 /// Phase 100: `/cap` after the unit count when the match has a unit cap.
 /// Phase 103: the game mode's status (`HILL T1 120 / T2 40 | HELD BY T1 ...`, `WAVE 3/10 ...`).
+/// Phase 99: custom map-script status / unsupported-call notice when no game mode is active.
 fn mode_hud_line(session: &PlaySession) -> Option<String> {
-    session.world.mode().map(|m| m.status_line(&session.world).replace('·', "|").to_uppercase())
+    session
+        .world
+        .mode()
+        .map(|m| m.status_line(&session.world).replace('·', "|").to_uppercase())
+        .or_else(|| session.world.map_script().and_then(|s| s.status_line()).map(|s| s.to_uppercase()))
 }
 
 fn unit_cap_suffix(session: &PlaySession) -> String {
@@ -3271,6 +3276,7 @@ mod tests {
             props: Vec::new(),
             markers: Default::default(),
             areas: Default::default(),
+            script_info: None,
         }
     }
 

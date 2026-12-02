@@ -202,6 +202,14 @@ fn fuzz_settings(d: &[u8]) -> Outcome {
     Outcome::Encoded(s.to_ini().into_bytes())
 }
 
+fn mapscript_seeds() -> Vec<Vec<u8>> {
+    crate::fuzz::synthetic_map_scripts().into_iter().map(|(_, b)| b).collect()
+}
+
+fn fuzz_mapscript(d: &[u8]) -> Outcome {
+    if crate::map_script::fuzz_lua_script(d) { Outcome::Accepted } else { Outcome::Rejected }
+}
+
 pub fn targets() -> Vec<Target> {
     let mut rng = Rng::new(0x95F1);
     let replays: Vec<Vec<u8>> = (0..12).map(|i| sample_replay(&mut rng, i * 3).to_bytes()).collect();
@@ -233,6 +241,7 @@ pub fn targets() -> Vec<Target> {
             fuzz_mod_versions,
         ),
         Target::new("text.settings", settings_seeds(), fuzz_settings),
+        Target::new("text.mapscript", mapscript_seeds(), fuzz_mapscript),
     ]
 }
 

@@ -1137,19 +1137,28 @@ fn eco_value(w: &Skirmish, u: &Unit) -> i32 {
 fn hunting(w: &Skirmish) -> bool {
     matches!(w.options().victory, VictoryCondition::Supremacy | VictoryCondition::Annihilation)
         || w.mode().is_some_and(|m| m.wave_army.is_some())
+        || w.map_script().is_some()
 }
 
 fn focus_enemy(w: &Skirmish, me: ArmyId) -> Option<(ArmyId, (i64, i64))> {
+    let scripted = w.map_script().is_some();
     let team = w.army(me)?.team;
-    let mates: Vec<(i64, i64)> = w.armies().iter().filter(|a| a.team == team && !a.defeated).map(|a| a.start).collect();
+    let mates: Vec<(i64, i64)> = w
+        .armies()
+        .iter()
+        .filter(|a| !a.defeated && if scripted { w.are_allies(me, a.id) } else { a.team == team })
+        .map(|a| a.start)
+        .collect();
     let mut best: Option<(i64, ArmyId, (i64, i64))> = None;
     // Phase 68: in a mission with a playable area, enemies whose base lies inside it come first
     // (orders toward one outside are clamped to the border, where the army would idle).
-    let inside = w.armies().iter().any(|a| !a.defeated && a.team != team && w.in_playable(a.start.0, a.start.1));
+    let is_enemy = |a: &crate::skirmish::Army| {
+        if scripted { w.are_enemies(me, a.id) } else { a.team != team }
+    };
+    let inside = w.armies().iter().any(|a| !a.defeated && is_enemy(a) && w.in_playable(a.start.0, a.start.1));
     for a in w.armies() {
         // Phase 103: a mode's scripted army (survival waves) has no base to attack.
-        if a.defeated || a.team == team || (inside && !w.in_playable(a.start.0, a.start.1)) || w.is_scripted_army(a.id)
-        {
+        if a.defeated || !is_enemy(a) || (inside && !w.in_playable(a.start.0, a.start.1)) || w.is_scripted_army(a.id) {
             continue;
         }
         let s: i64 = mates.iter().map(|&m| dist(m, a.start)).sum();
@@ -1168,13 +1177,15 @@ fn producible<'a>(w: &'a Skirmish, f: &Faction, fac: &Unit, table: &[String]) ->
     let mut out: BTreeMap<(u8, &str), &UnitType> = BTreeMap::new();
     if let Some(fi) = cat.factions.iter().position(|x| x.key == f.key) {
         for t in cat.faction_roster(fi) {
-            if cat.builder_can_produce(&fac.type_id, &t.id) {
+            if cat.builder_can_produce(&fac.type_id, &t.id) && !w.is_build_restricted(fac.army, &t.id) {
                 out.insert((t.tier, t.id.as_str()), t);
             }
         }
     }
     for id in table {
-        if let Some(t) = cat.get(id) {
+        if let Some(t) = cat.get(id)
+            && !w.is_build_restricted(fac.army, &t.id)
+        {
             out.insert((t.tier, t.id.as_str()), t);
         }
     }
@@ -1831,7 +1842,7 @@ impl Smart {
         tm.clear_observed();
         let (mut air_now, mut def_now) = (0i32, 0i32);
         for u in w.units() {
-            if w.are_allies(me, u.army) {
+            if !w.are_enemies(me, u.army) {
                 continue;
             }
             let p = pos(u);

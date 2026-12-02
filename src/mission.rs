@@ -2571,6 +2571,7 @@ pub(crate) fn test_map_context(map_id: &str) -> MapContext {
         props: vec![],
         markers: BTreeMap::from([("Rendezvous".into(), (120 * SCALE, 120 * SCALE))]),
         areas: BTreeMap::from([("Rendezvous_Area".into(), (100 * SCALE, 100 * SCALE, 140 * SCALE, 140 * SCALE))]),
+        script_info: None,
     }
 }
 
@@ -3085,6 +3086,7 @@ when all primary complete do say "Victory!" voice X01_Hall_M03_04258; win 0
                 ("BossSpawn".into(), (210 * SCALE, 210 * SCALE)),
             ]),
             areas: BTreeMap::from([("OutpostArea".into(), (130 * SCALE, 130 * SCALE, 170 * SCALE, 170 * SCALE))]),
+            script_info: None,
         };
 
         // Missing marker / area must error cleanly.
