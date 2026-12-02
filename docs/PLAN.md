@@ -4674,6 +4674,15 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
   weak static defence, strong regeneration, expensive to scout through (spore clouds).
 - Roster: T1–T3 land/air, light naval, ACU with 6 enhancements, one experimental (a
   walking seed-tree that plants forward root nodes).
+- Art: core roster done in `content/farust-content/` (procedural Python scripts under
+  `src/bloom/`, shared `bloom_common.py`, strict zero-warning imports, LODs, clips, PBR +
+  normal textures, 32×32 icons, synthesised sounds): `bloom_gardener` (ACU), `bloom_seedling`
+  (T1 engineer), `bloom_land_nursery` (T1 land factory), `bloom_tap_root` (T1 mass extractor),
+  `bloom_sun_spire` (T1 power generator), `bloom_thornback` (T1 main tank), `bloom_puffball`
+  (T1 mobile AA), `bloom_wasp` (T1 air interceptor), alongside the Phase 123 `bloom_gnat`
+  sample (T1 scout). Art leftovers: `bloom_root_node`, `bloom_mortar_bloom`, `bloom_spitter`,
+  mutation branch meshes (`_ripper` / `_bulwark` + `bloom_cocoon_s`), T2/T3/naval/experimental
+  units, ground decals (roots / biomass), 128×128 build cards, and faction UI/voice kit.
 - Exit: full roster playable; AI plays Bloom; Bloom vs each FA faction 45–55 % win rate
   in 200 hard-AI games per pairing.
 
