@@ -629,6 +629,15 @@ fn unit_lift_at(u: &crate::skirmish::Unit, t: f32) -> f32 {
     u.altitude as f32 / crate::sim::SCALE as f32 + bob
 }
 
+/// Same as [`unit_lift_at`], using the interpolated altitude from [`crate::interp::UnitVisual`].
+fn unit_lift_visual_at(u: &crate::skirmish::Unit, vis: crate::interp::UnitVisual, t: f32) -> f32 {
+    if u.domain != crate::flowfield::NavDomain::Air || vis.altitude <= 0.0 {
+        return 0.0;
+    }
+    let bob = (t * 1.6 + unit_anim_phase(u.id) * std::f32::consts::TAU).sin() * 0.35;
+    (vis.altitude + bob).max(0.0)
+}
+
 /// Points spaced `spacing` apart along `a -> b` (excluding `a`), at most `max`.
 fn points_along(a: [f32; 3], b: [f32; 3], spacing: f32, max: usize) -> Vec<[f32; 3]> {
     let d = sub3(b, a);
@@ -847,11 +856,9 @@ struct UnitVis {
     reload_anim_at: f32,
     unpack_w: f32,
     last_muzzle_pos: Option<[f32; 3]>,
-    // Motion: tick-to-tick velocity (world units/s), smoothed heading, bank, pitch, accel.
+    // Motion: tick-to-tick velocity (world units/s), interpolated heading, bank, pitch, accel.
     motion_init: bool,
-    last_xy: [f32; 2],
-    last_tick: u64,
-    last_move_time: f32,
+    last_snap_tick: u64,
     vel: [f32; 2],
     prev_speed: f32,
     accel: f32,
@@ -926,9 +933,7 @@ impl Default for UnitVis {
             unpack_w: 0.0,
             last_muzzle_pos: None,
             motion_init: false,
-            last_xy: [0.0; 2],
-            last_tick: 0,
-            last_move_time: f32::NEG_INFINITY,
+            last_snap_tick: u64::MAX,
             vel: [0.0; 2],
             prev_speed: 0.0,
             accel: 0.0,
@@ -969,13 +974,9 @@ impl Default for UnitVis {
 }
 
 impl UnitVis {
-    /// Current ground speed (world units/s); `0` when the sim has not moved the unit recently.
-    fn speed(&self, now: f32) -> f32 {
-        if now - self.last_move_time > 0.6 {
-            0.0
-        } else {
-            (self.vel[0] * self.vel[0] + self.vel[1] * self.vel[1]).sqrt()
-        }
+    /// Current ground speed (world units/s) derived from the interpolated tick segment.
+    fn speed(&self) -> f32 {
+        (self.vel[0] * self.vel[0] + self.vel[1] * self.vel[1]).sqrt()
     }
 }
 
@@ -1045,7 +1046,8 @@ struct LivingFrame {
     builder_origins: U32Map<Vec<[f32; 3]>>,
     proj_kind: U32Map<Option<Arc<str>>>,
     proj_shooter: U32Map<String>,
-    prev_proj: U32Map<([f32; 3], f32, u64)>,
+    /// `(last_pos, last_trail_tail, splash_r, frame_no)` per live projectile.
+    prev_proj: U32Map<([f32; 3], [f32; 3], f32, u64)>,
     proj_draw: Vec<ProjDraw>,
     shields: Vec<GpuUnitInstance>,
     /// Immediate (this frame only) glow billboards `(pos, size, rgba)` and streaks `(a, b, width, rgba)`.
@@ -1341,6 +1343,7 @@ impl PaletteSegments {
 struct UnitPassCtx<'a> {
     world: &'a crate::skirmish::Skirmish,
     scmap: &'a ScMap,
+    interp: &'a crate::interp::RenderInterp,
     assets: &'a [UnitRenderAssets],
     effects: &'a crate::effects::EffectLibrary,
     asset_index: &'a HashMap<String, usize>,
@@ -1366,8 +1369,10 @@ impl<'a> UnitPassCtx<'a> {
 
     fn ground(&self, x: i64, z: i64, lift: f32) -> [f32; 3] {
         let scale = crate::sim::SCALE as f32;
-        let wx = x as f32 / scale;
-        let wz = z as f32 / scale;
+        self.ground_xz(x as f32 / scale, z as f32 / scale, lift)
+    }
+
+    fn ground_xz(&self, wx: f32, wz: f32, lift: f32) -> [f32; 3] {
         [wx, crate::play::sample_terrain_y(self.scmap, wx, wz) + lift, wz]
     }
 
@@ -1512,6 +1517,7 @@ where
 /// [`LivingBattlefield::begin_frame`]); side effects go to `out`.
 fn update_unit_vis<'a>(
     ctx: &UnitPassCtx<'a>,
+    idx: usize,
     u: &crate::skirmish::Unit,
     st: &mut UnitVis,
     is_new_unit: bool,
@@ -1520,7 +1526,19 @@ fn update_unit_vis<'a>(
     use crate::flowfield::NavDomain;
     use crate::skirmish::Role;
     let UnitPassCtx {
-        world, scmap, primed, t, dt, tick, frame_no, zb, water, air_factories, boarding_transports, ..
+        world,
+        scmap,
+        interp,
+        primed,
+        t,
+        dt,
+        tick,
+        frame_no,
+        zb,
+        water,
+        air_factories,
+        boarding_transports,
+        ..
     } = *ctx;
     let effects: &'a crate::effects::EffectLibrary = ctx.effects;
     let scale = crate::sim::SCALE as f32;
@@ -1529,9 +1547,10 @@ fn update_unit_vis<'a>(
     let covering_shield = |target: [f32; 3], army: crate::skirmish::ArmyId| ctx.covering_shield(target, army);
     let army_rgb_fast = |army: crate::skirmish::ArmyId| ctx.army_rgb(army);
     let vis = visible(u);
+    let uvis = interp.unit_visual_aligned(idx, u);
     let radius = (u.radius as f32 / scale).max(0.6);
     let render_scale = if u.role.is_structure() { zb.powf(0.45) } else { zb * 1.15 };
-    let xy = [u.pos.x as f32 / scale, u.pos.y as f32 / scale];
+    let xy = uvis.xz;
     let terrain_y = crate::play::sample_terrain_y(scmap, xy[0], xy[1]);
     st.seen = frame_no;
     st.carried_override_pos = None;
@@ -1546,11 +1565,9 @@ fn update_unit_vis<'a>(
     };
     let rig = asset.and_then(|a| a.rig.as_ref());
 
-    // 1. Motion history: tick-to-tick velocity, smoothed heading, acceleration, yaw_rate.
+    // 1. Motion state from `RenderInterp`: tick-to-tick velocity, interpolated heading, yaw rate.
     if !st.motion_init {
         st.motion_init = true;
-        st.last_xy = xy;
-        st.last_tick = tick;
         st.prev_cargo_len = u.cargo.len();
         st.prev_carried_by = u.carried_by;
         st.prev_was_docked =
@@ -1570,17 +1587,15 @@ fn update_unit_vis<'a>(
             st.gear_deploy = 1.0;
             out.door_pokes.push(fid);
         }
-    } else if tick > st.last_tick {
-        let secs = (tick - st.last_tick) as f32 / crate::sim::TICK_HZ as f32;
-        st.vel = [(xy[0] - st.last_xy[0]) / secs, (xy[1] - st.last_xy[1]) / secs];
-        if st.vel[0] != 0.0 || st.vel[1] != 0.0 {
-            st.last_move_time = t;
-        }
-        st.last_xy = xy;
-        st.last_tick = tick;
     }
-    let speed = st.speed(t);
-    let raw_accel = if dt > 1e-4 { (speed - st.prev_speed) / dt } else { 0.0 };
+    if uvis.snapped && st.last_snap_tick != tick {
+        st.last_snap_tick = tick;
+        st.tips = None;
+        st.prev_alt_y = None;
+    }
+    st.vel = uvis.vel_xz;
+    let speed = st.speed();
+    let raw_accel = if dt > 1e-4 && !uvis.snapped { (speed - st.prev_speed) / dt } else { 0.0 };
     st.accel += (raw_accel.clamp(-25.0, 25.0) - st.accel) * (1.0 - (-dt * 5.0).exp());
     st.prev_speed = speed;
 
@@ -1605,38 +1620,14 @@ fn update_unit_vis<'a>(
     st.prev_carried_by = u.carried_by;
     st.prev_was_docked = docked_now;
 
-    // Heading slew & yaw rate for moving units.
-    let prev_heading = st.heading;
-    if matches!(u.domain, NavDomain::Air | NavDomain::Naval) || fx.motion_kind == MotionAnimKind::HoverModel {
-        if speed > 0.25 {
-            let target = st.vel[0].atan2(st.vel[1]);
-            let turn = match u.domain {
-                NavDomain::Naval => 0.9,
-                NavDomain::Air if fx.winged => 2.2,
-                NavDomain::Air => 3.4,
-                _ => 4.2,
-            };
-            if st.heading_init {
-                st.heading = crate::sca::slew_angle(st.heading, target, turn * dt);
-            } else {
-                st.heading = target;
-                st.heading_init = true;
-            }
-        }
-    } else if !u.role.is_structure() && speed > 0.2 {
-        let target = st.vel[0].atan2(st.vel[1]);
-        st.heading = if st.heading_init {
-            crate::sca::slew_angle(st.heading, target, 5.5 * dt)
-        } else {
-            st.heading_init = true;
-            target
-        };
-    }
-    st.yaw_rate = if dt > 1e-4 { crate::sca::wrap_angle_pi(st.heading - prev_heading) / dt } else { 0.0 };
+    // Interpolated hull / flight heading and angular rate from the sim (shortest-arc, no order snapping).
+    st.heading = uvis.heading;
+    st.heading_init = uvis.has_heading;
+    st.yaw_rate = uvis.yaw_rate;
 
     // 2. Aircraft flight model (bank, climb/accel pitch, takeoff/landing, landing gear, transport load/unload).
     if u.domain == NavDomain::Air {
-        let base_alt = (u.altitude as f32 / scale).max(0.0);
+        let base_alt = uvis.altitude.max(0.0);
         // Transport load/unload detection.
         let mut transport_loading = false;
         let mut transport_unloading = false;
@@ -1684,7 +1675,8 @@ fn update_unit_vis<'a>(
         } else if let Some(crate::skirmish::UnitOrder::Dock(sid)) = u.orders.front()
             && let Some(pad) = world.unit(*sid)
         {
-            let d = (xy[0] - pad.pos.x as f32 / scale).hypot(xy[1] - pad.pos.y as f32 / scale);
+            let pad_xz = interp.unit_visual(pad).xz;
+            let d = (xy[0] - pad_xz[0]).hypot(xy[1] - pad_xz[1]);
             let pad_r = (pad.radius as f32 / scale).max(2.0);
             if d < 28.0 {
                 st.air_phase = AirFlightPhase::ApproachStaging;
@@ -1753,18 +1745,25 @@ fn update_unit_vis<'a>(
         st.prev_alt_y = Some(cur_alt_y);
 
         if docked_now || st.air_phase == AirFlightPhase::IdleLanded {
-            st.bank += (0.0 - st.bank) * (1.0 - (-dt * 7.0).exp());
-            st.pitch += (0.0 - st.pitch) * (1.0 - (-dt * 7.0).exp());
+            let k = if primed { 1.0 - (-dt * 7.0).exp() } else { 1.0 };
+            st.bank = crate::interp::lerp_angle(st.bank, 0.0, k);
+            st.pitch = crate::interp::lerp_angle(st.pitch, 0.0, k);
         } else {
-            let target_bank = bank_for_turn(st.yaw_rate, fx.bank_factor, if fx.winged { 0.85 } else { 0.38 });
-            st.bank += (target_bank - st.bank) * (1.0 - (-dt * 5.5).exp());
+            if u.motion.bank_factor_milli > 0 || uvis.bank.abs() > 1e-4 {
+                st.bank = uvis.bank;
+            } else {
+                let target_bank = bank_for_turn(st.yaw_rate, fx.bank_factor, if fx.winged { 0.85 } else { 0.38 });
+                let k = if primed { 1.0 - (-dt * 5.5).exp() } else { 1.0 };
+                st.bank = crate::interp::lerp_angle(st.bank, target_bank, k);
+            }
             let mut target_pitch = air_pitch_for_motion(vy, speed, st.accel, st.bank, fx.winged);
             if st.air_phase == AirFlightPhase::Takeoff && st.alt_factor < 0.85 {
                 target_pitch = target_pitch.max(if fx.winged { 0.28 } else { 0.14 });
             } else if matches!(st.air_phase, AirFlightPhase::ApproachStaging | AirFlightPhase::TransportUnload) {
                 target_pitch = (target_pitch + 0.10).clamp(-0.25, 0.28);
             }
-            st.pitch += (target_pitch - st.pitch) * (1.0 - (-dt * 6.0).exp());
+            let kp = if primed { 1.0 - (-dt * 6.0).exp() } else { 1.0 };
+            st.pitch = crate::interp::lerp_angle(st.pitch, target_pitch, kp);
         }
     } else if u.domain == NavDomain::Naval {
         let ph = unit_anim_phase(u.id) * std::f32::consts::TAU;
@@ -1797,10 +1796,9 @@ fn update_unit_vis<'a>(
         st.water_w = if primed { approach(st.water_w, tw, dt / 0.6) } else { tw };
     }
 
-    let lift = if u.domain == NavDomain::Air && u.altitude > 0 {
-        let base = u.altitude as f32 / scale;
+    let lift = if u.domain == NavDomain::Air && uvis.altitude > 0.0 {
         let bob = (t * 1.6 + unit_anim_phase(u.id) * std::f32::consts::TAU).sin() * 0.35 * st.alt_factor;
-        (base * st.alt_factor + bob).max(0.0)
+        (uvis.altitude * st.alt_factor + bob).max(0.0)
     } else {
         st.extra_lift
     };
@@ -1813,12 +1811,12 @@ fn update_unit_vis<'a>(
         out.vanished.push((u.id, d));
     }
 
-    // Hull transform for exact world-space bone lookups (muzzles, build nozzles, attach points).
-    let hull_inst = st.last_inst.filter(|_| st.last_inst_frame + 2 >= frame_no).unwrap_or_else(|| {
+    // Current-frame interpolated hull transform for exact zero-lag bone lookups (muzzles, build nozzles, attach points).
+    let hull_inst = {
         let yw = if st.heading_init { st.heading } else { 0.0 };
         let (l, up, fw) = ypr_basis(yw, st.pitch, st.bank);
         GpuUnitInstance::from_basis([xy[0], terrain_y + lift, xy[1]], l, up, fw, [render_scale; 3], [1.0; 4], [0.0; 4])
-    });
+    };
 
     // 3. Weapon aim target, exact muzzle bone world pos, recoil, `AnimationFire`, unpack & reload.
     st.aim_target = None;
@@ -1828,15 +1826,15 @@ fn update_unit_vis<'a>(
         let seen = if primed { st.shot_seen } else { None };
         let fresh = is_new_shot(shot_tick, seen, tick);
         if let Some(tgt) = world.unit(tid) {
-            let tgt_alt =
-                if tgt.domain == NavDomain::Air && tgt.altitude > 0 { tgt.altitude as f32 / scale } else { 0.0 };
-            let tp = ground(tgt.pos.x, tgt.pos.y, 0.8 * zb + tgt_alt);
+            let tvis = interp.unit_visual(tgt);
+            let tgt_alt = if tgt.domain == NavDomain::Air && tvis.altitude > 0.0 { tvis.altitude } else { 0.0 };
+            let tp = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
             if shot_tick + TURRET_HOLD_TICKS >= tick {
                 engaging = true;
                 let dist = ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt();
                 let arc = if fx.indirect && tgt.domain != NavDomain::Air { (dist / 4.0).min(18.0) } else { 0.0 };
                 let pitch = crate::sca::aim_pitch(dist, tp[1] - pos[1], arc, -0.26, fx.max_pitch);
-                st.aim_target = Some((u.turret_yaw_mrad as f32 / 1000.0, pitch));
+                st.aim_target = Some((uvis.turret_yaw, pitch));
             }
             let dir = [tp[0] - pos[0], tp[1] - pos[1], tp[2] - pos[2]];
             let len = (dir[0] * dir[0] + dir[2] * dir[2]).sqrt().max(1e-3);
@@ -1896,6 +1894,20 @@ fn update_unit_vis<'a>(
         st.shot_seen = Some(shot_tick);
     } else {
         st.shot_seen = None;
+    }
+    if st.aim_target.is_none()
+        && let Some(crate::skirmish::UnitOrder::Attack(tid)) = u.orders.front()
+        && let Some(tgt) = world.unit(*tid).filter(|t| t.alive)
+    {
+        let tvis = interp.unit_visual(tgt);
+        let tgt_alt = if tgt.domain == NavDomain::Air && tvis.altitude > 0.0 { tvis.altitude } else { 0.0 };
+        let tp = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
+        let dist = ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt();
+        if dist <= (u.max_range + tgt.radius) as f32 / scale + 2.0 {
+            let arc = if fx.indirect && tgt.domain != NavDomain::Air { (dist / 4.0).min(18.0) } else { 0.0 };
+            let pitch = crate::sca::aim_pitch(dist, tp[1] - pos[1], arc, -0.26, fx.max_pitch);
+            st.aim_target = Some((uvis.turret_yaw, pitch));
+        }
     }
     if matches!(
         u.orders.front(),
@@ -1999,14 +2011,22 @@ fn update_unit_vis<'a>(
         let c = [xy[0], terrain_y + lift + 0.25 * zb, xy[1]];
         let tips =
             [add_scaled(add_scaled(c, l, half), fw, -half * 0.5), add_scaled(add_scaled(c, l, -half), fw, -half * 0.5)];
-        if let Some(prev) = st.tips {
+        if let Some(mut prev) = st.tips {
+            let spacing = 0.9;
             for k in 0..2 {
-                for p in points_along(prev[k], tips[k], 0.9, 10) {
-                    out.vfx.push(VfxOp::Contrail(p, 0.5 * zb.sqrt()));
+                let d = sub3(tips[k], prev[k]);
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if len >= spacing {
+                    for p in points_along(prev[k], tips[k], spacing, 10) {
+                        out.vfx.push(VfxOp::Contrail(p, 0.5 * zb.sqrt()));
+                    }
+                    prev[k] = tips[k];
                 }
             }
+            st.tips = Some(prev);
+        } else {
+            st.tips = Some(tips);
         }
-        st.tips = Some(tips);
     } else {
         st.tips = None;
     }
@@ -2057,6 +2077,9 @@ fn update_unit_vis<'a>(
             let base_dst = if fx.is_factory && !is_upgrading {
                 if let Some(ab) = rig.and_then(|r| r.controls.build_attach_bone) {
                     transform_inst_point(&hull_inst, rig.unwrap().bone_norm_pos(ab, crate::sca::AimPose::default()))
+                } else if u.speed > 0 {
+                    // Mobile factories (e.g. Fatboy, Megalith, Aircraft Carrier): anchor on interpolated hull.
+                    ctx.ground_xz(xy[0], xy[1], 0.15 * target_rs)
                 } else {
                     ground(job.x, job.y, 0.15 * target_rs)
                 }
@@ -2075,20 +2098,28 @@ fn update_unit_vis<'a>(
                     if let Some(tgt) = world.unit(*tid).filter(|t| t.alive)
                         && let Some(job) = &tgt.build
                     {
-                        let d = (xy[0] - tgt.pos.x as f32 / scale).hypot(xy[1] - tgt.pos.y as f32 / scale);
+                        let tvis = interp.unit_visual(tgt);
+                        let d = (xy[0] - tvis.xz[0]).hypot(xy[1] - tvis.xz[1]);
                         if d < 28.0 {
                             let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.05, 0.98);
                             let th = ctx.asset(&job.unit_type).map(|a| a.height).unwrap_or(2.0);
-                            let dst = ground(job.x, job.y, prog * th * zb.powf(0.45));
+                            let dst = if tgt.role.is_factory() && tgt.speed > 0 {
+                                ctx.ground_xz(tvis.xz[0], tvis.xz[1], prog * th * zb.powf(0.45))
+                            } else {
+                                ground(job.x, job.y, prog * th * zb.powf(0.45))
+                            };
                             beam_target = Some((dst, army_c));
                         }
                     }
                 }
                 Some(crate::skirmish::UnitOrder::Repair(tid)) => {
                     if let Some(tgt) = world.unit(*tid).filter(|t| t.alive && t.hp < t.max_hp) {
-                        let d = (xy[0] - tgt.pos.x as f32 / scale).hypot(xy[1] - tgt.pos.y as f32 / scale);
+                        let tvis = interp.unit_visual(tgt);
+                        let d = (xy[0] - tvis.xz[0]).hypot(xy[1] - tvis.xz[1]);
                         if d < 24.0 {
-                            let dst = ground(tgt.pos.x, tgt.pos.y, 0.8 * zb);
+                            let tgt_alt =
+                                if tgt.domain == NavDomain::Air && tvis.altitude > 0.0 { tvis.altitude } else { 0.0 };
+                            let dst = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
                             beam_target = Some((dst, [0.35, 0.95, 0.65]));
                         }
                     }
@@ -2195,7 +2226,6 @@ pub struct LivingBattlefield {
     icon_names: Arc<BTreeMap<String, String>>,
     icon_atlas: Option<Arc<crate::scene::StrategicIconAtlas>>,
     effects: Arc<crate::effects::EffectLibrary>,
-    wall_clock: std::cell::Cell<Option<std::time::Instant>>,
     frame: std::cell::RefCell<LivingFrame>,
     /// Lazily created persistent pool for per-frame pose sampling.
     pose_pool: std::sync::OnceLock<Arc<crate::jobs::WorkerPool>>,
@@ -2213,7 +2243,6 @@ impl Clone for LivingBattlefield {
             icon_names: Arc::clone(&self.icon_names),
             icon_atlas: self.icon_atlas.clone(),
             effects: Arc::clone(&self.effects),
-            wall_clock: std::cell::Cell::new(self.wall_clock.get()),
             frame: std::cell::RefCell::new(LivingFrame::default()),
             pose_pool: self.pose_pool.clone(),
             ribbon_wakes: std::cell::Cell::new(self.ribbon_wakes.get()),
@@ -2865,7 +2894,6 @@ impl LivingBattlefield {
             icon_names: Arc::new(icon_names),
             icon_atlas: atlas.map(Arc::new),
             effects: Arc::new(effects),
-            wall_clock: std::cell::Cell::new(None),
             frame: std::cell::RefCell::new(LivingFrame::default()),
             pose_pool: std::sync::OnceLock::new(),
             ribbon_wakes: std::cell::Cell::new(false),
@@ -2879,19 +2907,6 @@ impl LivingBattlefield {
     /// Number of unit types with an animated rig (clips, turret or recoil bones).
     pub fn rigged_count(&self) -> usize {
         self.assets.iter().filter(|a| a.rig.is_some()).count()
-    }
-
-    /// Switches animation/VFX timing to the wall clock (interactive window). Snapshots keep the
-    /// deterministic `tick / TICK_HZ` clock.
-    pub fn enable_wall_clock(&self) {
-        if self.wall_clock.get().is_none() {
-            self.wall_clock.set(Some(std::time::Instant::now()));
-        }
-    }
-
-    /// The interactive window should redraw continuously so walk cycles & particles stay smooth.
-    pub fn wants_continuous_redraw(&self) -> bool {
-        self.wall_clock.get().is_some()
     }
 
     /// Bone index (shader `color.w`) for template vertex `vi` of `type_id` (`0` when unrigged).
@@ -2966,9 +2981,14 @@ impl LivingBattlefield {
         self.frame.borrow().time
     }
 
-    /// Render height above terrain using a pre-fetched frame time (avoids per-unit RefCell borrows).
-    pub fn unit_lift_with_time(u: &crate::skirmish::Unit, time: f32) -> f32 {
-        unit_lift_at(u, time)
+    #[cfg(test)]
+    pub(crate) fn debug_shield_centers(&self) -> Vec<[f32; 3]> {
+        self.frame.borrow().shields.iter().map(|s| [s.row0[3], s.row1[3], s.row2[3]]).collect()
+    }
+
+    /// Render height above terrain using a pre-fetched frame time and interpolated visual transform.
+    pub fn unit_lift_visual(u: &crate::skirmish::Unit, vis: crate::interp::UnitVisual, time: f32) -> f32 {
+        unit_lift_visual_at(u, vis, time)
     }
 
     /// Per-unit Phase 61 render pose override computed during [`Self::begin_frame`]:
@@ -2978,10 +2998,11 @@ impl LivingBattlefield {
     pub fn unit_render_pose_override(
         &self,
         u: &crate::skirmish::Unit,
+        vis: crate::interp::UnitVisual,
         frame_time: f32,
     ) -> (f32, Option<[f32; 3]>, Option<f32>) {
         let f = self.frame.borrow();
-        pose_override_of(f.units.get(&u.id), u, frame_time)
+        pose_override_of(f.units.get(&u.id), u, vis, frame_time)
     }
 
     /// Phase 74: runs `body(view, out, index, unit, slot, ext)` for every live unit in parallel
@@ -2990,6 +3011,7 @@ impl LivingBattlefield {
     pub(crate) fn par_unit_pass<'w, R, E, F>(
         &self,
         alive: &[&'w crate::skirmish::Unit],
+        interp: &'w crate::interp::RenderInterp,
         ext: &mut [E],
         body: F,
     ) -> Vec<(usize, usize, R)>
@@ -3015,6 +3037,7 @@ impl LivingBattlefield {
             icon_atlas: self.icon_atlas.as_deref(),
             icon_names: &self.icon_names,
             builder_origins: &f.builder_origins,
+            interp,
             clock: (f.time, f.dt, frame_no),
         };
         par_unit_chunks(self.render_pool(), alive, &mut f.units.vis, ext, |out: &mut R, i, u, st, x| {
@@ -3039,10 +3062,23 @@ pub(crate) struct UnitPassView<'a> {
     icon_atlas: Option<&'a crate::scene::StrategicIconAtlas>,
     icon_names: &'a BTreeMap<String, String>,
     builder_origins: &'a U32Map<Vec<[f32; 3]>>,
+    interp: &'a crate::interp::RenderInterp,
     clock: (f32, f32, u64),
 }
 
 impl UnitPassView<'_> {
+    /// O(1) interpolated visual transform for unit `u` at aligned index `idx`.
+    #[inline]
+    pub(crate) fn unit_visual(&self, idx: usize, u: &crate::skirmish::Unit) -> crate::interp::UnitVisual {
+        self.interp.unit_visual_aligned(idx, u)
+    }
+
+    /// Interpolated visual transform for an arbitrary target unit `u` (O(log N)).
+    #[inline]
+    pub(crate) fn unit_visual_by_id(&self, u: &crate::skirmish::Unit) -> crate::interp::UnitVisual {
+        self.interp.unit_visual(u)
+    }
+
     pub(crate) fn has_effect_library(&self) -> bool {
         self.effects.is_loaded()
     }
@@ -3087,9 +3123,10 @@ impl UnitSlot<'_> {
     pub(crate) fn pose_override(
         &self,
         u: &crate::skirmish::Unit,
+        vis: crate::interp::UnitVisual,
         frame_time: f32,
     ) -> (f32, Option<[f32; 3]>, Option<f32>) {
-        pose_override_of(Some(self.st), u, frame_time)
+        pose_override_of(Some(self.st), u, vis, frame_time)
     }
 
     /// Last computed world-space muzzle position (fallback weapon tracers).
@@ -3115,19 +3152,19 @@ impl UnitSlot<'_> {
 fn pose_override_of(
     st: Option<&UnitVis>,
     u: &crate::skirmish::Unit,
+    vis: crate::interp::UnitVisual,
     frame_time: f32,
 ) -> (f32, Option<[f32; 3]>, Option<f32>) {
     {
         let Some(st) = st else {
-            return (unit_lift_at(u, frame_time), None, None);
+            return (unit_lift_visual_at(u, vis, frame_time), None, None);
         };
         if let Some(pos) = st.carried_override_pos {
             return (0.0, Some(pos), st.carried_override_yaw);
         }
-        let lift = if u.domain == crate::flowfield::NavDomain::Air && u.altitude > 0 {
-            let base = u.altitude as f32 / crate::sim::SCALE as f32;
+        let lift = if u.domain == crate::flowfield::NavDomain::Air && vis.altitude > 0.0 {
             let bob = (frame_time * 1.6 + unit_anim_phase(u.id) * std::f32::consts::TAU).sin() * 0.35 * st.alt_factor;
-            (base * st.alt_factor + bob).max(0.0)
+            (vis.altitude * st.alt_factor + bob).max(0.0)
         } else {
             let drop_dy = if st.drop_settle_t < 1.0 {
                 st.drop_from_dy * (1.0 - crate::sca::crossfade_weight(st.drop_settle_t, 1.0))
@@ -3141,13 +3178,6 @@ fn pose_override_of(
 }
 
 impl LivingBattlefield {
-    fn clock(&self, tick: u64) -> f32 {
-        match self.wall_clock.get() {
-            Some(start) => start.elapsed().as_secs_f32(),
-            None => tick as f32 / crate::sim::TICK_HZ as f32,
-        }
-    }
-
     fn fx_info(&self, type_id: &str) -> UnitFxInfo {
         self.asset(type_id).map(|a| a.fx.clone()).unwrap_or_default()
     }
@@ -3213,6 +3243,7 @@ impl LivingBattlefield {
         &self,
         world: &crate::skirmish::Skirmish,
         alive: &[&crate::skirmish::Unit],
+        interp: &crate::interp::RenderInterp,
         scmap: &crate::scmap::ScMap,
         viewer: Option<crate::skirmish::ArmyId>,
         zoom_boost: f32,
@@ -3222,11 +3253,25 @@ impl LivingBattlefield {
         let mut fr = self.frame.borrow_mut();
         let f = &mut *fr;
         let tick = world.tick();
-        let t = self.clock(tick);
+        if f.primed && tick < f.tick {
+            // Backward replay seek / fresh load: drop stale render history so nothing smears.
+            f.units = UnitVisTable::default();
+            f.dying.clear();
+            f.wrecks_seen.clear();
+            f.dead_poses.clear();
+            f.prev_proj.clear();
+            f.proj_kind.clear();
+            f.proj_shooter.clear();
+            f.primed = false;
+            f.last_time = None;
+        }
+        let t = interp.render_time(tick);
         let dt = match f.last_time {
             Some(lt) => (t - lt).clamp(0.0, 0.25),
             None => 0.0,
         };
+        let fx_step =
+            !f.primed || (dt > 0.0 && ((t * 10.0).floor() as i64) != (((t - dt).max(0.0) * 10.0).floor() as i64));
         f.time = t;
         f.last_time = Some(t);
         f.dt = dt;
@@ -3250,11 +3295,6 @@ impl LivingBattlefield {
         let scale = crate::sim::SCALE as f32;
         let zb = zoom_boost.max(1.0);
         let water = scmap.water.has_water.then_some(scmap.water.elevation);
-        let ground = |x: i64, z: i64, lift: f32| {
-            let wx = x as f32 / scale;
-            let wz = z as f32 / scale;
-            [wx, crate::play::sample_terrain_y(scmap, wx, wz) + lift, wz]
-        };
         let visible = |u: &crate::skirmish::Unit| match viewer {
             Some(a) => {
                 if let Some(cid) = u.carried_by
@@ -3315,20 +3355,15 @@ impl LivingBattlefield {
                     None => default_fx(),
                 };
                 if fx.is_factory {
-                    out.factories.push((
-                        u.id,
-                        u.army,
-                        u.pos.x as f32 / scale,
-                        u.pos.y as f32 / scale,
-                        (u.radius as f32 / scale).max(2.0),
-                    ));
+                    let fxy = interp.unit_visual_aligned(i, u).xz;
+                    out.factories.push((u.id, u.army, fxy[0], fxy[1], (u.radius as f32 / scale).max(2.0)));
                 }
                 if let Some(crate::skirmish::UnitOrder::Board(tid)) = u.orders.front()
                     && let Some(tr) = world.unit(*tid)
                 {
-                    let dx = (u.pos.x - tr.pos.x) as f32 / scale;
-                    let dz = (u.pos.y - tr.pos.y) as f32 / scale;
-                    out.boarding.push((*tid, (dx * dx + dz * dz).sqrt()));
+                    let uxy = interp.unit_visual_aligned(i, u).xz;
+                    let txy = interp.unit_visual(tr).xz;
+                    out.boarding.push((*tid, (uxy[0] - txy[0]).hypot(uxy[1] - txy[1])));
                 }
                 if u.shield_on && u.shield_hp > 0 && u.shield_radius > 0 {
                     out.shield_on.push(i);
@@ -3355,7 +3390,8 @@ impl LivingBattlefield {
             }
             for i in p.shield_on {
                 let u = alive[i];
-                let (c, r) = self.shield_sphere(u, scmap, t, zb);
+                let uvis = interp.unit_visual_aligned(i, u);
+                let (c, r) = self.shield_sphere(u, uvis, Some(&*f.units.vis[i]), scmap, t, zb);
                 shields.push((u.id, c, r, u.army, army_rgb_fast(u.army)));
             }
             shield_units.extend(p.shield_units);
@@ -3365,6 +3401,7 @@ impl LivingBattlefield {
         let _sec = crate::profiler::scope("render.begin.units");
         let ctx = UnitPassCtx {
             world,
+            interp,
             scmap,
             assets: &self.assets,
             effects: &self.effects,
@@ -3390,7 +3427,7 @@ impl LivingBattlefield {
             alive,
             &mut f.units.vis,
             &mut no_ext,
-            |out: &mut UnitPassOut<'_>, i, u, st, _| update_unit_vis(&ctx, u, st, is_new[i], out),
+            |out: &mut UnitPassOut<'_>, i, u, st, _| update_unit_vis(&ctx, i, u, st, is_new[i], out),
         );
         let mut vanished_fx: Vec<(u32, FxUnit)> = Vec::new();
         let mut builders: Vec<BuilderFx> = Vec::new();
@@ -3428,21 +3465,25 @@ impl LivingBattlefield {
                 let Some(cid) = u.carried_by else { continue };
                 let Some(carrier) = world.unit(cid) else { continue };
                 let is_docked = matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Dock(s)) if *s == cid);
-                let c_xy = [carrier.pos.x as f32 / scale, carrier.pos.y as f32 / scale];
+                let c_uvis = interp.unit_visual(carrier);
+                let c_xy = c_uvis.xz;
                 let c_gy = crate::play::sample_terrain_y(scmap, c_xy[0], c_xy[1]);
                 let c_rs = if carrier.role.is_structure() { zb.powf(0.45) } else { zb * 1.15 };
                 let c_vis = f.units.get(&cid).cloned();
                 let c_asset = c_vis.as_ref().and_then(|s| s.asset_idx).and_then(|i| self.assets.get(i));
                 let c_rig = c_asset.and_then(|a| a.rig.as_ref());
-                let c_alt = if carrier.domain == NavDomain::Air && carrier.altitude > 0 {
+                let c_alt = if carrier.domain == NavDomain::Air && c_uvis.altitude > 0.0 {
                     let af = c_vis.as_ref().map(|s| s.alt_factor).unwrap_or(1.0);
-                    let base = carrier.altitude as f32 / scale;
                     let bob = (t * 1.6 + unit_anim_phase(cid) * std::f32::consts::TAU).sin() * 0.35 * af;
-                    (base * af + bob).max(0.0)
+                    (c_uvis.altitude * af + bob).max(0.0)
                 } else {
-                    0.0
+                    c_vis.as_ref().map_or(0.0, |s| s.extra_lift)
                 };
-                let c_yaw = c_vis.as_ref().filter(|s| s.heading_init).map(|s| s.heading).unwrap_or(0.0);
+                let c_yaw = c_vis
+                    .as_ref()
+                    .filter(|s| s.heading_init)
+                    .map(|s| s.heading)
+                    .unwrap_or_else(|| if c_uvis.has_heading { c_uvis.heading } else { 0.0 });
                 let c_pitch = c_vis.as_ref().map(|s| s.pitch).unwrap_or(0.0);
                 let c_bank = c_vis.as_ref().map(|s| s.bank).unwrap_or(0.0);
                 let (cl, cup, cfw) = ypr_basis(c_yaw, c_pitch, c_bank);
@@ -3475,7 +3516,7 @@ impl LivingBattlefield {
                         st.carried_override_roll = 0.0;
                         st.gear_deploy = 1.0;
                     }
-                    if visible(carrier) && (u.hp < u.max_hp || (frame_no + u64::from(uid)).is_multiple_of(3)) {
+                    if visible(carrier) && fx_step && (u.hp < u.max_hp || (tick + u64::from(uid)).is_multiple_of(3)) {
                         f.vfx.spawn_build_spark(slot_pos, [0.35, 0.92, 0.72]);
                     }
                 } else {
@@ -3511,6 +3552,15 @@ impl LivingBattlefield {
 
         drop(_sec);
         let _sec = crate::profiler::scope("render.begin.shields");
+        // Refresh active shield centers with this frame's updated lift / altitude so mobile shields
+        // stay locked onto their unit meshes without a 1-frame lag.
+        for s in &mut shields {
+            if let Some(u) = world.unit(s.0) {
+                let (c, r) = self.shield_sphere(u, interp.unit_visual(u), f.units.get(&u.id), scmap, t, zb);
+                s.1 = c;
+                s.2 = r;
+            }
+        }
         // Shield HP drops -> ripple + flash where the incoming fire crossed the dome.
         for &i in &shield_units {
             let u = alive[i];
@@ -3676,7 +3726,7 @@ impl LivingBattlefield {
                     if hit {
                         dp.impacted = true;
                         f.vfx.spawn_explosion([wx, surface_y + 0.5, wz], 1.1 * zb);
-                    } else if (frame_no + u64::from(w.id)).is_multiple_of(2) {
+                    } else if fx_step && (tick + u64::from(w.id)).is_multiple_of(2) {
                         f.vfx.spawn_missile_trail([wx, surface_y + dy, wz]);
                     }
                 }
@@ -3684,7 +3734,8 @@ impl LivingBattlefield {
                 if let Some(wl) = water
                     && age < WRECK_SINK_SECS
                     && floor < wl - 0.5
-                    && (frame_no + u64::from(w.id)).is_multiple_of(2)
+                    && fx_step
+                    && (tick + u64::from(w.id)).is_multiple_of(2)
                 {
                     f.vfx.spawn_wake([wx, wl + 0.06, wz], [0.0; 3], 0.9 * zb.sqrt());
                     f.vfx.spawn_bubbles([wx, wl + 0.1, wz]);
@@ -3738,20 +3789,20 @@ impl LivingBattlefield {
             /// Borrowed from `proj_kind` (cloning a shared `Arc` on every worker would contend).
             key: Option<&'e Arc<str>>,
             wfx: Option<&'e crate::effects::UnitWeaponFx>,
-            prev_pos: Option<[f32; 3]>,
+            prev_trail_tail: Option<[f32; 3]>,
         }
         let (proj_kind, proj_shooter) = (&f.proj_kind, &f.proj_shooter);
         let proj_outs: Vec<Vec<ProjOut<'_>>> = {
             let prev_proj = &f.prev_proj;
             let (effects, proj_meshes): (&crate::effects::EffectLibrary, &BTreeMap<String, ProjMesh>) =
                 (&self.effects, &self.proj_meshes);
-            par_chunks(self.render_pool(), &projs, PROJ_CHUNK_MIN, |out: &mut Vec<ProjOut<'_>>, _, p| {
+            par_chunks(self.render_pool(), &projs, PROJ_CHUNK_MIN, |out: &mut Vec<ProjOut<'_>>, idx, p| {
                 let kind = ArcKind::of(p);
-                let tt = (p.ticks_lived as f32 / p.total_ticks.max(1) as f32).clamp(0.0, 1.0);
-                let (h, dh) = arc_profile(kind, tt);
+                let pvis = interp.proj_visual_aligned(idx, p);
+                let (h, dh) = arc_profile(kind, pvis.t_frac);
                 let arc_h = p.arc_height as f32 / scale;
-                let base = ground(p.pos.x, p.pos.y, 1.2);
-                let pos = [base[0], base[1] + h * arc_h, base[2]];
+                let gy = crate::play::sample_terrain_y(scmap, pvis.xz[0], pvis.xz[1]);
+                let pos = [pvis.xz[0], gy + 1.2 + h * arc_h, pvis.xz[1]];
                 let hd = [(p.target.x - p.start.x) as f32 / scale, (p.target.y - p.start.y) as f32 / scale];
                 let dir = normalize3([hd[0], dh * arc_h, hd[1]]);
                 let r = if p.is_nuke { 18.0 } else { (p.splash_radius as f32 / scale).max(0.8) * zb };
@@ -3767,12 +3818,12 @@ impl LivingBattlefield {
                 };
                 let pscale = zb * mesh_len.map(|l| (min_len / l).max(1.0)).unwrap_or(1.0);
                 let len = mesh_len.map(|l| l * pscale).unwrap_or(min_len * zb);
-                let prev_pos = prev_proj.get(&p.id).map(|(pp, _, _)| *pp);
-                out.push(ProjOut { id: p.id, pos, dir, r, len, pscale, key, wfx, prev_pos });
+                let prev_trail_tail = prev_proj.get(&p.id).map(|(_, pt, _, _)| *pt);
+                out.push(ProjOut { id: p.id, pos, dir, r, len, pscale, key, wfx, prev_trail_tail });
             })
         };
         for (o, p) in proj_outs.into_iter().flatten().zip(&projs) {
-            let ProjOut { id, pos, dir, r, len, pscale, key, wfx: proj_wfx, prev_pos } = o;
+            let ProjOut { id, pos, dir, r, len, pscale, key, wfx: proj_wfx, prev_trail_tail } = o;
             let rgb = army_rgb_fast(p.army);
             let hot = [0.55 + rgb[0] * 0.45, 0.55 + rgb[1] * 0.45, 0.55 + rgb[2] * 0.45, 0.95];
             let glow = if p.is_nuke {
@@ -3783,28 +3834,34 @@ impl LivingBattlefield {
                 0.9
             };
             let tail = add_scaled(pos, dir, -len * 0.5);
+            let mut next_trail_tail = prev_trail_tail.unwrap_or(tail);
             if p.is_overcharge {
                 f.glows.push((pos, 2.4 * zb, [0.45, 0.95, 1.0, 0.95]));
                 f.streaks.push((add_scaled(pos, dir, -4.0 * zb), pos, 0.9 * zb, [0.35, 0.85, 1.0, 0.85]));
+                next_trail_tail = tail;
             } else if p.is_missile || p.is_nuke {
                 f.glows.push((tail, glow * zb, [1.0, 0.78, 0.40, 0.95]));
-                let prev_tail = prev_pos.map(|pp| add_scaled(pp, dir, -len * 0.5));
                 let fa_trails = proj_wfx.map(|w| w.trail_emitters.as_slice()).unwrap_or(&[]);
-                match prev_tail {
+                let spacing = 0.9 * zb.sqrt();
+                match prev_trail_tail {
                     Some(a) if f.primed => {
-                        for q in points_along(a, tail, 0.9 * zb.sqrt(), 16) {
-                            if !fa_trails.is_empty() {
-                                f.vfx.spawn_emitter(
-                                    &fa_trails[0],
-                                    q,
-                                    [-dir[0], -dir[1], -dir[2]],
-                                    0.7 * zb.sqrt(),
-                                    None,
-                                    crate::vfx::FxClass::Trail,
-                                );
-                            } else {
-                                f.vfx.spawn_missile_trail(q);
+                        let d = sub3(tail, a);
+                        if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() >= spacing {
+                            for q in points_along(a, tail, spacing, 16) {
+                                if !fa_trails.is_empty() {
+                                    f.vfx.spawn_emitter(
+                                        &fa_trails[0],
+                                        q,
+                                        [-dir[0], -dir[1], -dir[2]],
+                                        0.7 * zb.sqrt(),
+                                        None,
+                                        crate::vfx::FxClass::Trail,
+                                    );
+                                } else {
+                                    f.vfx.spawn_missile_trail(q);
+                                }
                             }
+                            next_trail_tail = tail;
                         }
                     }
                     _ => {
@@ -3823,6 +3880,7 @@ impl LivingBattlefield {
                                 f.vfx.spawn_missile_trail(q);
                             }
                         }
+                        next_trail_tail = tail;
                     }
                 }
             } else {
@@ -3835,19 +3893,29 @@ impl LivingBattlefield {
                 }
                 if let Some(w) = proj_wfx
                     && !w.trail_emitters.is_empty()
-                    && (frame_no + u64::from(id)).is_multiple_of(2)
                 {
-                    f.vfx.spawn_emitter(
-                        &w.trail_emitters[0],
-                        tail,
-                        [-dir[0], -dir[1], -dir[2]],
-                        0.5 * zb.sqrt(),
-                        None,
-                        crate::vfx::FxClass::Trail,
-                    );
+                    let spacing = 1.5 * zb.sqrt();
+                    let emit = match prev_trail_tail {
+                        Some(a) if f.primed => {
+                            let d = sub3(tail, a);
+                            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() >= spacing
+                        }
+                        _ => (tick + u64::from(id)).is_multiple_of(2),
+                    };
+                    if emit {
+                        f.vfx.spawn_emitter(
+                            &w.trail_emitters[0],
+                            tail,
+                            [-dir[0], -dir[1], -dir[2]],
+                            0.5 * zb.sqrt(),
+                            None,
+                            crate::vfx::FxClass::Trail,
+                        );
+                        next_trail_tail = tail;
+                    }
                 }
             }
-            f.prev_proj.insert(id, (pos, r, frame_no));
+            f.prev_proj.insert(id, (pos, next_trail_tail, r, frame_no));
             if key.is_some() {
                 f.proj_draw.push(ProjDraw { key: key.cloned(), pos, dir, scale: pscale });
             }
@@ -3856,8 +3924,8 @@ impl LivingBattlefield {
             let mut vanished_proj: Vec<(u32, [f32; 3], f32)> = f
                 .prev_proj
                 .iter()
-                .filter(|(_, (_, _, sf))| *sf != frame_no)
-                .map(|(&id, &(pos, r, _))| (id, pos, r))
+                .filter(|(_, (_, _, _, sf))| *sf != frame_no)
+                .map(|(&id, &(pos, _, r, _))| (id, pos, r))
                 .collect();
             vanished_proj.sort_unstable_by_key(|(id, _, _)| *id);
             for (id, pos, r) in vanished_proj {
@@ -3971,14 +4039,18 @@ impl LivingBattlefield {
     fn shield_sphere(
         &self,
         u: &crate::skirmish::Unit,
+        vis: crate::interp::UnitVisual,
+        st: Option<&UnitVis>,
         scmap: &crate::scmap::ScMap,
         t: f32,
         zb: f32,
     ) -> ([f32; 3], f32) {
         let scale = crate::sim::SCALE as f32;
-        let wx = u.pos.x as f32 / scale;
-        let wz = u.pos.y as f32 / scale;
-        let gy = crate::play::sample_terrain_y(scmap, wx, wz) + unit_lift_at(u, t);
+        let (lift, pos_ovr, _) = pose_override_of(st, u, vis, t);
+        let (wx, gy, wz) = match pos_ovr {
+            Some(p) => (p[0], p[1], p[2]),
+            None => (vis.xz[0], crate::play::sample_terrain_y(scmap, vis.xz[0], vis.xz[1]) + lift, vis.xz[1]),
+        };
         let r = u.shield_radius as f32 / scale;
         if self.fx_ref(&u.type_id).personal_shield {
             let rr = r.max((u.radius as f32 / scale) * 1.3) * (zb * 1.15).max(1.0);
@@ -4054,6 +4126,7 @@ impl LivingBattlefield {
         &self,
         world: &crate::skirmish::Skirmish,
         alive: &[&crate::skirmish::Unit],
+        interp: &crate::interp::RenderInterp,
         builders: &[usize],
         scmap: &crate::scmap::ScMap,
         viewer: Option<crate::skirmish::ArmyId>,
@@ -4107,18 +4180,26 @@ impl LivingBattlefield {
                 let (mut wx, mut wz) = (job.x as f32 / scale, job.y as f32 / scale);
                 let mut wy = crate::play::sample_terrain_y(scmap, wx, wz);
                 let rs = if jt.role.is_structure() { zb.powf(0.45) } else { zb * 1.15 };
-                // Anchor factory-produced units on the factory's `BuildAttachBone` pad when present.
-                if u.role.is_factory()
+                // Anchor factory-produced units on the factory's `BuildAttachBone` pad when present
+                // (or the factory's interpolated position for mobile factories).
+                if (u.role.is_factory() || self.fx_ref(&u.type_id).is_factory)
                     && !matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)))
-                    && let Some(fst) = f.units.get(&u.id)
-                    && let Some(finst) = fst.last_inst
-                    && let Some(frig) = fst.asset_idx.and_then(|i| self.assets.get(i)).and_then(|a| a.rig.as_ref())
-                    && let Some(ab) = frig.controls.build_attach_bone
                 {
-                    let ap = transform_inst_point(&finst, frig.bone_norm_pos(ab, crate::sca::AimPose::default()));
-                    wx = ap[0];
-                    wy = ap[1];
-                    wz = ap[2];
+                    if let Some(fst) = f.units.get(&u.id)
+                        && let Some(finst) = fst.last_inst
+                        && let Some(frig) = fst.asset_idx.and_then(|i| self.assets.get(i)).and_then(|a| a.rig.as_ref())
+                        && let Some(ab) = frig.controls.build_attach_bone
+                    {
+                        let ap = transform_inst_point(&finst, frig.bone_norm_pos(ab, crate::sca::AimPose::default()));
+                        wx = ap[0];
+                        wy = ap[1];
+                        wz = ap[2];
+                    } else if u.speed > 0 {
+                        let fxy = interp.unit_visual(u).xz;
+                        wx = fxy[0];
+                        wz = fxy[1];
+                        wy = crate::play::sample_terrain_y(scmap, wx, wz);
+                    }
                 }
                 let rgb = crate::play::army_rgb(world, u.army);
                 let height = self.asset(&job.unit_type).map(|a| a.height).unwrap_or(2.0);
@@ -4183,6 +4264,7 @@ impl LivingBattlefield {
         device: &wgpu::Device,
         resources: &mut GpuSceneResources,
         world: &crate::skirmish::Skirmish,
+        interp: &crate::interp::RenderInterp,
         scmap: &crate::scmap::ScMap,
         fow_viewer: Option<crate::skirmish::ArmyId>,
         camera: &OrbitCamera,
@@ -4329,12 +4411,8 @@ impl LivingBattlefield {
                     .units()
                     .filter(|u| u.alive && world.are_allies(army, u.army))
                     .map(|u| {
-                        (
-                            u.pos.x as f32 / scale,
-                            u.pos.y as f32 / scale,
-                            u.vision_radius as f32 / scale,
-                            u.radar_radius as f32 / scale,
-                        )
+                        let xy = interp.unit_visual(u).xz;
+                        (xy[0], xy[1], u.vision_radius as f32 / scale, u.radar_radius as f32 / scale)
                     })
                     .collect();
                 build_fow_mask(scmap.heightmap_width as f32, scmap.heightmap_height as f32, &circles)
@@ -4473,7 +4551,7 @@ fn skin_unit(
         recoil: crate::sca::recoil_curve(t - st.shot_at, fx.recoil_return_secs),
     };
     let nacelle_tilt = if !rig.controls.nacelle_bones.is_empty() {
-        let spd = st.speed(t);
+        let spd = st.speed();
         ((spd / 10.0).clamp(0.0, 1.0) * 0.45).clamp(0.0, 0.55)
     } else {
         0.0
@@ -5106,6 +5184,7 @@ pub fn cmd_anim_snapshots(
         cam.pitch = 0.42;
         let m_fresh = meshes.clone();
         for _ in 0..90 {
+            session.interp.borrow_mut().capture_before_step(&session.world);
             session.world.step();
             let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
             let active_builds = session
@@ -5169,6 +5248,7 @@ pub fn cmd_anim_snapshots(
         cam.pitch = 0.36;
         let m_fresh = meshes.clone();
         for _ in 0..90 {
+            session.interp.borrow_mut().capture_before_step(&session.world);
             session.world.step();
             let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
             let now_t = session.world.tick();
@@ -5257,22 +5337,26 @@ pub fn cmd_anim_snapshots(
                     );
                 }
             }
+            session.interp.borrow_mut().capture_before_step(&session.world);
             session.world.step();
             let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
             if step == 23 {
                 let mut sum = [0.0f32; 3];
                 let mut n = 0.0f32;
+                let interp = session.interp.borrow();
                 for &aid in &air {
                     if let Some(u) = session.world.unit(aid) {
-                        let ux = u.pos.x as f32 / scale_f;
-                        let uz = u.pos.y as f32 / scale_f;
-                        let (lift, _, _) = m_fresh.living.unit_render_pose_override(u, m_fresh.living.frame_time());
+                        let uvis = interp.unit_visual(u);
+                        let (ux, uz) = (uvis.xz[0], uvis.xz[1]);
+                        let (lift, _, _) =
+                            m_fresh.living.unit_render_pose_override(u, uvis, m_fresh.living.frame_time());
                         sum[0] += ux;
                         sum[1] += crate::play::sample_terrain_y(&map.scmap, ux, uz) + lift;
                         sum[2] += uz;
                         n += 1.0;
                     }
                 }
+                drop(interp);
                 if n > 0.0 {
                     cam.target = [sum[0] / n, sum[1] / n, sum[2] / n];
                 }

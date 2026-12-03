@@ -1294,6 +1294,7 @@ impl PlaySession {
             self.status_banner = format!("REPLAY @ {}", fmt_ticks(self.world.tick()));
         }
         let _ = self.world.drain_events();
+        self.interp.borrow_mut().reset();
         self.selected.retain(|id| self.world.unit(*id).is_some());
         true
     }
@@ -1703,6 +1704,7 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
     }
     let scale = SCALE as f32;
     let me = session.human_army;
+    let interp = session.interp.borrow();
     let builder_selected =
         session.selected.iter().filter_map(|id| world.unit(*id)).any(|u| u.role.is_builder() && u.army == me);
     let visible = |u: &crate::skirmish::Unit| {
@@ -1710,7 +1712,7 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
     };
     if has_layers {
         for u in world.units().filter(|u| u.alive && u.carried_by.is_none()) {
-            let c = (u.pos.x as f32 / scale, u.pos.y as f32 / scale);
+            let c = interp.unit_visual_xz(u);
             if u.lay.bio_r > 0 && visible(u) {
                 out.push((c, u.lay.bio_r as f32 / scale, 1.0, [0.45, 0.85, 0.25, 0.30]));
             }
@@ -1747,7 +1749,7 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
             let Some(u) = world.unit(*id) else { continue };
             let charge = world.mutation_charge(u);
             if charge > 0 {
-                let c = (u.pos.x as f32 / scale, u.pos.y as f32 / scale);
+                let c = interp.unit_visual_xz(u);
                 let r = (u.radius as f32 / scale).max(1.0) * 1.3 + 0.2 * charge as f32 / 100.0;
                 let col = if world.can_mutate(u) { [1.0, 0.82, 0.25, 0.65] } else { [0.85, 0.70, 0.30, 0.35] };
                 out.push((c, r, 0.6 + charge as f32 / 100.0, col));
@@ -1767,7 +1769,7 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
             .any(|u| u.army == me && world.unit_hold_cap(u) > 0);
         let deliv_r = world.salvage_rule(me).map(|r| r.delivery_radius).unwrap_or(15 * SCALE) as f32 / scale;
         for u in world.units().filter(|u| u.alive && u.carried_by.is_none()) {
-            let c = (u.pos.x as f32 / scale, u.pos.y as f32 / scale);
+            let c = interp.unit_visual_xz(u);
             let cap = world.unit_hold_cap(u);
             // Loaded hold ring: visible to everyone for counter-play (sniping loaded haulers).
             if cap > 0 && u.salv.hold > 0 && visible(u) {
@@ -1810,10 +1812,11 @@ pub fn field_overlay(session: &PlaySession) -> (Vec<LayerRing>, Vec<FieldLine>) 
     let Some(fl) = world.fields() else { return (rings, lines) };
     let scale = SCALE as f32;
     let me = session.human_army;
+    let interp = session.interp.borrow();
     let m = |p: (i64, i64)| (p.0 as f32 / scale, p.1 as f32 / scale);
     for u in world.units().filter(|u| u.alive && u.carried_by.is_none() && world.are_allies(me, u.army)) {
         let Some(t) = world.catalog().get(&u.type_id) else { continue };
-        let c = m((u.pos.x, u.pos.y));
+        let c = interp.unit_visual_xz(u);
         let r = crate::skirmish::fields::field_radius_of(t, u);
         if r > 0 && u.stunned == 0 {
             let over = fl.grids.get(&u.army).is_some_and(|g| g.is_overcap(u.lay.field.net_id));
@@ -1828,7 +1831,9 @@ pub fn field_overlay(session: &PlaySession) -> (Vec<LayerRing>, Vec<FieldLine>) 
         rings.push((m(r.pos), r.r as f32 / scale, 0.45, [0.62, 0.48, 1.0, 0.18]));
     }
     for t in fl.tethers.iter().filter(|t| world.are_allies(me, t.army)) {
-        lines.push((m(t.from_pos), m(t.to_pos)));
+        let a = world.unit(t.from_unit).map_or_else(|| m(t.from_pos), |u| interp.unit_visual_xz(u));
+        let b = world.unit(t.to_unit).map_or_else(|| m(t.to_pos), |u| interp.unit_visual_xz(u));
+        lines.push((a, b));
     }
     (rings, lines)
 }
@@ -1864,6 +1869,7 @@ pub fn append_ui_overlays(
     let scale = SCALE as f32;
     let w = 0.16 * zoom_boost.sqrt();
     let world = &session.world;
+    let interp = session.interp.borrow();
 
     // Range rings (dedupe identical rings of the same type at the same spot isn't needed;
     // cap the number of ringed units to keep big selections readable).
@@ -1882,7 +1888,7 @@ pub fn append_ui_overlays(
         if ringed > 16 {
             break;
         }
-        let c = (u.pos.x as f32 / scale, u.pos.y as f32 / scale);
+        let c = interp.unit_visual_xz(u);
         if u.max_range > 0 {
             terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w, [1.0, 0.30, 0.22, 0.30]);
         }
@@ -1896,6 +1902,7 @@ pub fn append_ui_overlays(
             terrain_ring(verts, indices, scmap, c, u.shield_radius as f32 / scale, w * 1.3, [0.35, 0.65, 1.0, 0.35]);
         }
     }
+    drop(interp);
 
     // Formation preview
     if let Some((a, b)) = session.ui.formation_drag {

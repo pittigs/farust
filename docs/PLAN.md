@@ -1044,6 +1044,63 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   (0.35 frames @ 60 fps). That run is CPU-bound frame prep and goes over 16.7 ms when
   the machine is heavily loaded. 380 tests pass with `FA_PATH=/nonexistent`.
 
+#### Follow-up: smooth unit movement — render-side inter-tick interpolation (done; user-reported bug)
+- Bug: units moved in visible 10 Hz steps. The window already redrew continuously (wall-clock
+  animation), but every draw path read the sim position of the latest tick, and land-unit facing
+  came from the current order's direction (it snapped on new orders).
+- Render-only (principle 2): sim, golden hashes (`sim-run --ticks 10000 --hash`
+  `35db8f2bd7a6faf2`), replays, saves, `RULES_VERSION` 25 and `PROTOCOL_VERSION` 30 unchanged.
+  Picking, selection and orders keep the true sim positions (at most one tick, ≤ 0.1 s of
+  motion, from what is drawn).
+- One mechanism, `src/interp.rs`: `RenderInterp` (owned by `PlaySession`) keeps the previous
+  and current tick snapshot of every unit (xz, altitude, sim heading, bank, turret yaw, army,
+  carrier, teleport / gate charge) and projectile (xz, flight progress) and builds one motion
+  segment per entity once per tick (sorted-id merge, no steady-state allocation). Draw paths
+  ask `unit_visual` / `unit_visual_aligned` / `proj_visual` for the transform at the frame's
+  blend factor; nothing else blends. The renderer draws one tick behind: alpha 0 = previous
+  tick, 1 = current. `SimClock` (replaces `accum_secs` in the play loop) counts progress in
+  tick fractions, so speed changes mid-tick do not pop, pause freezes at the exact sub-tick
+  instant, a lockstep stall holds at alpha 1, and several steps in one frame capture the tick
+  before the last step (`capture_before_step`). Animation / VFX time is
+  `RenderInterp::render_time` = (tick − 1 + alpha) / 10 s (plus post-match time), so walk
+  cycles, treads, rotors and bobbing advance with frame time and freeze when paused.
+- Headings blend along the shortest arc from the sim's `heading_mrad` / `bank_mrad` /
+  weapon yaw (Phase 59), not from orders. Discontinuities snap instead of smearing: a unit with
+  no previous snapshot (spawn, factory roll-off), death (the existing dying / wreck path),
+  carrier change (transport load / unload, docking), army change (`GiveUnits`), teleport or
+  Phase Gate transit completion, an altitude jump > 12 m, a step > 2.5 × speed + 2.5 m, and any
+  non-consecutive tick (replay seek / fast-forward, save load, rejoin catch-up all call
+  `reset`). Terrain height is sampled at the interpolated position.
+- Routed through it: unit meshes, LOD / strategic icons, health / shield bars, selection rings,
+  shield domes, weapon aim, muzzles, tracers and beams to moving targets, build beams (including
+  mobile factories and units being built on them), transport cargo (slung and docked), air
+  flight model, contrails, projectiles and their trails, wake ribbons (bow sample and age),
+  range / vision / shield rings, Phase 124–126 layer overlays (Bloom, salvage holds, Lattice
+  field rings and tethers), queued-order lines and markers, ghost builder lines, the follow
+  camera, the economy overlay labels and the fog-of-war vision circles. Left on sim positions
+  on purpose: picking / box select / select-on-screen, minimap dots (sub-pixel per tick), tread
+  decals (placed under the hull, < 1 tick ahead), audio emitters, wrecks (static), snapshot
+  camera placement.
+- Tests: `interp::tests` (shortest-arc blend, `SimClock` at 60 fps / speed change / pause /
+  multi-step / stall / jump, first frame, discontinuities incl. `GiveUnits`, continuous
+  `render_time`), `play::tests::smooth_movement_60fps_and_144fps_uniform_displacement`
+  (headless: a cruising tank over 3 s on a slope; per-frame displacement before = raw sim
+  position: 83.8 % / 93.3 % frames with zero motion and the largest step 6.2× / 14.9× the mean
+  at 60 / 144 fps; after: 0 % zero frames, max / mean 1.00, coefficient of variation ≤ 0.0001,
+  0 m terrain error), `attached_elements_stay_locked_on_moving_unit_mid_tick` (mesh, shield,
+  selection ring, health bar, range ring, order line and strategic icon at alpha 0.5 all within
+  1 cm of the blended position), heading without order snap, projectile / transport cargo, and
+  Lattice field ring / tether / Phase Gate snap; `water::tests` wake bow continuity.
+  `play --snapshot … --snapshot-alpha A --snapshot-select [--camera-dist D]` renders a mid-tick
+  frame.
+- Cost (`bench-render SCMP_001 --frames 240 --sim-every 6`, RTX 5080, 1920×1080, medians of the
+  unloaded samples of 7 interleaved base / head rounds on a shared machine): CPU prep p50
+  1k 0.79 → 0.88 ms, 5k 1.91 → 2.17 ms, 10k 2.87 → 3.01 ms; frame p50 5.59 → 5.47, 7.57 → 8.12,
+  9.73 → 9.67 ms (noise ±0.5 ms). `render.interp_sync` averages 0.013 ms / frame at 1k and
+  0.112 ms / frame at 10k (≈ 0.7 ms once per tick). Low-end (`--units 1700 --teams 2v2 --frames
+  300 --warmup-ticks 60 --sim-every 4.5 --profile min --emulate igpu`): game-loop mean 14.43 →
+  14.44 ms, p95 48.4 → 49.6 fps. No setting added: smooth is always on.
+
 ### Arc I — Ship 1.0 (63–66)
 
 ### Phase 63 — Cross-platform lockstep proof (planned; closes 56)

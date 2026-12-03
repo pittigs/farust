@@ -363,7 +363,7 @@ pub fn follow_point(session: &mut PlaySession) -> Option<(f32, f32)> {
         })
     });
     match pos {
-        Some(u) => Some((u.pos.x as f32 / SCALE as f32, u.pos.y as f32 / SCALE as f32)),
+        Some(u) => Some(session.unit_visual_xz(u)),
         None => {
             session.caster.follow = None;
             session.status_banner = "Follow camera: target lost".to_string();

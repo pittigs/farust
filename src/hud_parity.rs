@@ -510,8 +510,8 @@ pub fn draw_econ_overlay(
     skip: impl Fn(f32, f32) -> bool,
 ) -> usize {
     let army = session.fog_viewer().unwrap_or(session.human_army);
-    let s = SCALE as f32;
     let mut drawn = 0;
+    let interp = session.interp.borrow();
     for u in session.world.units() {
         if drawn >= 240 || !u.alive || u.army != army || u.carried_by.is_some() {
             continue;
@@ -520,8 +520,9 @@ pub fn draw_econ_overlay(
         if e.is_zero() {
             continue;
         }
-        let (wx, wz) = (u.pos.x as f32 / s, u.pos.y as f32 / s);
-        let wy = crate::play::sample_terrain_y(scmap, wx, wz) + u.altitude as f32 / s + 3.0;
+        let v = interp.unit_visual(u);
+        let (wx, wz) = (v.xz[0], v.xz[1]);
+        let wy = crate::play::sample_terrain_y(scmap, wx, wz) + v.altitude + 3.0;
         let Some((px, py)) = crate::controls::project_to_screen(camera, [wx, wy, wz], width as f32, height as f32)
         else {
             continue;

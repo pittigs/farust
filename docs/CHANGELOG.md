@@ -22,6 +22,16 @@ of every phase are in `docs/PLAN.md`.
   AI (field-aware siting, mobile nodes escorting the drone army, gates, wells, counter-battery
   with the new `RampFromMin` option), field overlay / supply line / GATE and TETHER orders /
   tooltips. FA-only, Bloom and Rustborn games simulate exactly as rules 24.
+- Smooth unit movement (bug fix, render-only: no sim, replay, save or protocol change). Units,
+  turrets, projectiles and everything attached to them (health bars, selection and range rings,
+  strategic icons, shields, build beams, order lines, field rings and tethers, wakes, trails)
+  used to move in 10 Hz steps because every draw read the sim position of the latest tick.
+  The renderer now draws one tick behind and blends the previous and current tick
+  (`src/interp.rs`: `RenderInterp` + `SimClock`) at the display frame rate and at every game
+  speed. Facing comes from the sim heading (shortest-arc blend) instead of snapping to the
+  order direction. Walk cycles, treads and rotors follow the interpolated sim clock. Spawn,
+  death, transport load / unload, teleport, Phase Gate transit, handing units to another army,
+  replay seek, save load and rejoin catch-up snap instead of smearing.
 
 ### rules v24 (protocol v29, replay header v9, settings schema 14)
 
