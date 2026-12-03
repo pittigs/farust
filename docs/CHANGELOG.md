@@ -10,6 +10,29 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v26 — current (protocol v30, replay header v9, settings schema 14)
 
+- **Phase 145: adjacency made visible** (UI / input only; rules, protocol and every golden
+  unchanged). A scripted reproduction through the interactive session
+  (`farust adjacency repro`) showed the rules 26 bonuses work in a real skirmish for all
+  four FA factions (land factory building engineers 20.0 → 19.68 E/s with one T1 generator
+  flush, back to 20.0 when it dies; extractor 2.00 → 2.25 M/s with one mass storage), but a
+  building aimed by hand "next to" a factory or extractor often never touched it: with the
+  plain 1 m grid, 6 of 21 cursor positions within ±1 m of the flush spot left a 1 m gap
+  (no contact, no bonus) and 5 were blocked; the reproduction's own click 0.7 m out left a
+  gap for both the generator and the storage. Now:
+  - hand placement (ghost and click) snaps flush against any own structure the new one
+    exchanges an FA adjacency bonus with, factories included (a gap of up to 1.5 m closes,
+    the shared edge stays positive; ring clicks on factories stay off);
+  - FA's link effect is drawn between every own / allied giver and receiver all the time —
+    hubs on the two meshes' facing edges, the faction's beam colour read from the install's
+    `adjacency_<faction>_beam_01_emit.bp` (original colour for Seraphim and content
+    factions), brighter when either structure is hovered or selected;
+  - the placement ghost names the receiver and the saving now
+    (`ADJ: -1.56% E build for Land Factory (+0.32 E/s now)`);
+  - the unit view lists bonuses per neighbour type (`from 3x Power Generator: -4.69% E
+    build`, `to Land Factory: ...`) and what they are worth per second right now;
+  - the economy bar adds what adjacency is worth to the army (`E ... -19.7 ADJ+0.3`).
+  Snapshots of five giver / receiver pairs and the ghost: `docs/phase145/`
+  (`farust adjacency snapshot`).
 - **FA structure adjacency parity** (bug fix: building power generators next to a factory did
   nothing). Adjacency now comes from the install's own data: each structure blueprint's
   `Adjacency` buff set and the 95 buff blueprints in `lua/sim/AdjacencyBuffs.lua`

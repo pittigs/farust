@@ -5110,6 +5110,8 @@ mod tests {
         )
         .unwrap();
         w.spawn_unit(0, "RM", mex_pos).unwrap();
+        // A radar exchanges no adjacency bonus with a mass storage (no Phase 145 flush snap).
+        w.spawn_unit(0, "RRAD", (100 * SCALE + SCALE / 2, 120 * SCALE + SCALE / 2)).unwrap();
         w.step();
 
         let scmap = test_scmap();
@@ -5151,8 +5153,16 @@ mod tests {
             assert!(g.iter().all(|vx| vx.color[1] > vx.color[0]), "open / flush site is all green");
         }
 
-        // Half-overlapping the mex: the overlapping column is red, the other green.
+        // Phase 145: half-overlapping the mex (a bonus partner) pushes the ghost out flush, green.
         sess.hover_world = Some([101.6, 20.0, 100.5]);
+        let flush = ghost(&sess);
+        let cx = flush.iter().map(|vx| vx.position[0]).fold(f32::MIN, f32::max);
+        assert!((cx - 103.5).abs() < 0.3, "pushed flush east of the mex (box 101.5..103.5), max x {cx}");
+        assert!(flush.iter().all(|vx| vx.color[1] > vx.color[0]), "flush site is all green");
+
+        // Half-overlapping the radar (no bonus with storage): the overlapping column is red,
+        // the other green.
+        sess.hover_world = Some([101.6, 20.0, 120.5]);
         let part = ghost(&sess);
         assert!(part.iter().any(|vx| vx.color[0] > 0.8 && vx.color[1] < 0.4), "red cells");
         assert!(part.iter().any(|vx| vx.color[1] > 0.8 && vx.color[0] < 0.4), "green cells");

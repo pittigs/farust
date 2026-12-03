@@ -5759,7 +5759,7 @@ None of these may change the sim: `RULES_VERSION` and all sim hashes stay as the
 - Exit: frame strips for every death class and weapon family reviewed against FA; no
   placeholder or missing explosion in a full AI match; owner confirms.
 
-### Phase 145 — Adjacency made visible (planned)
+### Phase 145 — Adjacency made visible (implemented; owner confirmation in play pending)
 - Owner request after rules 26: "I would like to have these savings between the objects, like
   energy helps to improve the factory". The bonuses are in the sim since `a3449aa`, but the
   owner did not see them while playing. First reproduce in a live skirmish that a T1 generator
@@ -5772,6 +5772,83 @@ None of these may change the sim: `RULES_VERSION` and all sim hashes stay as the
 - Exit: snapshots of each giver / receiver class pair with the link drawn; a scripted
   skirmish shows the economy-bar numbers change when the generator is added and removed;
   owner confirms in play.
+- **Reproduction** (`farust adjacency repro`, `adjacency_view::repro_faction`): a
+  `PlaySession` on SCMP_001 driven through the same calls as the mouse and the frame loop
+  (`issue_left_click_action` with the build mode set, `step_sim`; storage kept topped up so
+  nothing stalls). The ACU builds a land factory 16 m east, the factory produces engineers,
+  the ACU places a T1 generator aimed 0.7 m beyond the flush spot east of the factory
+  (0.3 m off its centre line), an extractor on the nearest mass point and a mass storage aimed
+  0.6 m beyond the extractor's east side; then generator and storage are destroyed. Identical
+  for UEF / Cybran / Aeon / Seraphim (all land factories SIZE16 8×8, T1 generators and
+  storages SIZE4 2×2):
+
+  | step | economy bar (M in / out, E in / out per s) | receiver |
+  |---|---|---|
+  | factory producing engineers | +1.00 −4.00, +20.00 −20.00 | factory −20.00 E/s |
+  | T1 generator flush | +1.00 −4.00, +40.00 **−19.68** (`ADJ+0.3`) | factory −19.68 (−1.5625 %) |
+  | extractor built | +3.00 −4.00, +40.00 −21.68 | extractor +2.00 M/s |
+  | mass storage flush | **+3.25** −4.00, +40.00 −21.68 (`ADJ+0.2`) | extractor +2.25 (+12.5 %) |
+  | generator destroyed | +3.25 −4.00, +20.00 −22.00 | factory −20.00 |
+  | storage destroyed | +3.00 −4.00, +20.00 −22.00 | extractor +2.00 |
+
+- **What was wrong.** The sim was right (rules 26 values take effect while the factory works,
+  vanish when the giver dies). Two things kept the owner from seeing it:
+  1. *Hand placement missed the contact.* Factories are deliberately not ring anchors, so
+     the 0.6 m ring-slot magnet never helped next to them, and the plain 1 m grid needs the
+     cursor inside a 1 m band to end flush. Sweeping the cursor −1 … +1 m around the flush spot
+     east of the factory (0.1 m steps): 10 flush, 6 with a **1 m gap** (no edge contact, no
+     bonus), 5 blocked (red ghost, click refused). The reproduction's own clicks (0.7 m /
+     0.6 m beyond) left a 1.0 m gap for both the generator and the storage with the old snap.
+  2. *Nothing told the player.* One T1 generator on a SIZE16 factory is FA's −1.5625 %
+     (20.0 → 19.7 E/s on the bar); the old link beams went centre to centre 0.55 m above the
+     ground, i.e. inside the factory mesh, and only on hover / selection.
+- **Changes (UI / input only; no sim change, `RULES_VERSION` stays 26).**
+  - `adjacency_view::flush_snap`, used by `PlaySession::snap_single_build_pos` (ghost, click,
+    preview): when the grid site does not already touch a bonus partner, it snaps flush
+    against the nearest own structure the new one exchanges an FA adjacency bonus with in
+    either direction (`adjacency::exchanges_adjacency`, factories included) if the grid site
+    is within 1.5 m of that side (or overlaps it by up to half its own width); the along-edge
+    coordinate stays on the grid and is pulled in by whole cells so the shared edge stays
+    positive; blocked and queued sites are skipped. Ring clicks on factories stay off. Sweep
+    after: 21 / 21 flush.
+  - Link effect (`adjacency_view::append_link_effects`, drawn every frame from the HUD
+    cache's pair list `adjacency::adjacency_pairs`, same contact rule as the sim): FA's
+    `CreateAdjacencyBeams` layout — one hub on each building's mesh edge (`SizeX/Z / 2`)
+    facing the other, in the middle of the shared edge, a beam just above the ground between
+    them and a node at each hub (receiver's larger). Colour = the receiver faction's FA beam
+    `StartColor` from `effects.scd` (`adjacency_uef/cybran/aeon_beam_01_emit.bp`), hue
+    normalised (FA blends additively over a texture at alpha 0.1–0.5); Seraphim (node
+    emitters only in FA) and content factions use original colours. Own and allied pairs,
+    every pair when spectating / in replays; brighter on hover / selection, where the
+    neighbours are also outlined. The candidate site's links use the same style.
+  - Placement ghost text (`placement_lines`): one line per direction naming the neighbour
+    type and what the receivers' current work gains: `ADJ: -1.56% E build for Land Factory
+    (+0.32 E/s now)`, `ADJ: +12.5% M output for Mass Extractor (+0.25 M/s now)`.
+  - Unit view (`unit_view_lines` → `UnitView::adj_details`, up to 3 lines under the `ADJ`
+    summary): `from 3x Power Generator: -4.69% E build`, `to Land Factory: …`,
+    `ADJ now: +0.94 E/s` (own flows for a receiver, the receivers' for a giver; from
+    `ui_parity::unit_econ_with`, the unit's flows with and without the bonus).
+  - Economy bar: `ADJ+x` after each resource's income / drain = what adjacency is worth to the
+    army per second (`army_adj_gain`); the figures themselves already included it.
+  - Strings `ui.adj.for / from / to / now` in all 11 loc tables.
+- Snapshots (`farust adjacency snapshot`, `docs/phase145/`): UEF T1 generators → land
+  factory (producing, bar shows `ADJ+0.9`), Cybran mass storages → extractor, Aeon energy
+  storages → T1 generator, Seraphim T2 generator → land factory (−12.5 %), UEF T1 generators
+  → T2 shield, and the placement ghost next to a UEF land factory.
+- Tests: `src/adjacency_view_tests.rs` (synthetic catalog, run with `FA_PATH=/nonexistent`:
+  hand placement sweep, the scripted session with bar numbers before / with / after the
+  giver, link hubs, pair list vs. sim, bar suffix and army gain; FA-gated: the four-faction
+  reproduction on SCMP_001 and the link colours from the install).
+  `play::tests::build_ghost_box_follows_cursor_every_frame_and_marks_blocked_cells` now
+  expects a half-overlap with the extractor to be pushed out flush (green) and checks the red
+  cells against a radar, which exchanges no bonus with a storage. 908 passed / 2 ignored with
+  and without `FA_PATH=/nonexistent` (7 new).
+- Knock-on: none in the sim. `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2`;
+  `challenge suite --threads 4` 15 / 15 gold (same hashes as rules 26); `coach suite` 26 / 26
+  PASS; `balance-parity` 908 ok, 1 approximation, 0 suspected bugs, adjacency checks ok.
+- Not verified: how it looks and feels in live interactive play (scripted and offscreen
+  only) — owner confirmation pending. FA's moving beam textures and node meshes are not
+  rendered (flat coloured quads in their place).
 
 ## Risks / non-goals
 

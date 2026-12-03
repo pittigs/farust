@@ -231,19 +231,25 @@ impl UnitEcon {
 /// construction / upgrade / enhancement / silo drain (scaled by adjacency cost modifiers),
 /// and active energy-weapon recharge drain.
 pub fn unit_econ(world: &Skirmish, u: &Unit) -> UnitEcon {
+    unit_econ_with(world, u, &u.adj)
+}
+
+/// [`unit_econ`] as if `u` had adjacency state `adj` (Phase 145: what a bonus is worth per
+/// second — the same unit with and without it).
+pub fn unit_econ_with(world: &Skirmish, u: &Unit, adj: &AdjState) -> UnitEcon {
     let per_s = |milli_per_tick: i64| milli_per_tick as f32 * TICK_HZ as f32 / SCALE as f32;
     let mut e = UnitEcon::default();
     if !u.alive || u.carried_by.is_some() {
         return e;
     }
     if u.eco[0] > 0 && (!u.maint_stalled || u.role == Role::Extractor) {
-        e.mass_in += per_s(AdjState::scale_prod(u.eco[0], u.adj.mass_prod_ppm));
+        e.mass_in += per_s(AdjState::scale_prod(u.eco[0], adj.mass_prod_ppm));
     }
     if u.eco[1] > 0 {
-        e.energy_in += per_s(AdjState::scale_prod(u.eco[1], u.adj.energy_prod_ppm));
+        e.energy_in += per_s(AdjState::scale_prod(u.eco[1], adj.energy_prod_ppm));
     }
-    let maint_m = AdjState::scale_maint(u.maint_eco[0] + (-u.eco[0]).max(0), u.adj.mass_maint_ppm);
-    let maint_e = AdjState::scale_maint(u.maint_eco[1] + (-u.eco[1]).max(0), u.adj.energy_maint_ppm);
+    let maint_m = AdjState::scale_maint(u.maint_eco[0] + (-u.eco[0]).max(0), adj.mass_maint_ppm);
+    let maint_e = AdjState::scale_maint(u.maint_eco[1] + (-u.eco[1]).max(0), adj.energy_maint_ppm);
     e.mass_out += per_s(maint_m);
     e.energy_out += per_s(maint_e);
     if !u.maint_stalled {
@@ -254,12 +260,12 @@ pub fn unit_econ(world: &Skirmish, u: &Unit) -> UnitEcon {
     e.energy_in += per_s(u.enh.energy_per_tick.max(0));
     e.energy_out += per_s(u.enh.upkeep_per_tick.max(0));
     if u.shield_max_hp > 0 && u.shield_on {
-        e.energy_out += per_s(AdjState::scale_maint(u.shield_upkeep.max(0), u.adj.energy_maint_ppm));
+        e.energy_out += per_s(AdjState::scale_maint(u.shield_upkeep.max(0), adj.energy_maint_ppm));
     }
     if let Some(job) = &u.build
         && !u.build_paused
     {
-        let (m, en) = job.project.cost_per_step_scaled(u.adj.mass_build_ppm, u.adj.energy_build_ppm);
+        let (m, en) = job.project.cost_per_step_scaled(adj.mass_build_ppm, adj.energy_build_ppm);
         e.mass_out += per_s(m);
         e.energy_out += per_s(en);
     }
@@ -267,18 +273,18 @@ pub fn unit_econ(world: &Skirmish, u: &Unit) -> UnitEcon {
         let t = world.catalog().get(&u.type_id);
         let cm = t.map(|x| x.missile_cost_mass).unwrap_or(250 * SCALE);
         let ce = t.map(|x| x.missile_cost_energy).unwrap_or(5_000 * SCALE);
-        e.mass_out += per_s(AdjState::scale_build_step((cm / 150).max(SCALE), u.adj.mass_build_ppm));
-        e.energy_out += per_s(AdjState::scale_build_step((ce / 150).max(10 * SCALE), u.adj.energy_build_ppm));
+        e.mass_out += per_s(AdjState::scale_build_step((cm / 150).max(SCALE), adj.mass_build_ppm));
+        e.energy_out += per_s(AdjState::scale_build_step((ce / 150).max(10 * SCALE), adj.energy_build_ppm));
     } else if u.role == Role::MissileDefense
         && world.catalog().get(&u.type_id).is_some_and(|t| t.ext.ammo_cap > u.silo_missiles)
     {
         e.mass_out += per_s(AdjState::scale_build_step(
             (crate::skirmish::ANTI_NUKE_COST_MASS / 150).max(SCALE),
-            u.adj.mass_build_ppm,
+            adj.mass_build_ppm,
         ));
         e.energy_out += per_s(AdjState::scale_build_step(
             (crate::skirmish::ANTI_NUKE_COST_ENERGY / 150).max(10 * SCALE),
-            u.adj.energy_build_ppm,
+            adj.energy_build_ppm,
         ));
     }
     for w in &u.weapons {
@@ -476,6 +482,9 @@ pub struct UnitView {
     pub adj_line: String,
     /// Active touching-neighbour adjacency links (incoming and outgoing).
     pub adj_links: Vec<AdjLink>,
+    /// Phase 145: per-neighbour-type given / received bonuses and what they are worth per
+    /// second now (`"from 2x T1 Power Generator: -3.13% E build"`, `"ADJ now: +0.62 E/s"`).
+    pub adj_details: Vec<String>,
     /// `(kind, target display name, per-mille)`.
     pub progress: Option<(ProgressKind, String, i64)>,
     pub slots: Vec<SlotView>,
@@ -611,6 +620,8 @@ impl UnitView {
         let missiles = (u.role == Role::MissileSilo || u.enh.missile.is_some()).then_some(u.silo_missiles);
         let adj_links = unit_adjacency_links(world, id);
         let adj_line = format_unit_adj_line(&u.adj, &adj_links);
+        let adj_details =
+            if adj_links.is_empty() { Vec::new() } else { crate::adjacency_view::unit_view_lines(world, id) };
         Some(Self {
             id,
             type_id: u.type_id.clone(),
@@ -634,6 +645,7 @@ impl UnitView {
             econ: unit_econ(world, u),
             adj_line,
             adj_links,
+            adj_details,
             progress,
             slots,
             flags,
