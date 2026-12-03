@@ -6523,7 +6523,7 @@ and the online / release arc (106–121) stay behind this block.
 - Exit: no content unit without a readable symbol tile (contrast-checked like Phase 140);
   both options work in play and in snapshots; owner picks the defaults.
 
-### Phase 150 — Sound in play (planned)
+### Phase 150 — Sound in play (done; owner listening review open)
 - Nobody has listened to a match yet. Audit and fix what a player hears: unit
   acknowledgements on select / move / attack per faction, weapon and impact sounds in sync
   and positioned, construction and factory loops, ambient per tileset, UI clicks, the
@@ -6535,6 +6535,18 @@ and the online / release arc (106–121) stay behind this block.
 - Content factions: placeholder voices marked as such until Phase 128.
 - Exit: every FA event class that makes a sound in FA makes one here; a recorded 10-minute
   match mix reviewed by the owner.
+- Done: `docs/AUDIO-ISSUES.md` (76 rows; 5 open per-variant refinements needing sim-event
+  data or blueprint/UI plumbing, named there); `farust audio trace
+  <REPLAY|--mission FILE|--skirmish MAP> [--seed S] [--ticks N] [--json]` (deterministic:
+  two runs byte-identical, hash matches the no-audio run) and `farust audio mix-check`
+  (3000-tick SCMP_001: PASS, peak −4.0 dBFS, 0 clipped, 16/40 voices, 0 cue-repeat
+  violations). Fixes: selection-voice 0.30 s drag-select gate, teleport cue candidate,
+  air-layer impact cue. 10-minute mix rendered to `/tmp/farust-phase150-match-mix.wav`
+  (outside the repo; peak −4.0 dBFS, 0 clipped, 18/40 voices). Not done: owner has not
+  yet listened to the mix (no listening verification was possible headless); per-damage-type
+  impact cues, water-layer impacts and per-faction tactical-launch cues need sim-event
+  fields (no sim change in this phase); idle unit ambience and error cue on every rejected
+  order remain open in the inventory.
 
 ### Phase 151 — Motion & animation feel (planned)
 - Follow-up to the smooth-movement fix: units still need FA's motion character.
