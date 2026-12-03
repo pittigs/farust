@@ -17,7 +17,7 @@ of every phase are in `docs/PLAN.md`.
   install). A bonus applies only when two finished, same-army structures share an edge
   (diagonal corners and gaps give nothing) and stacks per touching neighbour with FA's
   per-size values: power generators / hydrocarbon plants cut **build and upgrade energy
-  cost** of factories, engineers stations, silos and anything that builds, **energy upkeep**
+  cost** of factories, silos, upgrading structures and anything else that builds, **energy upkeep**
   (shields, radar, sonar, stealth, fabricators, extractors), **energy per shot** of
   energy-charged weapons and the fire cycle of small artillery; extractors and fabricators
   cut **build mass cost**; energy / mass storages raise **production** of generators,
@@ -28,18 +28,21 @@ of every phase are in `docs/PLAN.md`.
   structures and fabricators switch off while it cannot be paid, extractors slow down. Army
   income (`+` in the top bar is gross, upkeep shows in `-`) and AI planning see the net
   figure. Weapons with `EnergyRequired` (T2 / T3 / experimental artillery, the Ravager)
-  recharge from the army's energy at `EnergyDrainPerSecond` before firing again.
+  charge from the army's energy at `EnergyDrainPerSecond` before each salvo — the first one
+  too, unless the blueprint sets `EnergyChargeForFirstShot = false` (Mavor, Scathis).
 - UI: the unit view lists the bonuses a structure gets and gives, hovering / selecting a
   structure draws links to the neighbours involved, the placement ghost previews the bonus
   the new building would get and give; ring slots follow the pairs FA rewards (factories
   are still never click-ring anchors). The economy overlay and unit view show
   adjacency-adjusted figures.
-- AI: power generators go flush against land / air factories (then shields / radar / silos),
-  energy storages against the highest-tier generators, mass storages around T2 / T3
-  extractors (tech personalities).
-- `farust balance-parity` reports 16 adjacency checks (reference = install Lua + raw
+- AI: T2 / T3 power generators go flush against land / air factories (then shields / radar /
+  silos), energy storages against the highest-tier generators, mass storages around T2 / T3
+  extractors (tech personalities). Faction win rates of Bloom / Rustborn / Lattice moved
+  (FA factions gain, most of all Cybran and Aeon; see PLAN, Phase 97 follow-up); not retuned.
+- `farust balance-parity` reports 18 adjacency checks (reference = install Lua + raw
   blueprint values).
-- Every game simulates differently from rules 25 (legacy build c66de53).
+- Every game with structures simulates differently from rules 25 (legacy build b420695);
+  the synthetic `sim-run` golden (`35db8f2bd7a6faf2`) has none and is unchanged.
 
 ### rules v25 (protocol v30, replay header v9, settings schema 14)
 
