@@ -477,7 +477,10 @@ fn phase103_exit_modes_on_fa_data() {
         mode.apply_options(&mut options);
         let s = Skirmish::on_map_setups(&map, &armies).unwrap();
         let run = |threads: usize| {
-            let mut w = build_world(cat.clone(), &map, s.clone(), 7, options, Some(&mode)).unwrap();
+            // Seed 5 since rules 26 (FA adjacency + structure upkeep): seed 7's survival game now
+            // falls on the last wave (wave army wins at tick 10 325; players won at 10 309 under
+            // rules 25). Over seeds 1-7 hard-AI players survive 6 / 7 before and 5 / 7 after.
+            let mut w = build_world(cat.clone(), &map, s.clone(), 5, options, Some(&mode)).unwrap();
             if threads > 1 {
                 w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
             }
