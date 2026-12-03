@@ -124,9 +124,14 @@ enum Exec {
 /// Runs the decoder once (panic caught, allocation measured).
 fn exec_once(t: &Target, data: &[u8]) -> Exec {
     FUZZING.with(|f| f.set(true));
+    // The measured window must contain only the decoder's own allocations: profiler
+    // recording is process-global state (a shared sink other threads/tests grow), so
+    // this thread records no spans while the guard is armed.
+    let was_muted = crate::profiler::set_thread_muted(true);
     alloc_guard::arm();
     let res = catch_unwind(AssertUnwindSafe(|| (t.run)(data)));
     let peak = alloc_guard::disarm();
+    crate::profiler::set_thread_muted(was_muted);
     FUZZING.with(|f| f.set(false));
     match res {
         Err(_) => {

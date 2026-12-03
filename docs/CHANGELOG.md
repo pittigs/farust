@@ -10,6 +10,20 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v26 — current (protocol v30, replay header v9, settings schema 14)
 
+- **Flaky fuzz-net allocation guard fixed** (test harness / profiler only; rules, protocol
+  and every golden unchanged). `every_decoder_survives_a_ci_sized_fuzz_run` failed in
+  roughly 1 of 4 full parallel runs on `sim.commands` with a multi-MB single allocation
+  whose case and size varied. Backtraces captured in the allocation guard showed every
+  such allocation was the profiler's shared sink buffer (`Sink.pending`, a
+  `Vec<Event>` doubling toward its 262144-event cap: 1.5 / 3.0 / 6.0 / 12 MB growth
+  steps) being extended from `profiler::Span::drop` inside `Skirmish::step` on an armed
+  fuzz thread. The profiler test leaked the process-global recording switch on, so all
+  later tests recorded spans into the shared sink and whichever armed thread crossed a
+  growth boundary was charged for it. The profiler test now restores the switch, the
+  profiler gained a per-thread mute (`profiler::set_thread_muted`), and the fuzz-net
+  harness mutes its own thread while the allocation guard is armed, so the measured
+  window contains only the decoder's own allocations.
+
 - **Phase 145: adjacency made visible** (UI / input only; rules, protocol and every golden
   unchanged). A scripted reproduction through the interactive session
   (`farust adjacency repro`) showed the rules 26 bonuses work in a real skirmish for all
