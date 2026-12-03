@@ -4679,8 +4679,16 @@ impl ApplicationHandler for PlayApp {
                     self.session
                         .latency_probe
                         .begin_input(crate::pending_orders::ProbeKind::CameraZoom, st.frame_index);
-                    // Phase 93: Options -> Camera -> Zoom speed.
-                    st.smooth_cam.add_zoom(&mut st.camera, steps * crate::settings::camera_speeds().1);
+                    // Phase 93: Options -> Camera -> Zoom speed. Phase 141: anchored on the
+                    // ground point under the cursor (FA's zoom-to-cursor).
+                    let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                    let anchor = self.session.hover_world.map(|p| [p[0], p[2]]);
+                    st.smooth_cam.add_zoom_at(
+                        &mut st.camera,
+                        steps * crate::settings::camera_speeds().1,
+                        anchor,
+                        bounds,
+                    );
                     self.session.latency_probe.end_input(self.session.selected.len());
                     st.resources.update_camera(&st.queue, &st.camera);
                     sync_hover_world(&mut self.session, st, &self.map.scmap);

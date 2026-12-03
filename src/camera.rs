@@ -193,6 +193,30 @@ pub struct SmoothCamera {
     pan_down: bool,
     orbit_left: bool,
     orbit_right: bool,
+    /// Phase 141: cursor-anchored zoom — the ground point `p` under the cursor stays under it:
+    /// while the anchor holds, `target_xz = p + (distance / d0) · (t0 - p)` (a homothety about
+    /// `p`, which keeps the eye → `p` direction and so `p`'s screen position).
+    zoom_anchor: Option<ZoomAnchor>,
+}
+
+/// See [`SmoothCamera::add_zoom_at`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ZoomAnchor {
+    p: [f32; 2],
+    t0: [f32; 2],
+    d0: f32,
+    bounds: (f32, f32),
+}
+
+impl ZoomAnchor {
+    /// Target `[x, z]` at orbit distance `d` (clamped to the map like every pan).
+    fn target_at(&self, d: f32) -> [f32; 2] {
+        let k = d / self.d0.max(1e-4);
+        [
+            (self.p[0] + k * (self.t0[0] - self.p[0])).clamp(0.0, self.bounds.0.max(1.0)),
+            (self.p[1] + k * (self.t0[1] - self.p[1])).clamp(0.0, self.bounds.1.max(1.0)),
+        ]
+    }
 }
 
 impl SmoothCamera {
@@ -217,11 +241,13 @@ impl SmoothCamera {
             pan_down: false,
             orbit_left: false,
             orbit_right: false,
+            zoom_anchor: None,
         }
     }
 
     /// Immediately synchronizes desired targets to `cam` (no glide).
     pub fn sync_from(&mut self, cam: &OrbitCamera) {
+        self.zoom_anchor = None;
         self.desired_target = cam.target;
         self.desired_distance = cam.distance.clamp(cam.min_distance, cam.max_distance);
         self.desired_yaw = cam.yaw;
@@ -254,8 +280,29 @@ impl SmoothCamera {
         cam.distance = (ln_cur + (ln_dst - ln_cur) * alpha).exp().clamp(cam.min_distance, cam.max_distance);
     }
 
+    /// Phase 141: [`Self::add_zoom`] anchored on the ground point `anchor` (`[x, z]`) under the
+    /// cursor (FA's zoom-to-cursor): one continuous motion from ground level to the whole map
+    /// that keeps that point under the cursor. `None` zooms about the screen centre.
+    pub fn add_zoom_at(&mut self, cam: &mut OrbitCamera, wheel_steps: f32, anchor: Option<[f32; 2]>, bounds: (f32, f32)) {
+        if wheel_steps == 0.0 {
+            return;
+        }
+        self.zoom_anchor =
+            anchor.map(|p| ZoomAnchor { p, t0: [cam.target[0], cam.target[2]], d0: cam.distance, bounds });
+        self.add_zoom(cam, wheel_steps);
+        if let Some(a) = self.zoom_anchor {
+            let d = a.target_at(self.desired_distance);
+            self.desired_target[0] = d[0];
+            self.desired_target[2] = d[1];
+            let now = a.target_at(cam.distance);
+            cam.target[0] = now[0];
+            cam.target[2] = now[1];
+        }
+    }
+
     /// Smoothly translates the desired target along the camera's XZ basis, clamped to map bounds.
     pub fn pan_smooth(&mut self, cam: &OrbitCamera, right_delta: f32, forward_delta: f32, bounds: (f32, f32)) {
+        self.zoom_anchor = None;
         let (sin_yaw, cos_yaw) = self.desired_yaw.sin_cos();
         let scale = self.desired_distance.max(cam.min_distance);
         let dx = (cos_yaw * right_delta - sin_yaw * forward_delta) * scale;
@@ -266,6 +313,7 @@ impl SmoothCamera {
 
     /// Immediate drag-pan (RMB drag) keeping terrain locked under the cursor without lag.
     pub fn pan_immediate(&mut self, cam: &mut OrbitCamera, right_delta: f32, forward_delta: f32, bounds: (f32, f32)) {
+        self.zoom_anchor = None;
         cam.pan(right_delta, forward_delta);
         cam.target[0] = cam.target[0].clamp(0.0, bounds.0.max(1.0));
         cam.target[2] = cam.target[2].clamp(0.0, bounds.1.max(1.0));
@@ -295,6 +343,7 @@ impl SmoothCamera {
         yaw_pitch: Option<(f32, f32)>,
         bounds: (f32, f32),
     ) {
+        self.zoom_anchor = None;
         self.desired_target =
             [target[0].clamp(0.0, bounds.0.max(1.0)), target[1], target[2].clamp(0.0, bounds.1.max(1.0))];
         if let Some(d) = distance {
@@ -412,6 +461,15 @@ impl SmoothCamera {
             cam.distance = self.desired_distance.clamp(cam.min_distance, cam.max_distance);
         } else {
             cam.distance = (ln_cur + (ln_dst - ln_cur) * a_zoom).exp().clamp(cam.min_distance, cam.max_distance);
+        }
+        // Phase 141: an anchored zoom drives the target from the distance (exact every frame).
+        if let Some(a) = self.zoom_anchor {
+            let t = a.target_at(cam.distance);
+            cam.target[0] = t[0];
+            cam.target[2] = t[1];
+            if (ln_dst - ln_cur).abs() < 1e-4 {
+                self.zoom_anchor = None;
+            }
         }
 
         let dy = self.desired_yaw - cam.yaw;
@@ -704,4 +762,40 @@ mod tests {
         assert!((cam_60.target[0] - cam_120.target[0]).abs() < 0.05);
         assert!((cam_60.distance - cam_120.distance).abs() < 0.05);
     }
+
+    /// Phase 141: zooming at the cursor keeps the ground point under it on the same pixel for
+    /// every frame of the glide, from ground level out to the whole map.
+    #[test]
+    fn anchored_zoom_keeps_cursor_point_fixed_on_screen() {
+        let mut cam = OrbitCamera::for_map(1024.0, 1024.0, 0.0, 16.0 / 9.0);
+        cam.target = [500.0, 0.0, 500.0];
+        cam.pitch = 0.95;
+        cam.distance = 20.0;
+        let mut smooth = SmoothCamera::new(&cam);
+        let p = [503.0, 0.0, 498.0];
+        let ndc = |c: &OrbitCamera| {
+            let m = c.view_proj_matrix();
+            let x = m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0];
+            let y = m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1];
+            let w = m[0][3] * p[0] + m[1][3] * p[1] + m[2][3] * p[2] + m[3][3];
+            [x / w, y / w]
+        };
+        let start = ndc(&cam);
+        let bounds = (1024.0, 1024.0);
+        for _ in 0..16 {
+            smooth.add_zoom_at(&mut cam, -1.5, Some([p[0], p[2]]), bounds);
+            for _ in 0..20 {
+                smooth.step(&mut cam, 1.0 / 60.0, bounds, |_, _| 0.0);
+                let now = ndc(&cam);
+                assert!((now[0] - start[0]).abs() < 1e-3 && (now[1] - start[1]).abs() < 1e-3, "{now:?} vs {start:?}");
+            }
+        }
+        assert!(cam.distance > 500.0, "zoomed out to the map: {}", cam.distance);
+        // A pan cancels the anchor; centre zoom (no anchor) still works.
+        smooth.pan_smooth(&cam, 0.01, 0.0, bounds);
+        let d = smooth.desired_distance;
+        smooth.add_zoom_at(&mut cam, 1.0, None, bounds);
+        assert!(smooth.desired_distance < d);
+    }
+
 }
