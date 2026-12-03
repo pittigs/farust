@@ -1226,7 +1226,7 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
         for s in &res.skipped {
             println!("  skipped: {s}");
         }
-        for l in summarize(&rows) {
+        for l in summarize(rows) {
             println!("{l}");
         }
         let mut worst: Vec<&UnitRow> = rows.iter().filter(|r| !r.ok()).collect();
@@ -1526,7 +1526,7 @@ mod tests {
         // their fade-in.
         assert!(crate::strategic_icons::icon_alpha(MESH_DISTANCE) == 0.0);
         assert!(ICON_DISTANCES.iter().all(|&d| crate::strategic_icons::icon_alpha(d) == 1.0));
-        assert!(ICON_DISTANCES[1] < crate::mesh_lod::DECLUTTER_START, "no icon stacking in the audit");
+        const { assert!(ICON_DISTANCES[1] < crate::mesh_lod::DECLUTTER_START, "no icon stacking in the audit") };
 
         // Pixel assignment: a unit that is not drawn (past its LOD cutoff) collects nothing
         // from a neighbour's pixels; each pixel goes to the nearest centre within its radius.
