@@ -8,6 +8,17 @@ pointer to the code and the test that covers it) or **waived** with a reason.
 
 Status: **63 / 63 rows resolved — 58 done, 5 waived.**
 
+Phase 142 addendum (In-game HUD II): panel sizes now follow FA's own
+layout/texture sizes (build/order icons 48 px, unit view 332×116, economy
+324 wide, score 236 wide, minimap ≤204), HUD coverage is measured
+(`hud::hud_coverage` / `fa_layout_coverage`, table in
+`docs/phase142/README.md`), the score screen is compact in normal play
+(graphs post-game / spectate / series-tab opt-in), the enhancement panel
+opens deliberately, content-faction units get procedural build icons and
+portraits (never blank, all seven factions tested), and HUD text routes
+through the one TrueType font in mixed case. Full issue list:
+`docs/HUD-ISSUES.md` (35 rows: 27 fixed, 3 waived, 5 open).
+
 Legend: ✅ done · ⚪ waived (reason given).
 
 ## Economy bar & overlay

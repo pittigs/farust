@@ -6021,7 +6021,7 @@ themselves). Icons are not click targets yet (Phase 143). Radar blips are still 
 unknown-unit icons. `IconFadeInZoom` is FA's dominant 130 for every unit, not read per
 blueprint (the 40 exceptions are props, beacons and drones).
 
-### Phase 142 — In-game HUD II (planned)
+### Phase 142 — In-game HUD II (implemented; awaiting the owner's play check)
 - Step 1: issue list from play. Owner plays 2–3 skirmishes; every complaint goes into
   `docs/HUD-ISSUES.md` with a screenshot. An agent adds a pixel-level comparison of each HUD
   panel against FA screenshots (construction panel, orders panel, unit view, selection
@@ -6030,6 +6030,24 @@ blueprint (the 40 exceptions are props, beacons and drones).
   portraits, panel sizes and spacing off, text hard to read, UI scale at 1440p / 4K.
 - Exit: every row in `docs/HUD-ISSUES.md` closed or waived by the owner; panels match FA's
   layout within the documented tolerance at 1080p, 1440p and 4K.
+
+**Status (2026-12-03): implemented on this branch; owner play check open.**
+Render/UI only: `RULES_VERSION` 26, `PROTOCOL_VERSION` 30 and
+`sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) unchanged.
+`docs/HUD-ISSUES.md` holds 35 rows (27 fixed, 3 waived, 5 open: H-10 queue
+merge, H-23 pause font, H-24 chat font, H-25 objectives position, H-35
+snapshot legibility). FA sizes come from the install's layout Lua and DDS
+headers (icons 48 px, unit view 332×116, economy 324×72, score 236 wide,
+minimap ≈204). Panels shrunk to those sizes, orders became a 48 px icon
+grid, the score screen is compact in normal play (graphs post-game /
+spectate / series-tab opt-in), the enhancement panel only opens on
+demand, the debug key strip (`B:Fac M:Mex …`) is gone from the default
+view, HUD text routes through the one TrueType font in mixed case, and
+content-faction units get procedural build icons/portraits so no slot is
+ever blank (all seven factions tested, also with `FA_PATH=/nonexistent`).
+Coverage (one unit selected, `hud::hud_coverage`): 1280×720 classic
+0.280 → 0.225 (FA target 0.248), modern 0.311 → 0.259; full table in
+`docs/phase142/README.md`, snapshots in `docs/phase142/`.
 
 ### Phase 143 — Controls & feel (implemented; awaiting the owner's sign-off)
 - Same two steps for input: selection (click, box, double-click same type, shift / ctrl
