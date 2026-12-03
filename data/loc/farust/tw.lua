@@ -586,3 +586,16 @@ coach.sum.combat="戰鬥：建造 {b} · 損失 {l} · 擊殺 {k} · 擊毀軍�
 coach.cannot_analyze="無法分析重播：{e}"
 coach.standalone="分析：執行 'farust coach {p}'"
 coach.no_replay_recorded="沒有可供分析的重播"
+
+-- FA 鄰接加成。
+ui.adj.label="鄰接"
+ui.adj.gives="提供"
+ui.adj.gets="獲得"
+ui.adj.energy_build="能量建造"
+ui.adj.mass_build="質量建造"
+ui.adj.energy_upkeep="能量維護"
+ui.adj.mass_upkeep="質量維護"
+ui.adj.energy_prod="能量產出"
+ui.adj.mass_prod="質量產出"
+ui.adj.energy_weapon="射擊耗能"
+ui.adj.rof="射速"

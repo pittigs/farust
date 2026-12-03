@@ -586,3 +586,16 @@ coach.sum.combat="Combat : construits {b} · perdus {l} · éliminations {k} · 
 coach.cannot_analyze="Impossible d'analyser le replay : {e}"
 coach.standalone="ANALYSE : lancez 'farust coach {p}'"
 coach.no_replay_recorded="AUCUN REPLAY ENREGISTRÉ POUR L'ANALYSE"
+
+-- Bonus d'adjacence FA.
+ui.adj.label="ADJ"
+ui.adj.gives="Donne"
+ui.adj.gets="Reçoit"
+ui.adj.energy_build="É constr."
+ui.adj.mass_build="M constr."
+ui.adj.energy_upkeep="É entret."
+ui.adj.mass_upkeep="M entret."
+ui.adj.energy_prod="É prod."
+ui.adj.mass_prod="M prod."
+ui.adj.energy_weapon="É tir"
+ui.adj.rof="Cadence"

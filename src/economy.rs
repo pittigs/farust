@@ -40,8 +40,27 @@ impl ConstructionProject {
     /// Cost of one full tick of work, milli-mass and milli-energy.
     /// Uses `i128` intermediates; truncates like the blueprint edge conversion.
     pub fn cost_per_step(&self) -> (i64, i64) {
-        let m = (self.total_mass as i128 * self.build_rate as i128) / self.work_total as i128;
-        let e = (self.total_energy as i128 * self.build_rate as i128) / self.work_total as i128;
+        self.cost_per_step_scaled(1_000_000, 1_000_000)
+    }
+
+    /// Cost of one full tick of work scaled by FA adjacency multipliers in PPM
+    /// (`1_000_000` = neutral 1.0×), matching `lua/sim/Unit.lua:716-726`.
+    pub fn cost_per_step_scaled(&self, mass_ppm: i64, energy_ppm: i64) -> (i64, i64) {
+        const PPM: i128 = 1_000_000;
+        let adj_total = |total: i64, ppm: i64| -> i64 {
+            if total <= 0 {
+                return 0;
+            }
+            if ppm == 1_000_000 {
+                return total;
+            }
+            let p = ppm.max(0) as i128;
+            // FA Unit.lua:717,721 floors adjusted build cost at 1 whole resource (SCALE = 1000 milli).
+            let floor = total.min(1_000) as i128;
+            (((total as i128 * p) + PPM / 2) / PPM).max(floor) as i64
+        };
+        let m = (adj_total(self.total_mass, mass_ppm) as i128 * self.build_rate as i128) / self.work_total as i128;
+        let e = (adj_total(self.total_energy, energy_ppm) as i128 * self.build_rate as i128) / self.work_total as i128;
         (m.max(0) as i64, e.max(0) as i64)
     }
 
@@ -53,7 +72,12 @@ impl ConstructionProject {
     /// full step when affordable, otherwise proportional partial progress and
     /// the stockpile is drained to zero on the limiting resource.
     pub fn step(&mut self, stock: &mut (i64, i64)) -> bool {
-        let (cost_m, cost_e) = self.cost_per_step();
+        self.step_scaled(stock, 1_000_000, 1_000_000)
+    }
+
+    /// [`Self::step`] with FA build adjacency multipliers in PPM (`1_000_000` = neutral).
+    pub fn step_scaled(&mut self, stock: &mut (i64, i64), mass_ppm: i64, energy_ppm: i64) -> bool {
+        let (cost_m, cost_e) = self.cost_per_step_scaled(mass_ppm, energy_ppm);
         // Zero-cost steps (tiny project vs. huge work_total) still advance.
         if cost_m <= 0 && cost_e <= 0 {
             self.progress += self.build_rate;

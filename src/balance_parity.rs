@@ -57,7 +57,10 @@ use crate::blueprint::Value;
 use crate::pathfinding::PathGrid;
 use crate::roster::BuildKind;
 use crate::sim::{SCALE, TICK_HZ};
-use crate::skirmish::{ArmySetup, Catalog, Command, FireState, GameOptions, Skirmish, UnitId, VictoryCondition};
+use crate::skirmish::{
+    ADJ_PPM, AdjAffect, AdjacencyTable, ArmySetup, Catalog, Command, FireState, GameOptions, Skirmish, UnitId,
+    VictoryCondition,
+};
 
 /// Relative tolerance of the exit metric.
 pub const TOLERANCE: f64 = 0.05;
@@ -887,11 +890,19 @@ pub fn measure_duel(cat: &Catalog, a: &str, b: &str, d: f64) -> Option<(String, 
     Some(("none".into(), (w.tick() - t0) as f64 / TICKS_PER_SEC))
 }
 
+/// One FA adjacency parity measurement (receiver + flush givers vs reference from `lua.scd` + raw `.bp`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdjParityRow {
+    pub label: String,
+    pub metric: Metric,
+}
+
 /// The whole report.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Report {
     pub units: Vec<UnitReport>,
     pub duels: Vec<Duel>,
+    pub adjacency: Vec<AdjParityRow>,
 }
 
 impl Report {
@@ -1097,7 +1108,307 @@ pub fn run_on(roots: &BTreeMap<String, Value>, cat: &Catalog, opts: &Options) ->
             duels.push(Duel { a: a.into(), b: b.into(), distance: d, ref_ttk: (ra_ttk, rb_ttk), engine });
         }
     }
-    Ok(Report { units, duels })
+    let mut adjacency = Vec::new();
+    if opts.filter.is_empty() {
+        adjacency = measure_adjacency_parity(roots, cat);
+    }
+    Ok(Report { units, duels, adjacency })
+}
+
+/// Measures FA structure adjacency parity across all 8 FA affect types (build cost E/M,
+/// production E/M, maintenance upkeep E, shield upkeep, weapon energy, rate of fire, and
+/// non-touching negative control), comparing live `Skirmish` measurements against raw
+/// blueprint stats × `AdjacencyTable` multipliers.
+pub fn measure_adjacency_parity(roots: &BTreeMap<String, Value>, cat: &Catalog) -> Vec<AdjParityRow> {
+    let mut rows = Vec::new();
+    let table: &AdjacencyTable = &cat.adjacency;
+    // Need a real FA catalog (UEF structures present).
+    if cat.get("UEB0101").is_none() || cat.get("UEB1101").is_none() || cat.get("UEB1103").is_none() {
+        return rows;
+    }
+
+    // Helper: create a bench world with a mobile non-structure resource bank holding 25M M / 250M E
+    // so army 0 never caps or stalls and `(before + income) - after` isolates exact spend.
+    let make_world = |base_cat: &Catalog| -> Option<Skirmish> {
+        let mut c = base_cat.clone();
+        let mut bank = c.get("UEL0201").or_else(|| c.types.values().next())?.clone();
+        bank.id = "ADJ_BANK".into();
+        bank.role = crate::skirmish::Role::Mobile;
+        bank.weapons.clear();
+        bank.mass_per_tick = 0;
+        bank.energy_per_tick = 0;
+        bank.storage_mass = 50_000_000 * SCALE;
+        bank.storage_energy = 500_000_000 * SCALE;
+        bank.ext.maint_mass_per_tick = 0;
+        bank.ext.maint_energy_per_tick = 0;
+        c.types.insert("ADJ_BANK".into(), bank);
+        let mut w = bench_world(&c).ok()?;
+        w.spawn_unit(0, "ADJ_BANK", (12 * SCALE, 12 * SCALE))?;
+        w.bench_set_resources(0, 25_000_000 * SCALE, 250_000_000 * SCALE);
+        Some(w)
+    };
+
+    let spawn_ring = |w: &mut Skirmish, anchor: UnitId, giver: &str, count: usize| -> usize {
+        let slots: Vec<(i64, i64)> =
+            w.adjacency_ring_slots(anchor, giver).into_iter().filter(|&(_, ok)| ok).map(|(p, _)| p).collect();
+        let mut placed = 0;
+        for p in slots.into_iter().take(count) {
+            if w.spawn_unit(0, giver, p).is_some() {
+                placed += 1;
+            }
+        }
+        placed
+    };
+
+    let ref_mult = |receiver: &str, givers: &[(&str, usize)], affect: AdjAffect| -> Option<f64> {
+        let rt = cat.get(receiver)?;
+        let mut gs = Vec::new();
+        for &(gid, n) in givers {
+            let gt = cat.get(gid)?;
+            for _ in 0..n {
+                gs.push(gt);
+            }
+        }
+        Some(table.compute_state(rt, &gs).get(affect) as f64 / ADJ_PPM as f64)
+    };
+
+    let raw_econ = |id: &str, key: &str| -> Option<f64> {
+        roots.get(id).and_then(|r| r.get("Economy")).and_then(|e| e.get_f64(key))
+    };
+
+    // 1. Factory build cost reduction (EnergyActive & MassActive): T1 Land Factory building UEL0201.
+    for (label, giver, count, affect, is_energy) in [
+        ("UEB0101 + 4x UEB1101 E-build", "UEB1101", 4usize, AdjAffect::EnergyActive, true),
+        ("UEB0101 + 4x UEB1201 E-build", "UEB1201", 4, AdjAffect::EnergyActive, true),
+        ("UEB0101 + 4x UEB1301 E-build", "UEB1301", 4, AdjAffect::EnergyActive, true),
+        ("UEB0101 + 4x UEB1103 M-build", "UEB1103", 4, AdjAffect::MassActive, false),
+    ] {
+        let base_cost = raw_econ("UEL0201", if is_energy { "BuildCostEnergy" } else { "BuildCostMass" });
+        let mult = ref_mult("UEB0101", &[(giver, count)], affect);
+        if let (Some(cost), Some(m)) = (base_cost, mult) {
+            let reference = (cost * m).max(1.0);
+            let eng = (|| -> Option<f64> {
+                let mut w = make_world(cat)?;
+                let center = cat.get("UEB0101")?.snap_pos(256 * SCALE, 256 * SCALE);
+                let fid = w.spawn_unit(0, "UEB0101", center)?;
+                if spawn_ring(&mut w, fid, giver, count) != count {
+                    return None;
+                }
+                w.step();
+                let before_ids: Vec<UnitId> = w.units().map(|u| u.id).collect();
+                if !w.apply_command_direct(0, Command::Produce { factory: fid, unit_type: "UEL0201".into(), count: 1 })
+                {
+                    return None;
+                }
+                let mut spent = 0i64;
+                for _ in 0..2_000 {
+                    let a0 = w.army(0)?;
+                    let prev = if is_energy { a0.energy } else { a0.mass };
+                    w.step();
+                    let a1 = w.army(0)?;
+                    let inc = if is_energy { a1.income_energy } else { a1.income_mass };
+                    let now = if is_energy { a1.energy } else { a1.mass };
+                    spent += (prev + inc) - now;
+                    if w.units().any(|u| u.type_id == "UEL0201" && !before_ids.contains(&u.id)) {
+                        return Some(spent as f64 / SCALE as f64);
+                    }
+                }
+                None
+            })();
+            rows.push(AdjParityRow { label: label.into(), metric: Metric::new(label, reference, eng, 0.5, &[]) });
+        }
+    }
+
+    // 2. Resource production boost (MassProduction & EnergyProduction).
+    for (label, recv, giver, count, affect, is_energy) in [
+        ("UEB1103 + 4x UEB1106 M-prod", "UEB1103", "UEB1106", 4usize, AdjAffect::MassProduction, false),
+        ("UEB1202 + 4x UEB1106 M-prod", "UEB1202", "UEB1106", 4, AdjAffect::MassProduction, false),
+        ("UEB1101 + 4x UEB1105 E-prod", "UEB1101", "UEB1105", 4, AdjAffect::EnergyProduction, true),
+        ("UEB1102 + 4x UEB1105 E-prod", "UEB1102", "UEB1105", 4, AdjAffect::EnergyProduction, true),
+    ] {
+        let base_prod = raw_econ(recv, if is_energy { "ProductionPerSecondEnergy" } else { "ProductionPerSecondMass" });
+        let mult = ref_mult(recv, &[(giver, count)], affect);
+        if let (Some(bp), Some(m)) = (base_prod, mult) {
+            let reference = bp * m;
+            // Gross production of the receiver alone: army income with it minus the same layout
+            // with it removed (the bench world has its own power plant; upkeep is not
+            // production, so it is excluded from the mass / energy figure measured here).
+            let income = |keep: bool| -> Option<i64> {
+                let mut w = make_world(cat)?;
+                let center = cat.get(recv)?.snap_pos(256 * SCALE, 256 * SCALE);
+                let rid = w.spawn_unit(0, recv, center)?;
+                if spawn_ring(&mut w, rid, giver, count) != count {
+                    return None;
+                }
+                if !keep {
+                    w.bench_unit_mut(rid)?.hp = 0;
+                }
+                w.run(2);
+                let a = w.army(0)?;
+                let upkeep = if keep {
+                    let u = w.unit(rid)?;
+                    let e = crate::ui_parity::unit_econ(&w, u);
+                    if is_energy { e.upkeep_energy_tick } else { e.upkeep_mass_tick }
+                } else {
+                    0
+                };
+                Some(if is_energy { a.income_energy } else { a.income_mass } + upkeep)
+            };
+            let eng = (|| -> Option<f64> {
+                let produced = income(true)? - income(false)?;
+                Some(produced as f64 * TICKS_PER_SEC / SCALE as f64)
+            })();
+            rows.push(AdjParityRow { label: label.into(), metric: Metric::new(label, reference, eng, 0.05, &[]) });
+        }
+    }
+
+    // 3. Maintenance upkeep reduction (Shield, Radar, T3 Mass Fabricator + production).
+    for (label, recv, giver, count) in [
+        ("UEB4202 + 4x UEB1201 E-upkeep", "UEB4202", "UEB1201", 4usize),
+        ("UEB3101 + 4x UEB1101 E-upkeep", "UEB3101", "UEB1101", 4),
+        ("UEB1303 + 4x UEB1301 E-upkeep", "UEB1303", "UEB1301", 4),
+    ] {
+        let base_upkeep = raw_econ(recv, "MaintenanceConsumptionPerSecondEnergy");
+        let mult = ref_mult(recv, &[(giver, count)], AdjAffect::EnergyMaintenance);
+        if let (Some(bu), Some(m)) = (base_upkeep, mult) {
+            let reference = bu * m;
+            // Energy change per tick with the receiver minus the same layout with the receiver
+            // removed after placing the givers: isolates its (shield or structure) upkeep from
+            // the givers' production, whichever path pays it.
+            let delta = |keep: bool| -> Option<i64> {
+                let mut w = make_world(cat)?;
+                let center = cat.get(recv)?.snap_pos(256 * SCALE, 256 * SCALE);
+                let rid = w.spawn_unit(0, recv, center)?;
+                if spawn_ring(&mut w, rid, giver, count) != count {
+                    return None;
+                }
+                if !keep {
+                    w.bench_unit_mut(rid)?.hp = 0;
+                }
+                w.run(2);
+                let prev = w.army(0)?.energy;
+                w.step();
+                Some(w.army(0)?.energy - prev)
+            };
+            let eng = (|| -> Option<f64> {
+                let spent_per_tick = delta(false)? - delta(true)?;
+                Some(spent_per_tick as f64 * TICKS_PER_SEC / SCALE as f64)
+            })();
+            rows.push(AdjParityRow { label: label.into(), metric: Metric::new(label, reference, eng, 0.5, &[]) });
+        }
+    }
+
+    // 4. Energy weapon cost reduction & RateOfFire speedup (T2 Arty, T3 Heavy Arty, Ravager, Salvation).
+    for (label_e, label_r, recv, giver, count, check_rof) in [
+        ("UEB2303 + 4x UEB1201 E-shot", Some("UEB2303 + 4x UEB1201 cycle"), "UEB2303", "UEB1201", 4usize, true),
+        ("UEB2302 + 4x UEB1301 E-shot", None, "UEB2302", "UEB1301", 4, false),
+        ("XEB2306 + 4x UEB1101 E-shot", None, "XEB2306", "UEB1101", 4, false),
+        ("XAB2307 + 4x UAB1301 E-shot", Some("XAB2307 + 4x UAB1301 cycle"), "XAB2307", "UAB1301", 4, true),
+    ] {
+        let Some(root) = roots.get(recv) else { continue };
+        let Some(w0) = root
+            .get("Weapon")
+            .map(Value::table_list)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|w| w.get_f64("EnergyRequired").unwrap_or(0.0) > 0.0)
+        else {
+            continue;
+        };
+        let base_req = w0.get_f64("EnergyRequired").unwrap_or(0.0);
+        let Some(m_e) = ref_mult(recv, &[(giver, count)], AdjAffect::EnergyWeapon) else { continue };
+        let ref_e = base_req * m_e;
+        let base_cycle = RefWeapon::from_blueprint(&w0).map(|rw| rw.cycle as f64);
+        let m_rof = ref_mult(recv, &[(giver, count)], AdjAffect::RateOfFire).unwrap_or(1.0);
+
+        let measured = (|| -> Option<(f64, Option<f64>)> {
+            let mut w = make_world(cat)?;
+            let center = cat.get(recv)?.snap_pos(256 * SCALE, 256 * SCALE);
+            let rid = w.spawn_unit(0, recv, center)?;
+            if spawn_ring(&mut w, rid, giver, count) != count {
+                return None;
+            }
+            let range = cat.get(recv)?.max_range();
+            let dist = (range / 2).max(16 * SCALE).min(200 * SCALE);
+            let tpos = (center.0 + dist, center.1);
+            let tid = w.spawn_unit(1, "UEL0201", tpos)?;
+            w.bench_unit_mut(tid)?.fire_state = FireState::HoldFire;
+            w.bench_unit_mut(tid)?.max_hp = 5_000_000 * SCALE;
+            w.bench_unit_mut(tid)?.hp = 5_000_000 * SCALE;
+            w.rebuild_spatial();
+            // FA charges `EnergyRequired` once per fire cycle (a salvo), so cycles are counted
+            // where the weapon's charge starts (`energy_debt` set); the energy spent between the
+            // first and the fourth start is three full recharges (nothing else in the world
+            // spends energy; `income_energy` is net of structure upkeep).
+            let wi = w.unit(rid)?.weapons.iter().position(|x| x.energy_required > 0)?;
+            let mut starts: Vec<u64> = Vec::new();
+            let mut energy_spent = 0i64;
+            // The weapon spawns owing its first charge (FA charges before the first salvo).
+            let mut prev_debt = w.unit(rid)?.weapons[wi].energy_debt;
+            for _ in 0..6_000 {
+                let prev_e = w.army(0)?.energy;
+                w.bench_hold(tid, tpos, None, true);
+                w.step();
+                let a = w.army(0)?;
+                let tick_spent = (prev_e + a.income_energy) - a.energy;
+                if !starts.is_empty() {
+                    energy_spent += tick_spent;
+                }
+                let debt = w.unit(rid)?.weapons[wi].energy_debt;
+                if debt > prev_debt {
+                    starts.push(w.tick());
+                    if starts.len() >= 4 {
+                        let cycles = (starts.len() - 1) as f64;
+                        let e_per_cycle = energy_spent as f64 / SCALE as f64 / cycles;
+                        let avg_cycle = (starts.last()? - starts.first()?) as f64 / cycles;
+                        return Some((e_per_cycle, Some(avg_cycle)));
+                    }
+                }
+                prev_debt = debt;
+            }
+            None
+        })();
+
+        let (eng_e, eng_cycle) = match measured {
+            Some((e, c)) => (Some(e), c),
+            None => (None, None),
+        };
+        rows.push(AdjParityRow { label: label_e.into(), metric: Metric::new(label_e, ref_e, eng_e, 1.0, &[]) });
+        if check_rof && let (Some(lbl), Some(bc)) = (label_r, base_cycle) {
+            let ref_cycle = (bc * m_rof).round().max(1.0);
+            rows.push(AdjParityRow { label: lbl.into(), metric: Metric::new(lbl, ref_cycle, eng_cycle, 1.0, &[]) });
+        }
+    }
+
+    // 5. Negative control: diagonal / gapped Mass Storages around UEB1103 give 0 bonus.
+    if let Some(base_m) = raw_econ("UEB1103", "ProductionPerSecondMass") {
+        let eng = (|| -> Option<f64> {
+            let mut w = make_world(cat)?;
+            let c = cat.get("UEB1103")?.snap_pos(256 * SCALE, 256 * SCALE);
+            w.spawn_unit(0, "UEB1103", c)?;
+            // Four diagonal corner touches + four 1 m gapped storages: none share a positive edge.
+            for (dx, dz) in [
+                (2 * SCALE, 2 * SCALE),
+                (-2 * SCALE, 2 * SCALE),
+                (2 * SCALE, -2 * SCALE),
+                (-2 * SCALE, -2 * SCALE),
+                (3 * SCALE, 0),
+                (-3 * SCALE, 0),
+                (0, 3 * SCALE),
+                (0, -3 * SCALE),
+            ] {
+                w.spawn_unit(0, "UEB1106", (c.0 + dx, c.1 + dz))?;
+            }
+            w.step();
+            Some(w.army(0)?.income_mass as f64 * TICKS_PER_SEC / SCALE as f64)
+        })();
+        rows.push(AdjParityRow {
+            label: "UEB1103 + diag/gap UEB1106 = 0%".into(),
+            metric: Metric::new("UEB1103 + diag/gap UEB1106 = 0%", base_m, eng, 0.01, &[]),
+        });
+    }
+
+    rows
 }
 
 /// Bucket a unit is hit in as a target.
@@ -1193,6 +1504,20 @@ pub fn render_text(rep: &Report) -> String {
                 d.engine.0,
                 d.engine.1,
                 if d.engine.0 == d.ref_winner() { "" } else { "  <-- winner differs" }
+            );
+        }
+    }
+    if !rep.adjacency.is_empty() {
+        let _ = writeln!(s, "\nadjacency parity ({} checks; ref from lua.scd + .bp):", rep.adjacency.len());
+        for a in &rep.adjacency {
+            let _ = writeln!(
+                s,
+                "  {:<36} ref {:>9.2}  engine {:>9}  {:>7}  {}",
+                a.label,
+                a.metric.reference,
+                fmt_opt(a.metric.engine),
+                fmt_dev(&a.metric),
+                a.metric.verdict.label()
             );
         }
     }
@@ -1306,6 +1631,13 @@ pub fn render_json(rep: &Report) -> String {
             json_str(&d.engine.0),
             json_num(Some(d.engine.1))
         );
+    }
+    s.push_str("],\"adjacency\":[");
+    for (i, a) in rep.adjacency.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let _ = write!(s, "{{\"label\":{},\"metric\":{}}}", json_str(&a.label), json_metric(&a.metric));
     }
     let (p, n) = rep.exit_counts();
     let _ = write!(s, "],\"exit\":{{\"passing\":{p},\"population\":{n},\"share\":{:.4}}}}}", rep.exit_share());

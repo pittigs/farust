@@ -1282,6 +1282,9 @@ pub fn synthetic_probe_map_and_catalog() -> (MapContext, Catalog) {
                 naval_only: false,
                 sub_only: false,
                 burst: crate::skirmish::Burst::SINGLE,
+                energy_required: 0,
+                energy_drain_per_tick: 0,
+                energy_charge_first: false,
             }]
         } else {
             Vec::new()

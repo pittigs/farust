@@ -18,13 +18,15 @@
 use std::time::{Duration, Instant};
 
 use crate::camera::OrbitCamera;
-use crate::play::{PlaySession, append_beam, append_build_box_ghost, append_ring, sample_terrain_y};
+use crate::play::{
+    PlaySession, append_beam, append_box_outline, append_build_box_ghost, append_ring, sample_terrain_y,
+};
 use crate::scene::GpuVertex;
 use crate::scmap::ScMap;
 use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{
-    ArmyId, Command, FORMATION_SPACING, IntelVisibility, RectBox, Role, Skirmish, UnitId, UnitOrder, is_adjacency_pair,
-    snap_grid_axis,
+    AdjLink, ArmyId, Command, FORMATION_SPACING, IntelVisibility, RectBox, Role, Skirmish, UnitId, UnitOrder,
+    is_adjacency_pair_in, preview_adjacency_links, snap_grid_axis, unit_adjacency_links,
 };
 
 /// Max seconds between two taps/clicks to count as a double-tap/double-click.
@@ -893,7 +895,7 @@ impl PlaySession {
             let Some(ut) = self.world.catalog().get(&u.type_id) else {
                 continue;
             };
-            if !is_adjacency_pair(ut, bt) {
+            if !is_adjacency_pair_in(&self.world.catalog().adjacency, ut, bt) {
                 continue;
             }
             let dx = (u.pos.x - world_xz.0) as i128;
@@ -925,7 +927,7 @@ impl PlaySession {
             let Some(ut) = self.world.catalog().get(&u.type_id) else {
                 continue;
             };
-            if !is_adjacency_pair(ut, bt) {
+            if !is_adjacency_pair_in(&self.world.catalog().adjacency, ut, bt) {
                 continue;
             }
             let reach = u.radius + bt.radius + 2 * SCALE;
@@ -965,6 +967,41 @@ impl PlaySession {
                 (p, ok && !queued.iter().any(|q| q.overlaps(&b)))
             })
             .collect()
+    }
+
+    /// Computes adjacency preview links and a localized summary for placing `btype` at `world_xz`
+    /// (covering single grid/magnetic placement as well as full ring hover preview).
+    pub fn build_adjacency_preview(
+        &self,
+        world_xz: (i64, i64),
+        btype: &str,
+    ) -> (Vec<((i64, i64), Vec<AdjLink>)>, String) {
+        let Some(bt) = self.world.catalog().get(btype) else {
+            return (Vec::new(), String::new());
+        };
+        if !bt.role.is_structure() {
+            return (Vec::new(), String::new());
+        }
+        let sites: Vec<(i64, i64)> = if bt.role == Role::Extractor {
+            self.world.snap_extractor(world_xz.0, world_xz.1).map(|(_, p)| p).into_iter().collect()
+        } else if bt.role == Role::Hydro {
+            self.world.snap_hydro(world_xz.0, world_xz.1).map(|(_, p)| p).into_iter().collect()
+        } else if let Some(anchor_id) = self.adjacency_hover_anchor(world_xz, btype) {
+            self.adjacency_ring_preview(anchor_id, btype).into_iter().filter(|&(_, ok)| ok).map(|(p, _)| p).collect()
+        } else {
+            vec![self.snap_single_build_pos(btype, world_xz)]
+        };
+        let mut per_site: Vec<((i64, i64), Vec<AdjLink>)> = Vec::new();
+        let mut all_links: Vec<AdjLink> = Vec::new();
+        for pos in sites {
+            let links = preview_adjacency_links(&self.world, self.human_army, btype, pos);
+            if !links.is_empty() {
+                all_links.extend(links.iter().cloned());
+                per_site.push((pos, links));
+            }
+        }
+        let summary = crate::ui_parity::format_build_adj_preview(&all_links);
+        (per_site, summary)
     }
 
     /// Phase 60: queues all free adjacency ring slots around `anchor_id` in one gesture
@@ -1052,7 +1089,11 @@ impl PlaySession {
                         && u.role.is_structure()
                         && u.carried_by.is_none()
                         && u.footprint_box().intersects_segment(a, b)
-                        && self.world.catalog().get(&u.type_id).is_some_and(|ut| is_adjacency_pair(ut, t))
+                        && self
+                            .world
+                            .catalog()
+                            .get(&u.type_id)
+                            .is_some_and(|ut| is_adjacency_pair_in(&self.world.catalog().adjacency, ut, t))
                 })
                 .map(|u| {
                     let dx = (u.pos.x - a.0) as i128;
@@ -1928,6 +1969,84 @@ pub fn append_ui_overlays(
             }
         }
     }
+
+    append_adjacency_overlays(session, scmap, verts, indices, zoom_boost);
+}
+
+/// Draws 3-D adjacency link beams between structures exchanging FA adjacency bonuses:
+/// during build hover (candidate site(s) -> touching neighbours) and when hovering or selecting
+/// existing structures (showing which neighbours give or receive bonuses).
+fn append_adjacency_overlays(
+    session: &PlaySession,
+    scmap: &ScMap,
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    zoom_boost: f32,
+) {
+    let scale = SCALE as f32;
+    let world = &session.world;
+    let beam_w = (0.14 * zoom_boost.sqrt()).clamp(0.10, 0.42);
+    let outline_w = (0.09 * zoom_boost.sqrt()).clamp(0.06, 0.30);
+    let col_in = [0.30, 0.94, 1.0, 0.55];
+    let col_out = [1.0, 0.84, 0.28, 0.55];
+
+    let mut draw_links = |src_pos: (i64, i64), links: &[AdjLink]| {
+        let sx = src_pos.0 as f32 / scale;
+        let sz = src_pos.1 as f32 / scale;
+        let sy = sample_terrain_y(scmap, sx, sz) + 0.55;
+        for link in links {
+            let Some(nb) = world.unit(link.neighbour_id) else {
+                continue;
+            };
+            let nx = nb.pos.x as f32 / scale;
+            let nz = nb.pos.y as f32 / scale;
+            let ny = sample_terrain_y(scmap, nx, nz) + 0.55;
+            let col = if link.incoming { col_in } else { col_out };
+            append_beam(verts, indices, [sx, sy, sz], [nx, ny, nz], beam_w, col);
+            append_box_outline(
+                verts,
+                indices,
+                scmap,
+                nb.footprint_box(),
+                outline_w,
+                0.32,
+                [col[0], col[1], col[2], 0.38],
+            );
+        }
+    };
+
+    if let (Some(btype), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
+        let hx = ((hover[0] * scale).round() as i64, (hover[2] * scale).round() as i64);
+        let (per_site, _) = session.build_adjacency_preview(hx, btype);
+        for (pos, links) in &per_site {
+            draw_links(*pos, links);
+        }
+        return;
+    }
+
+    let mut subjects: Vec<UnitId> = Vec::new();
+    if let Some(hid) = session.ui.hover_unit
+        && world.unit(hid).is_some_and(|u| u.role.is_structure())
+    {
+        subjects.push(hid);
+    }
+    for &sid in &session.selected {
+        if subjects.len() >= 4 {
+            break;
+        }
+        if !subjects.contains(&sid) && world.unit(sid).is_some_and(|u| u.role.is_structure()) {
+            subjects.push(sid);
+        }
+    }
+    for id in subjects {
+        let Some(u) = world.unit(id) else {
+            continue;
+        };
+        let links = unit_adjacency_links(world, id);
+        if !links.is_empty() {
+            draw_links((u.pos.x, u.pos.y), &links);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2035,11 +2154,14 @@ mod tests {
         ms.role = Role::MassStorage;
         ms.energy_per_tick = 0;
         ms.storage_mass = 500 * SCALE;
+        ms.ext.adjacency = Some("T1MassStorageAdjacencyBuffs".into());
         let mut fab = cat.get("RP").unwrap().clone();
         fab.id = "RFAB".into();
         fab.role = Role::Generator;
         fab.mass_per_tick = 100;
-        fab.energy_per_tick = -15_000;
+        fab.energy_per_tick = 0;
+        fab.ext.maint_energy_per_tick = 15_000;
+        fab.ext.adjacency = Some("T1MassFabricatorAdjacencyBuffs".into());
         cat.types.insert("RMS".into(), ms);
         cat.types.insert("RFAB".into(), fab);
         cat.factions[0].mass_storage = "RMS".into();
@@ -2430,5 +2552,56 @@ mod tests {
         assert_eq!(cmds, vec![(0, Command::GiveUnits { units: vec![tank], to: 1 })]);
         assert_eq!(s.selected, vec![acu], "the lent unit leaves the selection");
         assert!(s.status_banner.contains("Coop1"), "{}", s.status_banner);
+    }
+
+    #[test]
+    fn adjacency_hover_preview_and_data_driven_ring_pairs() {
+        use crate::pathfinding::PathGrid;
+        use crate::skirmish::{ArmySetup, Skirmish};
+
+        let mut cat = crate::skirmish::tests::test_catalog();
+        let mut ms = cat.get("RP").unwrap().clone();
+        ms.id = "RMS".into();
+        ms.role = Role::MassStorage;
+        ms.energy_per_tick = 0;
+        ms.storage_mass = 500 * SCALE;
+        ms.ext.adjacency = Some("T1MassStorageAdjacencyBuffs".into());
+        cat.types.insert("RMS".into(), ms);
+
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            505,
+        )
+        .unwrap();
+        let fac_pos = (100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let fac = w.spawn_unit(0, "RF", fac_pos).unwrap();
+        let sh_pos = (140 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let sh = w.spawn_unit(0, "RSH", sh_pos).unwrap();
+        let mex_pos = (180 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let mex = w.spawn_unit(0, "RM", mex_pos).unwrap();
+        w.step();
+
+        let sess = PlaySession::new(w, 0, false, 1);
+        // Factories are NEVER click-ring anchors (avoids accidental ring clicks on factories).
+        assert_eq!(sess.adjacency_hover_anchor(fac_pos, "RP"), None, "factory is never a ring anchor");
+        // Shields ARE data-driven ring anchors for power generators (EnergyMaintenance bonus)!
+        assert_eq!(sess.adjacency_hover_anchor(sh_pos, "RP"), Some(sh), "shield is a ring anchor for pgen");
+        // Single placement of a pgen flush against the factory previews Gives E build discount!
+        let flush_fac = sess.world.adjacency_ring_slots(fac, "RP")[0].0;
+        let (links, summary) = sess.build_adjacency_preview(flush_fac, "RP");
+        assert_eq!(links.len(), 1);
+        assert!(summary.contains("-1.56%"), "single pgen next to SIZE16 factory previews -1.56% E build: {summary}");
+        // Ring hover of Mass Storage over Mex previews all 4 slots = +50% M output!
+        let (ring_links, ring_sum) = sess.build_adjacency_preview(mex_pos, "RMS");
+        assert_eq!(ring_links.len(), 4);
+        assert!(ring_sum.contains("+50%"), "ring preview over mex shows +50% M output: {ring_sum}");
+        let _ = mex;
     }
 }

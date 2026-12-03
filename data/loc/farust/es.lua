@@ -586,3 +586,16 @@ coach.sum.combat="Combate: construidas {b} · perdidas {l} · bajas {k} · masa 
 coach.cannot_analyze="No se puede analizar la repetición: {e}"
 coach.standalone="ANÁLISIS: ejecuta 'farust coach {p}'"
 coach.no_replay_recorded="NO SE GRABÓ NINGUNA REPETICIÓN PARA ANALIZAR"
+
+-- Bonificaciones de adyacencia FA.
+ui.adj.label="ADY"
+ui.adj.gives="Da"
+ui.adj.gets="Recibe"
+ui.adj.energy_build="E constr."
+ui.adj.mass_build="M constr."
+ui.adj.energy_upkeep="E manten."
+ui.adj.mass_upkeep="M manten."
+ui.adj.energy_prod="E prod."
+ui.adj.mass_prod="M prod."
+ui.adj.energy_weapon="E disparo"
+ui.adj.rof="Cadencia"

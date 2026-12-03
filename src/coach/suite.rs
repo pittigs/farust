@@ -433,7 +433,9 @@ pub fn fa_suite_cases() -> Vec<SuiteCase> {
             seed: 10520,
             max_ticks: 6000,
             target_army: 1,
-            injections: vec![over(1800), idle(3600)],
+            // Rules 26: storage now fills at 05:08 (extractor upkeep), so the overflow's order
+            // block runs to ~06:08; the idle injection moved from 06:00 to 07:00 to stay clear.
+            injections: vec![over(1800), idle(4200)],
         },
     ]
 }
@@ -666,6 +668,9 @@ pub fn synthetic_catalog() -> Catalog {
                 naval_only: false,
                 sub_only: false,
                 burst: Burst::SINGLE,
+                energy_required: 0,
+                energy_drain_per_tick: 0,
+                energy_charge_first: false,
             }]
         } else {
             vec![]
@@ -871,11 +876,15 @@ pub fn record_game(
                 continue;
             }
             if inf.unit_id.is_none() {
-                // Pick the oldest alive factory of target_army.
-                if let Some(f) = world
-                    .units()
-                    .filter(|u| u.alive && u.army == target_army && u.role.is_factory())
+                // Pick the oldest alive factory of target_army that is producing right now (so
+                // the injected idle window starts at the injection, not earlier — e.g. a
+                // factory left empty by a preceding overflow injection's order block), else
+                // the oldest.
+                let facs = || world.units().filter(|u| u.alive && u.army == target_army && u.role.is_factory());
+                if let Some(f) = facs()
+                    .filter(|u| u.build.is_some() || !u.production.is_empty())
                     .min_by_key(|u| u.id)
+                    .or_else(|| facs().min_by_key(|u| u.id))
                 {
                     inf.unit_id = Some(f.id);
                     inf.actual_start = Some(tick);

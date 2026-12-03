@@ -255,8 +255,17 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
     w.put(f("mass_point"), opt(u.mass_point));
     w.put(f("silo_missiles"), u.silo_missiles);
     w.put(f("silo_progress"), u.silo_progress);
-    w.put(f("adjacency_bonus_pct"), u.adjacency_bonus_pct);
+    w.put(f("adj.energy_build_ppm"), u.adj.energy_build_ppm);
+    w.put(f("adj.mass_build_ppm"), u.adj.mass_build_ppm);
+    w.put(f("adj.energy_maint_ppm"), u.adj.energy_maint_ppm);
+    w.put(f("adj.mass_maint_ppm"), u.adj.mass_maint_ppm);
+    w.put(f("adj.energy_prod_ppm"), u.adj.energy_prod_ppm);
+    w.put(f("adj.mass_prod_ppm"), u.adj.mass_prod_ppm);
+    w.put(f("adj.energy_weapon_ppm"), u.adj.energy_weapon_ppm);
+    w.put(f("adj.rof_ppm"), u.adj.rof_ppm);
     w.put(f("eco"), format!("{:?}", u.eco));
+    w.put(f("maint_eco"), format!("{:?}", u.maint_eco));
+    w.put(f("maint_stalled"), u.maint_stalled);
     w.put(f("stunned"), u.stunned);
     w.put(f("fire_state"), format!("{:?}", u.fire_state));
     w.put(f("build_paused"), u.build_paused);
@@ -301,6 +310,7 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
         w.put(q("range_sq"), wp.range_sq);
         w.put(q("reset"), wp.reset);
         w.put(q("shot_idx"), wp.shot_idx);
+        w.put(q("energy_debt"), wp.energy_debt);
     }
 }
 

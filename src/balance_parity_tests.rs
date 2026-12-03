@@ -253,4 +253,11 @@ fn phase97_exit_parity_on_fa_data() {
     let flipped: Vec<String> =
         rep.duels.iter().filter(|d| d.engine.0 != d.ref_winner()).map(|d| format!("{} vs {}", d.a, d.b)).collect();
     assert!(rep.duels.len() >= 15 && flipped.is_empty(), "duels: {flipped:?}");
+    let adj_fail: Vec<String> = rep
+        .adjacency
+        .iter()
+        .filter(|a| a.metric.verdict != Verdict::Within)
+        .map(|a| format!("{} (ref {:.2}, eng {:?})", a.label, a.metric.reference, a.metric.engine))
+        .collect();
+    assert!(rep.adjacency.len() >= 15 && adj_fail.is_empty(), "adjacency parity: {adj_fail:?}");
 }

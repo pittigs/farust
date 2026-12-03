@@ -1599,6 +1599,9 @@ mod tests {
             naval_only: false,
             sub_only: false,
             burst: crate::skirmish::Burst::SINGLE,
+            energy_required: 0,
+            energy_drain_per_tick: 0,
+            energy_charge_first: false,
             turret_yaw_bone: None,
             turret_pitch_bone: None,
         }];

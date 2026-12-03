@@ -611,9 +611,9 @@ impl Skirmish {
                     return None;
                 }
                 let cost = self.catalog.get(&u.type_id).map(|t| t.cost_mass).unwrap_or(0);
-                Some((u.type_id.clone(), u.pos, cost, u.salv.hold, u.is_immobile_structure()))
+                Some((u.type_id.clone(), u.pos, cost, u.salv.hold, u.is_immobile_structure(), u.role.is_structure()))
             });
-            let Some((type_id, pos, cost_mass, hold, immobile)) = info else {
+            let Some((type_id, pos, cost_mass, hold, immobile, is_struct)) = info else {
                 continue;
             };
             self.cancel_build(id);
@@ -627,6 +627,9 @@ impl Skirmish {
             self.armies[army as usize].units_lost += 1;
             if immobile {
                 self.walls_dirty = true;
+            }
+            if is_struct {
+                self.adjacency_dirty = true;
             }
             if wreck_mass > 0 {
                 self.wrecks.insert(id, Wreck { id, type_id, pos, mass_left: wreck_mass });
