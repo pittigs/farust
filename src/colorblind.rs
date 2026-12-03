@@ -394,7 +394,8 @@ mod tests {
 
     #[test]
     fn hud_palette_follows_the_setting_and_team_colours_match_the_renderer() {
-        assert_eq!(COLORBLIND.teams, crate::play::COLORBLIND_ARMY_RGB);
+        // Phase 140: the renderer's colour-blind army colours are this palette, slot by slot.
+        assert_eq!(COLORBLIND.teams, crate::readability::assign_army_colours(&[(0, None), (1, None)], true));
         assert_eq!(hud_palette(), &STANDARD, "tests run with default settings");
     }
 }

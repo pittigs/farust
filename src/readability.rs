@@ -11,13 +11,15 @@
 //! * **`farust readability-audit`** ([`cmd_readability_audit`]): renders a representative unit
 //!   set of every faction (mirror match: army A and army B of the same faction) on the terrain
 //!   types of the stock maps at the start-of-match camera distance, offscreen, and measures
-//!   unit vs terrain and army A vs army B with CIEDE2000 and the WCAG luminance ratio, for
-//!   normal vision and (with the colour-blind palette) the three simulated deficiencies.
+//!   unit vs terrain and army A vs army B with CIEDE2000 (plus the WCAG luminance ratio as a
+//!   reported column), for normal vision and (with the colour-blind palette) the three
+//!   simulated deficiencies.
 //!
-//! Unit pixels are found without an id buffer: the scene is drawn once with units and
-//! shadows (what the player sees), once with units and without shadows, and once without
-//! units and without shadows (the background). Pixels where the last two differ are unit
-//! pixels; each is given to the nearest projected unit centre.
+//! Frames per scene: what the player sees (standard and colour-blind palette), the same two
+//! with army A's and army B's colours swapped, a mask frame (unit meshes untextured magenta,
+//! no bloom: their exact pixels, each given to the nearest projected unit centre) and the
+//! ground without units. Unit vs terrain compares each unit pixel with the ground pixel it
+//! hides; army A vs B compares each unit pixel with itself in the swapped frame.
 
 use std::path::PathBuf;
 
@@ -28,13 +30,15 @@ use crate::colorblind::{self, Cvd};
 /// the team colour covers only the masked panels, so the palette colours need headroom.
 pub const MIN_ARMY_DE: f32 = 20.0;
 
-/// Gate: CIEDE2000 between a unit's mean rendered colour and the mean colour of the terrain it
-/// covers. See the Phase 140 entry in `docs/PLAN.md` for how the value was chosen.
-pub const MIN_UNIT_DE: f32 = 12.0;
+/// Gate: median over a unit's pixels of CIEDE2000(unit pixel, the ground pixel it hides) —
+/// [`Contrast::px_de`]. 10 is the project's colour-alone minimum ([`colorblind::MIN_TEAM_DE`],
+/// about five just-noticeable differences), now required of half of every unit's pixels
+/// against its own ground; it sits above the median unit-width self-difference of the stock
+/// terrains (≈ 6). Reasoning and the measured spread: Phase 140 entry in `docs/PLAN.md`.
+pub const MIN_UNIT_DE: f32 = 10.0;
 
-/// Gate: CIEDE2000 between the team-coloured parts of army A's and army B's copy of the same
-/// unit on the same terrain (normal vision with the standard palette; each deficiency with the
-/// colour-blind palette).
+/// Gate: army A vs army B on one unit ([`team_change`]; normal vision with the standard
+/// palette, each deficiency with the colour-blind palette), for art with team panels.
 pub const MIN_RENDERED_ARMY_DE: f32 = 10.0;
 
 /// Phase 140: selection ring line width and health bar height never drop below these many
@@ -137,6 +141,38 @@ pub fn px_floor(min_px_at_1080: f32, viewport_h: f32) -> f32 {
     (min_px_at_1080 * viewport_h / 1080.0).max(min_px_at_1080.min(1.0))
 }
 
+/// World sizes of a unit's selection ring and health bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverlaySizes {
+    pub ring_radius: f32,
+    pub ring_width: f32,
+    pub bar_width: f32,
+    pub bar_height: f32,
+}
+
+/// Phase 140: the selection ring / health bar sizes of a unit at `pos` (render radius
+/// `radius_m`): the world sizes used so far, raised so that on screen the ring line is at least
+/// [`MIN_RING_PX`] wide (the flat ring is foreshortened by the camera pitch), the ring at least
+/// [`MIN_RING_RADIUS_PX`] in radius and the bar at least [`MIN_BAR_W_PX`] × [`MIN_BAR_H_PX`]
+/// (the upright bar is foreshortened by the pitch's cosine; it faces the camera sideways).
+pub fn overlay_sizes(
+    camera: &crate::camera::OrbitCamera,
+    pos: [f32; 3],
+    viewport_h: f32,
+    radius_m: f32,
+    zoom_boost: f32,
+) -> OverlaySizes {
+    let wpp = world_per_px(camera, pos, viewport_h);
+    let zb = zoom_boost.max(1.0).sqrt();
+    let flat = camera.pitch.sin().abs().max(0.2);
+    let upright = camera.pitch.cos().abs().max(0.2);
+    let ring_radius = (radius_m.max(1.2) + 0.55 * zb).max(px_floor(MIN_RING_RADIUS_PX, viewport_h) * wpp);
+    let ring_width = (0.35 * zb).max(px_floor(MIN_RING_PX, viewport_h) * wpp / flat).min(ring_radius * 0.5);
+    let bar_width = (radius_m * 1.6).clamp(2.2, 8.0).max(px_floor(MIN_BAR_W_PX, viewport_h) * wpp);
+    let bar_height = (0.45 * zb).max(px_floor(MIN_BAR_H_PX, viewport_h) * wpp / upright);
+    OverlaySizes { ring_radius, ring_width, bar_width, bar_height }
+}
+
 // ---------------------------------------------------------------------------
 // Colour metrics
 // ---------------------------------------------------------------------------
@@ -178,36 +214,67 @@ pub fn mean_srgb(px: &[[u8; 3]]) -> [f32; 3] {
     acc.map(|a| linear_to_srgb((a / n) as f32))
 }
 
-/// The team-coloured part of a unit: mean of the most chromatic quarter of its pixels.
-pub fn team_signature(px: &[[u8; 3]]) -> [f32; 3] {
-    if px.is_empty() {
-        return [0.0; 3];
+/// Army A vs army B on one unit: the 95th percentile over its pixels of CIEDE2000 between the
+/// frame as rendered and the same frame with the two armies' colours swapped (same geometry,
+/// light and ground; only the team colour differs), seen with `cvd`.
+pub fn team_change(px: &[[u8; 3]], swapped: &[[u8; 3]], cvd: Cvd) -> f32 {
+    let mut v: Vec<f32> =
+        px.iter().zip(swapped).map(|(a, b)| colorblind::delta_e2000(lab8(*a, cvd), lab8(*b, cvd))).collect();
+    if v.is_empty() {
+        return 0.0;
     }
-    let mut by_chroma: Vec<(f32, [u8; 3])> = px
-        .iter()
-        .map(|p| {
-            let lab = colorblind::lab(p.map(|c| f32::from(c) / 255.0));
-            (lab[1].hypot(lab[2]), *p)
-        })
-        .collect();
-    by_chroma.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let n = by_chroma.len().div_ceil(4);
-    let top: Vec<[u8; 3]> = by_chroma[..n].iter().map(|(_, p)| *p).collect();
-    mean_srgb(&top)
+    v.sort_by(f32::total_cmp);
+    v[(v.len() * 95 / 100).min(v.len() - 1)]
 }
 
 /// Unit vs background numbers for one vision type.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Contrast {
+    /// Gate: median over the unit's pixels of CIEDE2000(unit pixel, the terrain pixel it
+    /// covers): how far a typical pixel of the unit is from the ground it hides.
+    pub px_de: f32,
+    /// CIEDE2000 of the mean unit colour vs the mean covered terrain colour (silhouette).
     pub de: f32,
+    /// WCAG ratio of the two means.
     pub lum_ratio: f32,
 }
 
-/// [`Contrast`] of the mean unit colour vs the mean background colour, seen with `cvd`.
-pub fn contrast(unit: [f32; 3], bg: [f32; 3], cvd: Cvd) -> Contrast {
-    let (u, b) = (colorblind::simulate(unit, cvd), colorblind::simulate(bg, cvd));
-    Contrast { de: colorblind::delta_e2000(colorblind::lab(u), colorblind::lab(b)), lum_ratio: wcag_ratio(u, b) }
+fn lab8(p: [u8; 3], cvd: Cvd) -> [f32; 3] {
+    colorblind::lab(colorblind::simulate(p.map(|c| f32::from(c) / 255.0), cvd))
 }
+
+/// Median of `v` (0 when empty).
+fn median(mut v: Vec<f32>) -> f32 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f32::total_cmp);
+    v[v.len() / 2]
+}
+
+/// [`Contrast`] of unit pixels vs the terrain pixels at the same places, seen with `cvd`.
+pub fn contrast(unit: &[[u8; 3]], bg: &[[u8; 3]], cvd: Cvd) -> Contrast {
+    let (um, bm) = (mean_srgb(unit), mean_srgb(bg));
+    let (u, b) = (colorblind::simulate(um, cvd), colorblind::simulate(bm, cvd));
+    let px_de =
+        median(unit.iter().zip(bg).map(|(a, b)| colorblind::delta_e2000(lab8(*a, cvd), lab8(*b, cvd))).collect());
+    Contrast { px_de, de: colorblind::delta_e2000(colorblind::lab(u), colorblind::lab(b)), lum_ratio: wcag_ratio(u, b) }
+}
+
+/// Terrain noise floor: median CIEDE2000 between each pixel and the one `dx` pixels to its
+/// right (what the ground differs from itself over about one unit width).
+pub fn terrain_noise(bg: &[[u8; 3]], bg_shifted: &[[u8; 3]]) -> f32 {
+    median(
+        bg.iter()
+            .zip(bg_shifted)
+            .map(|(a, b)| colorblind::delta_e2000(lab8(*a, Cvd::Normal), lab8(*b, Cvd::Normal)))
+            .collect(),
+    )
+}
+
+/// Team colour on a unit counts only where FA's own art has team panels: at least this share
+/// of the albedo carries the `SpecTeam` mask (Seraphim art has none, Cybran T1 about 2 %).
+pub const MIN_TEAM_COVER: f32 = 0.05;
 
 // ---------------------------------------------------------------------------
 // Audit: scene setup
@@ -236,15 +303,17 @@ const COLS: usize = 5;
 
 /// Terrain tileset of a map (the `env/<name>/` folder most of its albedo strata come from).
 pub fn tileset(scmap: &crate::scmap::ScMap) -> String {
+    tileset_of(scmap.terrain_textures.iter().flat_map(|tt| tt.strata_albedo.iter().map(|s| s.path.as_str())))
+}
+
+fn tileset_of<'a>(paths: impl Iterator<Item = &'a str>) -> String {
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    if let Some(tt) = &scmap.terrain_textures {
-        for s in &tt.strata_albedo {
-            let p = s.path.replace('\\', "/").to_ascii_lowercase();
-            if let Some(i) = p.find("env/") {
-                let rest = &p[i + 4..];
-                if let Some(name) = rest.split('/').next().filter(|n| !n.is_empty() && *n != "common") {
-                    *counts.entry(name.to_string()).or_default() += 1;
-                }
+    for path in paths {
+        let p = path.replace('\\', "/").to_ascii_lowercase();
+        if let Some(i) = p.find("env/") {
+            let rest = &p[i + 4..];
+            if let Some(name) = rest.split('/').next().filter(|n| !n.is_empty() && *n != "common") {
+                *counts.entry(name.to_string()).or_default() += 1;
             }
         }
     }
@@ -443,23 +512,34 @@ pub struct UnitRow {
     pub unit: String,
     pub army: u8,
     pub pixels: usize,
+    /// Share of the unit's albedo under FA's team mask (`SpecTeam.a`).
+    pub team_cover: f32,
+    /// Terrain noise floor under the unit ([`terrain_noise`]).
+    pub terrain_noise: f32,
     /// Normal vision, standard palette; then protan / deutan / tritan with the colour-blind
     /// palette.
     pub vs_terrain: [Contrast; 4],
-    /// Army A vs army B team-colour distance (same four columns); set on army A's rows.
+    /// Army A vs army B ([`team_change`], same four columns).
     pub vs_other_army: Option<[f32; 4]>,
 }
 
 impl UnitRow {
     pub fn ok(&self) -> bool {
-        self.vs_terrain.iter().all(|c| c.de >= MIN_UNIT_DE)
-            && self.vs_other_army.is_none_or(|d| d.iter().all(|&x| x >= MIN_RENDERED_ARMY_DE))
+        self.terrain_ok() && self.army_ok()
+    }
+
+    pub fn terrain_ok(&self) -> bool {
+        self.vs_terrain.iter().all(|c| c.px_de >= MIN_UNIT_DE)
+    }
+
+    /// Army A vs B, gated only for art with team panels ([`MIN_TEAM_COVER`]).
+    pub fn army_ok(&self) -> bool {
+        self.team_cover < MIN_TEAM_COVER
+            || self.vs_other_army.is_none_or(|d| d.iter().all(|&x| x >= MIN_RENDERED_ARMY_DE))
     }
 }
 
 struct Frame {
-    w: u32,
-    h: u32,
     px: Vec<u8>,
 }
 
@@ -499,8 +579,13 @@ fn line_up_world(
 
 /// Settings the audit renders with: defaults (shadows high, bloom, FXAA as shipped), the
 /// colour-blind palette on or off, independent of the user's `settings.ini`.
-fn audit_settings(colorblind_mode: bool) -> crate::settings::Settings {
-    crate::settings::Settings { colorblind: colorblind_mode, ..Default::default() }
+fn audit_settings(colorblind_mode: bool, outline: bool) -> crate::settings::Settings {
+    crate::settings::Settings { colorblind: colorblind_mode, unit_outline: outline, ..Default::default() }
+}
+
+/// The mask pass: no bloom (a magenta halo would widen every silhouette).
+fn mask_settings() -> crate::settings::Settings {
+    crate::settings::Settings { bloom: false, ..Default::default() }
 }
 
 struct GpuCtx {
@@ -537,6 +622,10 @@ pub struct AuditOptions {
     pub snapshot_dir: Option<PathBuf>,
     /// Only these faction keys (empty = all in the catalog).
     pub factions: Vec<String>,
+    /// Render with the `unit_outline` option on.
+    pub outline: bool,
+    /// Also write the colour-blind, mask and ground frames next to each snapshot.
+    pub all_frames: bool,
 }
 
 /// Renders and measures every (map, spot, faction) scene.
@@ -555,7 +644,7 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
         .collect();
     crate::play::AUDIT_HIDE_UNIT_OVERLAYS.store(true, std::sync::atomic::Ordering::Relaxed);
     let prev_settings = crate::settings::active();
-    crate::settings::set_active(Some(audit_settings(false)));
+    crate::settings::set_active(Some(audit_settings(false, opts.outline)));
     let result = (|| -> Result<(), String> {
         for map_id in &opts.maps {
             let map = MapContext::load(&opts.game_dir, map_id)?;
@@ -622,34 +711,53 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
                         session.world.step();
                     }
                     let m_fresh = meshes.clone();
-                    let draw =
-                        |sess: &crate::play::PlaySession, res: &mut crate::viewer::GpuSceneResources| {
-                            crate::play::upload_frame_resources(
-                                &g.device, res, &templates, sess, &map, &m_fresh, &cam, w, h,
-                            );
-                            res.set_hud(&g.device, &[], &[], &[], &[], &[], &[], &[], &[]);
-                            res.set_hud_dots(&g.device, &[]);
-                            res.set_hud_ttf(&g.device, &[], &[]);
-                            res.update_camera(&g.queue, &cam);
-                            // Twice: the first frame settles shadow cascades / half-rate passes.
-                            let _ = crate::play::render_to_rgba(&g.device, &g.queue, res, w, h, scene.clear_color)?;
-                            crate::play::render_to_rgba(&g.device, &g.queue, res, w, h, scene.clear_color)
-                                .map(|px| Frame { w, h, px })
-                        };
+                    let draw = |sess: &crate::play::PlaySession, res: &mut crate::viewer::GpuSceneResources| {
+                        crate::play::upload_frame_resources(
+                            &g.device, res, &templates, sess, &map, &m_fresh, &cam, w, h,
+                        );
+                        res.set_hud(&g.device, &[], &[], &[], &[], &[], &[], &[], &[]);
+                        res.set_hud_dots(&g.device, &[]);
+                        res.set_hud_ttf(&g.device, &[], &[]);
+                        res.update_camera(&g.queue, &cam);
+                        // Twice: the first frame settles shadow cascades / half-rate passes.
+                        let _ = crate::play::render_to_rgba(&g.device, &g.queue, res, w, h, scene.clear_color)?;
+                        crate::play::render_to_rgba(&g.device, &g.queue, res, w, h, scene.clear_color)
+                            .map(|px| Frame { px })
+                    };
                     // A: what the player sees (standard palette), A': colour-blind palette.
-                    crate::settings::set_active(Some(audit_settings(false)));
+                    crate::settings::set_active(Some(audit_settings(false, opts.outline)));
                     let a_std = draw(&session, &mut res)?;
-                    crate::settings::set_active(Some(audit_settings(true)));
+                    crate::settings::set_active(Some(audit_settings(true, opts.outline)));
                     let a_cb = draw(&session, &mut res)?;
-                    crate::settings::set_active(Some(audit_settings(false)));
-                    // B / C: shadows off, with and without units.
+                    // The same two frames with army A's and army B's colours swapped: per pixel,
+                    // exactly what the team colour changes on each unit.
+                    crate::play::AUDIT_SWAP_ARMY_COLOURS.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let a_cb_sw = draw(&session, &mut res)?;
+                    crate::settings::set_active(Some(audit_settings(false, opts.outline)));
+                    let a_std_sw = draw(&session, &mut res)?;
+                    crate::play::AUDIT_SWAP_ARMY_COLOURS.store(false, std::sync::atomic::Ordering::Relaxed);
+                    // B: unit meshes drawn untextured magenta (their exact pixels); C: the ground
+                    // without units. Both without shadows.
                     res.set_shadow_quality(&g.device, crate::settings::ShadowQuality::Off);
-                    let b = draw(&session, &mut res)?;
+                    crate::play::AUDIT_MASK_UNITS.store(true, std::sync::atomic::Ordering::Relaxed);
+                    crate::settings::set_active(Some(mask_settings()));
+                    res.sync_render_settings(&g.device, &g.queue);
+                    let b = draw(&session, &mut res);
+                    crate::play::AUDIT_MASK_UNITS.store(false, std::sync::atomic::Ordering::Relaxed);
+                    crate::settings::set_active(Some(audit_settings(false, opts.outline)));
+                    res.sync_render_settings(&g.device, &g.queue);
+                    let b = b?;
                     let c = draw(&empty, &mut res)?;
                     res.set_shadow_quality(&g.device, shadows);
                     if let Some(dir) = &opts.snapshot_dir {
                         let name = format!("{}_{}_{}.png", map_id.to_ascii_lowercase(), si, fac.key);
-                        crate::play::write_rgba_png(&dir.join(name), w, h, &a_std.px)?;
+                        crate::play::write_rgba_png(&dir.join(&name), w, h, &a_std.px)?;
+                        if opts.all_frames {
+                            for (suffix, f) in [("cb", &a_cb), ("mask", &b), ("bg", &c)] {
+                                let n = name.replace(".png", &format!("_{suffix}.png"));
+                                crate::play::write_rgba_png(&dir.join(n), w, h, &f.px)?;
+                            }
+                        }
                     }
                     // Projected centres.
                     let interp = session.interp.borrow();
@@ -670,9 +778,9 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
                     let max_r = SPACING * 0.55 / wpp;
                     let mut unit_px: Vec<Vec<usize>> = vec![Vec::new(); placed.len()];
                     for i in 0..(w * h) as usize {
-                        let (pb, pc) = (b.rgb(i), c.rgb(i));
-                        let diff = (0..3).map(|k| (i32::from(pb[k]) - i32::from(pc[k])).abs()).max().unwrap_or(0);
-                        if diff <= 6 {
+                        let pb = b.rgb(i).map(i32::from);
+                        // Magenta: red and blue well above green (no terrain or effect is).
+                        if pb[0] - pb[1] < 60 || pb[2] - pb[1] < 60 {
                             continue;
                         }
                         let (x, y) = ((i % w as usize) as f32 + 0.5, (i / w as usize) as f32 + 0.5);
@@ -688,7 +796,6 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
                         }
                     }
                     let mut fac_rows: Vec<UnitRow> = Vec::new();
-                    let mut sig: std::collections::HashMap<(u8, String), ([f32; 3], [f32; 3])> = Default::default();
                     for (pi, (_, army, t)) in placed.iter().enumerate() {
                         let idx = &unit_px[pi];
                         if idx.len() < 4 {
@@ -697,14 +804,24 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
                         let ua: Vec<[u8; 3]> = idx.iter().map(|&i| a_std.rgb(i)).collect();
                         let ucb: Vec<[u8; 3]> = idx.iter().map(|&i| a_cb.rgb(i)).collect();
                         let bg: Vec<[u8; 3]> = idx.iter().map(|&i| c.rgb(i)).collect();
-                        let (um, ucm, bm) = (mean_srgb(&ua), mean_srgb(&ucb), mean_srgb(&bg));
+                        // Noise floor: the ground vs itself one unit width (>= 8 px) to the right.
+                        let (xs, xe) = idx.iter().fold((usize::MAX, 0), |(lo, hi), &i| {
+                            let x = i % w as usize;
+                            (lo.min(x), hi.max(x))
+                        });
+                        let dx = (xe.saturating_sub(xs) + 1).max(8);
+                        let bg_shift: Vec<[u8; 3]> = idx
+                            .iter()
+                            .map(|&i| c.rgb(if i % w as usize + dx < w as usize { i + dx } else { i - dx }))
+                            .collect();
                         let vs_terrain = [
-                            contrast(um, bm, Cvd::Normal),
-                            contrast(ucm, bm, Cvd::Protanopia),
-                            contrast(ucm, bm, Cvd::Deuteranopia),
-                            contrast(ucm, bm, Cvd::Tritanopia),
+                            contrast(&ua, &bg, Cvd::Normal),
+                            contrast(&ucb, &bg, Cvd::Protanopia),
+                            contrast(&ucb, &bg, Cvd::Deuteranopia),
+                            contrast(&ucb, &bg, Cvd::Tritanopia),
                         ];
-                        sig.insert((*army, t.clone()), (team_signature(&ua), team_signature(&ucb)));
+                        let sw: Vec<[u8; 3]> = idx.iter().map(|&i| a_std_sw.rgb(i)).collect();
+                        let sw_cb: Vec<[u8; 3]> = idx.iter().map(|&i| a_cb_sw.rgb(i)).collect();
                         fac_rows.push(UnitRow {
                             map: map_id.clone(),
                             terrain: spot.terrain.clone(),
@@ -712,19 +829,16 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
                             unit: t.clone(),
                             army: *army,
                             pixels: idx.len(),
+                            team_cover: meshes.team_mask_coverage(t).unwrap_or(0.0),
+                            terrain_noise: terrain_noise(&bg, &bg_shift),
                             vs_terrain,
-                            vs_other_army: None,
+                            vs_other_army: Some([
+                                team_change(&ua, &sw, Cvd::Normal),
+                                team_change(&ucb, &sw_cb, Cvd::Protanopia),
+                                team_change(&ucb, &sw_cb, Cvd::Deuteranopia),
+                                team_change(&ucb, &sw_cb, Cvd::Tritanopia),
+                            ]),
                         });
-                    }
-                    for r in fac_rows.iter_mut().filter(|r| r.army == 0) {
-                        if let (Some(a), Some(b)) = (sig.get(&(0, r.unit.clone())), sig.get(&(1, r.unit.clone()))) {
-                            r.vs_other_army = Some([
-                                colorblind::distance(a.0, b.0, Cvd::Normal),
-                                colorblind::distance(a.1, b.1, Cvd::Protanopia),
-                                colorblind::distance(a.1, b.1, Cvd::Deuteranopia),
-                                colorblind::distance(a.1, b.1, Cvd::Tritanopia),
-                            ]);
-                        }
                     }
                     eprintln!(
                         "readability-audit: {map_id} spot {si} ({}) {}: {} units measured",
@@ -754,12 +868,12 @@ fn summarize(rows: &[UnitRow]) -> Vec<String> {
         let rs: Vec<&UnitRow> = rows.iter().filter(|r| r.map == map && r.terrain == terrain).collect();
         let worst = |k: usize| {
             rs.iter()
-                .min_by(|a, b| a.vs_terrain[k].de.total_cmp(&b.vs_terrain[k].de))
-                .map(|r| (r.vs_terrain[k].de, format!("{}:{}", r.faction, r.unit)))
+                .min_by(|a, b| a.vs_terrain[k].px_de.total_cmp(&b.vs_terrain[k].px_de))
+                .map(|r| (r.vs_terrain[k].px_de, format!("{}:{}", r.faction, r.unit)))
                 .unwrap_or((0.0, String::new()))
         };
         let med = |k: usize| {
-            let mut v: Vec<f32> = rs.iter().map(|r| r.vs_terrain[k].de).collect();
+            let mut v: Vec<f32> = rs.iter().map(|r| r.vs_terrain[k].px_de).collect();
             v.sort_by(f32::total_cmp);
             v.get(v.len() / 2).copied().unwrap_or(0.0)
         };
@@ -770,10 +884,12 @@ fn summarize(rows: &[UnitRow]) -> Vec<String> {
         };
         let army_min = rs
             .iter()
+            .filter(|r| r.team_cover >= MIN_TEAM_COVER)
             .filter_map(|r| r.vs_other_army.map(|d| (d, format!("{}:{}", r.faction, r.unit))))
             .min_by(|a, b| a.0[0].total_cmp(&b.0[0]));
         let army_min_cb = rs
             .iter()
+            .filter(|r| r.team_cover >= MIN_TEAM_COVER)
             .filter_map(|r| r.vs_other_army.map(|d| d[1..].iter().copied().fold(f32::MAX, f32::min)))
             .fold(f32::MAX, f32::min);
         let fails = rs.iter().filter(|r| !r.ok()).count();
@@ -807,7 +923,15 @@ fn rows_json(rows: &[UnitRow]) -> String {
         let vt: Vec<String> = Cvd::ALL
             .iter()
             .zip(r.vs_terrain.iter())
-            .map(|(cvd, c)| format!("\"{}\":{{\"de\":{:.2},\"lum_ratio\":{:.3}}}", cvd.name(), c.de, c.lum_ratio))
+            .map(|(cvd, c)| {
+                format!(
+                    "\"{}\":{{\"px_de\":{:.2},\"de\":{:.2},\"lum_ratio\":{:.3}}}",
+                    cvd.name(),
+                    c.px_de,
+                    c.de,
+                    c.lum_ratio
+                )
+            })
             .collect();
         let va = r.vs_other_army.map_or("null".to_string(), |d| {
             format!(
@@ -821,13 +945,15 @@ fn rows_json(rows: &[UnitRow]) -> String {
             )
         });
         s.push_str(&format!(
-            "{{\"map\":\"{}\",\"terrain\":\"{}\",\"faction\":\"{}\",\"unit\":\"{}\",\"army\":{},\"pixels\":{},\"vs_terrain\":{{{}}},\"vs_other_army\":{},\"ok\":{}}}",
+            "{{\"map\":\"{}\",\"terrain\":\"{}\",\"faction\":\"{}\",\"unit\":\"{}\",\"army\":{},\"pixels\":{},\"team_cover\":{:.3},\"terrain_noise\":{:.2},\"vs_terrain\":{{{}}},\"vs_other_army\":{},\"ok\":{}}}",
             r.map,
             r.terrain,
             r.faction,
             r.unit,
             r.army,
             r.pixels,
+            r.team_cover,
+            r.terrain_noise,
             vt.join(","),
             va,
             r.ok()
@@ -838,12 +964,14 @@ fn rows_json(rows: &[UnitRow]) -> String {
 }
 
 /// `farust readability-audit [GAME_DIR] [--json] [--map MAP]... [--spots N] [--size WxH]
-/// [--distance D] [--factions a,b] [--snapshots DIR] [--survey]`.
+/// [--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey]`.
 pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
     let mut game_dir: Option<PathBuf> = None;
     let mut maps: Vec<String> = Vec::new();
     let mut json = false;
     let mut survey = false;
+    let mut outline = false;
+    let mut all_frames = false;
     let mut spots = 2usize;
     let (mut width, mut height) = (1920u32, 1080u32);
     let mut distance = AUDIT_DISTANCE;
@@ -854,6 +982,8 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--json" => json = true,
             "--survey" => survey = true,
+            "--outline" => outline = true,
+            "--all-frames" => all_frames = true,
             "--map" => maps.extend(it.next().ok_or("--map needs a map id")?.split(',').map(str::to_string)),
             "--spots" => spots = it.next().and_then(|v| v.parse().ok()).ok_or("--spots needs a number")?,
             "--distance" => distance = it.next().and_then(|v| v.parse().ok()).ok_or("--distance needs a number")?,
@@ -893,7 +1023,18 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
     if maps.is_empty() {
         maps = DEFAULT_MAPS.iter().map(|s| s.to_string()).collect();
     }
-    let opts = AuditOptions { game_dir, maps, spots_per_map: spots, width, height, distance, snapshot_dir, factions };
+    let opts = AuditOptions {
+        game_dir,
+        maps,
+        spots_per_map: spots,
+        width,
+        height,
+        distance,
+        snapshot_dir,
+        factions,
+        outline,
+        all_frames,
+    };
     let rows = run_audit(&opts)?;
     let fails = rows.iter().filter(|r| !r.ok()).count();
     if json {
@@ -910,7 +1051,7 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
             println!("{l}");
         }
         let mut worst: Vec<&UnitRow> = rows.iter().filter(|r| !r.ok()).collect();
-        worst.sort_by(|a, b| a.vs_terrain[0].de.total_cmp(&b.vs_terrain[0].de));
+        worst.sort_by(|a, b| a.vs_terrain[0].px_de.total_cmp(&b.vs_terrain[0].px_de));
         for r in worst.iter().take(12) {
             println!(
                 "  below: {} {} {}:{} army {} dE00 normal {:.1} protan {:.1} deutan {:.1} tritan {:.1} lum {:.2} army-AB {}",
@@ -919,10 +1060,10 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
                 r.faction,
                 r.unit,
                 r.army,
-                r.vs_terrain[0].de,
-                r.vs_terrain[1].de,
-                r.vs_terrain[2].de,
-                r.vs_terrain[3].de,
+                r.vs_terrain[0].px_de,
+                r.vs_terrain[1].px_de,
+                r.vs_terrain[2].px_de,
+                r.vs_terrain[3].px_de,
                 r.vs_terrain[0].lum_ratio,
                 r.vs_other_army.map_or("-".into(), |d| format!("{:.1}/{:.1}/{:.1}/{:.1}", d[0], d[1], d[2], d[3]))
             );
@@ -937,4 +1078,265 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
         );
     }
     if fails > 0 { Err(format!("{fails} unit render(s) below the readability gates")) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::SCALE;
+    use crate::skirmish::{ArmySetup, Catalog, Faction, Skirmish};
+
+    fn world_with(factions: &[&str], armies: &[usize]) -> Skirmish {
+        let mut cat = crate::skirmish::tests::test_catalog();
+        for (i, k) in factions.iter().enumerate() {
+            cat.factions[i].key = (*k).to_string();
+        }
+        let setups: Vec<ArmySetup> = armies
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| ArmySetup {
+                name: format!("A{i}"),
+                faction: f,
+                start: ((40 + 60 * i as i64) * SCALE, 50 * SCALE),
+                team: i as u8,
+            })
+            .collect();
+        Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &setups,
+            1,
+        )
+        .unwrap()
+    }
+
+    fn content_factions() -> Vec<Faction> {
+        let m = crate::mods::Mod::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content"),
+        )
+        .expect("content package");
+        crate::faction::mod_factions(&[m]).expect("content factions").iter().map(Faction::from_def).collect()
+    }
+
+    fn assert_distinct(p: &[[f32; 3]], what: &str) {
+        for i in 0..p.len() {
+            for j in i + 1..p.len() {
+                let d = colorblind::distance(p[i], p[j], Cvd::Normal);
+                assert!(d >= MIN_ARMY_DE, "{what}: armies {i} and {j} only dE00 {d:.1} apart");
+            }
+        }
+    }
+
+    #[test]
+    fn thresholds_are_pinned() {
+        assert_eq!(MIN_UNIT_DE, 10.0);
+        assert_eq!(MIN_RENDERED_ARMY_DE, 10.0);
+        assert_eq!(MIN_ARMY_DE, 20.0);
+        assert_eq!(MIN_TEAM_COVER, 0.05);
+        assert!(MIN_UNIT_DE >= colorblind::MIN_TEAM_DE);
+        assert_eq!((MIN_RING_PX, MIN_RING_RADIUS_PX, MIN_BAR_H_PX, MIN_BAR_W_PX), (2.0, 7.0, 3.0, 18.0));
+    }
+
+    /// The reported bug: a content faction on army 1 and UEF on army 2 (or a mirror match) gave
+    /// both armies the same blue in game, on the minimap and in the scoreboard.
+    #[test]
+    fn every_army_gets_its_own_colour() {
+        // Mirror matches of every FA faction.
+        for k in ["uef", "cybran", "aeon", "seraphim"] {
+            let w = world_with(&[k, k], &[0, 0]);
+            let p = crate::play::army_palette(&w);
+            assert_distinct(&p[..2], &format!("{k} mirror"));
+            assert_eq!(crate::play::army_rgb(&w, 0), p[0]);
+            assert_eq!(crate::play::army_rgb(&w, 1), p[1]);
+        }
+        // A faction without colour of its own on army 1 next to UEF (the old code gave both
+        // `0.22, 0.56, 0.98`).
+        let w = world_with(&["rustborn", "uef"], &[0, 1]);
+        assert_distinct(&crate::play::army_palette(&w)[..2], "content + uef");
+        // Eight armies of one faction.
+        let p =
+            assign_army_colours(&(0..8).map(|s| (s, Some(colorblind::STANDARD.teams[0]))).collect::<Vec<_>>(), false);
+        assert_distinct(&p, "8 x uef");
+        // FA factions keep their established colours when they do not collide.
+        let p = assign_army_colours(
+            &[(0, Some(colorblind::STANDARD.teams[1])), (1, Some(colorblind::STANDARD.teams[0]))],
+            false,
+        );
+        assert_eq!(p[0], colorblind::STANDARD.teams[1]);
+        assert_eq!(p[1], colorblind::STANDARD.teams[0]);
+        // Colour-blind mode: the audited per-slot Okabe–Ito colours.
+        assert_eq!(assign_army_colours(&[(0, Some([1.0, 0.0, 0.0])), (1, None)], true), colorblind::COLORBLIND_TEAMS);
+    }
+
+    #[test]
+    fn all_seven_factions_pair_up_with_distinct_colours() {
+        let mut facs: Vec<Faction> = ["uef", "cybran", "aeon", "seraphim"]
+            .iter()
+            .map(|k| Faction { key: (*k).to_string(), ..Faction::default() })
+            .collect();
+        let content = content_factions();
+        assert_eq!(content.len(), 3, "bloom, lattice, rustborn");
+        for f in &content {
+            let c = faction_team_colour(f).expect("content factions have a theme colour");
+            let sat = c.iter().copied().fold(0.0f32, f32::max) - c.iter().copied().fold(1.0f32, f32::min);
+            assert!(sat > 0.25, "{}: team colour {c:?} is nearly grey", f.key);
+        }
+        facs.extend(content);
+        for a in &facs {
+            for b in &facs {
+                let p = assign_army_colours(&[(0, faction_team_colour(a)), (1, faction_team_colour(b))], false);
+                assert_distinct(&p[..2], &format!("{} vs {}", a.key, b.key));
+            }
+        }
+        // A seven-army free-for-all of all seven factions.
+        let all: Vec<(usize, Option<[f32; 3]>)> =
+            facs.iter().enumerate().map(|(i, f)| (i, faction_team_colour(f))).collect();
+        assert_distinct(&assign_army_colours(&all, false)[..7], "seven factions");
+    }
+
+    #[test]
+    fn unit_tint_is_the_army_colour_in_linear_light() {
+        let t = crate::play::unit_team_tint([0.22, 0.56, 0.98]);
+        assert!((t[0] - 0.0399).abs() < 1e-3 && (t[1] - 0.2747).abs() < 1e-3 && (t[2] - 0.9560).abs() < 1e-3, "{t:?}");
+        assert_eq!(t[3], 0.45);
+        assert_eq!(crate::play::TEAM_MASK_STRENGTH, 1.0, "FA lerps the albedo fully to the team colour");
+    }
+
+    #[test]
+    fn contrast_metrics_behave() {
+        let grey = vec![[128u8, 128, 128]; 16];
+        let c = contrast(&grey, &grey, Cvd::Normal);
+        assert_eq!((c.px_de, c.de), (0.0, 0.0));
+        assert!((c.lum_ratio - 1.0).abs() < 1e-6);
+        let black = vec![[0u8, 0, 0]; 16];
+        let white = vec![[255u8, 255, 255]; 16];
+        let c = contrast(&black, &white, Cvd::Normal);
+        assert!(c.px_de > 90.0 && (c.lum_ratio - 21.0).abs() < 0.01, "{c:?}");
+        // Half the pixels like the ground, half far off: the median follows the majority.
+        let mut mixed = grey.clone();
+        for p in mixed.iter_mut().take(9) {
+            *p = [20, 20, 20];
+        }
+        assert!(contrast(&mixed, &grey, Cvd::Normal).px_de > MIN_UNIT_DE);
+        assert_eq!(team_change(&grey, &grey, Cvd::Normal), 0.0);
+        // One changed pixel of 40 stays under the 95th percentile; a team panel of 4 does not.
+        let grey40 = vec![[128u8, 128, 128]; 40];
+        let mut red = grey40.clone();
+        red[0] = [200, 30, 30];
+        assert_eq!(team_change(&grey40, &red, Cvd::Normal), 0.0);
+        for p in red.iter_mut().take(4) {
+            *p = [200, 30, 30];
+        }
+        assert!(team_change(&grey40, &red, Cvd::Normal) > MIN_RENDERED_ARMY_DE);
+        // Mean in linear light: black + white averages to sRGB ~0.735, not 0.5.
+        let m = mean_srgb(&[[0, 0, 0], [255, 255, 255]]);
+        assert!((m[0] - 0.735).abs() < 0.01, "{m:?}");
+        // Red / green collapse for deuteranopes.
+        let r = vec![[200u8, 60, 50]; 4];
+        let g = vec![[110u8, 140, 50]; 4];
+        assert!(contrast(&r, &g, Cvd::Deuteranopia).px_de < contrast(&r, &g, Cvd::Normal).px_de * 0.6);
+    }
+
+    #[test]
+    fn overlays_keep_their_pixel_floors_at_every_zoom() {
+        for (dist, h) in [(40.0, 1080.0), (220.0, 1080.0), (290.0, 1080.0), (220.0, 2160.0), (220.0, 720.0)] {
+            let mut cam = crate::camera::OrbitCamera::for_map(512.0, 512.0, 20.0, 16.0 / 9.0);
+            cam.target = [256.0, 20.0, 256.0];
+            cam.distance = dist;
+            cam.pitch = 0.95;
+            let pos = cam.target;
+            let zb = (dist / 320.0).clamp(1.0, 3.2);
+            for radius in [0.3, 1.0, 4.0] {
+                let ov = overlay_sizes(&cam, pos, h, radius, zb);
+                let wpp = world_per_px(&cam, pos, h);
+                let px = |v: f32| v / wpp;
+                assert!(
+                    px(ov.ring_width * cam.pitch.sin()) >= px_floor(MIN_RING_PX, h) - 1e-3,
+                    "{dist} {h} {radius} {ov:?}"
+                );
+                assert!(px(ov.ring_radius) >= px_floor(MIN_RING_RADIUS_PX, h) - 1e-3);
+                assert!(px(ov.bar_height * cam.pitch.cos()) >= px_floor(MIN_BAR_H_PX, h) - 1e-3);
+                assert!(px(ov.bar_width) >= px_floor(MIN_BAR_W_PX, h) - 1e-3);
+                assert!(ov.ring_width <= ov.ring_radius * 0.5 + 1e-6);
+            }
+        }
+        // Close up the old world sizes stay (no change to the look when they are big enough).
+        let mut cam = crate::camera::OrbitCamera::for_map(512.0, 512.0, 20.0, 16.0 / 9.0);
+        cam.distance = 30.0;
+        cam.pitch = 0.95;
+        let ov = overlay_sizes(&cam, cam.target, 1080.0, 2.0, 1.0);
+        assert_eq!((ov.ring_radius, ov.bar_width), (2.0 + 0.55, 3.2));
+    }
+
+    #[test]
+    fn shader_families_follow_fa_art_ids() {
+        use crate::scene::{ShaderFamily as F, shader_family};
+        assert_eq!(shader_family("uel0201"), F::Unit);
+        assert_eq!(shader_family("XEL0305"), F::Unit);
+        assert_eq!(shader_family("url0107"), F::Insect);
+        assert_eq!(shader_family("ual0201"), F::Aeon);
+        assert_eq!(shader_family("xsl0201"), F::Seraphim);
+        assert_eq!(shader_family("BLOOM_SEEDLING"), F::Unit);
+        assert_eq!(shader_family("rustborn_brawler"), F::Unit);
+        let cat = Catalog::default();
+        assert_eq!(crate::play::unit_light_model(&cat, "URL0107"), -1.0);
+        assert_eq!(crate::play::unit_light_model(&cat, "UEL0201"), 0.0);
+    }
+
+    #[test]
+    fn seraphim_albedo_gets_fa_falloff_and_reflection_baked_in() {
+        use crate::dds_decode::RgbaImage;
+        // Dark albedo (FA's Seraphim art averages sRGB 36) with a falloff weight in alpha.
+        let albedo = RgbaImage { width: 2, height: 1, pixels: vec![36, 37, 31, 255, 36, 37, 31, 0] };
+        let spec = RgbaImage { width: 2, height: 1, pixels: vec![186, 149, 2, 0, 0, 149, 2, 0] };
+        let s = crate::scene::pack_unit_albedo(albedo.clone(), Some(&spec), "xsl0201");
+        assert!(s.pixels[0] > 200, "full falloff weight lifts the panel to silver: {:?}", &s.pixels[..4]);
+        assert!(s.pixels[4] == 36, "no falloff, no reflection: unchanged");
+        assert_eq!(s.pixels[3], 0, "alpha is the (empty) team mask afterwards");
+        // Other factions: unchanged packing.
+        assert_eq!(
+            crate::scene::pack_unit_albedo(albedo.clone(), Some(&spec), "uel0201"),
+            crate::scene::pack_albedo_team_mask(albedo, Some(&spec))
+        );
+    }
+
+    #[test]
+    fn unit_shader_is_fa_compute_light_in_gamma_space() {
+        let (_, inst, _) = crate::viewer::shadow_variant_sources(true);
+        for needle in [
+            "let pre_light = u.sun_color.rgb * (ndotl * shadow * sun_k) + u.unit_light.rgb;",
+            "let light = u.sun_dir.w * pre_light + u.ambient_color.rgb * (vec3<f32>(1.0) - pre_light);",
+            "var lit_g = base_g * max(light, vec3<f32>(0.0));",
+            "var lit = pow(lit_g, vec3<f32>(2.2))",
+            "let sun_k = select(1.0, 2.0, in.flags.y < -0.5);",
+        ] {
+            assert!(inst.contains(needle), "instanced shader lost: {needle}");
+        }
+        // The rim is gated on the setting (0 = off) and on team-masked meshes.
+        assert!(inst.contains("if (u.unit_light.w > 0.0 && in.flags.w > 0.5 && in.flags.z < 0.5)"));
+        assert_eq!(crate::settings::unit_outline_strength(), 0.0, "off by default");
+    }
+
+    #[test]
+    fn representative_set_and_terrain_helpers() {
+        let cat = crate::skirmish::tests::test_catalog();
+        let set = representative_units(&cat.factions[0], &cat);
+        assert_eq!(set.first().map(String::as_str), Some("RC"), "commander first");
+        assert!(
+            set.contains(&"RENG".to_string()) && set.contains(&"RF".to_string()) && set.contains(&"RAIR".to_string())
+        );
+        assert!(set.len() >= 8);
+        let paths = [
+            "/env/evergreen2/layers/eg_grass001_albedo.dds",
+            "/env/Evergreen2/layers/x.dds",
+            "",
+            "/env/evergreen/layers/macrotexture000_albedo.dds",
+        ];
+        assert_eq!(tileset_of(paths.into_iter()), "evergreen2");
+        assert_eq!(tileset_of(std::iter::empty()), "unknown");
+        assert_eq!(median(vec![3.0, 1.0, 2.0]), 2.0);
+        assert_eq!(median(vec![]), 0.0);
+    }
 }

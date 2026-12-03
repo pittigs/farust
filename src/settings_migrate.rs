@@ -24,12 +24,13 @@
 //! | 12 | 94 | render_scale, low_end, battery_fps_cap | |
 //! | 13 | 96 | update_check | |
 //! | 14 | 86 | steam_app_id | |
+//! | 15 | 140 | unit_outline | |
 //!
 //! Unknown keys are not dropped here: [`crate::settings::Settings::parse`] keeps them verbatim
 //! (and reports them), so a file from a newer version survives a save by this one.
 
 /// The current settings format.
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 
 /// One settings format: the keys its options screen introduced.
 #[derive(Debug, Clone, Copy)]
@@ -40,7 +41,7 @@ pub struct Format {
     pub added: &'static [&'static str],
 }
 
-pub const FORMATS: [Format; 14] = [
+pub const FORMATS: [Format; 15] = [
     Format {
         schema: 1,
         phase: "20",
@@ -95,6 +96,7 @@ pub const FORMATS: [Format; 14] = [
     Format { schema: 12, phase: "94", added: &["render_scale", "low_end", "battery_fps_cap"] },
     Format { schema: 13, phase: "96", added: &["update_check"] },
     Format { schema: 14, phase: "86", added: &["steam_app_id"] },
+    Format { schema: 15, phase: "140", added: &["unit_outline"] },
 ];
 
 /// One `key=value` line of the file.
@@ -408,6 +410,15 @@ mod tests {
                     // The Phase 96 opt-in survives; the Phase 86 Steam App ID gets its default.
                     assert!(s.update_check);
                     assert_eq!(s.steam_app_id, crate::steam_net::DEFAULT_APP_ID);
+                }),
+            ),
+            (
+                "v14_phase86.ini",
+                14,
+                Box::new(|s: &Settings| {
+                    // The Phase 86 App ID survives; the Phase 140 unit outline gets its default.
+                    assert_eq!(s.steam_app_id, 2_000_000);
+                    assert!(!s.unit_outline);
                 }),
             ),
         ]

@@ -173,7 +173,7 @@ fn print_usage() {
     eprintln!("  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)");
     eprintln!("  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)");
     eprintln!(
-        "  farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH] [--distance D] [--factions a,b] [--snapshots DIR]   (Phase 140: unit vs terrain / army A vs B contrast)"
+        "  farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH] [--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey]   (Phase 140: unit vs terrain / army A vs B contrast)"
     );
     eprintln!("  farust version                                    (build, rules & protocol versions)");
     eprintln!("  farust platform                                   (OS dirs + Forged Alliance install discovery)");
