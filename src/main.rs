@@ -33,6 +33,7 @@ mod effects;
 mod env_vars;
 mod faction;
 mod faction_balance;
+mod faction_ttk;
 mod first_run;
 mod flowfield;
 mod formation;
@@ -280,6 +281,9 @@ fn print_usage() {
         "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]"
     );
     eprintln!("  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]");
+    eprintln!(
+        "  farust balance-parity [GAME_DIR] --cross-faction KEYS [--vs KEYS] [--tiers 1,2,3] [--threads N] [--json FILE]   (Phase 127: equal-mass cross-faction fights)"
+    );
     eprintln!(
         "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH]   (Phase 145: scripted adjacency reproduction / link snapshots)"
     );

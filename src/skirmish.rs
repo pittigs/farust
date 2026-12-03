@@ -2790,11 +2790,20 @@ impl Catalog {
         art_source: BTreeMap<String, String>,
     ) -> Result<Self, String> {
         let units_scd = scd::gamedata_dir(game_dir).join("units.scd");
-        let mut cat = Catalog {
-            art_source,
-            adjacency: Arc::new(AdjacencyTable::load_from_game_dir(game_dir)),
-            ..Catalog::default()
-        };
+        let mut adjacency = AdjacencyTable::load_from_game_dir(game_dir);
+        // Phase 127: content factions' own adjacency sets join the FA table (never replace it).
+        for def in defs {
+            for (set, buffs) in &def.adjacency {
+                if adjacency.sets.contains_key(set) {
+                    return Err(format!("faction '{}': adjacency set '{set}' is already defined", def.key));
+                }
+                adjacency.sets.insert(set.clone(), buffs.iter().map(|b| b.name.clone()).collect());
+                for b in buffs {
+                    adjacency.buffs.insert(b.name.clone(), b.clone());
+                }
+            }
+        }
+        let mut cat = Catalog { art_source, adjacency: Arc::new(adjacency), ..Catalog::default() };
 
         let load_id = |types: &mut BTreeMap<String, UnitType>, id: &str, role: Role| -> Result<(), String> {
             if types.contains_key(id) {

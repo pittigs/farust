@@ -49,6 +49,16 @@ if os.environ.get("LATTICE_TUNE"):
 
 FAC = "LATTICE"
 
+# Phase 127: structure adjacency sets each giver declares (top-level `Adjacency`); the sets
+# themselves are defined in factions/lattice/lattice_faction.bp (`Adjacency = { .. }`).
+ADJACENCY = {
+    "lattice_node_pylon": "LatticeNodeLink", "lattice_node_hub": "LatticeNodeLink", "lattice_node_nexus": "LatticeNodeLink",
+    "lattice_mass_vault": "LatticeMassVault",
+    "lattice_capacitor": "LatticeCapacitor",
+    "lattice_core": "LatticeCore1", "lattice_core_t2": "LatticeCore2", "lattice_core_t3": "LatticeCore3",
+    "lattice_siphon": "LatticeSiphon1", "lattice_siphon_t2": "LatticeSiphon2", "lattice_siphon_t3": "LatticeSiphon3",
+}
+
 
 def tiers_from(t):
     return [n for n in (1, 2, 3) if n >= t]
@@ -682,6 +692,8 @@ def build(u):
         "Physics": phys,
         "Help": u["desc"],
     }
+    if u["id"] in ADJACENCY:
+        out["Adjacency"] = ADJACENCY[u["id"]]
     if footprint:
         out["Footprint"] = footprint
     for k in ("SizeX", "SizeY", "SizeZ", "Air", "Transport"):

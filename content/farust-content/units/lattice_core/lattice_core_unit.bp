@@ -37,6 +37,7 @@ UnitBlueprint {
         SkirtOffsetZ = 0,
     },
     Help = 'T1 energy generator (30 E/s). Grants extra adjacency bonus next to control nodes.',
+    Adjacency = 'LatticeCore1',
     Footprint = {
         SizeX = 2,
         SizeZ = 2,

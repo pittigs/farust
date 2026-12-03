@@ -101,6 +101,21 @@ pub struct SalvageAi {
     pub max_haulers: u32,
 }
 
+/// Phase 127 AI table: adjacency filling (see [`FactionDef::adjacency_fill`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdjacencyFill {
+    /// Upper-case blueprint id of the giver structure the AI places.
+    pub giver: String,
+    /// Receiver role (`Extractor`, `Generator` or `Factory` = any factory).
+    pub receiver: Role,
+    /// Lowest receiver tech tier.
+    pub min_tier: u8,
+    /// Givers kept touching one receiver.
+    pub max_per_receiver: u32,
+    /// Mass income (per second) the army needs first.
+    pub min_income: i64,
+}
+
 /// Phase 124 biomass rule (Verdant Bloom): ground layer spread by blueprint
 /// `FactionLayers.BiomassRadius` sources. Own units on it regenerate, enemies are slowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -573,6 +588,18 @@ pub struct FactionDef {
     /// MaxHaulers }` — how the AI plays a salvage economy (`Mechanics.Salvage`); `None` with a
     /// salvage rule uses the defaults (60 %, 3, 3, 8), and the table is ignored without one.
     pub salvage_ai: Option<SalvageAi>,
+    /// Phase 127: the faction's own structure adjacency buff sets, `Adjacency = { <SetName> =
+    /// { { Receivers = 'STRUCTURE ..', Check = 'MassProduction', Affects = { MassProduction =
+    /// 0.1 } }, .. } }` (FA `AdjacencyBuffs.lua` semantics: every buff stacks, `Add` per touching
+    /// giver). Its structures give them through the blueprint's top-level `Adjacency = '<SetName>'`
+    /// like FA structures; the sets join the catalog's adjacency table next to the FA sets (a name
+    /// clash with an FA set is an error). Empty for the FA factions.
+    pub adjacency: Vec<(String, Vec<crate::skirmish::adjacency::AdjBuffDef>)>,
+    /// Phase 127: `Ai.AdjacencyFill = { { Giver, Receiver, MinTier, MaxPerReceiver, MinIncome },
+    /// .. }` — the AI's engineers place `Giver` structures flush against own receivers of the
+    /// role (highest tier first) until each has `MaxPerReceiver` of them, once the army earns
+    /// `MinIncome` mass per second and is not stalling on mass. Empty for the FA factions.
+    pub adjacency_fill: Vec<AdjacencyFill>,
     /// FNV-1a of the definition's source (and its mod's content hash).
     pub content_hash: u64,
 }
@@ -1010,6 +1037,40 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         }
         None => base.and_then(|b| b.salvage_ai),
     };
+    let adjacency = match root.get("Adjacency") {
+        Some(t) => parse_adjacency_sets(t).map_err(err)?,
+        None => Vec::new(),
+    };
+    let adjacency_fill = match ai.and_then(|a| a.get("AdjacencyFill")) {
+        Some(l) => l
+            .table_list()
+            .into_iter()
+            .map(|r| {
+                let receiver = match r.get_str("Receiver").unwrap_or("").to_ascii_lowercase().as_str() {
+                    "extractor" | "mex" => Role::Extractor,
+                    "generator" | "pgen" => Role::Generator,
+                    "factory" => Role::Factory,
+                    o => {
+                        return Err(err(format!(
+                            "Ai.AdjacencyFill: unknown Receiver '{o}' (Extractor, Generator, Factory)"
+                        )));
+                    }
+                };
+                let giver = up(r.get_str("Giver").unwrap_or(""));
+                if giver.is_empty() {
+                    return Err(err("Ai.AdjacencyFill: Giver missing".into()));
+                }
+                Ok(AdjacencyFill {
+                    giver,
+                    receiver,
+                    min_tier: r.get_f64("MinTier").unwrap_or(1.0).clamp(1.0, 4.0) as u8,
+                    max_per_receiver: r.get_f64("MaxPerReceiver").unwrap_or(4.0).clamp(0.0, 16.0) as u32,
+                    min_income: r.get_f64("MinIncome").unwrap_or(0.0).clamp(0.0, 100_000.0) as i64,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
     let opening_factory = match ai.and_then(|a| a.get("OpeningFactory")) {
         Some(l) => l.string_list().iter().map(|s| parse_factory_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
         None => base.map(|b| b.opening_factory.clone()).unwrap_or_default(),
@@ -1049,8 +1110,75 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         opening_factory,
         counter_battery,
         salvage_ai,
+        adjacency,
+        adjacency_fill,
         content_hash: h,
     })
+}
+
+/// Phase 127: `Adjacency = { <SetName> = { { Receivers, Check, Affects = { <Affect> = Add |
+/// { Add, Mult } } }, .. } }` of a faction file (see [`FactionDef::adjacency`]).
+fn parse_adjacency_sets(t: &Value) -> Result<Vec<(String, Vec<crate::skirmish::adjacency::AdjBuffDef>)>, String> {
+    use crate::skirmish::adjacency::{ADJ_PPM, AdjAffect, AdjBuffDef, AdjCheck, AdjMod, parse_category_expr};
+    let mut out = Vec::new();
+    for (set, list) in t.keyed_tables() {
+        if set.is_empty() || !set.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("Adjacency: set name '{set}' must be alphanumeric"));
+        }
+        let mut buffs = Vec::new();
+        for (i, b) in list.table_list().into_iter().enumerate() {
+            let name = format!("{set}.{}", i + 1);
+            let check_raw = b.get_str("Check").unwrap_or("");
+            let check = if check_raw.is_empty() {
+                AdjCheck::None
+            } else {
+                let full = if check_raw.ends_with("BuffCheck") {
+                    check_raw.to_string()
+                } else {
+                    format!("{check_raw}BuffCheck")
+                };
+                match AdjCheck::parse(&full) {
+                    AdjCheck::None => return Err(format!("Adjacency.{set}[{}]: unknown Check '{check_raw}'", i + 1)),
+                    c => c,
+                }
+            };
+            let mut mods = Vec::new();
+            let affects = b.get("Affects").ok_or_else(|| format!("Adjacency.{set}[{}]: no Affects", i + 1))?;
+            let Value::Table { entries, .. } = affects else {
+                return Err(format!("Adjacency.{set}[{}]: Affects must be a table", i + 1));
+            };
+            for e in entries {
+                let key = e.key.as_deref().unwrap_or("");
+                let affect = AdjAffect::parse(key)
+                    .ok_or_else(|| format!("Adjacency.{set}[{}]: unknown affect '{key}'", i + 1))?;
+                let (add, mult) = match &e.value {
+                    Value::Number(n) => (*n, 1.0),
+                    v @ Value::Table { .. } => (v.get_f64("Add").unwrap_or(0.0), v.get_f64("Mult").unwrap_or(1.0)),
+                    _ => return Err(format!("Adjacency.{set}[{}].{key}: number or {{ Add, Mult }}", i + 1)),
+                };
+                if !(-1.0..=1.0).contains(&add) || !(0.0..=4.0).contains(&mult) {
+                    return Err(format!("Adjacency.{set}[{}].{key}: Add -1..1, Mult 0..4", i + 1));
+                }
+                mods.push(AdjMod {
+                    affect,
+                    add_ppm: (add * ADJ_PPM as f64).round() as i64,
+                    mult_ppm: (mult * ADJ_PPM as f64).round() as i64,
+                    ceil_ppm: None,
+                    floor_ppm: None,
+                });
+            }
+            buffs.push(AdjBuffDef {
+                name: name.clone(),
+                buff_type: name,
+                stacks: crate::skirmish::BuffStacks::Stack,
+                categories: parse_category_expr(b.get_str("Receivers").unwrap_or("STRUCTURE")),
+                check,
+                mods,
+            });
+        }
+        out.push((set.to_string(), buffs));
+    }
+    Ok(out)
 }
 
 /// The id map of reskin `rules` over the ids the base roster knows (used before any

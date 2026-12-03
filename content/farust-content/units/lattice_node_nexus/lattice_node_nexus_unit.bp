@@ -36,6 +36,7 @@ UnitBlueprint {
         SkirtOffsetZ = 0,
     },
     Help = 'T3 static control node: projects a 45 m field (120 supply) with wide field detection.',
+    Adjacency = 'LatticeNodeLink',
     Footprint = {
         SizeX = 3,
         SizeZ = 3,

@@ -37,6 +37,7 @@ UnitBlueprint {
         SkirtOffsetZ = 0,
     },
     Help = 'Energy storage structure (+2500 energy capacity). Buffers Phase Gate transits.',
+    Adjacency = 'LatticeCapacitor',
     Footprint = {
         SizeX = 2,
         SizeZ = 2,

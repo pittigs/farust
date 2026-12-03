@@ -2399,6 +2399,53 @@ impl Smart {
         }
     }
 
+    /// Phase 127: the faction's `Ai.AdjacencyFill` rules: a giver flush against the best own
+    /// receiver (highest tier, then nearest the builder) that has fewer than the rule's givers
+    /// touching it (built, under construction or planned). FA factions have no rules.
+    fn adjacency_fill(&self, v: &mut View, b: &Unit) -> Option<Work> {
+        let w = v.w;
+        let def = v.f.def.clone()?;
+        if def.adjacency_fill.is_empty() || v.mass_stall() {
+            return None;
+        }
+        let inc = v.inc_m_s();
+        let bp = pos(b);
+        for r in &def.adjacency_fill {
+            if inc < r.min_income || !has(w, &r.giver) || !builder_may_build(w, v.f, b, &r.giver) {
+                continue;
+            }
+            let is_receiver = |u: &Unit| {
+                u.army == self.army
+                    && u.alive
+                    && u.tier >= r.min_tier
+                    && if r.receiver == Role::Factory { u.role.is_factory() } else { u.role == r.receiver }
+            };
+            let mut recv: Vec<(std::cmp::Reverse<u8>, i128, UnitId)> = w
+                .units()
+                .filter(|u| is_receiver(u))
+                .map(|u| (std::cmp::Reverse(u.tier), d2(pos(u), bp), u.id))
+                .collect();
+            recv.sort_unstable();
+            for (_, _, rid) in recv.into_iter().take(8) {
+                let Some(rb) = w.unit(rid).map(|u| u.footprint_box()) else { continue };
+                let touching = w
+                    .units()
+                    .filter(|u| {
+                        u.army == self.army && u.alive && u.type_id == r.giver && u.footprint_box().touches_edge(&rb)
+                    })
+                    .count()
+                    + v.reserved.iter().filter(|x| x.touches_edge(&rb)).count();
+                if touching as u32 >= r.max_per_receiver {
+                    continue;
+                }
+                if let Some(slot) = self.find_adj_slot(v, &r.giver, &[rid], false) {
+                    return Some(Work::Build(vec![(r.giver.clone(), slot)]));
+                }
+            }
+        }
+        None
+    }
+
     fn pgen_anchor(&self, v: &View) -> (i64, i64) {
         let lands: Vec<&&Unit> = v.factories.iter().filter(|f| f.role != Role::NavalFactory).collect();
         if lands.is_empty() {
@@ -2644,6 +2691,10 @@ impl Smart {
                 items.push((f.extractor.clone(), m2));
             }
             return Some(Work::Build(items));
+        }
+        // Phase 127: content factions fill adjacency slots (`Ai.AdjacencyFill`; none for FA).
+        if !is_acu && let Some(job) = self.adjacency_fill(v, b) {
+            return Some(job);
         }
         // 3. Structures by priority.
         let pd_anchor = self.forward(v, 22 * U);

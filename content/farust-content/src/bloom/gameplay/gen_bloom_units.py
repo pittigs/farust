@@ -49,6 +49,16 @@ if os.environ.get("BLOOM_TUNE"):
 
 FAC = "BLOOM"
 
+# Phase 127: structure adjacency sets each giver declares (top-level `Adjacency`); the sets
+# themselves are defined in factions/bloom/bloom_faction.bp (`Adjacency = { .. }`).
+ADJACENCY = {
+    "bloom_root_node": "BloomRootGraft",
+    "bloom_seed_vault": "BloomSeedVault",
+    "bloom_sap_cistern": "BloomSapCistern",
+    "bloom_sun_spire": "BloomSunSpire1", "bloom_sun_spire_t2": "BloomSunSpire2", "bloom_sun_spire_t3": "BloomSunSpire3",
+    "bloom_tap_root": "BloomTapRoot1", "bloom_tap_root_t2": "BloomTapRoot2", "bloom_tap_root_t3": "BloomTapRoot3",
+}
+
 
 def tiers_from(t):
     return [n for n in (1, 2, 3) if n >= t]
@@ -321,7 +331,9 @@ for t, (hp, mprod, m, e, bt, bio, up) in {
     unit(uid, "Tap Root" + ("" if t == 1 else " T%d" % t),
          "Mass extractor (tier %d): root source 8 m, spreads %d m of biomass." % (t, bio), "bloom_tap_root",
          tier=t, kind="structure", hp=hp, mass=m, energy=e, bt=bt, cats=["MASSEXTRACTION", "MASSPRODUCTION"],
-         fp=1, mass_prod=mprod, upgrades=up, art_scale=[1.0, 1.25, 1.5][t - 1],
+         # Phase 127: 2x2 like the FA extractors (the mass point's 2x2 keep-out), so structures
+         # placed flush against it touch it (adjacency).
+         fp=2, mass_prod=mprod, upgrades=up, art_scale=[1.0, 1.25, 1.5][t - 1],
          layers={"RootReach": 8.0, "BiomassRadius": bio, "RootSeed": True}, build_tiers=(t == 1))
 for t, (hp, eprod, m, e, bt) in {1: (600, 20, 75, 750, 125), 2: (2160, 500, 1200, 12000, 2190),
                                  3: (9720, 2500, 3240, 57600, 6370)}.items():
@@ -519,6 +531,8 @@ def build(u):
         "Physics": phys,
         "Help": u["desc"],
     }
+    if u["id"] in ADJACENCY:
+        out["Adjacency"] = ADJACENCY[u["id"]]
     if footprint:
         out["Footprint"] = footprint
     for k in ("SizeX", "SizeY", "SizeZ", "Air", "Transport"):

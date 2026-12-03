@@ -37,6 +37,7 @@ UnitBlueprint {
         SkirtOffsetZ = 0,
     },
     Help = 'T3 mass extractor (100% FA yield).',
+    Adjacency = 'LatticeSiphon3',
     Footprint = {
         SizeX = 2,
         SizeZ = 2,

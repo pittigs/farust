@@ -325,8 +325,11 @@ fn trace_line(w: &Skirmish, ais: [&ScriptedAi; 2], strat: &[Strat; 2]) -> String
     use crate::skirmish::Role;
     let mut s = format!("    t{:>6}", w.tick());
     for (a, ops) in ops.iter().enumerate() {
-        let (mut land, mut sea, mut air, mut nfac, mut tr) = (0, 0, 0, 0, 0);
+        let (mut land, mut sea, mut air, mut nfac, mut tr, mut mex) = (0, 0, 0, 0, 0, 0);
         for u in w.units().filter(|u| u.alive && u.army == a as u8) {
+            if u.role == Role::Extractor {
+                mex += 1;
+            }
             if u.role == Role::NavalFactory {
                 nfac += 1;
             }
@@ -344,7 +347,7 @@ fn trace_line(w: &Skirmish, ais: [&ScriptedAi; 2], strat: &[Strat; 2]) -> String
         let (ei, ecap) = w.army(a as u8).map(|x| (x.income_energy / 100, x.energy_cap / 1000)).unwrap_or((0, 0));
         let st = &strat[a];
         s.push_str(&format!(
-            " | a{a} inc {inc:>3} e {ei:>5}/{ecap:>5} land {land:>3} sea {sea:>2} air {air:>2} nfac {nfac} tr {tr} ops {ops:?} \
+            " | a{a} inc {inc:>3} mex {mex:>2} e {ei:>5}/{ecap:>5} land {land:>3} sea {sea:>2} air {air:>2} nfac {nfac} tr {tr} ops {ops:?} \
              exp {}/{} silo {} smd {} arty {} nukes {}/{}",
             st.exp_built, st.exp_lost, st.silos, st.smds, st.arty, st.nukes, st.intercepted
         ));
