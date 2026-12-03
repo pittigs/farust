@@ -10,6 +10,18 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v26 — current (protocol v30, replay header v9, settings schema 15)
 
+- **Phase 142: in-game HUD II** (UI only; no sim, replay or protocol change).
+  New issue list `docs/HUD-ISSUES.md` (35 rows against FA's layout Lua and
+  panel textures: 27 fixed, 3 waived, 5 open for the owner). Panels now use
+  FA's sizes (48 px build/order icons, unit view 332×116, economy 324 wide,
+  minimap ≤204): HUD coverage at 1280×720 fell from 0.280 to 0.225 (classic;
+  FA target 0.248). Orders are an icon grid with name/hotkey tooltips, the
+  score screen is compact during normal play (statistics graphs post-game,
+  spectate, or on series-tab opt-in), the enhancement panel opens only on
+  demand, the debug key strip is gone from the default view, HUD text uses
+  the one TrueType font in mixed case, and content-faction units get
+  procedural build icons and portraits so no slot or portrait is blank.
+
 - Phase 140, **unit readability** (render / UI only; no sim, replay or protocol change). Every
   army of a match now has its own colour in game, on the minimap and in the scoreboard (bug fix:
   mirror matches, and a content faction next to UEF, showed both armies in the same blue).
