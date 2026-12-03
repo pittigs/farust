@@ -5664,7 +5664,7 @@ model only changes between matches and its snapshot is part of the match setup.
   mechanics the human uses.
 - Exit: Phase 134's exit holds for each of the 7 factions as the AI's side.
 
-## Roadmap — Phases 139–145: hands-on feel (planned; runs before 127)
+## Roadmap — Phases 139–146: hands-on feel (planned; runs before 127)
 
 Goal: fix what the first real play session (2026-12-03) showed. The owner played skirmish and
 reported: the in-game HUD and the controls need much more work, units float slightly above the
@@ -5676,7 +5676,7 @@ original game and a sign-off by the owner after playing, not only a coverage num
 Order: 139 first (small, visible), then 140 + 141 and 142 + 143 in parallel pairs, 144 last.
 None of these may change the sim: `RULES_VERSION` and all sim hashes stay as they are.
 
-### Arc AA — Look and feel (139–145)
+### Arc AA — Look and feel (139–146)
 
 ### Phase 139 — Ground contact (done, awaiting the owner's play check)
 - Find why every unit renders with a gap to the terrain, also on flat ground: mesh origin vs
@@ -6307,6 +6307,24 @@ render, and the nuke plume is capped at 15 s (FA: ~39 s) by the pool budget.
 - Not verified: how it looks and feels in live interactive play (scripted and offscreen
   only) — owner confirmation pending. FA's moving beam textures and node meshes are not
   rendered (flat coloured quads in their place).
+
+### Phase 146 — Terrain lighting & map look (planned)
+- Found during Phase 140: units now use FA's `ComputeLight` with the map's own lighting, the
+  terrain does not. Some stock maps render far too dark (the lava map SCMP_023 is almost
+  black, Varga Pass very dark), the terrain shader tiles its layer textures at a fixed x2.4
+  (unit-sized dark blotches on Seton's Clutch), and the owner's "visibility" complaint is
+  partly the ground, not the units.
+- Terrain shaded as FA does it: the map's `SunColor`, `SunAmbience`, `ShadowFillColor`,
+  `LightingMultiplier`, sun direction, the per-layer texture scales stored in the `.scmap`,
+  FA's terrain shader variants (`TTerrain`, `TTerrainXP`) from `effects/terrain.fx`, normal
+  map layers, the map's water colour / fog / bloom settings; same gamma handling as units.
+- `farust terrain-audit`: per stock map, mean and percentile luminance of the lit terrain at
+  the start camera, against the value FA's formula gives for that map's settings; flags maps
+  that deviate. The Phase 140 `readability-audit` is re-run afterwards (it measures units
+  against this ground).
+- Exit: no stock map outside the documented luminance tolerance; before / after snapshots of
+  all terrain tilesets; readability audit not worse than before; owner confirms in play.
+  Render side only, no sim change.
 
 ## Risks / non-goals
 
