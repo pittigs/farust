@@ -10,6 +10,18 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v26 — current (protocol v30, replay header v9, settings schema 15)
 
+- **Phase 150: sound in play** (audio/presentation only; no sim, replay or protocol
+  change). `docs/AUDIO-ISSUES.md`: 76-row inventory of FA sound event classes with FA
+  triggers, cues, cool-downs and farust status (69 ok/fixed/placeholder, 5 open
+  per-variant refinements). New `farust audio trace <REPLAY|--mission FILE|--skirmish
+  MAP> [--seed S] [--ticks N] [--json]` (deterministic per-tick cue log with event,
+  position, bus, attenuated volume and missing-cue list) and `farust audio mix-check`
+  (clipping / loudness / voice-cap / cue-repeat checks, optional WAV). Fixes:
+  selection voice no longer restarts during drag-select (0.30 s gate), teleport tries
+  a teleport cue before the enhance fallback, air-layer impacts try an air cue.
+  10-minute AI match mix rendered offline (peak −4.0 dBFS, 0 clipped, hash identical
+  muted vs unmuted).
+
 - **Phase 142 follow-up** (UI only): FA order icons in FA grid order
   (original pictograms without the install), distinct mesh-rendered
   build icons for every content unit, thin merged range rings, FA-style

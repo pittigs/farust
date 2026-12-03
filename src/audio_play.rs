@@ -3039,7 +3039,10 @@ pub fn mix_check(
     }
     let st = pcm_stats(&pcm);
     let ms = ga.engine.stats();
-    let violations = trace_cooldown_violations(&ga.trace, 0.04);
+    // Loop starts are per-unit instances of one cue (mixer caps them); repeats only
+    // count for one-shot cues.
+    let one_shots: Vec<TraceEntry> = ga.trace.iter().filter(|e| e.event != "loop-start").cloned().collect();
+    let violations = trace_cooldown_violations(&one_shots, 0.04);
     let (ha, hb) = (s.world.hash_hex(), reference.world.hash_hex());
     let mut bus_vol: BTreeMap<&str, (usize, f32)> = BTreeMap::new();
     for e in &ga.trace {

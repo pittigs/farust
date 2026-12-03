@@ -1205,8 +1205,12 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
                 .map(|s| s.parse::<u64>().map_err(|_| format!("invalid --seed '{s}'")))
                 .transpose()?
                 .unwrap_or(sim::DEFAULT_SEED);
-            let game_dir =
-                args.iter().skip(3).find(|a| Path::new(a).is_dir()).map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
+            let game_dir = args
+                .iter()
+                .skip(3)
+                .find(|a| Path::new(a).is_dir())
+                .map(PathBuf::from)
+                .unwrap_or_else(scd::default_game_dir);
             let (session, scmap) = if let Some(mfile) = flag_str(args, "--mission") {
                 let m = mission::load_file(Path::new(mfile))?;
                 let catalog = skirmish::Catalog::load(&game_dir)?;
