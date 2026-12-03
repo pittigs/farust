@@ -10,6 +10,13 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v26 — current (protocol v30, replay header v9, settings schema 15)
 
+- **Phase 142 follow-up** (UI only): FA order icons in FA grid order
+  (original pictograms without the install), distinct mesh-rendered
+  build icons for every content unit, thin merged range rings, FA-style
+  health bars, human-session snapshot mode, smaller default UI scale at
+  1440p/4K, and the queue strip merged onto the construction panel;
+  pause/chat/objectives now use the HUD TrueType font and FA's
+  objectives position. `docs/HUD-ISSUES.md`: 38 rows, 34 fixed.
 - **Phase 142: in-game HUD II** (UI only; no sim, replay or protocol change).
   New issue list `docs/HUD-ISSUES.md` (35 rows against FA's layout Lua and
   panel textures: 27 fixed, 3 waived, 5 open for the owner). Panels now use

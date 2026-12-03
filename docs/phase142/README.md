@@ -24,8 +24,8 @@ UI scale keeps a ≥1280×720 logical canvas, H-27).
 |---|---|---|---|---|---|
 | 1280×720 | 0.280 | 0.311 | **0.225** | **0.259** | 0.248 |
 | 1920×1080 | 0.130 | 0.161 | **0.106** | **0.135** | 0.110 |
-| 2560×1440 | 0.114 | 0.144 | **0.093** | **0.121** | 0.062 |
-| 3840×2160 | 0.130 | 0.161 | **0.106** | **0.135** | 0.028 |
+| 2560×1440 | 0.114 | 0.144 | **0.060** | **0.084** | 0.062 |
+| 3840×2160 | 0.130 | 0.161 | **0.060** | **0.084** | 0.028 |
 
 At 1280×720 the battlefield is now ≥74 % visible in both themes
 (classic beats FA's own fixed-pixel total; modern's full-width top bar
@@ -33,8 +33,14 @@ keeps it slightly above FA there). At 1440p/4K farust stays near its
 1080p fraction by design (UI scale), where FA's fixed pixels shrink —
 the owner's lever is Options → UI Scale (75–200 %).
 
-Issue list: `docs/HUD-ISSUES.md` (35 rows: 27 fixed, 3 waived,
-5 open). Tests: `hud::tests::phase142_*` (layout rectangles, coverage,
+Issue list: `docs/HUD-ISSUES.md` (38 rows: 34 fixed, 3 waived,
+1 open: H-35 snapshot legibility).
+
+Follow-up (`after2_*`): FA order icons (pictograms without the install),
+distinct mesh-rendered build icons per content unit, thin merged range
+rings, FA health bars, a human-session snapshot (`--snapshot-human`,
+compact by default), and a smaller default UI scale at 1440p (100 %)
+and 4K (150 %); H-10/H-23/H-24/H-25 closed. Tests: `hud::tests::phase142_*` (layout rectangles, coverage,
 score compactness, enhancement gating, no-blank-icon for the synthetic
 catalog and, when an install is present, all seven real factions;
 both pass with `FA_PATH=/nonexistent`).
