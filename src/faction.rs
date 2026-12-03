@@ -86,6 +86,43 @@ pub struct CounterBattery {
     /// Phase 126 (`RampFromMin = true`): the weight ramps from `MinDps` (≈ 0) to `FullDps`
     /// instead of from 0 DPS, so weak artillery barely triggers it (default false: Phase 124).
     pub ramp_from_min: bool,
+    /// Phase 127 (`Curve = { { Dps, Weight }, .. }`, ascending DPS): the weight as a piecewise
+    /// linear function of the strongest enemy artillery seen (0 below the first point, the last
+    /// point's weight above it). Replaces `MinDps` / `FullDps` / `Weight` when present, so
+    /// artillery of different strength can get weights that are not proportional to its DPS.
+    pub curve: Vec<(i32, u32)>,
+}
+
+impl CounterBattery {
+    /// Production weight of the counter-battery units against artillery of `dps` per unit.
+    pub fn weight_for(&self, dps: i32) -> u32 {
+        if !self.curve.is_empty() {
+            let Some(&(d0, _)) = self.curve.first() else { return 0 };
+            if dps < d0 {
+                return 0;
+            }
+            for pair in self.curve.windows(2) {
+                let ((da, wa), (db, wb)) = (pair[0], pair[1]);
+                if dps <= db {
+                    let span = i64::from((db - da).max(1));
+                    let t = i64::from((dps - da).max(0));
+                    return (i64::from(wa) + (i64::from(wb) - i64::from(wa)) * t / span).max(0) as u32;
+                }
+            }
+            return self.curve.last().map(|c| c.1).unwrap_or(0);
+        }
+        if dps <= 0 || dps < self.min_dps {
+            return 0;
+        }
+        let d = i64::from(dps.min(self.full_dps));
+        if self.ramp_from_min {
+            // Phase 126: from `MinDps` (just above 0) to `FullDps` (full weight).
+            let (lo, hi) = (i64::from(self.min_dps), i64::from(self.full_dps.max(self.min_dps)));
+            (i64::from(self.weight) * (d - lo + 1).max(0) / (hi - lo + 1)) as u32
+        } else {
+            (i64::from(self.weight) * d / i64::from(self.full_dps.max(1))) as u32
+        }
+    }
 }
 
 /// Phase 125 AI table: salvage economy play (see [`FactionDef::salvage_ai`]).
@@ -1035,6 +1072,26 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
                 weight: weight.round() as u32,
                 units,
                 ramp_from_min: c.get_bool("RampFromMin").unwrap_or(false),
+                curve: {
+                    let mut pts = Vec::new();
+                    for p in c.get("Curve").map(Value::table_list).unwrap_or_default() {
+                        let v: Vec<f64> = match p {
+                            Value::Table { entries, .. } => entries
+                                .iter()
+                                .filter_map(|e| if let Value::Number(n) = e.value { Some(n) } else { None })
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        if v.len() != 2 || v[0] < 0.0 || !(0.0..=1000.0).contains(&v[1]) {
+                            return Err(err("Ai.CounterBattery.Curve: { Dps, Weight } pairs, Weight 0..1000".into()));
+                        }
+                        pts.push((v[0].round() as i32, v[1].round() as u32));
+                    }
+                    if pts.windows(2).any(|w| w[1].0 <= w[0].0) {
+                        return Err(err("Ai.CounterBattery.Curve: DPS must ascend".into()));
+                    }
+                    pts
+                },
             })
         }
         None => base.and_then(|b| b.counter_battery.clone()),

@@ -3202,7 +3202,6 @@ impl Smart {
         let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= v.p.raid_start;
         let escort_aa_short = v.p.exps && self.enemy_air_seen > 0 && self.escort_aa(v) < 2 * self.strat.exps.len();
         let counter = v.f.def.as_ref().and_then(|d| d.counter_battery.as_ref());
-        let battery = counter.is_some_and(|c| self.enemy_arty_dps > 0 && self.enemy_arty_dps >= c.min_dps);
         let items: Vec<(String, u32)> = cands
             .iter()
             .map(|(id, t)| {
@@ -3219,18 +3218,7 @@ impl Smart {
                 }
                 // Phase 124: counter-battery units only against an artillery-heavy enemy.
                 if let Some(c) = counter.filter(|c| c.units.contains(*id)) {
-                    wgt = if battery {
-                        let dps = i64::from(self.enemy_arty_dps.min(c.full_dps));
-                        if c.ramp_from_min {
-                            // Phase 126: from `MinDps` (just above 0) to `FullDps` (full weight).
-                            let (lo, hi) = (i64::from(c.min_dps), i64::from(c.full_dps.max(c.min_dps)));
-                            (i64::from(c.weight) * (dps - lo + 1).max(0) / (hi - lo + 1)) as u32
-                        } else {
-                            (i64::from(c.weight) * dps / i64::from(c.full_dps.max(1))) as u32
-                        }
-                    } else {
-                        0
-                    };
+                    wgt = c.weight_for(self.enemy_arty_dps);
                 }
                 if k == Kind::Fast && raid_short {
                     wgt += 40;
