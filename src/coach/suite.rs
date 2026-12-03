@@ -596,6 +596,7 @@ pub fn synthetic_catalog() -> Catalog {
             _ => (1, 1),
         },
         size: [SCALE; 3],
+        selection_size: [SCALE; 2],
         cost_mass: if role == Role::Factory {
             240 * SCALE
         } else if role == Role::Extractor {

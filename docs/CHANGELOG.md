@@ -10,6 +10,22 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v26 — current (protocol v30, replay header v9, settings schema 14)
 
+- **Phase 143: controls & feel** (input / UI only; rules, protocol and every golden
+  unchanged). Units were too hard to click because picking ray-cast the terrain and
+  tested the ground point against sim positions: aircraft (drawn 16 m above their ground
+  point) scored 0/8 clicks at every offset at play zooms, structures 0/8 close-up, and
+  strategic icons were not pickable at their drawn size. Now picking is screen-space:
+  the blueprint `SelectionSizeX/Z` (fallback `SizeX/Z`) box where the unit is drawn
+  (aircraft at altitude), a 14 px minimum half-size, nearest-to-cursor wins with mobiles
+  before structures before wrecks/props, icons clickable over their full drawn size,
+  box select catches any overlapping part, and hover highlights exactly what a click
+  selects (scripted hit rate 8/8 at 0–12 px offsets at 5 zooms for small/large units,
+  structures and aircraft). FA selection keys added (`Ctrl-B/X/Z`, `Ctrl+Shift+A/S/L`,
+  `Alt+.`, `,` go-to-commander), Shift-click toggles, Ctrl+double-click selects the type
+  map-wide, right-click targets resolve on screen, the cursor follows the hovered
+  target, and order feedback (markers, waypoint lines) is drawn in the same frame —
+  measured input→feedback 1 frame, well under the 50 ms bar (no waiting for the 10 Hz
+  tick).
 - **Phase 145: adjacency made visible** (UI / input only; rules, protocol and every golden
   unchanged). A scripted reproduction through the interactive session
   (`farust adjacency repro`) showed the rules 26 bonuses work in a real skirmish for all

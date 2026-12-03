@@ -296,6 +296,19 @@ impl IconSpec {
     pub(crate) fn procedural_name(&self) -> String {
         format!("{PROCEDURAL_PREFIX}{}", self.stem())
     }
+
+    /// Phase 143: drawn pixel size `(w, h)` incl. tech bars (and the +4 px selected rim),
+    /// mirroring [`render`]; strategic icons are clickable over this full size.
+    pub(crate) fn drawn_size(&self, selected: bool) -> (f32, f32) {
+        let (sw, sh) = self.shape.size();
+        let bars = i32::from(self.tier.min(3));
+        let bar_w = if bars > 0 { bars * 2 + 1 } else { 0 };
+        let bar_h = if bars > 0 { 4 } else { 0 };
+        let rim = if selected { 2 } else { 0 };
+        let w = (sw + 2).max(bar_w) + 2 * rim;
+        let h = sh + 2 + bar_h + 2 * rim;
+        (w as f32, h as f32)
+    }
 }
 
 /// Icon state (FA's four textures per icon).

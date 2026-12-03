@@ -81,6 +81,8 @@ mod pack_lint;
 mod pathfinding;
 mod pending_orders;
 mod perf_cmds;
+#[cfg(test)]
+mod pick_tests;
 mod platform;
 mod play;
 mod profiler;

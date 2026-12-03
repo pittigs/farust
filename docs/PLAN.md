@@ -5868,7 +5868,7 @@ blueprint (the 40 exceptions are props, beacons and drones).
 - Exit: every row in `docs/HUD-ISSUES.md` closed or waived by the owner; panels match FA's
   layout within the documented tolerance at 1080p, 1440p and 4K.
 
-### Phase 143 — Controls & feel (planned)
+### Phase 143 — Controls & feel (implemented; awaiting the owner's sign-off)
 - Same two steps for input: selection (click, box, double-click same type, shift / ctrl
   groups), order feedback (click markers, waypoint lines, queued orders), camera (edge
   scroll, drag pan, zoom speed, rotation, follow), build placement (ghost, snap, drag
@@ -5882,6 +5882,84 @@ blueprint (the 40 exceptions are props, beacons and drones).
   sim tick to show feedback.
 - Exit: scripted input test for every row of the list; latency under 50 ms for feedback;
   owner plays a full game without hitting a control that behaves unlike FA.
+
+**Why units were hard to click (measured before the fix).** Clicks ray-cast the terrain
+(`pick_terrain_point`) and tested that ground point against sim positions
+(`Skirmish::unit_at`, world radius from camera distance). Scripted clicks (8 compass
+directions at each offset from the unit's rendered screen centre, 1280×720, synthetic
+catalog on flat ground; `RT` small, `RT2` large, `RF` factory, `RAIR` at 16 m altitude):
+
+| unit | zoom 30 | 80 | 160 | 320 | 900 (strategic) |
+|---|---|---|---|---|---|
+| small `RT` | 8/8 at 0–12 px | 8/8 | 8/8 | 8/8 | 6/8 at 9–12 px |
+| large `RT2` | 8/8 | 8/8 | 8/8 | 8/8 | 8/8 |
+| factory `RF` | **0/8 at all offsets** | **0/8** | 1–7/8 | 8/8 | 8/8 |
+| air `RAIR` | **0/8 at all offsets** | **0/8** | **0/8** | 1–3/8 | 8/8 |
+
+Causes: (1) the pick tested the ground point, not the drawn mesh — an aircraft drawn
+16 m up projects many pixels away from its ground point at play zooms, and a structure's
+rendered centre likewise misses close-up; (2) no screen-pixel floor, so at strategic zoom
+a small unit's world radius shrank below the icon; (3) strategic icons were not pick
+targets at all (Phase 141 note); (4) ranking was nearest sim centre with no class
+priority, and box select required the centre inside the box. Ground mobiles at play zoom
+only looked fine because the world pick radius had a 2.5 m floor.
+
+**What changed (input / UI only; `RULES_VERSION` / protocol unchanged).**
+- `UnitType.selection_size` from blueprint `SelectionSizeX/Z` (present in 385/400 sampled
+  FA blueprints; fallback `SizeX/Z`); the sim never reads it.
+- `controls::pick_unit_screen`: every candidate is projected where it is drawn
+  (interpolated XZ, terrain + altitude + half mesh height), tested against its projected
+  selection box with a 14 px minimum half-size (`MIN_PICK_HALF_PX`); at strategic zoom
+  the full drawn icon (`IconSpec::drawn_size`, incl. the +4 px selected rim) is the
+  target. Nearest cursor distance wins; mobiles rank before structures; wrecks/props are
+  only consulted by callers when no unit hits, so they cannot steal a unit click. Hover
+  (`update_hover_screen`) runs the identical pick, so hover = click. Right-click unit
+  targets (attack / repair / assist, aircraft included) and attack-move targets resolve
+  through the same screen pick (`issue_right_click_screen`,
+  `issue_left_click_action_screen`); ground orders keep the terrain point.
+- Box select catches a unit when any part of its selection volume overlaps the box.
+- Selection variants: Shift-click toggles a unit in/out; double-click = same type on
+  screen; Ctrl+double-click = same type on the whole map; control groups unchanged
+  (assign / add / recall / double-tap centres). New FA selection keys below.
+- Order feedback was already same-frame (`issue_local` records the pending marker before
+  the world sees the command; overlays draw waypoint/queue lines from the pending
+  tracker); now also asserted by test without stepping the sim. Cursor follows the
+  hovered target (attack = crosshair, repair/assist = copy) on top of the order-mode
+  cursors.
+- Camera: edge scroll, RMB/MMB drag pan, keyboard pan, rotation (Q/E + MMB), reset,
+  follow and the Options → Camera pan/zoom speeds already existed (Phases 62/72/93);
+  covered by a scripted test, no behaviour change. Build placement keeps Phase 145's
+  flush snap untouched.
+
+**Hotkeys vs FA's defaults** (install `lua/keymap/defaultKeyMap.lua`, read directly).
+Already matching: `Esc`, groups `1–0` / `Ctrl+digit` assign / `Shift+digit` append,
+`A` attack, `S` stop, `B` build mode (farust: build factory), `.` cycle engineers,
+speed `Num±`, chat `Enter`. Added with FA's chords: `Ctrl-B` select engineers,
+`Ctrl-X` select all, `Ctrl-Z` same type on map, `Alt+.` select all idle engineers,
+`,` go-to commander, `Ctrl+Shift+A/S/L` select air/naval/land (FA uses these for the
+nearest air/naval factory and `Ctrl-A/S/L` for the classes; farust's `Ctrl-A/S/L`-family
+slots are its Phase 23 order keys — `Ctrl+A` assist, `Ctrl+C` reclaim, `Ctrl+L` load —
+so the class keys sit on the Shift variant and the difference is recorded here).
+Kept farust defaults where FA's chord is taken by an established farust binding:
+order keys are `Ctrl+M/P/A/G/E/C/L/O/N` + the command card (FA: plain `M/P/R/E/I/U/L/O/N`;
+plain letters here are build/produce/orbit), reset camera `R` (FA `V`, taken by replay
+perspective), quicksave `F6` (FA `F3`), score `Tab` (FA `F2`, taken by fog toggle),
+follow `Ctrl+F` (FA `T` track, taken by produce-tank). All are rebindable in Options →
+Keys; new actions have labels in all 11 languages.
+
+**Measured after.** Same scripted clicks through `pick_unit_screen`: 8/8 at every offset
+0–12 px, all 5 zooms, all four classes (isolated worlds so neighbours cannot win the
+nearest contest). Latency: the probe records feedback presented 1 frame after input
+(~16.7 ms at 60 fps; total < 50 ms with the sim tick untouched — markers exist before
+`step_sim`). Tests: `src/pick_tests.rs` (13 tests: hit rate, priority, hover=click,
+shift toggle, double vs Ctrl+double, box overlap, groups, class/idle selection,
+right-click on a drawn aircraft, same-frame feedback, queued-order path, camera,
+FA hotkeys, selection-size fallback), run with and without `FA_PATH=/nonexistent`.
+
+**Open.** The owner's sign-off after playing. Not verified interactively (scripted /
+offscreen only). Wreck/props hover cursor (reclaim-over-wreck with no order mode) and
+FA's plain-letter order keys remain farust's documented divergences above; the
+`Ctrl+Shift+digit` factory-group recall of FA has no farust equivalent.
 
 ### Phase 144 — Explosions & effects II (planned)
 - Weapon impacts, unit deaths and building collapses use FA's emitter blueprints with the

@@ -97,6 +97,15 @@ pub enum Action {
     PingWheel,
     /// Phase 101: campaign transmission log viewer.
     TransmissionLog,
+    /// Phase 143: FA selection keys (`Ctrl-B/X/Z`, `Ctrl+Shift+A/S/L`, `Alt+.`, `,`).
+    SelectEngineers,
+    SelectAllUnits,
+    SelectSameTypeMap,
+    SelectAir,
+    SelectNaval,
+    SelectLand,
+    SelectIdleAll,
+    GotoCommander,
     /// Control group `0..=9`.
     Group(u8),
     /// Camera bookmark `0..4` (save / recall).
@@ -241,6 +250,14 @@ fn build_table() -> Vec<ActionInfo> {
         (A::RangeOverlay, "range_overlay", "Toggle range rings (all units)", Exact, "Ctrl+Shift+R"),
         (A::PingWheel, "ping_wheel", "Ping / marker wheel", Exact, "Alt+Q"),
         (A::TransmissionLog, "transmission_log", "Transmission log", Exact, "Alt+L"),
+        (A::SelectEngineers, "select_engineers", "Select all engineers", Shift, "Ctrl+B"),
+        (A::SelectAllUnits, "select_all_units", "Select all units", Shift, "Ctrl+X"),
+        (A::SelectSameTypeMap, "select_same_map", "Select all of selected type (map)", Shift, "Ctrl+Z"),
+        (A::SelectAir, "select_air", "Select all air units", Shift, "Ctrl+Shift+A"),
+        (A::SelectNaval, "select_naval", "Select all naval units", Shift, "Ctrl+Shift+S"),
+        (A::SelectLand, "select_land", "Select all land units", Shift, "Ctrl+Shift+L"),
+        (A::SelectIdleAll, "select_idle_all", "Select all idle engineers", Shift, "Alt+Period"),
+        (A::GotoCommander, "goto_commander", "Go to commander", Shift, "Comma"),
     ];
     let mut out: Vec<ActionInfo> = fixed
         .iter()
@@ -866,6 +883,14 @@ mod tests {
             A::RangeOverlay,
             A::PingWheel,
             A::TransmissionLog,
+            A::SelectEngineers,
+            A::SelectAllUnits,
+            A::SelectSameTypeMap,
+            A::SelectAir,
+            A::SelectNaval,
+            A::SelectLand,
+            A::SelectIdleAll,
+            A::GotoCommander,
         ];
         v.extend((0..=9).map(A::Group));
         v.extend((0..BOOKMARKS as u8).map(A::BookmarkSave));
@@ -890,6 +915,8 @@ mod tests {
                 A::CasterFollowNext | A::Group(_) | A::BookmarkSave(_) | A::BookmarkRecall(_) | A::CardSlot(_) => {}
                 A::CycleSubgroup | A::EconomyOverlay | A::PingWheel | A::TransmissionLog => {}
                 A::RangeOverlay => {}
+                A::SelectEngineers | A::SelectAllUnits | A::SelectSameTypeMap | A::SelectAir => {}
+                A::SelectNaval | A::SelectLand | A::SelectIdleAll | A::GotoCommander => {}
             }
         }
         v

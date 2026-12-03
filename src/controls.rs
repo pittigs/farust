@@ -559,6 +559,61 @@ pub fn next_perspective(cur: Option<ArmyId>, armies: &[ArmyId]) -> Option<ArmyId
     }
 }
 
+/// Phase 143: minimum pick half-size in screen pixels. A click up to 12 px from a unit's
+/// rendered centre must still hit it at any zoom (FA keeps small units clickable).
+pub const MIN_PICK_HALF_PX: f32 = 14.0;
+
+/// Phase 143: rendered pick centre of a unit in world metres: interpolated XZ, terrain
+/// height plus sim altitude (aircraft are picked where they fly, not at their shadow),
+/// plus half the mesh height so the centre matches what is drawn.
+pub fn unit_pick_center(session: &PlaySession, scmap: &ScMap, u: &crate::skirmish::Unit) -> [f32; 3] {
+    let scale = SCALE as f32;
+    let interp = session.interp.borrow();
+    let v = interp.unit_visual(u);
+    let ty = sample_terrain_y(scmap, v.xz[0], v.xz[1]);
+    let half_h = session.world.catalog().get(&u.type_id).map(|t| (t.size[1] as f32 / scale) * 0.5).unwrap_or(0.5);
+    [v.xz[0], ty + v.altitude + half_h.max(0.2), v.xz[1]]
+}
+
+/// Phase 143: pick half-size (px) of a unit at `camera`: its blueprint selection box
+/// projected to pixels, floored at [`MIN_PICK_HALF_PX`], and at strategic zoom at least
+/// the full drawn strategic icon.
+pub fn unit_pick_half_px(
+    session: &PlaySession,
+    camera: &OrbitCamera,
+    scmap: &ScMap,
+    u: &crate::skirmish::Unit,
+    w: f32,
+    h: f32,
+) -> f32 {
+    let scale = SCALE as f32;
+    let c = unit_pick_center(session, scmap, u);
+    let Some((cx, cy)) = project_to_screen(camera, c, w, h) else {
+        return MIN_PICK_HALF_PX;
+    };
+    let half_world = session
+        .world
+        .catalog()
+        .get(&u.type_id)
+        .map(|t| (t.selection_size[0].max(t.selection_size[1]) as f32 / scale) * 0.5)
+        .unwrap_or_else(|| (u.radius as f32 / scale).max(0.25));
+    let mut best = MIN_PICK_HALF_PX;
+    for off in [[half_world, 0.0, 0.0], [0.0, 0.0, half_world]] {
+        if let Some((px, py)) = project_to_screen(camera, [c[0] + off[0], c[1], c[2] + off[2]], w, h) {
+            best = best.max((px - cx).hypot(py - cy));
+        }
+    }
+    if camera.distance >= crate::strategic_icons::FA_ICON_FADE_IN_ZOOM
+        && let Some(t) = session.world.catalog().get(&u.type_id)
+    {
+        let spec = crate::strategic_icons::parse_name(&t.strategic_icon)
+            .unwrap_or_else(|| crate::strategic_icons::classify(t, None));
+        let (iw, ih) = spec.drawn_size(session.selected.contains(&u.id));
+        best = best.max(iw.max(ih) * 0.5);
+    }
+    best
+}
+
 /// Projects a world point to pixel coordinates; `None` if behind the camera.
 pub fn project_to_screen(camera: &OrbitCamera, p: [f32; 3], width: f32, height: f32) -> Option<(f32, f32)> {
     let m = camera.view_proj_matrix();
@@ -570,6 +625,58 @@ pub fn project_to_screen(camera: &OrbitCamera, p: [f32; 3], width: f32, height: 
     }
     let (nx, ny) = (x / w, y / w);
     Some(((nx + 1.0) * 0.5 * width, (1.0 - ny) * 0.5 * height))
+}
+
+/// Phase 143: screen-space pick (FA behaviour). Candidates are tested where they are
+/// drawn (aircraft at altitude, strategic icons at full drawn size), each with a
+/// [`MIN_PICK_HALF_PX`] floor. Among overlaps the nearest cursor distance wins, with
+/// mobile units before structures (structures before nothing else here; wrecks/props
+/// are resolved by callers only when no unit hits, so they can never steal a unit
+/// click). `army_filter` / `hostile_to` mirror `Skirmish::unit_at`.
+#[allow(clippy::too_many_arguments)] // pick context: session, camera, map, cursor, viewport, filters
+pub fn pick_unit_screen(
+    session: &PlaySession,
+    camera: &OrbitCamera,
+    scmap: &ScMap,
+    cursor_px: (f32, f32),
+    width: f32,
+    height: f32,
+    army_filter: Option<ArmyId>,
+    hostile_to: Option<ArmyId>,
+) -> Option<UnitId> {
+    let world = &session.world;
+    let mut best: Option<(u8, f32, UnitId)> = None;
+    for u in world.units() {
+        if !u.alive || u.carried_by.is_some() {
+            continue;
+        }
+        if army_filter.is_some_and(|a| u.army != a) {
+            continue;
+        }
+        if hostile_to.is_some_and(|ha| !world.are_enemies(ha, u.army)) {
+            continue;
+        }
+        let c = unit_pick_center(session, scmap, u);
+        let Some((sx, sy)) = project_to_screen(camera, c, width, height) else {
+            continue;
+        };
+        let d = (sx - cursor_px.0).hypot(sy - cursor_px.1);
+        let half = unit_pick_half_px(session, camera, scmap, u, width, height);
+        if d > half {
+            continue;
+        }
+        let prio: u8 = if u.role.is_structure() { 1 } else { 0 };
+        let better = match best {
+            None => true,
+            Some((bp, bd, bid)) => {
+                prio < bp || (prio == bp && (d < bd - 0.01 || ((d - bd).abs() <= 0.01 && u.id < bid)))
+            }
+        };
+        if better {
+            best = Some((prio, d, u.id));
+        }
+    }
+    best.map(|(_, _, id)| id)
 }
 
 // ---------------------------------------------------------------------------
@@ -671,35 +778,126 @@ impl PlaySession {
         self.status_banner = format!("Selected {} x {tid}", self.selected.len());
     }
 
-    /// Handles a plain LMB click (no active mode): double-click / Ctrl+click select-same-type,
-    /// otherwise ordinary pick.
+    /// Phase 143: select all own units sharing `unit`'s type on the whole map
+    /// (FA `Ctrl+Z` / Ctrl+double-click).
+    pub fn select_same_type_map(&mut self, unit: UnitId, additive: bool) {
+        let Some(tid) = self.world.unit(unit).filter(|u| u.army == self.human_army).map(|u| u.type_id.clone()) else {
+            return;
+        };
+        let hits: Vec<UnitId> =
+            self.world.units().filter(|u| u.army == self.human_army && u.type_id == tid).map(|u| u.id).collect();
+        self.merge_selection(hits, additive);
+        self.status_banner = format!("Selected {} x {tid} (map)", self.selected.len());
+    }
+
+    /// Phase 143: merge `hits` into the selection (`additive`) or replace it.
+    pub fn merge_selection(&mut self, hits: Vec<UnitId>, additive: bool) {
+        if !additive {
+            self.selected = hits;
+        } else if self.selected.len() + hits.len() > 16 {
+            let mut seen: std::collections::HashSet<UnitId> = self.selected.iter().copied().collect();
+            for id in hits {
+                if seen.insert(id) {
+                    self.selected.push(id);
+                }
+            }
+        } else {
+            for id in hits {
+                if !self.selected.contains(&id) {
+                    self.selected.push(id);
+                }
+            }
+        }
+    }
+
+    /// Phase 143: select every own idle engineer (FA `select_idle_engineer`, all).
+    pub fn select_idle_engineers(&mut self, additive: bool) {
+        let hits = self.idle_engineers();
+        self.merge_selection(hits, additive);
+        self.status_banner = format!("Selected {} idle engineers", self.selected.len());
+    }
+
+    /// Phase 143: select all own engineers (FA `Ctrl-B`).
+    pub fn select_engineers(&mut self, additive: bool) {
+        let hits: Vec<UnitId> = self
+            .world
+            .units()
+            .filter(|u| u.army == self.human_army && u.role == Role::Engineer && u.drone_of.is_none())
+            .map(|u| u.id)
+            .collect();
+        self.merge_selection(hits, additive);
+        self.status_banner = format!("Selected {} engineers", self.selected.len());
+    }
+
+    /// Phase 143: select all own units (FA `Ctrl-X`).
+    pub fn select_all_units(&mut self, additive: bool) {
+        let hits: Vec<UnitId> =
+            self.world.units().filter(|u| u.army == self.human_army && u.carried_by.is_none()).map(|u| u.id).collect();
+        self.merge_selection(hits, additive);
+        self.status_banner = format!("Selected {} units", self.selected.len());
+    }
+
+    /// Phase 143: select all own units of one domain class (FA `Ctrl-A/S/L`: air/naval/land).
+    pub fn select_class(&mut self, domain: crate::flowfield::NavDomain, additive: bool) {
+        let hits: Vec<UnitId> = self
+            .world
+            .units()
+            .filter(|u| u.army == self.human_army && u.domain == domain && u.carried_by.is_none())
+            .map(|u| u.id)
+            .collect();
+        self.merge_selection(hits, additive);
+        self.status_banner = format!("Selected {} units", self.selected.len());
+    }
+
+    /// Handles a plain LMB click (no active mode): screen-space pick (Phase 143);
+    /// double-click = same type on screen, Ctrl+double-click = same type on map,
+    /// Shift-click on a selected unit removes it (FA toggle).
     #[allow(clippy::too_many_arguments)] // click context: point, modifiers, time, camera and viewport for the screen-space pick
     pub fn click_select(
         &mut self,
-        world_xz: (i64, i64),
+        cursor_px: (f32, f32),
         shift: bool,
         ctrl: bool,
-        pick_radius: i64,
         now: f64,
         camera: &OrbitCamera,
         scmap: &ScMap,
         width: f32,
         height: f32,
     ) {
-        let hit = self.world.unit_at(world_xz, pick_radius, Some(self.human_army), None);
+        let hit = pick_unit_screen(self, camera, scmap, cursor_px, width, height, Some(self.human_army), None);
         let double = match (hit, self.ui.last_click) {
             (Some(h), Some(c)) => c.unit == h && now - c.at <= DOUBLE_TAP_SECS && now >= c.at,
             _ => false,
         };
-        if let Some(h) = hit
-            && (ctrl || double)
-        {
-            self.select_same_type_visible(h, camera, scmap, width, height, shift);
-            self.ui.last_click = None;
-            return;
+        if let Some(h) = hit {
+            if ctrl && double {
+                self.select_same_type_map(h, shift);
+                self.ui.last_click = None;
+                return;
+            }
+            if ctrl || double {
+                self.select_same_type_visible(h, camera, scmap, width, height, shift);
+                // A first Ctrl+click still arms the double-click timer so a second
+                // Ctrl+click within it becomes Ctrl+double (same type on map).
+                self.ui.last_click = if ctrl && !double { Some(ClickRecord { unit: h, at: now }) } else { None };
+                return;
+            }
         }
         self.ui.last_click = hit.map(|unit| ClickRecord { unit, at: now });
-        self.select_at(world_xz, shift, pick_radius);
+        if shift {
+            if let Some(h) = hit {
+                if self.selected.contains(&h) {
+                    self.selected.retain(|&id| id != h);
+                } else {
+                    self.selected.push(h);
+                }
+            }
+        } else {
+            self.selected.clear();
+            if let Some(h) = hit {
+                self.selected.push(h);
+            }
+        }
     }
 
     pub fn idle_engineers(&self) -> Vec<UnitId> {
@@ -1673,6 +1871,160 @@ impl PlaySession {
         self.ui.hover_unit = new;
         changed
     }
+
+    /// Phase 143: hover uses the exact screen-space pick a click would use, so the
+    /// highlighted unit is always the one a click would select (own-army filter of
+    /// `click_select` is the only difference for enemy hover: hover shows any army).
+    pub fn update_hover_screen(
+        &mut self,
+        camera: &OrbitCamera,
+        scmap: &ScMap,
+        cursor_px: Option<(f32, f32)>,
+        width: f32,
+        height: f32,
+    ) -> bool {
+        let viewer = self.fog_viewer();
+        let new = cursor_px.and_then(|px| pick_unit_screen(self, camera, scmap, px, width, height, None, None)).filter(
+            |&id| {
+                viewer.is_none_or(|v| {
+                    self.world.unit(id).is_some_and(|u| self.world.intel_visibility(v, u) == IntelVisibility::Visible)
+                })
+            },
+        );
+        let changed = new != self.ui.hover_unit;
+        self.ui.hover_unit = new;
+        changed
+    }
+
+    /// Phase 143: right-click resolved against the unit actually under the cursor
+    /// (screen pick: attack / repair / assist, incl. aircraft at altitude). Returns
+    /// `true` when a unit target consumed the click; `false` lets the caller fall
+    /// back to the ground order (move / reclaim / rally) at `world_xz`.
+    pub fn issue_right_click_screen(
+        &mut self,
+        camera: &OrbitCamera,
+        scmap: &ScMap,
+        cursor_px: (f32, f32),
+        width: f32,
+        height: f32,
+        queue: bool,
+    ) -> bool {
+        if self.build_mode.is_some() || self.attack_move_mode || self.ui.unload_mode || self.ui.order_mode.is_some() {
+            self.build_mode = None;
+            self.clear_order_mode();
+            self.status_banner = "Cancelled active mode".to_string();
+            return true;
+        }
+        if self.selected.is_empty() {
+            return false;
+        }
+        let Some(target) = pick_unit_screen(self, camera, scmap, cursor_px, width, height, None, None) else {
+            return false;
+        };
+        let Some(tu) = self.world.unit(target).map(|u| (u.army, u.hp, u.max_hp, u.role)) else {
+            return false;
+        };
+        let mut mobiles = Vec::new();
+        let mut builders = Vec::new();
+        for &id in &self.selected.clone() {
+            let Some(u) = self.world.unit(id) else { continue };
+            if u.army != self.human_army {
+                continue;
+            }
+            if u.speed > 0 {
+                mobiles.push(id);
+            }
+            if u.role.is_builder() {
+                builders.push(id);
+            }
+        }
+        if self.world.are_enemies(self.human_army, tu.0) {
+            if mobiles.is_empty() {
+                return false;
+            }
+            self.issue_local(Command::Attack { units: mobiles, target, queue });
+            self.status_banner = format!("Attack target #{target}");
+            return true;
+        }
+        if tu.0 == self.human_army && !builders.is_empty() {
+            if tu.1 < tu.2 {
+                self.issue_local(Command::Repair { units: builders, target, queue });
+                self.status_banner = format!("Repairing #{target}");
+                return true;
+            }
+            if tu.3 == Role::Factory || tu.3.is_builder() {
+                self.issue_local(Command::Assist { units: builders, target, queue });
+                self.status_banner = format!("Assisting #{target}");
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Phase 143: left-click action with the order target resolved on screen (aircraft
+    /// at altitude, icons at strategic zoom); ground orders keep the terrain point.
+    #[allow(clippy::too_many_arguments)]
+    pub fn issue_left_click_action_screen(
+        &mut self,
+        cursor_px: (f32, f32),
+        world_xz: (i64, i64),
+        queue: bool,
+        pick_radius: i64,
+        camera: &OrbitCamera,
+        scmap: &ScMap,
+        width: f32,
+        height: f32,
+    ) -> bool {
+        if self.attack_move_mode {
+            let enemy = pick_unit_screen(self, camera, scmap, cursor_px, width, height, None, Some(self.human_army));
+            if let Some(target) = enemy {
+                let units: Vec<UnitId> = self
+                    .selected
+                    .iter()
+                    .copied()
+                    .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.speed > 0))
+                    .collect();
+                if !units.is_empty() {
+                    self.issue_local(Command::Attack { units, target, queue });
+                    self.status_banner = format!("Attack target #{target}");
+                    if !queue {
+                        self.attack_move_mode = false;
+                    }
+                    return true;
+                }
+            }
+        }
+        self.issue_left_click_action(world_xz, queue, pick_radius)
+    }
+
+    /// Phase 143: what a right-click on the hovered target would do (cursor context).
+    pub fn hover_context(&self) -> HoverContext {
+        let Some(id) = self.ui.hover_unit else {
+            return HoverContext::None;
+        };
+        let Some(u) = self.world.unit(id) else {
+            return HoverContext::None;
+        };
+        if self.world.are_enemies(self.human_army, u.army) {
+            return HoverContext::Attack;
+        }
+        if u.army == self.human_army && u.hp < u.max_hp {
+            return HoverContext::Repair;
+        }
+        if u.army == self.human_army {
+            return HoverContext::Assist;
+        }
+        HoverContext::None
+    }
+}
+
+/// Phase 143: right-click context of the hovered unit (drives the OS cursor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoverContext {
+    None,
+    Attack,
+    Repair,
+    Assist,
 }
 
 pub fn fmt_ticks(t: u64) -> String {
