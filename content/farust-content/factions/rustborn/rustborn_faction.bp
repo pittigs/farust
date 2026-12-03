@@ -88,8 +88,9 @@ FactionBlueprint {
     Ai = {
         OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
-        -- Phase 127: a Junk Yard refining next to the Tappers (+25 % mass, see Adjacency).
-        AdjacencyFill = { { Giver = 'rustborn_junk_yard', Receiver = 'Extractor', MinTier = 1, MaxPerReceiver = 1, MinIncome = 8 } },
+        -- Phase 127: this faction's AI profile knobs, and knobs it switches to on what it has seen.
+        Profile = { },
+        React = { },
         -- Counter-battery: the Slag Mortar is built only when enemy artillery is observed.
         CounterBattery = { MinDps = 25, FullDps = 60, Weight = 22, Units = { 'rustborn_slag_mortar' } },
         -- Salvage play: share of engineers salvaging first, extra salvage engineers, haulers.

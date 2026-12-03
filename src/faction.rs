@@ -116,6 +116,18 @@ pub struct AdjacencyFill {
     pub min_income: i64,
 }
 
+/// Phase 127 AI table: profile knobs a content faction's AI plays with once an observation holds
+/// (see [`FactionDef::ai_react`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiReact {
+    /// Strongest enemy mobile artillery seen (DPS per unit) at least this (0 = always).
+    pub min_enemy_arty_dps: i32,
+    /// ... and at most this (`i32::MAX` = no upper bound).
+    pub max_enemy_arty_dps: i32,
+    /// AI profile knobs (`data/ai/*.profile` keys) and their values.
+    pub knobs: Vec<(String, i64)>,
+}
+
 /// Phase 124 biomass rule (Verdant Bloom): ground layer spread by blueprint
 /// `FactionLayers.BiomassRadius` sources. Own units on it regenerate, enemies are slowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -600,6 +612,14 @@ pub struct FactionDef {
     /// role (highest tier first) until each has `MaxPerReceiver` of them, once the army earns
     /// `MinIncome` mass per second and is not stalling on mass. Empty for the FA factions.
     pub adjacency_fill: Vec<AdjacencyFill>,
+    /// Phase 127: `Ai.Profile = { <knob> = value, .. }` — AI profile knobs (the keys of
+    /// `data/ai/*.profile`, e.g. `attack_ratio`, `fac_t2_income`) this faction's AI plays with
+    /// instead of the difficulty's values, and `Ai.React = { { EnemyArtilleryDps = { MIN, MAX },
+    /// Profile = { .. } }, .. }` — knobs that apply on top while the strongest enemy mobile
+    /// artillery seen lies in `[MIN, MAX]` DPS per unit (the AI adapting to what it saw, never to
+    /// the enemy's faction key; later rules win). Empty for the FA factions.
+    pub ai_profile: Vec<(String, i64)>,
+    pub ai_react: Vec<AiReact>,
     /// FNV-1a of the definition's source (and its mod's content hash).
     pub content_hash: u64,
 }
@@ -1071,6 +1091,59 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
             .collect::<Result<Vec<_>, _>>()?,
         None => Vec::new(),
     };
+    let knobs = |t: &Value, what: &str| -> Result<Vec<(String, i64)>, String> {
+        let Value::Table { entries, .. } = t else {
+            return Err(err(format!("{what} must be a table")));
+        };
+        let probe = crate::skirmish_ai::Profile::of(crate::skirmish_ai::Difficulty::Normal);
+        let mut out = Vec::new();
+        for e in entries {
+            let k = e.key.as_deref().unwrap_or("");
+            if probe.knob(k).is_none() {
+                return Err(err(format!("{what}: unknown AI profile key '{k}'")));
+            }
+            let v = match &e.value {
+                Value::Bool(b) => i64::from(*b),
+                Value::Number(n) => n.round() as i64,
+                _ => return Err(err(format!("{what}.{k}: number or boolean"))),
+            };
+            out.push((k.to_string(), v));
+        }
+        Ok(out)
+    };
+    let ai_profile = match ai.and_then(|a| a.get("Profile")) {
+        Some(t) => knobs(t, "Ai.Profile")?,
+        None => Vec::new(),
+    };
+    let ai_react = match ai.and_then(|a| a.get("React")) {
+        Some(l) => l
+            .table_list()
+            .into_iter()
+            .map(|r| {
+                let (lo, hi) = match r.get("EnemyArtilleryDps") {
+                    Some(Value::Number(n)) => (*n, f64::from(i32::MAX)),
+                    Some(t @ Value::Table { .. }) => {
+                        let v: Vec<f64> = match t {
+                            Value::Table { entries, .. } => entries
+                                .iter()
+                                .filter_map(|e| if let Value::Number(n) = e.value { Some(n) } else { None })
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        (v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(f64::from(i32::MAX)))
+                    }
+                    _ => (0.0, f64::from(i32::MAX)),
+                };
+                let p = r.get("Profile").ok_or_else(|| err("Ai.React: rule without Profile".into()))?;
+                Ok(AiReact {
+                    min_enemy_arty_dps: lo.round() as i32,
+                    max_enemy_arty_dps: hi.min(f64::from(i32::MAX)).round() as i32,
+                    knobs: knobs(p, "Ai.React.Profile")?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+        None => Vec::new(),
+    };
     let opening_factory = match ai.and_then(|a| a.get("OpeningFactory")) {
         Some(l) => l.string_list().iter().map(|s| parse_factory_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
         None => base.map(|b| b.opening_factory.clone()).unwrap_or_default(),
@@ -1112,6 +1185,8 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         salvage_ai,
         adjacency,
         adjacency_fill,
+        ai_profile,
+        ai_react,
         content_hash: h,
     })
 }

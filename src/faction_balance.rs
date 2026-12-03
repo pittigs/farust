@@ -385,10 +385,25 @@ pub fn composition_report(
             let mut a1 = who.ai(1);
             let mut built: Built = [BTreeMap::new(), BTreeMap::new()];
             let mut last = w.units().map(|u| u.id).max().unwrap_or(0);
+            let mut snap = [[0i64; 2]; 2];
             while w.tick() < max_ticks && w.result().is_none() {
                 a0.think(&mut w);
                 a1.think(&mut w);
                 w.step();
+                // Army value (mobile combat mass alive) of both sides 30-60 s before the end
+                // (a commander kill removes the loser's army).
+                if w.tick().is_multiple_of(300) {
+                    let mut army = [0i64; 2];
+                    for u in
+                        w.units().filter(|u| u.alive && u.speed > 0 && !u.weapons.is_empty() && (u.army as usize) < 2)
+                    {
+                        if u.role != crate::skirmish::Role::Commander {
+                            army[u.army as usize] +=
+                                w.catalog().get(&u.type_id).map(|t| t.cost_mass / crate::sim::SCALE).unwrap_or(0);
+                        }
+                    }
+                    snap = [snap[1], army];
+                }
                 if w.tick().is_multiple_of(10) {
                     let mut hi = last;
                     for u in w.units().filter(|u| u.id > last) {
@@ -417,15 +432,26 @@ pub fn composition_report(
                     a.2 += u.adj.mass_prod_ppm - crate::skirmish::ADJ_PPM;
                 }
             }
-            Ok::<_, String>((built, won, w.tick(), adj))
+            let army = snap[0];
+            let mine = army[side as usize];
+            let theirs = army[1 - side as usize];
+            Ok::<_, String>((built, won, w.tick(), adj, (mine, theirs)))
         })
         .into_iter()
         .collect::<Result<Vec<_>, String>>()?;
         let mut per: [BTreeMap<String, u32>; 2] = [BTreeMap::new(), BTreeMap::new()];
         let mut wins = 0;
         let mut adj_sum = [(0u32, 0u32, 0i64); 2];
-        for (g, (built, won, _, adj)) in games.iter().zip(&res) {
+        let (mut lost_ahead, mut lost_n, mut won_behind) = (0u32, 0u32, 0u32);
+        for (g, (built, won, _, adj, (mine, theirs))) in games.iter().zip(&res) {
             wins += u32::from(*won == Some(true));
+            if *won == Some(false) {
+                lost_n += 1;
+                lost_ahead += u32::from(*mine > *theirs);
+            }
+            if *won == Some(true) && *mine < *theirs {
+                won_behind += 1;
+            }
             for side in 0..2 {
                 let me = if (g.factions.0 == fi) == (side == 0) { 0 } else { 1 };
                 adj_sum[me].0 += adj[side].0;
@@ -438,7 +464,7 @@ pub fn composition_report(
         }
         let n = games.len().max(1) as f64;
         println!(
-            "composition: {} vs {key} ({} games, tested faction won {wins})",
+            "composition: {} vs {key} ({} games, tested faction won {wins}; lost {lost_ahead} of {lost_n} losses with the bigger army alive, won {won_behind} with the smaller)",
             catalog.factions[fi].key,
             games.len()
         );

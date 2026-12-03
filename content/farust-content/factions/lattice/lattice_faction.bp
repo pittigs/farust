@@ -110,6 +110,9 @@ FactionBlueprint {
     Ai = {
         OpeningAcu = { 'LandFactory', 'RootNode', 'Pgen', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
+        -- Phase 127: this faction's AI profile knobs, and knobs it switches to on what it has seen.
+        Profile = { },
+        React = { },
         -- Phase 127: Node Pylons linked to T2+ Siphons (+10 % mass each, see Adjacency).
         AdjacencyFill = { { Giver = 'lattice_node_pylon', Receiver = 'Extractor', MinTier = 2, MaxPerReceiver = 2, MinIncome = 12 } },
         -- Counter-battery: Focus Drones / Lancets once enemy artillery of at least 13 DPS per unit

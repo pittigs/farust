@@ -1622,7 +1622,23 @@ impl Smart {
             self.initialize(w);
         }
         self.adapt(w);
-        let p = self.personality.apply(self.profile());
+        let mut p = self.personality.apply(self.profile());
+        // Phase 127: a content faction's own AI knobs (`Ai.Profile`) and its reactions to
+        // what it has seen (`Ai.React`); FA factions declare none.
+        if let Some(def) = f.def.as_ref() {
+            for (k, val) in &def.ai_profile {
+                let _ = p.set_knob(k, *val);
+            }
+            for r in def.ai_react.iter().filter(|r| {
+                self.enemy_arty_dps >= r.min_enemy_arty_dps
+                    && self.enemy_arty_dps <= r.max_enemy_arty_dps
+                    && (self.enemy_arty_dps > 0 || r.min_enemy_arty_dps <= 0)
+            }) {
+                for (k, val) in &r.knobs {
+                    let _ = p.set_knob(k, *val);
+                }
+            }
+        }
         if (p.navy || p.air_ctl == 1) && self.sea.is_none() {
             self.sea = Some(navy::Sea::chart(w, self.army, self.tm()));
         }
@@ -1898,7 +1914,7 @@ impl Smart {
         self.enemy_air_seen = ai_threat::decay(self.enemy_air_seen, dt, 6_000).max(air_now);
         self.enemy_def_seen = ai_threat::decay(self.enemy_def_seen, dt, 6_000).max(def_now);
         // Phase 124: strongest enemy artillery seen (factions with `Ai.CounterBattery`).
-        if v.f.def.as_ref().is_some_and(|d| d.counter_battery.is_some()) {
+        if v.f.def.as_ref().is_some_and(|d| d.counter_battery.is_some() || !d.ai_react.is_empty()) {
             for c in v.contacts.iter().filter(|c| !c.structure && !c.air && !c.naval) {
                 if let Some(t) = w.unit(c.id).and_then(|u| w.catalog().get(&u.type_id)).filter(|t| is_artillery(t)) {
                     let dps: i64 = t
