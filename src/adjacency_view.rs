@@ -299,7 +299,7 @@ pub fn append_link(
         let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
         let a = p(g.0 + dx * t0, g.1 + dz * t0);
         let b = p(g.0 + dx * t1, g.1 + dz * t1);
-        append_beam(verts, indices, a, b, w * 1.9, halo);
+        append_beam(verts, indices, a, b, w * 1.6, halo);
         append_beam(verts, indices, [a[0], a[1] + 0.02, a[2]], [b[0], b[1] + 0.02, b[2]], w * 0.55, core);
     }
     // Nodes: a flat bar plus a crossing one (reads as a node at every zoom); receiver 1.6× larger.
@@ -1048,27 +1048,104 @@ fn snapshots(game_dir: &Path, map_id: &str, out: &Path, size: (u32, u32)) -> Res
         let rpos = w.snap_build_pos(&rt, ap.x + 20 * SCALE, ap.y + 4 * SCALE);
         let rid = w.spawn_unit(0, &rt, rpos).ok_or_else(|| format!("cannot spawn {rt}"))?;
         let mut placed = 0;
-        for (p, ok) in w.adjacency_ring_slots(rid, &gt) {
+        let mut giver_sum = (0i64, 0i64);
+        // Camera-facing side first (the snapshot camera looks from +z): south, then east / west.
+        let mut slots = w.adjacency_ring_slots(rid, &gt);
+        slots.sort_by_key(|&((x, z), _)| (std::cmp::Reverse(z), (x - rpos.0).abs()));
+        for (p, ok) in slots {
             if placed >= sc.count {
                 break;
             }
             if ok && w.spawn_unit(0, &gt, p).is_some() {
                 placed += 1;
+                giver_sum = (giver_sum.0 + p.0, giver_sum.1 + p.1);
             }
         }
-        w.step();
+        // A factory receiver produces engineers, so the economy bar shows the saving (ADJ+).
+        if w.unit(rid).is_some_and(|u| u.role.is_factory()) {
+            w.issue(0, crate::skirmish::Command::Produce { factory: rid, unit_type: f.engineer.clone(), count: 5 });
+        }
+        for _ in 0..3 * TICK_HZ {
+            let (m, e) = w.army(0).map_or((0, 0), |a| (a.mass_cap, a.energy_cap));
+            w.bench_set_resources(0, m, e);
+            w.step();
+        }
         let mut s = PlaySession::new(w, 0, false, 1);
         s.ais.clear();
         s.selected = vec![rid];
         let aspect = size.0 as f32 / size.1 as f32;
         let mut cam = crate::play::initial_army_camera(&s.world, &map.scmap, 0, aspect);
-        let (cx, cz) = (rpos.0 as f32 / SCALE as f32, rpos.1 as f32 / SCALE as f32);
+        // Frame both: aim between the receiver and the givers' centre (they sit on its
+        // camera-facing side), distance from the two box widths.
+        let width_m = |t: &str| s.world.catalog().get(t).map_or(2.0, |t| t.box_size().0 as f32 / SCALE as f32);
+        let span = width_m(&rt) + width_m(&gt);
+        let n = placed.max(1) as i64;
+        let mid = if placed > 0 { ((rpos.0 + giver_sum.0 / n) / 2, (rpos.1 + giver_sum.1 / n) / 2) } else { rpos };
+        let (cx, cz) = (mid.0 as f32 / SCALE as f32, mid.1 as f32 / SCALE as f32);
         cam.target = [cx, sample_terrain_y(&map.scmap, cx, cz), cz];
-        cam.distance = 34.0;
+        cam.distance = (8.0 + 0.9 * span).max(14.0);
+        cam.min_distance = cam.min_distance.min(10.0);
         let path = out.join(sc.file);
         crate::play::render_skirmish_snapshot(Some(game_dir), &s, &map, &meshes, size.0, size.1, &path, Some(cam))?;
         println!("{} ({gt} x{placed} -> {rt}): {}", path.display(), unit_view_lines(&s.world, rid).join(" | "));
     }
+    // The ghost text is small: render that one a little larger.
+    ghost_snapshot(game_dir, &cat, &map, &meshes, out, (size.0 * 5 / 4, size.1 * 5 / 4))
+}
+
+/// The placement ghost: UEF land factory producing, ACU in T1 power generator build mode with
+/// the cursor 0.7 m beyond the flush spot east of the factory — the ghost snaps flush, the link
+/// is drawn and the text names the receiver and the saving now.
+fn ghost_snapshot(
+    game_dir: &Path,
+    cat: &crate::skirmish::Catalog,
+    map: &crate::skirmish::MapContext,
+    meshes: &crate::play::UnitMeshCache,
+    out: &Path,
+    size: (u32, u32),
+) -> Result<(), String> {
+    let fi = cat.faction_index("uef").ok_or("uef")?;
+    let mut w = Skirmish::on_map(cat.clone(), map, &[(0, fi), (1, fi)], 7)?;
+    let f = w.faction(0).cloned().ok_or("faction")?;
+    let acu = w.commander_of(0).ok_or("ACU")?.id;
+    let ap = w.commander_of(0).ok_or("ACU")?.pos;
+    let fpos = w.snap_build_pos(&f.factory, ap.x + 20 * SCALE, ap.y + 4 * SCALE);
+    let fac = w.spawn_unit(0, &f.factory, fpos).ok_or("factory")?;
+    w.issue(0, crate::skirmish::Command::Produce { factory: fac, unit_type: f.engineer.clone(), count: 5 });
+    for _ in 0..3 * TICK_HZ {
+        let (m, e) = w.army(0).map_or((0, 0), |a| (a.mass_cap, a.energy_cap));
+        w.bench_set_resources(0, m, e);
+        w.step();
+    }
+    let fb = w.unit(fac).ok_or("factory")?.footprint_box();
+    let mut s = PlaySession::new(w, 0, false, 1);
+    s.ais.clear();
+    s.selected = vec![acu];
+    s.build_mode = Some(f.generator.clone());
+    let phx = s.world.catalog().get(&f.generator).ok_or("pgen")?.box_half().0;
+    let aim = (fb.x1 + phx + 700, (fb.z0 + fb.z1) / 2 + 300);
+    let (ax, az) = (aim.0 as f32 / SCALE as f32, aim.1 as f32 / SCALE as f32);
+    let ay = sample_terrain_y(&map.scmap, ax, az);
+    s.hover_world = Some([ax, ay, az]);
+    let aspect = size.0 as f32 / size.1 as f32;
+    let mut cam = crate::play::initial_army_camera(&s.world, &map.scmap, 0, aspect);
+    // Aim point left of / above the screen centre so the cursor text clears the HUD panels.
+    let (cx, cz) = (ax + 4.0, az + 2.5);
+    cam.target = [cx, sample_terrain_y(&map.scmap, cx, cz), cz];
+    cam.distance = 20.0;
+    cam.min_distance = cam.min_distance.min(10.0);
+    cam.set_aspect(size.0, size.1);
+    // The cursor sits on the aim point (projected), so the HUD draws the ghost text there.
+    let m = cam.view_proj_matrix();
+    let clip: [f32; 4] = std::array::from_fn(|r| m[0][r] * ax + m[1][r] * ay + m[2][r] * az + m[3][r]);
+    if clip[3] > 0.0 {
+        let (nx, ny) = (clip[0] / clip[3], clip[1] / clip[3]);
+        s.ui.cursor_px = Some(((nx * 0.5 + 0.5) * size.0 as f32, (0.5 - ny * 0.5) * size.1 as f32));
+    }
+    let path = out.join("uef_ghost_t1pgen_landfactory.png");
+    crate::play::render_skirmish_snapshot(Some(game_dir), &s, map, meshes, size.0, size.1, &path, Some(cam))?;
+    let (per_site, _) = s.build_adjacency_preview(aim, &f.generator);
+    println!("{} (ghost): {}", path.display(), placement_lines(&s.world, &f.generator, &per_site).join(" / "));
     Ok(())
 }
 
