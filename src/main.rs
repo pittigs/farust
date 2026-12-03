@@ -46,6 +46,7 @@ mod gpu_ctx;
 mod gpu_cull;
 mod gpu_particles;
 mod graphics_bench;
+mod ground_audit;
 mod hpath;
 mod http_fetch;
 mod hud;
@@ -517,6 +518,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "loc-coverage" => loc::cmd_loc_coverage(args),
         "gamepad" => gamepad::cmd_gamepad(args),
         "colorblind-audit" => colorblind::cmd_colorblind_audit(args),
+        "ground-audit" => ground_audit::cmd_ground_audit(args),
         "mods" => mods::cmd_mods(args),
         "mod" => mod_index::cmd_mod(args),
         "platform" => platform::cmd_platform(),
