@@ -21,6 +21,23 @@ of every phase are in `docs/PLAN.md`.
   a teleport cue before the enhance fallback, air-layer impacts try an air cue.
   10-minute AI match mix rendered offline (peak −4.0 dBFS, 0 clipped, hash identical
   muted vs unmuted).
+- **Phase 147: playtest feedback capture** (UI only; no sim, replay or protocol
+  change). Pressing F9 in a match opens a one-line note box (single player
+  pauses while typing, multiplayer keeps running); Enter files a report under
+  `<user data dir>/playtest/<UTC timestamp>-<n>/` with the frame as seen
+  (`shot.png`, HUD included), `report.json` (note, tick, map, factions, seed,
+  camera, selection, hovered unit/panel, cursor, window, UI scale, settings,
+  build, rules/protocol versions) and the match replay so far. Saving runs on
+  a background thread and confirms with a toast; a full or read-only disk
+  shows the error instead of crashing the match. Quickload moved from F9 to
+  Shift+F9. New `farust playtest list [--open]|show|export|close|reopen|open`
+  commands; `open ID --snapshot OUT.png` re-simulates the report's replay to
+  its tick headless with the shader clock pinned and renders the same frame
+  (the CLI also prints the pixel difference against the saved shot). The main
+  menu shows the number of open reports with a list screen (thumbnail, open
+  at that moment, mark closed, delete); the post-game score screen prompts
+  "Anything wrong?" and lists the match's reports. `docs/PLAYTEST.md` is the
+  export target.
 
 - **Phase 142 follow-up** (UI only): FA order icons in FA grid order
   (original pictograms without the install), distinct mesh-rendered

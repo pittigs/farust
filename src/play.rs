@@ -692,6 +692,8 @@ pub struct PlaySession {
     pub challenge_result: Option<crate::challenge::MatchResult>,
     /// Phase 104: achievement unlock toasts.
     pub toasts: Vec<crate::achievements::Toast>,
+    /// Phase 147: playtest note box + reports filed in this match.
+    pub playtest: crate::playtest::PlaytestState,
 }
 
 impl PlaySession {
@@ -726,6 +728,7 @@ impl PlaySession {
             challenge,
             challenge_result: None,
             toasts: Vec::new(),
+            playtest: Default::default(),
             world,
             ais,
             human_army,
@@ -778,6 +781,7 @@ impl PlaySession {
             challenge,
             challenge_result: None,
             toasts: Vec::new(),
+            playtest: Default::default(),
             world,
             ais: Vec::new(),
             human_army: 0,
@@ -866,7 +870,9 @@ impl PlaySession {
         if self.net.is_some() {
             return true;
         }
-        !self.paused && !self.menu.blocks_sim()
+        // Phase 147: single player pauses while the playtest note is typed
+        // (multiplayer above keeps running).
+        !self.paused && !self.menu.blocks_sim() && !self.playtest.typing()
     }
 
     /// `Space` / HUD pause button: local pause in single player, synchronized pause request
@@ -2754,6 +2760,23 @@ pub fn render_skirmish_snapshot(
     out_path: &Path,
     camera_override: Option<OrbitCamera>,
 ) -> Result<String, String> {
+    render_skirmish_snapshot_fixed(game_dir, session, map, meshes, width, height, out_path, camera_override, None)
+}
+
+/// Phase 147: [`render_skirmish_snapshot`] with the shader clock pinned
+/// (`Some(1.0)` in the playtest reproducer, like `FARUST_FIXED_TIME`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_skirmish_snapshot_fixed(
+    game_dir: Option<&Path>,
+    session: &PlaySession,
+    map: &MapContext,
+    meshes: &UnitMeshCache,
+    width: u32,
+    height: u32,
+    out_path: &Path,
+    camera_override: Option<OrbitCamera>,
+    fixed_time: Option<f32>,
+) -> Result<String, String> {
     if width == 0 || height == 0 {
         return Err("render dimensions must be non-zero".to_string());
     }
@@ -2879,6 +2902,9 @@ pub fn render_skirmish_snapshot(
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let msaa4_ok = viewer::hdr_msaa4_supported(&adapter);
     let mut resources = GpuSceneResources::new(&device, &queue, &scene, format, width, height, msaa4_ok, &camera);
+    if fixed_time.is_some() {
+        resources.set_fixed_time(fixed_time);
+    }
     resources.enable_gpu_culling(&adapter, &device);
     if let Some(ref mm) = minimap_img {
         resources.set_minimap_texture(&device, &queue, mm);
@@ -3108,6 +3134,8 @@ pub(crate) struct PlayApp {
     /// Phase 90: gamepad camera / cursor and its settings (re-read every 2 s).
     pads: crate::gamepad::Gamepads,
     pad_cfg: Option<(Instant, crate::gamepad::PadConfig)>,
+    /// Phase 147: background playtest report writers (file IO off the render thread).
+    playtest_jobs: Vec<std::thread::JoinHandle<Result<crate::playtest::Report, String>>>,
 }
 
 impl PlayApp {
@@ -3136,6 +3164,7 @@ impl PlayApp {
             embedded: false,
             pads: crate::gamepad::Gamepads::new(),
             pad_cfg: None,
+            playtest_jobs: Vec::new(),
         }
     }
 
@@ -3434,6 +3463,93 @@ impl PlayApp {
                 self.session.chat.system(&msg);
             }
         }
+    }
+
+    /// Phase 147: files the typed playtest note: renders the current frame
+    /// (HUD included) offscreen, builds the report from the session and hands
+    /// all file IO to a background thread. Never touches the sim.
+    /// The capture itself, split out so the keyboard handler (which already
+    /// borrows the GPU state) can call it on disjoint fields.
+    fn capture_playtest(
+        st: &mut PlayGpuState,
+        session: &mut PlaySession,
+        map: &MapContext,
+        meshes: &UnitMeshCache,
+        jobs: &mut Vec<std::thread::JoinHandle<Result<crate::playtest::Report, String>>>,
+        note: String,
+    ) {
+        let (w, h) = (st.config.width, st.config.height);
+        upload_frame_resources(&st.device, &mut st.resources, &st.templates, session, map, meshes, &st.camera, w, h);
+        let shot = render_to_rgba(&st.device, &st.queue, &mut st.resources, w, h, st.clear_color)
+            .and_then(|px| crate::playtest::encode_png(w, h, &px));
+        let png = match shot {
+            Ok(p) => p,
+            Err(e) => {
+                session.toasts.push(crate::achievements::Toast {
+                    name: crate::loc::tr("playtest.failed", "REPORT FAILED"),
+                    description: e,
+                    born: Instant::now(),
+                });
+                return;
+            }
+        };
+        let input = crate::playtest::CaptureInput {
+            note,
+            camera: crate::playtest::CameraState::from(&st.camera),
+            window: (w, h),
+            cursor: st.cursor_px.map(|(x, y)| (x as f32, y as f32)),
+            map_name: map.map_name.clone(),
+        };
+        match crate::playtest::build_report(session, &map.map_id, &input) {
+            Ok((report, replay)) => {
+                jobs.push(crate::playtest::spawn_save(crate::playtest::playtest_dir(), report, replay, png));
+            }
+            Err(e) => {
+                session.toasts.push(crate::achievements::Toast {
+                    name: crate::loc::tr("playtest.failed", "REPORT FAILED"),
+                    description: e,
+                    born: Instant::now(),
+                });
+            }
+        }
+    }
+
+    /// Phase 147: collects finished background report writers into toasts.
+    fn poll_playtest_jobs(&mut self) {
+        let jobs = std::mem::take(&mut self.playtest_jobs);
+        let mut pending = Vec::new();
+        for job in jobs {
+            if job.is_finished() {
+                match job.join() {
+                    Ok(Ok(report)) => {
+                        self.session.playtest.match_reports.push(report.id.clone());
+                        let n = self.session.playtest.match_reports.len();
+                        self.session.toasts.push(crate::achievements::Toast {
+                            name: crate::loc::tr("playtest.saved", "REPORT SAVED"),
+                            description: format!("Report {n} saved ({})", report.id),
+                            born: Instant::now(),
+                        });
+                    }
+                    Ok(Err(e)) => {
+                        self.session.toasts.push(crate::achievements::Toast {
+                            name: crate::loc::tr("playtest.failed", "REPORT FAILED"),
+                            description: e,
+                            born: Instant::now(),
+                        });
+                    }
+                    Err(_) => {
+                        self.session.toasts.push(crate::achievements::Toast {
+                            name: crate::loc::tr("playtest.failed", "REPORT FAILED"),
+                            description: "report writer thread panicked".to_string(),
+                            born: Instant::now(),
+                        });
+                    }
+                }
+            } else {
+                pending.push(job);
+            }
+        }
+        self.playtest_jobs = pending;
     }
 
     fn load_save_file(&mut self, path: &Path) {
@@ -4002,6 +4118,12 @@ impl PlayApp {
                 }
                 ui_changed = true;
             }
+            KA::PlaytestCapture => {
+                if !self.session.is_replay() && !self.session.loading() && !self.session.chat.is_typing() {
+                    self.session.playtest.open();
+                }
+                ui_changed = true;
+            }
             KA::CardSlot(i) => {
                 self.session.trigger_card_item(i as usize, shift, false);
                 ui_changed = true;
@@ -4072,6 +4194,8 @@ impl ApplicationHandler for PlayApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Phase 147: background playtest writers finish into toasts.
+        self.poll_playtest_jobs();
         // Phase 100: queued enhancements go out when the unit is free.
         self.session.pump_enh_queue();
         if let Some(st) = self.state.as_ref() {
@@ -4989,6 +5113,37 @@ impl ApplicationHandler for PlayApp {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let shift = st.modifiers.shift_key();
                 let ctrl = st.modifiers.control_key();
+                // Phase 147: the playtest note box takes the keyboard first.
+                if self.session.playtest.typing() {
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Escape) => {
+                            self.session.playtest.cancel();
+                        }
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
+                            if let Some(note) = self.session.playtest.submit() {
+                                Self::capture_playtest(
+                                    st,
+                                    &mut self.session,
+                                    &self.map,
+                                    &self.meshes,
+                                    &mut self.playtest_jobs,
+                                    note,
+                                );
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::Backspace) => {
+                            self.session.playtest.backspace();
+                        }
+                        _ => {
+                            if let Some(text) = &event.text {
+                                self.session.playtest.type_text(text.as_str());
+                            }
+                        }
+                    }
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                    return;
+                }
                 if self.session.chat.is_typing() {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape) => {

@@ -613,3 +613,12 @@ ui.adj.for="per"
 ui.adj.from="da"
 ui.adj.to="a"
 ui.adj.now="ora"
+
+-- Phase 147 playtest reports.
+key.playtest_capture="Segnala un problema (playtest)"
+ui.playtest="RAPPORTI DI PLAYTEST"
+playtest.prompt="RAPPORTO>"
+playtest.saved="RAPPORTO SALVATO"
+playtest.failed="RAPPORTO FALLITO"
+playtest.postgame="Qualcosa non va? (F9 durante una partita registra un rapporto)"
+playtest.hint="Premi F9 in partita, scrivi una riga e premi Invio."

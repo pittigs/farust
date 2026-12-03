@@ -85,6 +85,7 @@ mod perf_cmds;
 mod pick_tests;
 mod platform;
 mod play;
+mod playtest;
 mod profiler;
 mod profiles;
 mod ranked;
@@ -308,6 +309,9 @@ fn print_usage() {
     );
     eprintln!(
         "  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]"
+    );
+    eprintln!(
+        "  farust playtest <list [--open]|show ID|export [--out FILE]|close ID [--note TEXT]|reopen ID|open ID [--snapshot OUT.png] [--size WxH] [GAME_DIR]>   (Phase 147: in-match problem reports, F9 in a match)"
     );
     eprintln!("  farust replay upload <FILE> [--rendezvous HOST:PORT] [--vault DIR]");
     eprintln!("  farust replay download <CODE> [--rendezvous HOST:PORT] [--vault DIR] [--out FILE] [GAME_DIR]");
@@ -599,6 +603,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "steam-status" | "steam-smoke" => steam_net::cmd_steam(args),
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
+        "playtest" => playtest::cmd_playtest(args),
         "replay" => cmd_replay(args),
         "host" => cmd_host(args),
         "join" => cmd_join(args, connect_lobby),
@@ -2217,7 +2222,7 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         "          B Fac | M Mex | P PGen | D PD | N Rad (LMB drag = row) | G Eng | T Tank | Y Bot | U Arty | O Overcharge | L Unload | K/Shift+K Enhance | Z Repeat | X Shield"
     );
     println!(
-        "          F1 AI | F2 FOW | F6 Quicksave | F9 Quickload | Enter/Shift+Enter Chat | Tab Score | Esc Pause Menu | Space pause | +/- speed | F3 mute | F4/F5 volume"
+        "          F1 AI | F2 FOW | F6 Quicksave | Shift+F9 Quickload | F9 Report a problem | Enter/Shift+Enter Chat | Tab Score | Esc Pause Menu | Space pause | +/- speed | F3 mute | F4/F5 volume"
     );
     println!(
         "          Command card (bottom-left): click = place/queue, Shift x5, RMB remove | ` next tech tab | Ctrl+M/P/A/G/E/C/L/O/N order modes | F7/F8/F10/F11 camera bookmarks (Ctrl saves) | Alt+LMB/Alt+Shift+LMB/Alt+RMB ping | keys: Options -> Keys"

@@ -613,3 +613,12 @@ ui.adj.for="대상"
 ui.adj.from="출처"
 ui.adj.to="대상"
 ui.adj.now="현재"
+
+-- Phase 147 playtest reports.
+key.playtest_capture="문제 신고 (플레이테스트)"
+ui.playtest="플레이테스트 보고서"
+playtest.prompt="보고서>"
+playtest.saved="보고서 저장됨"
+playtest.failed="보고서 실패"
+playtest.postgame="뭔가 잘못됐나요? (경기 중 F9로 보고서를 기록합니다)"
+playtest.hint="경기 중 F9를 누르고 한 줄을 입력한 뒤 Enter를 누르세요."

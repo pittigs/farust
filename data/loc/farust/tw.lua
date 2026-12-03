@@ -613,3 +613,12 @@ ui.adj.for="給"
 ui.adj.from="來自"
 ui.adj.to="給"
 ui.adj.now="當前"
+
+-- Phase 147 playtest reports.
+key.playtest_capture="報告問題（試玩）"
+ui.playtest="試玩報告"
+playtest.prompt="報告>"
+playtest.saved="報告已儲存"
+playtest.failed="報告失敗"
+playtest.postgame="有什麼不對嗎？（比賽中按 F9 記錄報告）"
+playtest.hint="在比賽中按 F9，輸入一行，然後按 Enter。"

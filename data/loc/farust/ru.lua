@@ -613,3 +613,12 @@ ui.adj.for="для"
 ui.adj.from="от"
 ui.adj.to="к"
 ui.adj.now="сейчас"
+
+-- Phase 147 playtest reports.
+key.playtest_capture="Сообщить о проблеме (плейтест)"
+ui.playtest="ОТЧЁТЫ ПЛЕЙТЕСТА"
+playtest.prompt="ОТЧЁТ>"
+playtest.saved="ОТЧЁТ СОХРАНЁН"
+playtest.failed="ОТЧЁТ НЕ УДАЛСЯ"
+playtest.postgame="Что-то не так? (F9 во время матча записывает отчёт)"
+playtest.hint="Нажмите F9 в матче, введите одну строку и нажмите Enter."

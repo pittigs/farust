@@ -613,3 +613,12 @@ ui.adj.for="para"
 ui.adj.from="de"
 ui.adj.to="a"
 ui.adj.now="ahora"
+
+-- Phase 147 playtest reports.
+key.playtest_capture="Informar de un problema (playtest)"
+ui.playtest="INFORMES DE PLAYTEST"
+playtest.prompt="INFORME>"
+playtest.saved="INFORME GUARDADO"
+playtest.failed="INFORME FALLIDO"
+playtest.postgame="Algo va mal? (F9 durante una partida registra un informe)"
+playtest.hint="Pulsa F9 en una partida, escribe una linea y pulsa Enter."

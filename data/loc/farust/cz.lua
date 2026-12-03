@@ -613,3 +613,12 @@ ui.adj.for="pro"
 ui.adj.from="od"
 ui.adj.to="k"
 ui.adj.now="nyní"
+
+-- Phase 147 playtest reports.
+key.playtest_capture="Nahlasit problem (playtest)"
+ui.playtest="HLASENI Z PLAYTESTU"
+playtest.prompt="HLASENI>"
+playtest.saved="HLASENI ULOZENO"
+playtest.failed="HLASENI SE NEZDARILO"
+playtest.postgame="Je neco spatne? (F9 behem zapasu zaznamena hlaseni)"
+playtest.hint="Stisknete F9 v zapase, napiste jeden radek a stisknete Enter."

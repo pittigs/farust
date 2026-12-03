@@ -9,6 +9,7 @@ mod lobby_ii_screens;
 mod mod_browser_screen;
 mod options_screen;
 mod patch_notes_screen;
+mod playtest_screen;
 mod profile_screen;
 mod steam_screen;
 
@@ -177,6 +178,8 @@ pub enum ScreenId {
     Achievements,
     /// Phase 105: post-game AI coach analysis (eco curves vs reference, leaks, timings, trades).
     Analysis,
+    /// Phase 147: playtest reports filed in matches (F9).
+    Playtest,
 }
 
 impl FromStr for ScreenId {
@@ -209,8 +212,9 @@ impl FromStr for ScreenId {
             "challenge-result" => Ok(ScreenId::ChallengeResult),
             "achievements" => Ok(ScreenId::Achievements),
             "analysis" | "coach" => Ok(ScreenId::Analysis),
+            "playtest" | "reports" => Ok(ScreenId::Playtest),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis)"
+                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest)"
             )),
         }
     }
@@ -447,6 +451,11 @@ enum Action {
     ClearReplaySearch,
     ShareReplay,
     DownloadReplay,
+    // Phase 147 playtest reports
+    PlaytestSelect(usize),
+    PlaytestOpen(usize),
+    PlaytestToggleClosed(usize),
+    PlaytestDelete(usize),
     // Phase 105 Analysis screen
     AnalysisPlayer(usize),
     AnalysisSeries(crate::coach::CoachSeries),
@@ -570,6 +579,9 @@ struct MenuState {
     challenges: challenge_screens::ChallengePage,
     /// Phase 105: post-game AI coach analysis screen.
     analysis: analysis_screen::AnalysisPage,
+    /// Phase 147: cached playtest reports (refreshed on navigation).
+    playtest_reports: Vec<crate::playtest::Report>,
+    playtest_selected: usize,
 }
 
 impl MenuState {
@@ -662,12 +674,15 @@ impl MenuState {
             steam: steam_screen::SteamUi::default(),
             challenges: challenge_screens::ChallengePage::new(&settings.player_name, !cfg!(test)),
             analysis: analysis_screen::AnalysisPage::default(),
+            playtest_reports: crate::playtest::list_reports(&crate::playtest::playtest_dir()),
+            playtest_selected: 0,
         };
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
             st.update.start(settings::update_check());
         }
         match st.screen {
+            ScreenId::Playtest => st.navigate(st.screen),
             ScreenId::Challenges | ScreenId::Achievements | ScreenId::ChallengeResult => st.navigate(st.screen),
             ScreenId::Analysis => {
                 if let Some(ref rp) = opts.replay {
@@ -1275,6 +1290,22 @@ impl MenuState {
                     false,
                 );
             }
+            ScreenId::Playtest => {
+                self.playtest_reports = crate::playtest::list_reports(&crate::playtest::playtest_dir());
+                self.ensure_playtest_thumbnails();
+                self.playtest_selected = self.playtest_selected.min(self.playtest_reports.len().saturating_sub(1));
+                let open = self.playtest_reports.iter().filter(|r| r.is_open()).count();
+                self.set_status(
+                    format!(
+                        "{} playtest report(s), {open} open (F9 in a match files one)",
+                        self.playtest_reports.len()
+                    ),
+                    false,
+                );
+            }
+            ScreenId::Main => {
+                self.playtest_reports = crate::playtest::list_reports(&crate::playtest::playtest_dir());
+            }
             ScreenId::ChallengeResult => self.challenges.reload(),
             ScreenId::Multiplayer => {
                 self.mp_join_addr = self.settings.last_host.clone();
@@ -1336,6 +1367,7 @@ impl MenuState {
             ScreenId::ChallengeResult => self.draw_challenge_result(c),
             ScreenId::Achievements => self.draw_achievements(c),
             ScreenId::Analysis => self.draw_analysis(c),
+            ScreenId::Playtest => self.draw_playtest(c),
         }
     }
 
@@ -1362,10 +1394,18 @@ impl MenuState {
             ScreenId::ChallengeResult => self.challenge_result_widgets(w, h),
             ScreenId::Achievements => self.achievement_widgets(w, h),
             ScreenId::Analysis => self.analysis_widgets(w, h),
+            ScreenId::Playtest => self.playtest_widgets(w, h),
         }
     }
 
     // ---- Main Menu -----------------------------------------------------------
+
+    /// Phase 147: the playtest-reports link under the patch-notes link.
+    fn playtest_link_rect(w: f32, h: f32) -> Rect {
+        let bx = (w * 0.08).max(48.0);
+        let by0 = (h * 0.30).max(185.0);
+        Rect::new(bx, (by0 + MAIN_ENTRIES as f32 * MAIN_PITCH + 38.0).min(h - 26.0), 280.0, 24.0)
+    }
 
     fn main_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
         let bx = (w * 0.08).max(48.0);
@@ -1391,6 +1431,8 @@ impl MenuState {
             .enumerate()
             .map(|(i, (_, act))| (Rect::new(bx, by0 + i as f32 * (bh + gap), bw, bh), act))
             .collect();
+        // Phase 147: playtest reports entry (number of open reports in the label).
+        out.push((Self::playtest_link_rect(w, h), Action::Go(ScreenId::Playtest)));
         // Phase 96: PATCH NOTES link and the new-version notice.
         out.push((self.patch_notes_link_rect(w, h), Action::Go(ScreenId::PatchNotes)));
         if let Some(r) = self.update_notice_rect(w) {
@@ -1432,6 +1474,14 @@ impl MenuState {
             let st = WState { hover: c.is_hover(r), primary: i == 0, ..Default::default() };
             c.button(r, &labels[i], st);
         }
+        // Phase 147: open playtest reports, below the main entries.
+        {
+            let open = self.playtest_reports.iter().filter(|r| r.is_open()).count();
+            let r = Self::playtest_link_rect(w, h);
+            let st = WState { hover: c.is_hover(r), ..Default::default() };
+            let label = format!("{} ({open})", tr("ui.playtest", "PLAYTEST REPORTS"));
+            c.button(r, &label, st);
+        }
         self.draw_update_notice(c);
 
         // Right-hand profile & engine overview card
@@ -1464,7 +1514,13 @@ impl MenuState {
                 );
                 y += 30.0;
             }
-            c.text(inner.x, inner.bottom() - 44.0, body(13.0), "In-match: F6 Quicksave | F9 Quickload", theme::DIM);
+            c.text(
+                inner.x,
+                inner.bottom() - 44.0,
+                body(13.0),
+                "In-match: F6 Quicksave | F9 Report a problem",
+                theme::DIM,
+            );
             c.text(inner.x, inner.bottom() - 22.0, body(13.0), "Enter Chat | Esc Pause Menu | Tab Score", theme::DIM);
         }
     }
@@ -2772,6 +2828,10 @@ impl MenuState {
             | Action::ChallengeWatch
             | Action::ChallengeRetry
             | Action::ChallengeBack => return self.challenge_click(act),
+            Action::PlaytestSelect(_)
+            | Action::PlaytestOpen(_)
+            | Action::PlaytestToggleClosed(_)
+            | Action::PlaytestDelete(_) => return self.playtest_click(act),
             Action::AnalysisPlayer(_)
             | Action::AnalysisSeries(_)
             | Action::AnalysisTab(_)
