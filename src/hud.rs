@@ -2015,7 +2015,7 @@ fn push_minimap_units(
 }
 
 #[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, scales, viewport size
-fn build_minimap_units(
+pub(crate) fn build_minimap_units(
     session: &PlaySession,
     rect: [f32; 4],
     (map_w, map_h): (f32, f32),

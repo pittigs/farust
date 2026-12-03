@@ -158,6 +158,15 @@ pub struct UnitMeshCache {
 }
 
 impl UnitMeshCache {
+    /// Phase 140: mean team-mask weight (`SpecTeam.a`) over `type_id`'s albedo.
+    pub(crate) fn team_mask_coverage(&self, type_id: &str) -> Option<f32> {
+        let a = self.by_type.get(type_id)?.albedo.as_ref()?;
+        let n = a.pixels.len() / 4;
+        (n > 0).then(|| {
+            a.pixels.as_chunks::<4>().0.iter().map(|p| u32::from(p[3])).sum::<u32>() as f32 / (255.0 * n as f32)
+        })
+    }
+
     /// Loads normalized `.scm` meshes (`LOD1`/`LOD0`) and `_Albedo`+`_SpecTeam` textures from
     /// `units.scd` (with `textures.scd` fallback) in parallel, concurrently with [`LivingBattlefield::load`].
     pub fn load(game_dir: Option<&Path>, catalog: &Catalog) -> Self {
@@ -223,7 +232,7 @@ impl UnitMeshCache {
                             norm.albedo = files
                                 .get(&format!("units/{l}/{l}_albedo.dds"))
                                 .and_then(|b| crate::dds_decode::decode_dds_rgba8_max(b, tex_max).ok())
-                                .map(|albedo| scene::pack_albedo_team_mask(albedo, spec.as_ref()));
+                                .map(|albedo| scene::pack_unit_albedo(albedo, spec.as_ref(), l));
                             loaded = Some(norm);
                             break;
                         }
@@ -1425,29 +1434,84 @@ impl PlaySession {
 // Colors, Instanced Unit Batches & Dynamic Overlays (Tracers, Projectiles, Icons)
 // ---------------------------------------------------------------------------
 
-/// Phase 39: Okabe–Ito colour-blind safe palette, one colour per army slot (Phase 90:
-/// audited, see [`crate::colorblind`]).
-pub(crate) const COLORBLIND_ARMY_RGB: [[f32; 3]; 8] = crate::colorblind::COLORBLIND_TEAMS;
-
+/// Colour of `army` (sRGB, as the HUD draws it). Phase 140: every army of a match has its own
+/// colour (see [`crate::readability::assign_army_colours`]); before, the colour followed the
+/// faction, so mirror matches and content factions on army 1 showed two armies in one colour.
 pub(crate) fn army_rgb(world: &Skirmish, army: ArmyId) -> [f32; 3] {
-    if crate::settings::colorblind() {
-        return COLORBLIND_ARMY_RGB[(army & 7) as usize];
+    army_palette(world)[usize::from(army & 7)]
+}
+
+/// Phase 140: the army colours of `world`'s match, cached per thread on the colour mode and the
+/// (army, faction) list.
+pub(crate) fn army_palette(world: &Skirmish) -> [[f32; 3]; 8] {
+    use std::hash::{Hash, Hasher};
+    let cb = crate::settings::colorblind();
+    let cat = world.catalog();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    cb.hash(&mut h);
+    for a in world.armies() {
+        a.id.hash(&mut h);
+        cat.factions.get(a.faction).map(|f| f.key.as_str()).unwrap_or("").hash(&mut h);
     }
-    let faction_key =
-        world.army(army).and_then(|a| world.catalog().factions.get(a.faction)).map(|f| f.key.as_str()).unwrap_or("");
-    match faction_key {
-        "uef" => [0.22, 0.56, 0.98],
-        "cybran" => [0.94, 0.24, 0.22],
-        "aeon" => [0.20, 0.84, 0.44],
-        "seraphim" => [0.96, 0.80, 0.22],
-        _ => match army % 4 {
-            0 => [0.22, 0.56, 0.98],
-            1 => [0.94, 0.24, 0.22],
-            2 => [0.20, 0.84, 0.44],
-            _ => [0.96, 0.80, 0.22],
-        },
+    let swap = AUDIT_SWAP_ARMY_COLOURS.load(std::sync::atomic::Ordering::Relaxed);
+    swap.hash(&mut h);
+    let key = h.finish();
+    thread_local! {
+        static CACHE: std::cell::Cell<Option<(u64, [[f32; 3]; 8])>> = const { std::cell::Cell::new(None) };
+    }
+    if let Some((k, p)) = CACHE.with(std::cell::Cell::get)
+        && k == key
+    {
+        return p;
+    }
+    let mut p = crate::readability::army_palette(world, cb);
+    if swap {
+        p.swap(0, 1);
+    }
+    CACHE.with(|c| c.set(Some((key, p))));
+    p
+}
+
+/// Phase 140: light model of a unit mesh, carried in the instance's `flags.y` (values `<= 0`
+/// never trigger the alpha cutout, which tests `flags.y > 0.5`): `-1` = FA's `Insect` shader
+/// (Cybran art: `2 * sunDiffuse` in `NormalMappedInsectPS`), `0` = FA's `ComputeLight`.
+pub(crate) fn unit_light_model(catalog: &Catalog, type_id: &str) -> f32 {
+    match crate::scene::shader_family(catalog.art_id(type_id)) {
+        crate::scene::ShaderFamily::Insect => -1.0,
+        _ => 0.0,
     }
 }
+
+/// Phase 140: team-mask strength of unit meshes (FA lerps the albedo fully to the army colour
+/// where `SpecTeam.a` is set; was 0.85).
+pub(crate) const TEAM_MASK_STRENGTH: f32 = 1.0;
+
+/// Phase 140: instance tint of a unit mesh: the army colour converted to linear light (the
+/// scene shaders light in linear space; the palette is sRGB like the HUD, so the raw values
+/// rendered far paler than the scoreboard showed them) and the specular strength in `w`.
+pub(crate) fn unit_team_tint(rgb: [f32; 3]) -> [f32; 4] {
+    let lin = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    [lin(rgb[0]), lin(rgb[1]), lin(rgb[2]), 0.45]
+}
+
+/// Phase 140: height in pixels of the viewport the frame is built for (overlay pixel floors);
+/// set by [`upload_frame_resources`].
+pub(crate) static VIEWPORT_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1080);
+
+/// Phase 140: `farust readability-audit` draws unit meshes untextured magenta to find their
+/// exact pixels.
+pub(crate) static AUDIT_MASK_UNITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Phase 140: `farust readability-audit` swaps armies 1 and 2's colours to measure what the
+/// team colour changes on each unit.
+pub(crate) static AUDIT_SWAP_ARMY_COLOURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Phase 140: `farust readability-audit` measures bare units (no health bars / selection
+/// rings in its unit masks).
+pub(crate) static AUDIT_HIDE_UNIT_OVERLAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn army_color(world: &Skirmish, army: ArmyId) -> [f32; 4] {
     let c = army_rgb(world, army);
@@ -1680,6 +1744,11 @@ pub(crate) fn build_skirmish_render_frame_ex(
         16
     };
     let draw_full_hp_sel_bars = selected_set.len() <= 256;
+    let hide_overlays = AUDIT_HIDE_UNIT_OVERLAYS.load(std::sync::atomic::Ordering::Relaxed);
+    let viewport_h = VIEWPORT_H.load(std::sync::atomic::Ordering::Relaxed) as f32;
+    // Bars face the camera sideways (they used to lie in the world x axis).
+    let bar_right = [camera.yaw.cos(), 0.0, -camera.yaw.sin()];
+    let mask_units = AUDIT_MASK_UNITS.load(std::sync::atomic::Ordering::Relaxed);
     let tick = world.tick();
 
     let units_span = crate::profiler::scope("render.units");
@@ -1764,15 +1833,15 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 let use_tex = if tex_lookup.has_albedo(&u.type_id, u.role) { 1.0 } else { 0.0 };
                 let levels =
                     view.lod_levels(&u.type_id).unwrap_or_else(|| vec![(u.type_id.clone(), crate::gpu_cull::NEVER)]);
-                (use_tex, levels)
+                (use_tex, levels, unit_light_model(world.catalog(), &u.type_id))
             });
             let inst = GpuUnitInstance::from_pos_yaw_scale(
                 [wx, wy, wz],
                 yaw,
                 0.0,
                 render_scale,
-                color,
-                [tb.0, 0.0, 0.0, 0.85],
+                if mask_units { [1.0, 0.0, 1.0, 0.0] } else { unit_team_tint([color[0], color[1], color[2]]) },
+                [if mask_units { 0.0 } else { tb.0 }, tb.2, 0.0, TEAM_MASK_STRENGTH],
             )
             .icon_faded();
             // Bone palettes are sampled on the CPU, so the pose is gated by a conservative sphere
@@ -1788,14 +1857,16 @@ pub(crate) fn build_skirmish_render_frame_ex(
         }
 
         let radius_m = (u.radius as f32 / scale) * render_scale;
+        // Phase 140: ring / bar sizes with screen-pixel floors.
+        let ov = crate::readability::overlay_sizes(camera, [wx, wy, wz], viewport_h, radius_m, zoom_boost);
 
-        if is_sel && on_screen && u.carried_by.is_none() {
+        if is_sel && on_screen && u.carried_by.is_none() && !hide_overlays {
             append_ring(
                 &mut out.verts,
                 &mut out.indices,
                 [wx, wy + 0.18, wz],
-                radius_m.max(1.2) + 0.55 * zoom_boost.sqrt(),
-                0.35 * zoom_boost.sqrt(),
+                ov.ring_radius,
+                ov.ring_width,
                 [0.25, 1.0, 0.45, 0.25],
                 sel_ring_segs,
             );
@@ -1803,11 +1874,11 @@ pub(crate) fn build_skirmish_render_frame_ex(
 
         if on_screen
             && u.carried_by.is_none()
+            && !hide_overlays
             && ((is_sel && draw_full_hp_sel_bars) || u.hp < u.max_hp || u.role == Role::Commander)
         {
             let bar_y = wy + (radius_m * 1.25).max(2.4) + 1.2;
-            let bar_w = (radius_m * 1.6).clamp(2.2, 8.0);
-            let bar_h = 0.45 * zoom_boost.sqrt();
+            let (bar_w, bar_h) = (ov.bar_width, ov.bar_height);
             let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
             // Phase 90: colour-blind mode swaps green / yellow / red for blue / yellow / vermillion.
             let hp = crate::colorblind::hud_palette().hp;
@@ -1821,21 +1892,31 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 },
                 0.10,
             );
-            append_bar_billboard(&mut out.verts, &mut out.indices, [wx, bar_y, wz], bar_w, bar_h, frac, hp_col);
-        }
-
-        if let Some(ref job) = u.build {
-            let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
-            let bar_y = wy + (radius_m * 1.25).max(2.4) + 2.0;
-            let bar_w = (radius_m * 1.6).clamp(2.4, 8.0);
             append_bar_billboard(
                 &mut out.verts,
                 &mut out.indices,
                 [wx, bar_y, wz],
                 bar_w,
-                0.4 * zoom_boost.sqrt(),
+                bar_h,
+                frac,
+                hp_col,
+                bar_right,
+            );
+        }
+
+        if let Some(ref job) = u.build {
+            let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
+            let bar_y = wy + (radius_m * 1.25).max(2.4) + 2.0;
+            let bar_w = ov.bar_width.max(2.4);
+            append_bar_billboard(
+                &mut out.verts,
+                &mut out.indices,
+                [wx, bar_y, wz],
+                bar_w,
+                (0.4 * zoom_boost.sqrt()).max(ov.bar_height * 0.9),
                 prog,
                 [0.20, 0.85, 1.0, 0.15],
+                bar_right,
             );
             if (u.role.is_builder() || u.role.is_factory()) && !view.has_effect_library() {
                 let (bx, bz) = if u.role.is_factory() && u.speed > 0 {
@@ -1984,8 +2065,9 @@ impl DynSegments {
 const POSE_GATE_SCALE: f32 = 1.25;
 const POSE_GATE_PAD: f32 = 2.0;
 
-/// `(use_tex, LOD chain over chunk-local batches)` of one unit type in a [`UnitChunk`].
-type TypeBatch = (f32, crate::gpu_cull::LodChain);
+/// `(use_tex, LOD chain over chunk-local batches, light model)` of one unit type in a
+/// [`UnitChunk`] (light model: see [`unit_light_model`]).
+type TypeBatch = (f32, crate::gpu_cull::LodChain, f32);
 
 /// One worker chunk of the parallel unit pass in [`build_skirmish_render_frame`].
 #[derive(Default)]
@@ -1994,7 +2076,7 @@ struct UnitChunk {
     indices: Vec<u32>,
     /// Chunk-local batch table (remapped into the frame's [`UnitDrawList`] on merge).
     keys: Vec<String>,
-    /// Per type: `(use_tex, LOD chain)`.
+    /// Per type: `(use_tex, LOD chain, light model)`.
     types: std::collections::HashMap<String, TypeBatch>,
     poses: Vec<(usize, crate::render_prep::PendingPose)>,
     icons: Vec<crate::render_prep::IconAnchor>,
@@ -2003,18 +2085,18 @@ struct UnitChunk {
 }
 
 impl UnitChunk {
-    fn type_batch(&mut self, type_id: &str, info: impl FnOnce() -> (f32, Vec<(String, f32)>)) -> TypeBatch {
+    fn type_batch(&mut self, type_id: &str, info: impl FnOnce() -> (f32, Vec<(String, f32)>, f32)) -> TypeBatch {
         if let Some(&t) = self.types.get(type_id) {
             return t;
         }
-        let (use_tex, levels) = info();
+        let (use_tex, levels, light) = info();
         let mut intern = |k: &str| {
             let i = self.keys.len() as u32;
             self.keys.push(k.to_string());
             i
         };
         let lv: Vec<(u32, f32)> = levels.iter().map(|(k, c)| (intern(k), *c)).collect();
-        let t = (use_tex, crate::gpu_cull::LodChain::new(&lv));
+        let t = (use_tex, crate::gpu_cull::LodChain::new(&lv), light);
         self.types.insert(type_id.to_string(), t);
         t
     }
@@ -2089,6 +2171,7 @@ pub(crate) fn append_ring(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // geometry helper: target buffers, placement, fill and the facing axis
 fn append_bar_billboard(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
@@ -2097,32 +2180,34 @@ fn append_bar_billboard(
     height: f32,
     fill_frac: f32,
     fill_color: [f32; 4],
+    right: [f32; 3],
 ) {
-    let x0 = center[0] - width * 0.5;
-    let x1 = center[0] + width * 0.5;
-    let xf = x0 + width * fill_frac.clamp(0.0, 1.0);
-    let y0 = center[1];
-    let y1 = center[1] + height;
-    let z = center[2];
+    // Phase 140: the bar spans `right` (the camera's horizontal axis) so it never shows edge on;
+    // the fill sits a hair toward the camera.
+    let at = |s: f32, y: f32, toward: f32| {
+        [center[0] + right[0] * s - right[2] * toward, center[1] + y, center[2] + right[2] * s + right[0] * toward]
+    };
+    let (s0, s1) = (-width * 0.5, width * 0.5);
+    let sf = s0 + width * fill_frac.clamp(0.0, 1.0);
     let n = [0.0, 1.0, 0.0];
 
     let bg = [0.08, 0.08, 0.10, 0.0];
     let b = verts.len() as u32;
     verts.extend_from_slice(&[
-        GpuVertex { position: [x0, y0, z], normal: n, uv: [0.5, 0.5], color: bg },
-        GpuVertex { position: [x1, y0, z], normal: n, uv: [0.5, 0.5], color: bg },
-        GpuVertex { position: [x1, y1, z], normal: n, uv: [0.5, 0.5], color: bg },
-        GpuVertex { position: [x0, y1, z], normal: n, uv: [0.5, 0.5], color: bg },
+        GpuVertex { position: at(s0, 0.0, 0.0), normal: n, uv: [0.5, 0.5], color: bg },
+        GpuVertex { position: at(s1, 0.0, 0.0), normal: n, uv: [0.5, 0.5], color: bg },
+        GpuVertex { position: at(s1, height, 0.0), normal: n, uv: [0.5, 0.5], color: bg },
+        GpuVertex { position: at(s0, height, 0.0), normal: n, uv: [0.5, 0.5], color: bg },
     ]);
     indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
 
-    if xf > x0 + 0.01 {
+    if sf > s0 + 0.01 {
         let f = verts.len() as u32;
         verts.extend_from_slice(&[
-            GpuVertex { position: [x0, y0, z + 0.05], normal: n, uv: [0.5, 0.5], color: fill_color },
-            GpuVertex { position: [xf, y0, z + 0.05], normal: n, uv: [0.5, 0.5], color: fill_color },
-            GpuVertex { position: [xf, y1, z + 0.05], normal: n, uv: [0.5, 0.5], color: fill_color },
-            GpuVertex { position: [x0, y1, z + 0.05], normal: n, uv: [0.5, 0.5], color: fill_color },
+            GpuVertex { position: at(s0, 0.0, 0.05), normal: n, uv: [0.5, 0.5], color: fill_color },
+            GpuVertex { position: at(sf, 0.0, 0.05), normal: n, uv: [0.5, 0.5], color: fill_color },
+            GpuVertex { position: at(sf, height, 0.05), normal: n, uv: [0.5, 0.5], color: fill_color },
+            GpuVertex { position: at(s0, height, 0.05), normal: n, uv: [0.5, 0.5], color: fill_color },
         ]);
         indices.extend_from_slice(&[f, f + 1, f + 2, f, f + 2, f + 3]);
     }
@@ -2500,6 +2585,7 @@ pub(crate) fn upload_frame_resources(
     height: u32,
 ) {
     let _p = crate::profiler::scope("render.prep_upload");
+    VIEWPORT_H.store(height.max(1), std::sync::atomic::Ordering::Relaxed);
     // Phase 41: dynamic terrain marks (rebuilt only when the tracker's revision moves).
     {
         let _p = crate::profiler::scope("render.decals");
@@ -2762,11 +2848,27 @@ pub fn render_skirmish_snapshot(
     let templates = upload_unit_templates(&device, &queue, &resources, meshes);
     upload_frame_resources(&device, &mut resources, &templates, session, map, meshes, &camera, width, height);
 
+    let pixels = render_to_rgba(&device, &queue, &mut resources, width, height, scene.clear_color)?;
+    write_rgba_png(out_path, width, height, &pixels)?;
+
+    Ok(format!("{} ({:?})", adapter_info.name, adapter_info.backend))
+}
+
+/// Phase 140: draws one frame of `resources` offscreen (sRGB RGBA8, `width × height`) and
+/// reads it back (tightly packed rows).
+pub(crate) fn render_to_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    resources: &mut GpuSceneResources,
+    width: u32,
+    height: u32,
+    clear_color: [f64; 4],
+) -> Result<Vec<u8>, String> {
     let (resolve_tex, resolve_view) = viewer::create_attachment(
-        &device,
+        device,
         width,
         height,
-        format,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
         1,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         "play_snap_resolve",
@@ -2784,7 +2886,7 @@ pub fn render_skirmish_snapshot(
 
     let mut encoder =
         device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("play_snap_encoder") });
-    resources.encode_draw(&mut encoder, &resolve_view, scene.clear_color);
+    resources.encode_draw(&mut encoder, &resolve_view, clear_color);
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture: &resolve_tex,
@@ -2822,7 +2924,11 @@ pub fn render_skirmish_snapshot(
     }
     drop(mapped);
     readback_buf.unmap();
+    Ok(pixels)
+}
 
+/// Phase 140: writes tightly packed RGBA8 pixels as a PNG (parent directories created).
+pub(crate) fn write_rgba_png(out_path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -2833,9 +2939,7 @@ pub fn render_skirmish_snapshot(
     png_enc.set_color(png::ColorType::Rgba);
     png_enc.set_depth(png::BitDepth::Eight);
     let mut writer = png_enc.write_header().map_err(|e| format!("png header error: {e}"))?;
-    writer.write_image_data(&pixels).map_err(|e| format!("png write error: {e}"))?;
-
-    Ok(format!("{} ({:?})", adapter_info.name, adapter_info.backend))
+    writer.write_image_data(pixels).map_err(|e| format!("png write error: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -5600,6 +5704,72 @@ mod tests {
         assert!(!near_tank.is_empty(), "strategic icon must exist");
         let icon_cx = near_tank[0];
         assert!((icon_cx - mid_x).abs() < 1e-2, "strategic icon center {icon_cx} drifted from {mid_x}");
+    }
+
+    /// Phase 140 on top of Phase 141: in a mirror match (both armies one faction, the case that
+    /// showed one colour twice) the strategic icons, the minimap dots and the score / observer
+    /// rows all use the per-army colours of `army_palette`, and those differ.
+    #[test]
+    fn mirror_match_icons_minimap_and_scoreboard_use_distinct_army_colours() {
+        let scmap = test_scmap();
+        let mut cat = crate::skirmish::tests::test_catalog();
+        cat.factions[0].key = "uef".into();
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 0, start: (220 * SCALE, 220 * SCALE), team: 1 },
+            ],
+            7,
+        )
+        .unwrap();
+        let a = w.spawn_unit(0, "RT", (100 * SCALE, 100 * SCALE)).unwrap();
+        let b = w.spawn_unit(1, "RT", (140 * SCALE, 100 * SCALE)).unwrap();
+        let mut sess = PlaySession::new(w, 0, true, 1);
+        sess.fog_of_war = false;
+        let pal = army_palette(&sess.world);
+        let d = crate::colorblind::distance(pal[0], pal[1], crate::colorblind::Cvd::Normal);
+        assert!(d >= crate::readability::MIN_ARMY_DE, "mirror match armies only dE00 {d:.1} apart");
+
+        // Strategic icons (Phase 141, procedural without an install), zoomed out.
+        let meshes = UnitMeshCache::load(None, sess.world.catalog());
+        let mut cam = OrbitCamera::for_map(256.0, 256.0, 25.0, 16.0 / 9.0);
+        cam.target = [120.0, 25.0, 100.0];
+        cam.distance = 400.0;
+        let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+        let icons = meshes.living.queued_icons();
+        let icon_rgb = |id: UnitId| {
+            let u = sess.world.unit(id).unwrap();
+            let x = u.pos.x as f32 / SCALE as f32;
+            icons.iter().find(|(p, ..)| (p[0] - x).abs() < 1.0).map(|(_, _, c, _)| [c[0], c[1], c[2]]).expect("icon")
+        };
+        assert_eq!(icon_rgb(a), pal[0]);
+        assert_eq!(icon_rgb(b), pal[1]);
+
+        // Minimap dots.
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        crate::hud::build_minimap_units(
+            &sess,
+            [0.0, 0.0, 200.0, 200.0],
+            (256.0, 256.0),
+            1.0,
+            &mut v,
+            &mut i,
+            1920.0,
+            1080.0,
+        );
+        for c in [pal[0], pal[1]] {
+            assert!(v.iter().any(|x| x.color == [c[0], c[1], c[2], 1.0]), "minimap dot in {c:?}");
+        }
+
+        // Score / observer rows.
+        let rows = crate::hud::observer_rows(&sess.world);
+        assert_eq!((rows[0].rgb, rows[1].rgb), (pal[0], pal[1]));
+        assert_eq!(army_rgb(&sess.world, 0), pal[0]);
+        assert_eq!(army_rgb(&sess.world, 1), pal[1]);
     }
 
     #[test]

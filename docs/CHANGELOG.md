@@ -8,7 +8,21 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v26 — current (protocol v30, replay header v9, settings schema 14)
+### rules v26 — current (protocol v30, replay header v9, settings schema 15)
+
+- Phase 140, **unit readability** (render / UI only; no sim, replay or protocol change). Every
+  army of a match now has its own colour in game, on the minimap and in the scoreboard (bug fix:
+  mirror matches, and a content faction next to UEF, showed both armies in the same blue).
+  Unit lighting follows FA's own shaders: `ComputeLight` with the map's `SunAmbience` /
+  `ShadowFillColor` / `LightingMultiplier`, evaluated on gamma values like FA; team colour at
+  full mask strength and converted to linear light (it rendered washed out); Cybran units get
+  FA's Insect lighting (double sun, anisotropic sheen) and Seraphim units FA's falloff / env
+  terms (they rendered black). Selection rings and health bars keep a minimum size in screen
+  pixels; bars face the camera. New Accessibility option **Unit Outline** (`unit_outline`,
+  `FARUST_UNIT_OUTLINE`, off by default; settings schema 15). New `farust readability-audit`
+  measures unit vs terrain and army A vs B contrast on every stock tileset — meshes at the
+  farthest zoom without strategic icons and the icons at the start camera and further out —
+  for normal vision and three colour-blind simulations (numbers and threshold: PLAN, Phase 140).
 
 - **Phase 143: controls & feel** (input / UI only; rules, protocol and every golden
   unchanged). Units were too hard to click because picking ray-cast the terrain and

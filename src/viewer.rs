@@ -186,6 +186,9 @@ struct Uniforms {
     fog_color: [f32; 4],     // rgb + w=map_height
     fog_params: [f32; 4],    // fog_start, fog_end, water_deep, water_abyss
     shadow_params: [f32; 4], // PCF texel, shadows-enabled flag, unused, unused
+    /// Phase 140: rgb = the map's `SunAmbience` (FA `ComputeLight`), w = unit rim strength
+    /// (`unit_outline` setting, 0 = off). Only the instanced shader declares it.
+    unit_light: [f32; 4],
 }
 
 #[repr(C)]
@@ -679,6 +682,7 @@ struct Uniforms {
     fog_color: vec4<f32>,
     fog_params: vec4<f32>,
     shadow_params: vec4<f32>,
+    unit_light: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -789,15 +793,40 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
     let l = normalize(u.sun_dir.xyz);
     let v = normalize(u.eye_pos.xyz - in.world_pos);
     let h = normalize(l + v);
-    let hemi_t = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    let ambient = mix(u.ambient_color.rgb * 0.75 + vec3<f32>(0.18, 0.20, 0.24), u.ambient_color.rgb + vec3<f32>(0.36, 0.40, 0.48), hemi_t);
+    // Phase 140: FA's `ComputeLight` (effects/mesh.fx) with the map's own lighting data:
+    // LightingMultiplier * (SunColor * N.L * shadow + SunAmbience) + ShadowFillColor * (1 - that).
     let ndotl = max(dot(n, l), 0.0);
-    let sun = u.sun_color.rgb * (u.sun_dir.w * 0.72) * ndotl * mix(0.40, 1.0, shadow);
+    // `flags.y = -1`: FA's `Insect` shader (Cybran) doubles the sun term.
+    let sun_k = select(1.0, 2.0, in.flags.y < -0.5);
+    let pre_light = u.sun_color.rgb * (ndotl * shadow * sun_k) + u.unit_light.rgb;
+    let light = u.sun_dir.w * pre_light + u.ambient_color.rgb * (vec3<f32>(1.0) - pre_light);
     let spec_mod = mix(1.0, 0.35 + 1.15 * sg.r, use_tex);
     let spec = pow(max(dot(n, h), 0.0), 32.0) * in.team_color.a * spec_mod * (0.25 + 0.75 * ndotl) * shadow;
     let glow_mask = sg.g * use_tex * select(1.0, 0.0, in.flags.z > 0.5);
     let emissive = base_rgb * (glow_mask * 3.2);
-    var lit = base_rgb * (ambient + sun) + vec3<f32>(spec) + emissive;
+    // FA lights on gamma-space values (D3D9, no sRGB textures): pixel = albedo * light + the
+    // additive terms. Evaluated the same way here and taken back to linear light; in linear
+    // space the same numbers flatten the lit / shadowed contrast (FA's fill 0.54 is 0.26 in
+    // linear, its lit 1.9 is 4.1).
+    let base_g = pow(max(base_rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    var lit_g = base_g * max(light, vec3<f32>(0.0));
+    if (in.flags.y < -0.5) {
+        // FA `Insect` sheen: textures/engine/insectlookup.dds (flat along the reflection axis,
+        // rising steeply with N.L) times SpecTeam.g, outside the team mask.
+        let team_mask = clamp(tex.a * in.flags.w, 0.0, 1.0);
+        let aniso = min(0.58 * pow(ndotl / 0.88, 6.0), 1.0) * shadow * sg.r * use_tex * (1.0 - team_mask);
+        lit_g = lit_g + vec3<f32>(1.0, 0.71, 0.72) * aniso;
+    }
+    var lit = pow(lit_g, vec3<f32>(2.2)) + vec3<f32>(spec) + emissive;
+
+    // Phase 140: optional team-coloured rim (`unit_outline`) on team-masked meshes (units and
+    // construction ghosts; props and wrecks have no team mask).
+    if (u.unit_light.w > 0.0 && in.flags.w > 0.5 && in.flags.z < 0.5) {
+        // Silhouette rim plus a faint team-coloured lift of the whole hull (at the start-of-match
+        // zoom a unit is ~10 px tall, so a rim alone covers only a few pixels).
+        let rim = pow(clamp(1.0 - max(dot(n, v), 0.0), 0.0, 1.0), 1.5) * u.unit_light.w;
+        lit = lit + in.team_color.rgb * (rim * 1.6 + 0.18 * u.unit_light.w) + vec3<f32>(rim * 0.25);
+    }
 
     if (in.extra.z > 0.01) {
         let rim = pow(clamp(1.0 - max(dot(n, v), 0.0), 0.0, 1.0), 2.2);
@@ -6769,6 +6798,10 @@ fn make_uniforms(
             water_levels[2],
         ],
         shadow_params,
+        unit_light: {
+            let a = lighting.sun_ambience.map(|c| if c.is_finite() { c.clamp(0.0, 2.0) } else { 0.0 });
+            [a[0], a[1], a[2], crate::settings::unit_outline_strength()]
+        },
     }
 }
 
@@ -7148,7 +7181,8 @@ mod tests {
     /// Phase 75: `Off` renders with the pre-Phase-75 shader sources byte for byte (FNV-1a of
     /// `TERRAIN_SHADER_WGSL` / `INSTANCED_SHADER_WGSL` / `DECAL_SHADER_WGSL` at `7b4082d`), the
     /// same uniforms and no shadow pass, so its image is the old one. The cascaded variants
-    /// differ only in the receiver code.
+    /// differ only in the receiver code. Phase 140 re-pinned the instanced shader: units are lit
+    /// with FA's `ComputeLight` in gamma space (terrain and decal shaders unchanged).
     #[test]
     fn shadows_off_uses_the_pre_phase_shaders() {
         let fnv = |src: &str| {
@@ -7156,7 +7190,7 @@ mod tests {
         };
         let (t, i, d) = shadow_variant_sources(false);
         assert_eq!(fnv(&t), 0xd1ef_0b87_8bfe_063a, "terrain shader (shadows off) changed");
-        assert_eq!(fnv(&i), 0xf286_a160_2712_323b, "instanced shader (shadows off) changed");
+        assert_eq!(fnv(&i), 0x03e6_f71d_03de_8a7f, "instanced shader (shadows off) changed");
         assert_eq!(fnv(&d), 0x7346_6e59_e9bd_4bbe, "decal shader (shadows off) changed");
         let (t_on, i_on, d_on) = shadow_variant_sources(true);
         for src in [&t_on, &i_on, &d_on] {

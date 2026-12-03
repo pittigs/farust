@@ -92,7 +92,7 @@ impl OptTab {
             Self::Camera => &[R::ScrollSpeed, R::ZoomSpeed, R::EdgeScroll],
             Self::Controls => &[R::KeyBindings, R::CardHotkeys, R::Gamepad, R::PadDeadzone, R::PadSpeed, R::PadInvert],
             Self::Network => &[R::PlayerName, R::LastHost, R::Rendezvous, R::ForceRelay, R::SteamAppId],
-            Self::Accessibility => &[R::Colorblind, R::Subtitles, R::UiScale, R::MouseSwap],
+            Self::Accessibility => &[R::Colorblind, R::UnitOutline, R::Subtitles, R::UiScale, R::MouseSwap],
             Self::Interface => &[
                 R::UiTheme,
                 R::Language,
@@ -155,6 +155,8 @@ pub enum OptRow {
     /// Phase 86: Steam App ID of `steam` builds (480 / off / a custom id from the file).
     SteamAppId,
     Colorblind,
+    /// Phase 140: team-coloured rim on units.
+    UnitOutline,
     Subtitles,
     UiScale,
     MouseSwap,
@@ -234,6 +236,7 @@ impl OptRow {
             R::ForceRelay => "force_relay",
             R::SteamAppId => "steam_app_id",
             R::Colorblind => "colorblind",
+            R::UnitOutline => "unit_outline",
             R::Subtitles => "subtitles",
             R::UiScale => "ui_scale",
             R::MouseSwap => "mouse_swap",
@@ -264,6 +267,7 @@ impl OptRow {
             | R::PadInvert
             | R::ForceRelay
             | R::Colorblind
+            | R::UnitOutline
             | R::Subtitles
             | R::MouseSwap
             | R::RecordReplays
@@ -360,6 +364,7 @@ impl OptRow {
             R::ForceRelay => ("ui.opt.force_relay", "Always Use Relay"),
             R::SteamAppId => ("ui.opt.steam_app_id", "Steam App ID"),
             R::Colorblind => ("ui.colorblind", "Colour-blind Mode"),
+            R::UnitOutline => ("ui.opt.unit_outline", "Unit Outline"),
             R::Subtitles => ("ui.subtitles", "Subtitles"),
             R::UiScale => ("ui.ui_scale", "UI Scale"),
             R::MouseSwap => ("ui.mouse_swap", "Swap Mouse Buttons"),
@@ -608,6 +613,7 @@ impl MenuState {
             OptRow::ForceRelay => d.force_relay = !d.force_relay,
             OptRow::SteamAppId => d.steam_app_id = crate::steam_net::next_app_id_choice(d.steam_app_id),
             OptRow::Colorblind => d.colorblind = !d.colorblind,
+            OptRow::UnitOutline => d.unit_outline = !d.unit_outline,
             OptRow::Subtitles => d.subtitles = !d.subtitles,
             OptRow::MouseSwap => d.mouse_swap = !d.mouse_swap,
             OptRow::RecordReplays => d.record_replays = !d.record_replays,
@@ -861,6 +867,7 @@ impl MenuState {
             OptRow::PadInvert => d.pad_invert_y,
             OptRow::ForceRelay => d.force_relay,
             OptRow::Colorblind => d.colorblind,
+            OptRow::UnitOutline => d.unit_outline,
             OptRow::Subtitles => d.subtitles,
             OptRow::MouseSwap => d.mouse_swap,
             OptRow::RecordReplays => d.record_replays,

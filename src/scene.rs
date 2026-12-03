@@ -1301,6 +1301,77 @@ pub fn load_unit_albedo_and_team_mask(game_dir: &Path, unit_id: &str) -> Option<
     Some(pack_albedo_team_mask(albedo, spec.as_ref()))
 }
 
+/// Phase 140: FA unit shader family of an art id. FA's own units name their `ShaderName` by
+/// faction (`Unit` UEF, `Insect` Cybran, `Aeon`, `Seraphim`), which follows the id's second
+/// letter (`uel0201`, `url0107`, `ual0201`, `xsl0201`); other art uses `Unit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShaderFamily {
+    Unit,
+    Insect,
+    Aeon,
+    Seraphim,
+}
+
+pub fn shader_family(art_id: &str) -> ShaderFamily {
+    let b = art_id.as_bytes();
+    let fa_like = b.len() == 7
+        && matches!(b[0].to_ascii_lowercase(), b'u' | b'x' | b'd')
+        && b[3..].iter().all(u8::is_ascii_digit);
+    match (fa_like, b.get(1).map(u8::to_ascii_lowercase)) {
+        (true, Some(b'r')) => ShaderFamily::Insect,
+        (true, Some(b'a')) => ShaderFamily::Aeon,
+        (true, Some(b's')) => ShaderFamily::Seraphim,
+        _ => ShaderFamily::Unit,
+    }
+}
+
+/// Phase 140: FA's Seraphim shader (`UnitFalloffPS`, effects/mesh.fx) adds two terms on top of
+/// the lit albedo that farust's unit shader has no textures for: the falloff ramp
+/// (`falloff_seraphim_lookup.dds`, white where the surface faces the camera) weighted by the
+/// albedo alpha, and the `<seraphim>` environment cube (linear mean ≈ 0.1) weighted by
+/// `SpecTeam.r`. Both are baked into the albedo (linear light) so Seraphim units are not drawn
+/// as black silhouettes.
+pub const SERAPHIM_FALLOFF: f32 = 0.85;
+pub const SERAPHIM_ENV: f32 = 0.10;
+
+/// [`pack_albedo_team_mask`] for a unit's art, with the Seraphim terms baked in first.
+pub fn pack_unit_albedo(mut albedo: RgbaImage, spec: Option<&RgbaImage>, art_id: &str) -> RgbaImage {
+    if shader_family(art_id) == ShaderFamily::Seraphim {
+        bake_seraphim_falloff(&mut albedo, spec);
+    }
+    pack_albedo_team_mask(albedo, spec)
+}
+
+fn bake_seraphim_falloff(albedo: &mut RgbaImage, spec: Option<&RgbaImage>) {
+    let to_lin = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let to_srgb8 = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0).round() as u8
+    };
+    let n = (albedo.width as usize * albedo.height as usize).min(albedo.pixels.len() / 4);
+    for i in 0..n {
+        let refl = spec
+            .filter(|sp| sp.width > 0 && sp.height > 0)
+            .map(|sp| {
+                let x = i % albedo.width as usize;
+                let y = i / albedo.width as usize;
+                let sx = (x * sp.width as usize / albedo.width as usize).min(sp.width as usize - 1);
+                let sy = (y * sp.height as usize / albedo.height as usize).min(sp.height as usize - 1);
+                f32::from(sp.pixels[(sy * sp.width as usize + sx) * 4]) / 255.0
+            })
+            .unwrap_or(0.0);
+        let ramp = f32::from(albedo.pixels[i * 4 + 3]) / 255.0;
+        let add = SERAPHIM_FALLOFF * ramp + SERAPHIM_ENV * refl;
+        for k in 0..3 {
+            albedo.pixels[i * 4 + k] = to_srgb8(to_lin(albedo.pixels[i * 4 + k]) + add);
+        }
+    }
+}
+
 /// Packs `(albedo.rgb, spec_team.a)` into one RGBA8 image (nearest-resampled team mask).
 pub fn pack_albedo_team_mask(mut albedo: RgbaImage, spec: Option<&RgbaImage>) -> RgbaImage {
     let n = (albedo.width as usize * albedo.height as usize).min(albedo.pixels.len() / 4);

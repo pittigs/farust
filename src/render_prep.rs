@@ -2984,7 +2984,7 @@ impl LivingBattlefield {
                     let Some(albedo) = files
                         .get(&paths.1)
                         .and_then(|b| crate::dds_decode::decode_dds_rgba8_max(b, tex_max).ok())
-                        .map(|a| crate::scene::pack_albedo_team_mask(a, spec_tex.as_ref()))
+                        .map(|a| crate::scene::pack_unit_albedo(a, spec_tex.as_ref(), id))
                     else {
                         audit.skipped.push((level, "albedo missing"));
                         break;
@@ -4462,8 +4462,13 @@ impl LivingBattlefield {
                         0.0,
                         0.0,
                         rs,
-                        [rgb[0], rgb[1], rgb[2], 0.45],
-                        [tex, 0.0, 0.0, 0.85],
+                        crate::play::unit_team_tint(rgb),
+                        [
+                            tex,
+                            crate::play::unit_light_model(world.catalog(), &job.unit_type),
+                            0.0,
+                            crate::play::TEAM_MASK_STRENGTH,
+                        ],
                     )
                     .with_extra([0.0, height, 0.0, prog])
                     .icon_faded(),

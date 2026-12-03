@@ -25,6 +25,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_AA` | `aa` | Graphics → Anti-Aliasing | `fxaa` → `fxaa` | off, fxaa or msaa4 |
 | `FARUST_GAMMA` | `gamma` | Graphics → Gamma | `1.2` → `1.20` | 0.8 .. 1.4 |
 | `FARUST_COLORBLIND` | `colorblind` | Accessibility → Colour-blind Mode | `1` → `true` | colour-blind safe army palette |
+| `FARUST_UNIT_OUTLINE` | `unit_outline` | Accessibility → Unit Outline | `1` → `true` | team-coloured rim on units (Phase 140) |
 | `FARUST_CARD_HOTKEYS` | `card_hotkeys` | Controls → Card Grid Keys | `1` → `true` | FA grid hotkeys on the command card |
 | `FARUST_RENDEZVOUS` | `rendezvous_server` | Network → Rendezvous Server | `relay.example.org:15050` → `relay.example.org:15050` | rendezvous / relay server HOST:PORT |
 | `FARUST_FORCE_RELAY` | `force_relay` | Network → Always Use Relay | `1` → `true` | always tunnel online games through the relay |
@@ -159,6 +160,7 @@ verbatim and reported. Fixtures of every earlier format live in `tests/fixtures/
 | 12 | 94 | render_scale, low_end, battery_fps_cap | |
 | 13 | 96 | update_check | |
 | 14 | 86 | steam_app_id | |
+| 15 | 140 | unit_outline | |
 
 ## Steam App ID (Phase 86)
 

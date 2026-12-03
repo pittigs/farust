@@ -89,6 +89,7 @@ mod profiler;
 mod profiles;
 mod ranked;
 mod rating;
+mod readability;
 mod render_prep;
 mod rendezvous;
 mod replay;
@@ -177,6 +178,9 @@ fn print_usage() {
     );
     eprintln!("  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)");
     eprintln!("  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)");
+    eprintln!(
+        "  farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH] [--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey]   (Phase 140: unit vs terrain / army A vs B contrast)"
+    );
     eprintln!("  farust version                                    (build, rules & protocol versions)");
     eprintln!("  farust platform                                   (OS dirs + Forged Alliance install discovery)");
     eprintln!("  farust install-check [DIR...] [--json]            (diagnose game folders: what is missing / wrong)");
@@ -530,6 +534,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "loc-coverage" => loc::cmd_loc_coverage(args),
         "gamepad" => gamepad::cmd_gamepad(args),
         "colorblind-audit" => colorblind::cmd_colorblind_audit(args),
+        "readability-audit" => readability::cmd_readability_audit(args),
         "ground-audit" => ground_audit::cmd_ground_audit(args),
         "mods" => mods::cmd_mods(args),
         "mod" => mod_index::cmd_mod(args),
