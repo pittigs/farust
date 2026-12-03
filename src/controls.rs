@@ -242,6 +242,12 @@ pub struct UiState {
     pub range_overlay: bool,
     /// Phase 101: transmission log viewer open (scroll offset in lines from the newest).
     pub transmission_log: Option<usize>,
+    /// Phase 142: enhancement panel is only shown once the player opens it
+    /// (`K` / the Enhance action), not on mere commander selection.
+    pub enh_open: bool,
+    /// Phase 142: statistics graphs in the score screen are opt-in during
+    /// normal play (post-game and spectate sessions always show them).
+    pub score_graphs: bool,
 }
 
 impl UiState {

@@ -800,7 +800,9 @@ impl OrderKind {
         crate::loc::order_tooltip(self.tooltip_id(), self.label(), "")
     }
 
-    /// Compact localized label for the 66px orders-panel button.
+    /// Compact localized label (Phase 142: orders are icon tiles, so this
+    /// now serves tooltips/fallback text rather than the tile itself).
+    #[allow(dead_code)]
     pub fn short_label(self) -> String {
         let key = format!("order.{}.short", self.tooltip_id());
         let short = crate::loc::tr(&key, "");
@@ -1053,6 +1055,85 @@ pub fn set_atlas_ids(ids: Option<Vec<String>>) {
             let rows = ids.len().div_ceil(ICON_COLS).max(1);
             AtlasIds { ids, rows }
         });
+    }
+}
+
+/// Phase 142: procedural fallback shown whenever the FA icon atlas has no
+/// icon for a unit (content factions, or no install at all). Derived from
+/// the Phase 141 strategic-icon classification, so the tile speaks the same
+/// symbol language: domain/role monogram plus tech pips. Never blank.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FallbackIcon {
+    /// Two-letter role monogram drawn on the tile.
+    pub monogram: &'static str,
+    /// Tech tier pips (0 = none, commanders/experimentals).
+    pub tier: u8,
+    /// Tile tint (domain colour, presentation only).
+    pub tint: [f32; 4],
+}
+
+/// Phase 142: fallback icon for any catalog unit (always `Some` for a known
+/// unit type, so no build slot or portrait is ever blank).
+pub fn fallback_icon(t: &crate::skirmish::UnitType) -> FallbackIcon {
+    let spec = crate::strategic_icons::classify(t, None);
+    let (monogram, tint) = match spec.glyph {
+        crate::strategic_icons::Glyph::Engineer => ("EN", [0.30, 0.75, 0.45, 1.0]),
+        crate::strategic_icons::Glyph::Mass => ("MA", [0.45, 0.90, 0.45, 1.0]),
+        crate::strategic_icons::Glyph::Energy => ("EG", [0.95, 0.80, 0.25, 1.0]),
+        crate::strategic_icons::Glyph::Intel => ("IN", [0.45, 0.80, 0.95, 1.0]),
+        crate::strategic_icons::Glyph::Shield => ("SH", [0.50, 0.65, 1.0, 1.0]),
+        crate::strategic_icons::Glyph::Transport => ("TR", [0.75, 0.75, 0.80, 1.0]),
+        crate::strategic_icons::Glyph::Missile => ("MS", [0.95, 0.55, 0.30, 1.0]),
+        _ => ("DF", [0.90, 0.60, 0.35, 1.0]),
+    };
+    FallbackIcon { monogram, tier: spec.tier, tint }
+}
+
+/// Phase 142: true when `unit_type` will render a real or fallback icon
+/// (i.e. never a blank slot): an atlas icon, or a catalog unit that the
+/// procedural fallback covers.
+#[allow(dead_code)] // Phase 142: used by HUD tests / audits; draw sites use icon_or_fallback.
+pub fn has_any_icon(unit_type: &str, catalog_type: Option<&crate::skirmish::UnitType>) -> bool {
+    icon_uv(unit_type).is_some() || catalog_type.is_some()
+}
+
+/// Phase 142: two-letter glyph monogram for an order tile (FA draws order
+/// bitmaps; farust draws the same tile with this monogram and puts the full
+/// name plus hotkey in the tooltip).
+pub fn order_monogram(kind: OrderKind) -> &'static str {
+    match kind {
+        OrderKind::Move => "MV",
+        OrderKind::Attack => "AT",
+        OrderKind::Patrol => "PA",
+        OrderKind::Stop => "ST",
+        OrderKind::Assist => "AS",
+        OrderKind::Guard => "GD",
+        OrderKind::Repair => "RP",
+        OrderKind::Reclaim => "RC",
+        OrderKind::Load => "LD",
+        OrderKind::Unload => "UL",
+        OrderKind::Overcharge => "OC",
+        OrderKind::LaunchMissile => "NU",
+        OrderKind::ToggleShield => "SH",
+        OrderKind::ToggleRepeat => "RE",
+        OrderKind::Pause => "||",
+        OrderKind::Fog => "FG",
+        OrderKind::Ai => "AI",
+        OrderKind::IdleEngineer => "ID",
+        OrderKind::AttackGround => "GF",
+        OrderKind::FireState => "FS",
+        OrderKind::PauseBuild => "HB",
+        OrderKind::Ferry => "FE",
+        OrderKind::Teleport => "TP",
+        OrderKind::MutateA => "MA",
+        OrderKind::MutateB => "MB",
+        OrderKind::Gate => "GT",
+        OrderKind::Tether => "TE",
+        OrderKind::Deploy => "DP",
+        OrderKind::Hardpoint0 => "H1",
+        OrderKind::Hardpoint1 => "H2",
+        OrderKind::Hardpoint2 => "H3",
+        OrderKind::Scrap => "SC",
     }
 }
 
