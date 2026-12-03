@@ -238,6 +238,8 @@ pub struct UiState {
     pub ping_wheel: Option<crate::ui_parity::PingWheel>,
     /// Economy overlay (per-unit income / drain over own units).
     pub econ_overlay: bool,
+    /// Phase 141: range / layer rings of every unit (`Ctrl+Shift+R`); off = selected only.
+    pub range_overlay: bool,
     /// Phase 101: transmission log viewer open (scroll offset in lines from the newest).
     pub transmission_log: Option<usize>,
 }
@@ -1709,10 +1711,13 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
     let visible = |u: &crate::skirmish::Unit| {
         world.are_allies(me, u.army) || world.intel_visibility(me, u) == crate::skirmish::IntelVisibility::Visible
     };
+    // Phase 141: radius rings belong to the selection (or every unit behind the range overlay
+    // toggle); drawn for every unit at once they buried the zoomed-out view.
+    let ringed = |u: &crate::skirmish::Unit| session.ui.range_overlay || session.selected.contains(&u.id);
     if has_layers {
         for u in world.units().filter(|u| u.alive && u.carried_by.is_none()) {
             let c = interp.unit_visual_xz(u);
-            if u.lay.bio_r > 0 && visible(u) {
+            if u.lay.bio_r > 0 && visible(u) && ringed(u) {
                 out.push((c, u.lay.bio_r as f32 / scale, 1.0, [0.45, 0.85, 0.25, 0.30]));
             }
             if builder_selected && u.lay.root_r > 0 && world.are_allies(me, u.army) {
@@ -1720,7 +1725,7 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
             }
             if let Some(t) = world.catalog().get(&u.type_id) {
                 let r = crate::skirmish::layers::spore_of(t, u);
-                if r > 0 && world.are_allies(me, u.army) {
+                if r > 0 && world.are_allies(me, u.army) && ringed(u) {
                     out.push((c, r as f32 / scale, 1.6, [0.32, 0.88, 0.72, 0.22]));
                 }
             }
@@ -1732,7 +1737,7 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
                 out.push((c, (u.radius as f32 / scale).max(1.0) * 1.6, 1.4, [0.95, 0.95, 0.90, 0.55]));
             }
         }
-        if let Some(l) = world.layers() {
+        if let Some(l) = world.layers().filter(|_| builder_selected || session.ui.range_overlay) {
             for p in &l.patches {
                 if world.are_allies(me, p.army) {
                     out.push((
@@ -1784,7 +1789,7 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
                 if carrier_selected && sv.drop_off && world.are_allies(me, u.army) {
                     out.push((c, deliv_r, 0.8, [0.87, 0.42, 0.15, 0.32]));
                 }
-                if sv.auto_reclaim_radius > 0 && world.are_allies(me, u.army) {
+                if sv.auto_reclaim_radius > 0 && world.are_allies(me, u.army) && ringed(u) {
                     out.push((c, sv.auto_reclaim_radius as f32 / scale, 1.1, [0.95, 0.56, 0.18, 0.28]));
                 }
                 if sv.prop_harvest_radius > 0 && world.are_allies(me, u.army) && session.selected.contains(&u.id) {
@@ -1813,11 +1818,15 @@ pub fn field_overlay(session: &PlaySession) -> (Vec<LayerRing>, Vec<FieldLine>) 
     let me = session.human_army;
     let interp = session.interp.borrow();
     let m = |p: (i64, i64)| (p.0 as f32 / scale, p.1 as f32 / scale);
+    // Phase 141: the network's coverage shows while own units are selected (drones must stay
+    // inside it, builders extend it) or behind the range overlay toggle; never by default.
+    let coverage =
+        session.ui.range_overlay || session.selected.iter().filter_map(|id| world.unit(*id)).any(|u| u.army == me);
     for u in world.units().filter(|u| u.alive && u.carried_by.is_none() && world.are_allies(me, u.army)) {
         let Some(t) = world.catalog().get(&u.type_id) else { continue };
         let c = interp.unit_visual_xz(u);
         let r = crate::skirmish::fields::field_radius_of(t, u);
-        if r > 0 && u.stunned == 0 {
+        if r > 0 && u.stunned == 0 && coverage {
             let over = fl.grids.get(&u.army).is_some_and(|g| g.is_overcap(u.lay.field.net_id));
             let col = if over { [1.0, 0.62, 0.20, 0.40] } else { [0.62, 0.48, 1.0, 0.32] };
             rings.push((c, r as f32 / scale, 0.9, col));
@@ -1826,7 +1835,7 @@ pub fn field_overlay(session: &PlaySession) -> (Vec<LayerRing>, Vec<FieldLine>) 
             rings.push((c, (u.radius as f32 / scale).max(1.0) * 1.5, 1.3, [1.0, 0.25, 0.25, 0.65]));
         }
     }
-    for r in fl.residuals.iter().filter(|r| world.are_allies(me, r.army)) {
+    for r in fl.residuals.iter().filter(|r| coverage && world.are_allies(me, r.army)) {
         rings.push((m(r.pos), r.r as f32 / scale, 0.45, [0.62, 0.48, 1.0, 0.18]));
     }
     for t in fl.tethers.iter().filter(|t| world.are_allies(me, t.army)) {
@@ -1874,6 +1883,15 @@ pub fn append_ui_overlays(
     // cap the number of ringed units to keep big selections readable).
     let mut ringed = 0;
     let mut seen_types: Vec<&str> = Vec::new();
+    // Phase 141: the range overlay toggle adds the weapon range of every own unit.
+    if session.ui.range_overlay {
+        for u in world.units().filter(|u| u.alive && u.carried_by.is_none() && u.army == session.human_army) {
+            if u.max_range > 0 && !session.selected.contains(&u.id) {
+                let c = interp.unit_visual_xz(u);
+                terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w * 0.8, [1.0, 0.30, 0.22, 0.18]);
+            }
+        }
+    }
     for id in &session.selected {
         let Some(u) = world.unit(*id) else { continue };
         if session.selected.len() > 12 {

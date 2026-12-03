@@ -652,6 +652,7 @@ pub(crate) fn render(spec: IconSpec, state: IconState) -> RgbaImage {
 }
 
 /// CPU mirror of the icon shader's overlay tint (grey `t`, army colour `c`).
+#[cfg(test)]
 pub(crate) fn overlay(t: f32, c: f32) -> f32 {
     if t < 0.5 { 2.0 * t * c } else { 1.0 - 2.0 * (1.0 - t) * (1.0 - c) }
 }

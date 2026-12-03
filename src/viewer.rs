@@ -869,16 +869,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 
 // Phase 141: FA strategic icons are greyscale; mid-grey stands for the army colour. Overlay
-// blend on the stored (sRGB-encoded) grey: black stays black, white stays white, 0x80 becomes
-// exactly the army colour (`in.color.rgb`, the same value the other HUD elements use).
+// blend in display (gamma) space like FA's D3D9 path: black stays black, white stays white,
+// 0x80 becomes exactly the army colour (`in.color.rgb`, which the other HUD elements output
+// as is); the result goes back to the linear value the (sRGB) target expects.
 @fragment
 fn fs_strat_icon(in: VsOut) -> @location(0) vec4<f32> {
     let tex = textureSample(t_hud, s_hud, in.uv);
-    let t = pow(clamp(tex.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
-    let c = in.color.rgb;
+    let g = vec3<f32>(1.0 / 2.2);
+    let t = pow(clamp(tex.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), g);
+    let c = pow(clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), g);
     let lo = 2.0 * t * c;
     let hi = vec3<f32>(1.0) - 2.0 * (vec3<f32>(1.0) - t) * (vec3<f32>(1.0) - c);
-    let rgb = select(hi, lo, t < vec3<f32>(0.5));
+    let rgb = pow(select(hi, lo, t < vec3<f32>(0.5)), vec3<f32>(2.2));
     return vec4<f32>(rgb, tex.a * in.color.a);
 }
 "#;

@@ -92,6 +92,8 @@ pub enum Action {
     /// Phase 100: Tab-style selection sub-group cycling, economy overlay, ping wheel.
     CycleSubgroup,
     EconomyOverlay,
+    /// Phase 141: range / layer rings of every unit (default: selected units only).
+    RangeOverlay,
     PingWheel,
     /// Phase 101: campaign transmission log viewer.
     TransmissionLog,
@@ -236,6 +238,7 @@ fn build_table() -> Vec<ActionInfo> {
         (A::CasterFollowNext, "caster_follow_next", "Follow camera: next commander", Exact, "Ctrl+Shift+F"),
         (A::CycleSubgroup, "cycle_subgroup", "Cycle selection sub-groups (Shift: back)", Shift, "Ctrl+Tab"),
         (A::EconomyOverlay, "econ_overlay", "Toggle economy overlay", Exact, "Ctrl+Shift+E"),
+        (A::RangeOverlay, "range_overlay", "Toggle range rings (all units)", Exact, "Ctrl+Shift+R"),
         (A::PingWheel, "ping_wheel", "Ping / marker wheel", Exact, "Alt+Q"),
         (A::TransmissionLog, "transmission_log", "Transmission log", Exact, "Alt+L"),
     ];
@@ -860,6 +863,7 @@ mod tests {
             A::CasterFollowNext,
             A::CycleSubgroup,
             A::EconomyOverlay,
+            A::RangeOverlay,
             A::PingWheel,
             A::TransmissionLog,
         ];
@@ -885,6 +889,7 @@ mod tests {
                 A::TemplateCycle | A::CasterGraphs | A::CasterGraphSeries | A::CasterPip | A::CasterFollow => {}
                 A::CasterFollowNext | A::Group(_) | A::BookmarkSave(_) | A::BookmarkRecall(_) | A::CardSlot(_) => {}
                 A::CycleSubgroup | A::EconomyOverlay | A::PingWheel | A::TransmissionLog => {}
+                A::RangeOverlay => {}
             }
         }
         v

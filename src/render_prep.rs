@@ -3047,6 +3047,12 @@ impl LivingBattlefield {
         })
     }
 
+    /// Strategic icons queued this frame (tests).
+    #[cfg(test)]
+    pub(crate) fn queued_icons(&self) -> Vec<IconAnchor> {
+        self.frame.borrow().icons.clone()
+    }
+
     /// Queues strategic icons collected by [`Self::par_unit_pass`] (in unit order).
     pub(crate) fn push_icons(&self, icons: Vec<IconAnchor>) {
         self.frame.borrow_mut().icons.extend(icons);

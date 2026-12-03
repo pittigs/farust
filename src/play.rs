@@ -3568,6 +3568,14 @@ impl PlayApp {
                 self.session.toggle_transmission_log();
                 ui_changed = true;
             }
+            KA::RangeOverlay => {
+                self.session.ui.range_overlay = !self.session.ui.range_overlay;
+                self.session.status_banner = format!(
+                    "Range rings: {}",
+                    if self.session.ui.range_overlay { "all units" } else { "selected units" }
+                );
+                ui_changed = true;
+            }
             KA::EconomyOverlay => {
                 self.session.ui.econ_overlay = !self.session.ui.econ_overlay;
                 self.session.status_banner =
@@ -5456,31 +5464,19 @@ mod tests {
         let min_ox = pv.iter().map(|v| v.position[0]).fold(f32::INFINITY, f32::min);
         assert!((min_ox - mid_x).abs() < 0.05, "order line start {min_ox} must match mid_x {mid_x} (raw={curr_sim_x})");
 
-        // 6. Strategic zoom fallback icon/box sits at exact interpolated midpoint too.
+        // 6. Phase 141: the strategic icon (procedural without an install) is anchored at the
+        // exact interpolated midpoint too.
         let mut far_cam = cam.clone();
         far_cam.distance = 620.0;
-        let (_, far_dyn) = build_skirmish_render_frame(&sess, &scmap, &meshes, &far_cam);
-        let far_unit_verts: Vec<&GpuVertex> = far_dyn
-            .segs
+        let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &far_cam);
+        let icons = meshes.living.queued_icons();
+        let near_tank: Vec<f32> = icons
             .iter()
-            .skip(1)
-            .take(far_dyn.segs.len().saturating_sub(2))
-            .flat_map(|(v, _)| v.iter())
+            .filter(|(p, ..)| (p[0] - mid_x).abs() < 8.0 && (p[2] - z_expected).abs() < 8.0)
+            .map(|(p, ..)| p[0])
             .collect();
-        let near_tank: Vec<f32> = far_unit_verts
-            .iter()
-            .filter(|v| {
-                (v.position[0] - mid_x).abs() < 8.0
-                    && (v.position[2] - z_expected).abs() < 8.0
-                    && v.position[1] > expected_y + 0.25
-                    && v.position[1] < expected_y + 2.0
-            })
-            .map(|v| v.position[0])
-            .collect();
-        assert!(!near_tank.is_empty(), "strategic zoom box/icon must exist");
-        let icon_cx = 0.5
-            * (near_tank.iter().copied().fold(f32::INFINITY, f32::min)
-                + near_tank.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        assert!(!near_tank.is_empty(), "strategic icon must exist");
+        let icon_cx = near_tank[0];
         assert!((icon_cx - mid_x).abs() < 1e-2, "strategic icon center {icon_cx} drifted from {mid_x}");
     }
 

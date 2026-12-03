@@ -283,7 +283,13 @@ impl SmoothCamera {
     /// Phase 141: [`Self::add_zoom`] anchored on the ground point `anchor` (`[x, z]`) under the
     /// cursor (FA's zoom-to-cursor): one continuous motion from ground level to the whole map
     /// that keeps that point under the cursor. `None` zooms about the screen centre.
-    pub fn add_zoom_at(&mut self, cam: &mut OrbitCamera, wheel_steps: f32, anchor: Option<[f32; 2]>, bounds: (f32, f32)) {
+    pub fn add_zoom_at(
+        &mut self,
+        cam: &mut OrbitCamera,
+        wheel_steps: f32,
+        anchor: Option<[f32; 2]>,
+        bounds: (f32, f32),
+    ) {
         if wheel_steps == 0.0 {
             return;
         }
@@ -797,5 +803,4 @@ mod tests {
         smooth.add_zoom_at(&mut cam, 1.0, None, bounds);
         assert!(smooth.desired_distance < d);
     }
-
 }
