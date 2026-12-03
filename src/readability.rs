@@ -269,6 +269,8 @@ fn stratum_name(scmap: &crate::scmap::ScMap, layer: usize) -> String {
 struct Splat {
     tm0: crate::dds_decode::RgbaImage,
     tm1: Option<crate::dds_decode::RgbaImage>,
+    /// Layers `1..=8` with a texture (the shader skips empty ones whatever their mask says).
+    active: [bool; 8],
 }
 
 impl Splat {
@@ -278,7 +280,8 @@ impl Splat {
         let tm1 = (!tt.texturemap1_dds.is_empty())
             .then(|| crate::dds_decode::decode_dds_rgba8(&tt.texturemap1_dds).ok())
             .flatten();
-        Some(Self { tm0, tm1 })
+        let active = std::array::from_fn(|k| tt.strata_albedo.get(k + 1).is_some_and(|s| !s.path.trim().is_empty()));
+        Some(Self { tm0, tm1, active })
     }
 
     /// Visible weight of each of the 9 blended layers at map uv (the terrain shader blends
@@ -296,6 +299,7 @@ impl Splat {
         let mut w = [0.0f32; 9];
         w[0] = 1.0;
         for (k, &t) in blend.iter().enumerate() {
+            let t = if self.active[k] { t } else { 0.0 };
             for wj in w.iter_mut().take(k + 1) {
                 *wj *= 1.0 - t;
             }
@@ -309,7 +313,6 @@ impl Splat {
 #[derive(Debug, Clone)]
 struct Spot {
     center: (f32, f32),
-    layer: usize,
     terrain: String,
 }
 
@@ -388,7 +391,7 @@ fn pick_spots(map: &crate::skirmish::MapContext, starts: &[(f32, f32)], n: usize
     layers
         .into_iter()
         .take(n)
-        .map(|(layer, _, center)| Spot { center, layer, terrain: format!("{ts}/{}", stratum_name(sc, layer)) })
+        .map(|(layer, _, center)| Spot { center, terrain: format!("{ts}/{}", stratum_name(sc, layer)) })
         .collect()
 }
 
@@ -477,6 +480,23 @@ fn project(camera: &crate::camera::OrbitCamera, p: [f32; 3], w: u32, h: u32) -> 
     Some(((nx * 0.5 + 0.5) * w as f32, (0.5 - ny * 0.5) * h as f32))
 }
 
+/// Sandbox match of two allied armies of faction `fi` (allied so the line-up does not open
+/// fire: beams and shield flashes would leak into the unit masks).
+fn line_up_world(
+    catalog: &crate::skirmish::Catalog,
+    map: &crate::skirmish::MapContext,
+    fi: usize,
+) -> Result<crate::skirmish::Skirmish, String> {
+    use crate::skirmish::{GameOptions, Skirmish, VictoryCondition};
+    let mut setups = Skirmish::on_map_setups(map, &[(0, fi), (1, fi)])?;
+    for s in &mut setups {
+        s.team = 0;
+    }
+    let mut w = Skirmish::new(catalog.clone(), map.grid.clone(), map.size, map.mass_points.clone(), &setups, 1)?;
+    w.attach_map(map);
+    Ok(w.with_options(GameOptions { victory: VictoryCondition::Sandbox, ..Default::default() }))
+}
+
 /// Settings the audit renders with: defaults (shadows high, bloom, FXAA as shipped), the
 /// colour-blind palette on or off, independent of the user's `settings.ini`.
 fn audit_settings(colorblind_mode: bool) -> crate::settings::Settings {
@@ -522,7 +542,7 @@ pub struct AuditOptions {
 /// Renders and measures every (map, spot, faction) scene.
 pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
     use crate::sim::SCALE;
-    use crate::skirmish::{Catalog, GameOptions, MapContext, Skirmish, VictoryCondition};
+    use crate::skirmish::{Catalog, MapContext, Skirmish};
     let mods = crate::mods::active()?;
     let catalog = Catalog::load_with_mods(&opts.game_dir, &mods)?;
     let meshes = crate::play::UnitMeshCache::load(Some(&opts.game_dir), &catalog);
@@ -572,8 +592,7 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
                 cam.set_aspect(w, h);
                 // Background: no units, no shadows.
                 let empty = {
-                    let world = Skirmish::on_map(catalog.clone(), &map, &[(0, 0), (1, 0)], 1)?
-                        .with_options(GameOptions { victory: VictoryCondition::Sandbox, ..Default::default() });
+                    let world = line_up_world(&catalog, &map, 0)?;
                     let mut s = crate::play::PlaySession::new(world, 0, true, 1);
                     s.fog_of_war = false;
                     s
@@ -582,8 +601,7 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
                     let fi = *fi;
                     let fac = &catalog.factions[fi];
                     let types = representative_units(fac, &catalog);
-                    let mut world = Skirmish::on_map(catalog.clone(), &map, &[(0, fi), (1, fi)], 1)?
-                        .with_options(GameOptions { victory: VictoryCondition::Sandbox, ..Default::default() });
+                    let mut world = line_up_world(&catalog, &map, fi)?;
                     // Army A: rows 0-1, army B: rows 2-3 (same column = same unit type).
                     let mut placed: Vec<(crate::skirmish::UnitId, u8, String)> = Vec::new();
                     for army in 0..2u8 {
