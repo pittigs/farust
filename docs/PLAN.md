@@ -5664,6 +5664,115 @@ model only changes between matches and its snapshot is part of the match setup.
   mechanics the human uses.
 - Exit: Phase 134's exit holds for each of the 7 factions as the AI's side.
 
+## Roadmap — Phases 139–145: hands-on feel (planned; runs before 127)
+
+Goal: fix what the first real play session (2026-12-03) showed. The owner played skirmish and
+reported: the in-game HUD and the controls need much more work, units float slightly above the
+ground everywhere, explosions look poor, and units are hard to see both close up and zoomed
+out. Phases 100 (UI parity, 63 / 63 rows) and 77 / 91 (effects, LOD) passed their audits and
+still felt wrong in play, so every exit here needs side-by-side screenshots against the
+original game and a sign-off by the owner after playing, not only a coverage number.
+
+Order: 139 first (small, visible), then 140 + 141 and 142 + 143 in parallel pairs, 144 last.
+None of these may change the sim: `RULES_VERSION` and all sim hashes stay as they are.
+
+### Arc AA — Look and feel (139–145)
+
+### Phase 139 — Ground contact (planned)
+- Find why every unit renders with a gap to the terrain, also on flat ground: mesh origin vs
+  lowest vertex, blueprint collision / mesh offsets, unit scale, render height sampling
+  (`render_prep.rs` / `play.rs` bilinear height vs the terrain mesh triangles), hover-lift or
+  suspension terms applied to non-hover units, shadow bias making grounded units look lifted.
+- `farust ground-audit`: for every unit in the roster on flat ground and on a 15° slope,
+  report the gap between the lowest rendered vertex (tracks, feet, foundation) and the terrain.
+- Structures sit on their flattened footprint; land units pitch / roll with the slope; hover
+  units and aircraft keep their intended height; wrecks and props follow the same rule.
+- Exit: audit gap ≤ 0.02 world units for every land unit and structure of all seven
+  factions; close-up snapshots of 10 units per faction show contact; owner confirms in play.
+
+### Phase 140 — Unit readability (planned)
+- Units must stand out from the terrain at normal play zoom: team-colour strength and
+  saturation, a rim / outline option, ambient and sun levels against FA's values per map,
+  contact shadows, selection rings and health bars sized in screen pixels with a minimum.
+- Fix both armies showing the same colour in the scoreboard and in game.
+- Measured, not guessed: `farust readability-audit` renders each unit on each terrain type
+  and reports the luminance / colour contrast of unit vs background and of army A vs army B,
+  for normal and the three colour-blind modes (Phase 86 palette).
+- Exit: contrast above the agreed threshold for every unit on every stock terrain; side by
+  side with FA screenshots at the same zoom; owner confirms.
+
+### Phase 141 — Strategic zoom (planned)
+- Owner request: the icons are "not right" today and should be NATO-style symbols, which is
+  what FA's strategic icons are (shape = domain: land / air / naval / structure; inner glyph
+  = role: direct fire, artillery, anti-air, engineer, ...; bars = tech level). Use FA's own
+  icon textures from the install per the blueprint's `StrategicIconName`; for content
+  factions draw the same symbol language instead of the role-icon fallback.
+- Zoomed-out view like FA: strategic icons with FA's own icon set and sizes, fixed pixel
+  size, team-coloured, selected / under-attack states, icons fade in as meshes shrink, no
+  pop; stacked units stay countable; range rings limited to selected units or a toggle
+  (they overwhelm the view today); minimap icons and camera frame readable.
+- Zoom from ground level to the full map in one continuous motion, cursor-anchored.
+- Exit: snapshots at 5 zoom levels on 3 maps match FA's icon choice and size per unit class;
+  200-unit battle stays readable at full zoom-out; owner confirms.
+
+### Phase 142 — In-game HUD II (planned)
+- Step 1: issue list from play. Owner plays 2–3 skirmishes; every complaint goes into
+  `docs/HUD-ISSUES.md` with a screenshot. An agent adds a pixel-level comparison of each HUD
+  panel against FA screenshots (construction panel, orders panel, unit view, selection
+  list, economy bar, minimap, score, tooltips, build queue, pause / menu overlays).
+- Step 2: fix the list. Known already: build menu without icons for content factions, blank
+  portraits, panel sizes and spacing off, text hard to read, UI scale at 1440p / 4K.
+- Exit: every row in `docs/HUD-ISSUES.md` closed or waived by the owner; panels match FA's
+  layout within the documented tolerance at 1080p, 1440p and 4K.
+
+### Phase 143 — Controls & feel (planned)
+- Same two steps for input: selection (click, box, double-click same type, shift / ctrl
+  groups), order feedback (click markers, waypoint lines, queued orders), camera (edge
+  scroll, drag pan, zoom speed, rotation, follow), build placement (ghost, snap, drag
+  lines, rotate), hotkeys against FA's defaults, cursor states per order.
+- Owner request: units are too hard to click. Click and hover targets use a screen-space
+  minimum size (FA's selection-size behaviour: blueprint `SizeX/Z` and `SelectionSizeX/Z`
+  with a pixel floor), nearest-to-cursor wins among overlaps, units before structures and
+  props, strategic icons are clickable at their full icon size, and box select catches a unit
+  when any part of it is inside. Test: scripted clicks 0–12 px off centre at 5 zoom levels.
+- Measure input-to-screen latency for select and move orders; no order may wait for the next
+  sim tick to show feedback.
+- Exit: scripted input test for every row of the list; latency under 50 ms for feedback;
+  owner plays a full game without hitting a control that behaves unlike FA.
+
+### Phase 144 — Explosions & effects II (planned)
+- Weapon impacts, unit deaths and building collapses use FA's emitter blueprints with the
+  right scale, colour, duration and layering: flash, fireball, smoke, sparks, debris,
+  shockwave ring, scorch decal, wreck left behind; big deaths (experimentals, ACU, nukes)
+  get their full sequences; light flash on terrain; sound in sync.
+- Owner request: the ACU must explode like a nuclear bomb, as in FA. Visual: FA's commander
+  death sequence (white flash, expanding fireball, shockwave ring, mushroom cloud, long
+  smoke, large scorch decal, camera shake, the nuke sound). Gameplay: the sim already has
+  death weapons (`death_damage` / `death_radius`); check that the ACU's FA death weapon
+  (blueprint `DeathWeapon` / "Death Nuke": damage and radius from the install) is loaded and
+  applied to friend and foe. If it is missing or wrong, fixing it is a sim change: bump
+  `RULES_VERSION`, add the legacy entry, re-pin affected hashes, and say so in the report.
+- `farust effects --coverage` already reports which weapons have effects; add a frame-strip
+  snapshot (`effects strip UNIT`) of each death and impact for side-by-side review against FA.
+- Budget: effect load in a 500-unit battle stays within the Phase 120 frame budget; particle
+  LOD when zoomed out.
+- Exit: frame strips for every death class and weapon family reviewed against FA; no
+  placeholder or missing explosion in a full AI match; owner confirms.
+
+### Phase 145 — Adjacency made visible (planned)
+- Owner request after rules 26: "I would like to have these savings between the objects, like
+  energy helps to improve the factory". The bonuses are in the sim since `a3449aa`, but the
+  owner did not see them while playing. First reproduce in a live skirmish that a T1 generator
+  flush against a land factory lowers its build energy drain and a storage flush against an
+  extractor raises its income, in the economy bar numbers; fix whatever does not show.
+- Make it visible like FA: the link effect between adjacent structures (FA draws a beam /
+  node between the two buildings), the placement ghost snapping to flush positions with the
+  bonus shown as text ("-12.5 % energy for Land Factory") before placing, the unit view
+  listing given and received bonuses with numbers, and the economy bar reflecting the saving.
+- Exit: snapshots of each giver / receiver class pair with the link drawn; a scripted
+  skirmish shows the economy-bar numbers change when the generator is added and removed;
+  owner confirms in play.
+
 ## Risks / non-goals
 
 - Not a drop-in `ForgedAlliance.exe` replacement; no FAF network/replay
