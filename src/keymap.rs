@@ -25,6 +25,8 @@ pub enum Action {
     ScoreScreen,
     QuickSave,
     QuickLoad,
+    /// Phase 147: file a playtest report of this exact moment (note box).
+    PlaytestCapture,
     SelectAcu,
     SelectFactories,
     SelectArmy,
@@ -183,7 +185,8 @@ fn build_table() -> Vec<ActionInfo> {
         (A::ChatAllies, "chat_allies", "Chat (allies)", Exact, "Shift+Enter"),
         (A::ScoreScreen, "score", "Score screen", Shift, "Tab"),
         (A::QuickSave, "quicksave", "Quicksave", Exact, "F6"),
-        (A::QuickLoad, "quickload", "Quickload", Exact, "F9"),
+        (A::QuickLoad, "quickload", "Quickload", Exact, "Shift+F9"),
+        (A::PlaytestCapture, "playtest_capture", "Report a problem (playtest)", Exact, "F9"),
         (A::SelectAcu, "select_acu", "Select commander", Shift, "F"),
         (A::SelectFactories, "select_factories", "Select land factories", Shift, "H"),
         (A::SelectArmy, "select_army", "Select all mobile units", Shift, "J"),
@@ -746,7 +749,9 @@ mod tests {
         assert_eq!(k(KeyCode::KeyW), Some(Action::PanUp));
         assert_eq!(k(KeyCode::ArrowUp), Some(Action::PanUp));
         assert_eq!(k(KeyCode::KeyR), Some(Action::ResetCamera));
-        assert_eq!(k(KeyCode::F9), Some(Action::QuickLoad));
+        // Phase 147: F9 files a playtest report; quickload moved to Shift+F9.
+        assert_eq!(k(KeyCode::F9), Some(Action::PlaytestCapture));
+        assert_eq!(m.lookup(KeyCode::F9, false, true, false, false), Some(Action::QuickLoad));
         assert_eq!(k(KeyCode::F7), Some(Action::BookmarkRecall(0)));
         assert_eq!(k(KeyCode::F10), Some(Action::BookmarkRecall(2)));
         assert_eq!(m.lookup(KeyCode::F8, true, false, false, false), Some(Action::BookmarkSave(1)));
@@ -817,6 +822,7 @@ mod tests {
             A::ScoreScreen,
             A::QuickSave,
             A::QuickLoad,
+            A::PlaytestCapture,
             A::SelectAcu,
             A::SelectFactories,
             A::SelectArmy,
@@ -900,6 +906,7 @@ mod tests {
             // Exhaustiveness guard: add new variants to the list above.
             match a {
                 A::CancelOrMenu | A::ChatAll | A::ChatAllies | A::ScoreScreen | A::QuickSave | A::QuickLoad => {}
+                A::PlaytestCapture => {}
                 A::SelectAcu | A::SelectFactories | A::SelectArmy | A::IdleEngineer | A::ReplayPerspective => {}
                 A::ReplayBack | A::ReplayForward | A::ReplayStart | A::CenterSelection | A::ResetCamera => {}
                 A::PanUp | A::PanDown | A::PanLeft | A::PanRight | A::OrbitLeft | A::OrbitRight => {}

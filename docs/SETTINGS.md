@@ -84,6 +84,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_SNAPSHOT_TAB` | snapshot hook: command card tech tab |
 | `FARUST_SNAPSHOT_HOVER` | snapshot hook: hover the first card entry |
 | `FARUST_SNAPSHOT_WHEEL` | snapshot hook: open the ping wheel and place a marker |
+| `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |
 
 ### Rendezvous server process (env-only)
 
