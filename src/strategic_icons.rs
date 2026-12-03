@@ -430,7 +430,9 @@ pub(crate) fn classify(t: &UnitType, cats: Option<&BTreeSet<String>>) -> IconSpe
     let artillery_wpn =
         t.weapons.iter().any(|w| w.anti_surface && w.splash_radius > 0 && w.range >= 40 * crate::sim::SCALE);
 
-    let shape = if t.role == Role::Commander || has("COMMANDER") || has("SUBCOMMANDER") {
+    let shape = if has("GATE") {
+        Shape::Structure
+    } else if t.role == Role::Commander || has("COMMANDER") || has("SUBCOMMANDER") {
         Shape::Commander
     } else if t.role == Role::Experimental || has("EXPERIMENTAL") {
         Shape::Experimental
@@ -441,7 +443,7 @@ pub(crate) fn classify(t: &UnitType, cats: Option<&BTreeSet<String>>) -> IconSpe
             Shape::Structure
         }
     } else if t.domain == NavDomain::Air || (has("AIR") && !has("LAND")) {
-        if has("TRANSPORTATION") || t.ext.transport.is_some() {
+        if has("TRANSPORTATION") || (cats.is_empty() && t.ext.transport.is_some()) {
             Shape::Gunship
         } else if has("BOMBER") || (torpedo && !surface && !only_aa) {
             Shape::Bomber
@@ -458,8 +460,14 @@ pub(crate) fn classify(t: &UnitType, cats: Option<&BTreeSet<String>>) -> IconSpe
         Shape::Land
     };
 
-    let glyph = if shape == Shape::Commander {
+    let cats_known = !cats.is_empty();
+    let transport = has("TRANSPORTATION") || (!cats_known && t.ext.transport.is_some());
+    let mobile = !structure && !matches!(shape, Shape::Commander | Shape::Experimental);
+    let glyph = if matches!(shape, Shape::Commander | Shape::Experimental) {
+        // FA marks commanders and experimentals by shape alone.
         Glyph::Generic
+    } else if has("GATE") {
+        Glyph::Transport
     } else if shape == Shape::Factory {
         if has("AIR") || t.role == Role::AirFactory {
             Glyph::Air
@@ -472,8 +480,16 @@ pub(crate) fn classify(t: &UnitType, cats: Option<&BTreeSet<String>>) -> IconSpe
         Glyph::Wall
     } else if has("ENGINEER") || matches!(t.role, Role::Engineer | Role::EngStation) || has("ENGINEERSTATION") {
         Glyph::Engineer
-    } else if has("TRANSPORTATION") || t.ext.transport.is_some() {
+    } else if transport {
         Glyph::Transport
+    } else if mobile && has("SCOUT") {
+        Glyph::Intel
+    } else if mobile && t.weapons.iter().any(|w| w.kamikaze) {
+        Glyph::Bomb
+    } else if shape == Shape::Bomber {
+        if has("ANTINAVY") || (torpedo && !surface) { Glyph::AntiNavy } else { Glyph::DirectFire }
+    } else if shape == Shape::Gunship && (surface || has("DIRECTFIRE")) {
+        Glyph::DirectFire
     } else if has("AIRSTAGINGPLATFORM") || t.role == Role::AirStaging {
         Glyph::Air
     } else if has("MASSEXTRACTION")
@@ -489,7 +505,7 @@ pub(crate) fn classify(t: &UnitType, cats: Option<&BTreeSet<String>>) -> IconSpe
         || matches!(t.role, Role::Generator | Role::Hydro | Role::EnergyStorage)
     {
         Glyph::Energy
-    } else if has("ANTIMISSILE") || t.role == Role::MissileDefense {
+    } else if structure && (has("ANTIMISSILE") || t.role == Role::MissileDefense) {
         Glyph::AntiMissile
     } else if has("SILO") || has("NUKE") || has("TACTICALMISSILEPLATFORM") || t.role == Role::MissileSilo {
         Glyph::Missile

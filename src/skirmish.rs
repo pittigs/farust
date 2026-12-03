@@ -1723,8 +1723,12 @@ impl UnitType {
                 _ => d.to_string(),
             })
             .unwrap_or_else(|| id.to_string());
-        let strategic_icon = display
-            .and_then(|d| d.get_str("StrategicIconName"))
+        // Phase 141: FA blueprints carry `StrategicIconName` at the top level (render-only
+        // data; reading it from `Display` alone left nearly every FA unit on the role fallback).
+        let strategic_icon = root
+            .get_str("StrategicIconName")
+            .or_else(|| display.and_then(|d| d.get_str("StrategicIconName")))
+            .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| default_strategic_icon(role, tier))
             .to_string();
         let upgrades_to = root.get("General").and_then(|g| g.get_str("UpgradesTo")).map(|s| s.to_ascii_uppercase());
