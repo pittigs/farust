@@ -2847,6 +2847,8 @@ struct PlayGpuState {
     camera: OrbitCamera,
     /// Phase 62: smooth pan/zoom/orbit controller for `camera`.
     smooth_cam: crate::camera::SmoothCamera,
+    /// Phase 144: which armies still had a commander last frame (ACU-death shake).
+    fx_prev_acu: Vec<bool>,
     /// Phase 62: monotonically increasing presented-frame counter for `--latency-probe`.
     frame_index: u64,
     /// Phase 62: cached `HudLayout` for high-rate `CursorMoved` hit-testing without hitching.
@@ -3187,6 +3189,7 @@ impl PlayApp {
             templates,
             camera,
             smooth_cam,
+            fx_prev_acu: Vec::new(),
             frame_index: 0,
             cached_hud: None,
             clear_color,
@@ -4070,6 +4073,23 @@ impl ApplicationHandler for PlayApp {
         // Phase 72: follow camera keeps gliding onto the followed unit.
         if let Some((x, z)) = crate::caster::follow_point(&mut self.session) {
             st.smooth_cam.follow(&st.camera, [x, sample_terrain_y(&self.map.scmap, x, z), z], bounds);
+        }
+        // Phase 144: a commander vanishing kicks the camera shake (render-only; the
+        // amplitude is a fixed fraction of the view distance so it reads at any zoom).
+        {
+            let w = &self.session.world;
+            let n = w.armies().len();
+            if st.fx_prev_acu.len() != n {
+                st.fx_prev_acu = (0..n).map(|a| w.commander_of(a as crate::skirmish::ArmyId).is_some()).collect();
+            } else {
+                for a in 0..n {
+                    let alive = w.commander_of(a as crate::skirmish::ArmyId).is_some();
+                    if st.fx_prev_acu[a] && !alive {
+                        st.smooth_cam.kick_shake((st.camera.distance * 0.006).clamp(0.4, 5.0));
+                    }
+                    st.fx_prev_acu[a] = alive;
+                }
+            }
         }
         // Phase 62: step smooth camera pan / zoom / orbit interpolation.
         let cam_anim =

@@ -1556,7 +1556,9 @@ pub fn emitter_burst_count(bp: &EmitterBp) -> usize {
     let rate = bp.emit_rate.mid_y().max(bp.emit_rate.max_abs_y() * 0.5).max(0.0);
     let ticks = if bp.lifetime > 0.0 { bp.lifetime.min(2.0) } else { 1.0 };
     let raw = (rate * ticks).round() as usize;
-    raw.clamp(1, 5)
+    // Phase 144: keep more of FA's authored rate (sparks 30/s, gate bursts 65/s); the
+    // per-class spawn clamp in `vfx::spawn_emitter` applies the budget.
+    raw.clamp(1, 16)
 }
 
 /// Soft radial white fallback image for texture array layer 0.

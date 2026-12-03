@@ -14142,6 +14142,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// Phase 144: a dead commander stamps the nuke scorch + crater (it leaves no wreck).
+    #[test]
+    fn commander_death_leaves_a_nuke_scorch_decal() {
+        let mut w = test_world(5);
+        let mut decals = crate::decals::DecalTracker::default();
+        decals.observe(&w);
+        let acu = w.commander_of(0).expect("army 0 commander").id;
+        w.units.get_mut(&acu).unwrap().hp = 0;
+        w.step();
+        decals.observe(&w);
+        assert!(
+            decals.marks[crate::decals::SCORCH].iter().any(|m| m.radius >= 25.0),
+            "large scorch after ACU death: {:?}",
+            decals.marks[crate::decals::SCORCH]
+        );
+        assert!(!decals.marks[crate::decals::CRATER].is_empty(), "crater after ACU death");
+    }
+
     /// Regression (needs FA game data, skipped otherwise): on the SCMP_013 duel map no
     /// commander dies in the first two minutes, for every faction pairing with Seraphim and
     /// with the scripted AI playing, and every real ACU's auto weapons reach <= 22.

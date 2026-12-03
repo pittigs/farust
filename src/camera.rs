@@ -229,6 +229,9 @@ pub struct SmoothCamera {
     /// while the anchor holds, `target_xz = p + (distance / d0) · (t0 - p)` (a homothety about
     /// `p`, which keeps the eye → `p` direction and so `p`'s screen position).
     zoom_anchor: Option<ZoomAnchor>,
+    /// Phase 144: explosion camera shake (world-unit amplitude, decaying; render-only).
+    shake_amp: f32,
+    shake_phase: f32,
 }
 
 /// See [`SmoothCamera::add_zoom_at`]: world point `p` stays at screen position `ndc`.
@@ -279,7 +282,32 @@ impl SmoothCamera {
             orbit_left: false,
             orbit_right: false,
             zoom_anchor: None,
+            shake_amp: 0.0,
+            shake_phase: 0.0,
         }
+    }
+
+    /// Phase 144: kicks the explosion shake (a larger kick replaces a smaller one).
+    pub fn kick_shake(&mut self, amp: f32) {
+        if amp.is_finite() && amp > self.shake_amp {
+            self.shake_amp = amp.clamp(0.0, 8.0);
+        }
+    }
+
+    /// Phase 144: current shake offset; decays over ~1.2 s. Zero when settled.
+    pub fn shake_offset(&mut self, dt: f32) -> [f32; 3] {
+        if self.shake_amp <= 0.01 {
+            self.shake_amp = 0.0;
+            return [0.0; 3];
+        }
+        self.shake_phase += dt.max(0.0);
+        self.shake_amp *= (-dt.max(0.0) * 2.6).exp();
+        let t = self.shake_phase;
+        [
+            self.shake_amp * (t * 43.0).sin(),
+            self.shake_amp * 0.6 * (t * 37.0 + 1.3).sin(),
+            self.shake_amp * (t * 51.0 + 2.1).sin(),
+        ]
     }
 
     /// Immediately synchronizes desired targets to `cam` (no glide).
@@ -476,11 +504,20 @@ impl SmoothCamera {
         if orb != 0.0 {
             self.desired_yaw += orb * Self::KEY_ORBIT_SPEED * dt;
         }
-        if !self.is_active(cam) {
+        // Phase 144: a live shake keeps the camera stepping even when otherwise settled;
+        // the offset rides on the smoothed target (desired target is never moved).
+        let shaking = self.shake_amp > 0.01;
+        if !self.is_active(cam) && !shaking {
             return false;
         }
         let ty = sample_y(self.desired_target[0], self.desired_target[2]);
         self.step_lerp(cam, dt, Some(ty));
+        if shaking {
+            let off = self.shake_offset(dt);
+            cam.target[0] += off[0];
+            cam.target[1] += off[1];
+            cam.target[2] += off[2];
+        }
         true
     }
 
@@ -755,6 +792,30 @@ mod tests {
         assert!((hit[0] - cam.target[0]).abs() < 1e-3);
         assert!((hit[1] - cam.target[1]).abs() < 1e-3);
         assert!((hit[2] - cam.target[2]).abs() < 1e-3);
+    }
+
+    #[test]
+    fn camera_shake_kicks_decays_and_never_moves_the_desired_target() {
+        // Phase 144: a kicked shake offsets the rendered target, then settles to zero
+        // without drifting the player's desired target.
+        let mut cam = OrbitCamera::for_map(512.0, 512.0, 0.0, 1.0);
+        let mut sc = SmoothCamera::new(&cam);
+        assert_eq!(sc.shake_offset(0.016), [0.0; 3]);
+        sc.kick_shake(3.0);
+        let mut max_off = 0.0f32;
+        for _ in 0..90 {
+            let _ = sc.step(&mut cam, 1.0 / 60.0, (512.0, 512.0), |_, _| 0.0);
+            let d = (cam.target[0] - sc.desired_target[0]).abs()
+                + (cam.target[2] - sc.desired_target[2]).abs();
+            max_off = max_off.max(d);
+        }
+        assert!(max_off > 0.5, "shake visibly offsets the camera ({max_off})");
+        for _ in 0..240 {
+            let _ = sc.step(&mut cam, 1.0 / 60.0, (512.0, 512.0), |_, _| 0.0);
+        }
+        let settled = (cam.target[0] - sc.desired_target[0]).abs()
+            + (cam.target[2] - sc.desired_target[2]).abs();
+        assert!(settled < 0.05, "camera settles back on the desired target ({settled})");
     }
 
     #[test]

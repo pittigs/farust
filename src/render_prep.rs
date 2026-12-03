@@ -3677,6 +3677,8 @@ impl LivingBattlefield {
         if f.primed && !vanished_fx.is_empty() {
             vanished_fx.sort_unstable_by_key(|(id, _)| *id);
             for (_, d) in vanished_fx {
+                // Phase 144: every death flashes light onto the terrain around it.
+                f.vfx.spawn_ground_flash(d.pos, if d.acu { 34.0 } else { (d.radius * zb * 2.2).clamp(2.0, 26.0) });
                 if d.acu {
                     if !self.effects.nuke.is_empty() {
                         f.vfx.spawn_emitters(
