@@ -6604,6 +6604,27 @@ and the online / release arc (106–121) stay behind this block.
   spectators, a content-faction match, replay exchange between different OS builds.
 - Exit: ten complete matches without desync across two machines and two operating systems.
 
+**First run, 2026-12-03 (owner's PC ↔ a remote Debian 13 server over a VPN, 46 ms round
+trip).** Five headless lockstep matches (server hosts, PC joins; SCMP_019 ×2, SCMP_012,
+SCMP_016 over `--udp`, SCMP_023; 3000–8271 ticks; all four FA factions; players idle, two AI
+armies fighting): final hashes identical on both sides in all five. Findings to fix in this
+phase:
+- The stock build needs glibc 2.44 and does not start on Debian 13 (2.41); a static
+  `x86_64-unknown-linux-musl` build works headless and gives the same `sim-run` golden.
+  Ship a portable Linux build.
+- A client with a different set of FA data files joins without complaint and desyncs at
+  tick 0. The sim depends on `units`, `lua`, `projectiles`, `loc_US`, `mohodata`, `moholua`,
+  `schook`, `mods`, `env` (`.scd`) and `maps/`; `env.scd` (map props) is the non-obvious one.
+  The lobby must compare a hash of the sim-relevant data before start and name the files
+  that differ. `install-check` should know a "headless / server" data set (3.5 GB instead
+  of 7.9 GB: no textures, meshes, effects, sounds, movies).
+- Headless matches run turn-locked at network pace (3000 ticks in 45 s at 46 ms RTT); the
+  human slots issue no orders, so this proves transport and determinism, not play.
+- `farust platform | head` panics on the closed pipe and writes a crash report; treat
+  `EPIPE` on stdout as a normal exit.
+- Still open for the exit: a second operating system (Windows), real player input on both
+  sides, reconnect, host migration, spectators, a content-faction match, replay exchange.
+
 ### Phase 158 — Sign-off sweep (planned)
 - Re-open every phase since 139 marked "awaiting the owner's sign-off"; for each, the
   reference shots, the PLAYTEST rows and the owner's verdict; fix or waive what is left;
