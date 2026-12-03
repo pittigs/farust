@@ -1059,7 +1059,7 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
         return Err("usage: farust audio <list|info|export> [TARGET] [GAME_DIR] [--check] [--out DIR]".to_string());
     }
     let sub = args[2].as_str();
-    if matches!(sub, "render-mix" | "coverage" | "cues" | "play-cue" | "voices") {
+    if matches!(sub, "render-mix" | "coverage" | "cues" | "play-cue" | "voices" | "trace" | "mix-check") {
         return cmd_audio_ext(args);
     }
     let has_target = !matches!(sub, "list") && args.get(3).is_some_and(|a| !a.starts_with("--"));
@@ -1196,6 +1196,70 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
                 args.get(3).ok_or_else(|| "usage: farust audio play-cue <CUE> [GAME_DIR] [--mute]".to_string())?;
             let game_dir = positional_after(args, 4).unwrap_or_else(scd::default_game_dir);
             audio_play::play_cue_realtime(&game_dir, cue, has_flag(args, "--mute"))
+        }
+        // Phase 150: per-tick cue trace (replay | mission | skirmish) and mix check.
+        "trace" => {
+            let json = has_flag(args, "--json");
+            let ticks = flag_usize(args, "--ticks").unwrap_or(3000) as u64;
+            let seed = flag_str(args, "--seed")
+                .map(|s| s.parse::<u64>().map_err(|_| format!("invalid --seed '{s}'")))
+                .transpose()?
+                .unwrap_or(sim::DEFAULT_SEED);
+            let game_dir =
+                args.iter().skip(3).find(|a| Path::new(a).is_dir()).map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
+            let (session, scmap) = if let Some(mfile) = flag_str(args, "--mission") {
+                let m = mission::load_file(Path::new(mfile))?;
+                let catalog = skirmish::Catalog::load(&game_dir)?;
+                let map = skirmish::MapContext::load(&game_dir, &m.map)?;
+                let world = mission::build_world(&m, catalog, &map, seed)?;
+                let scmap = map.scmap.clone();
+                (play::PlaySession::new(world, 0, true, 1), scmap)
+            } else if let Some(map_name) = flag_str(args, "--skirmish") {
+                let catalog = skirmish::Catalog::load(&game_dir)?;
+                let map = skirmish::MapContext::load(&game_dir, map_name)?;
+                let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
+                let world = skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?;
+                let scmap = map.scmap.clone();
+                (play::PlaySession::new(world, 0, true, 1), scmap)
+            } else {
+                let replay_path = args.get(3).filter(|a| !a.starts_with("--")).ok_or_else(|| {
+                    "usage: farust audio trace <REPLAY|--mission FILE|--skirmish MAP> [GAME_DIR] [--seed S] [--ticks N] [--json]".to_string()
+                })?;
+                let rep = replay::Replay::load(Path::new(replay_path))?;
+                let catalog = skirmish::Catalog::load(&game_dir)?;
+                let map = skirmish::MapContext::load(&game_dir, &rep.header.map_id)?;
+                let world = rep.header.build_world(catalog, &map, "audio trace")?;
+                let scmap = map.scmap.clone();
+                (play::PlaySession::new_replay(world, rep, 1), scmap)
+            };
+            let out = audio_play::trace_match(&game_dir, session, &scmap, ticks, json)?;
+            println!("{out}");
+            Ok(())
+        }
+        "mix-check" => {
+            let ticks = flag_usize(args, "--ticks").unwrap_or(3000) as u64;
+            let seed = flag_str(args, "--seed")
+                .map(|s| s.parse::<u64>().map_err(|_| format!("invalid --seed '{s}'")))
+                .transpose()?
+                .unwrap_or(sim::DEFAULT_SEED);
+            let out_wav = flag_str(args, "--out").map(PathBuf::from);
+            let map_name = args.get(3).filter(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("SCMP_001");
+            let game_dir = positional_after(args, 4).unwrap_or_else(scd::default_game_dir);
+            let catalog = skirmish::Catalog::load(&game_dir)?;
+            let map = skirmish::MapContext::load(&game_dir, map_name)?;
+            let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
+            let world = skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?;
+            let session = play::PlaySession::new(world, 0, true, 1);
+            match audio_play::mix_check(&game_dir, session, &map.scmap, ticks, out_wav.as_deref()) {
+                Ok(report) => {
+                    println!("{report}");
+                    Ok(())
+                }
+                Err(report) => {
+                    println!("{report}");
+                    Err("mix-check failed".to_string())
+                }
+            }
         }
         // Phase 100: campaign transmission voice coverage.
         "voices" => {
