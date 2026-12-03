@@ -1137,6 +1137,538 @@ pub fn order_monogram(kind: OrderKind) -> &'static str {
     }
 }
 
+/// Phase 142b: every [`OrderKind`] (for atlas packing).
+pub const ORDER_KINDS: [OrderKind; 32] = [
+    OrderKind::Move,
+    OrderKind::Attack,
+    OrderKind::Patrol,
+    OrderKind::Stop,
+    OrderKind::Assist,
+    OrderKind::Guard,
+    OrderKind::Repair,
+    OrderKind::Reclaim,
+    OrderKind::Load,
+    OrderKind::Unload,
+    OrderKind::Overcharge,
+    OrderKind::LaunchMissile,
+    OrderKind::ToggleShield,
+    OrderKind::ToggleRepeat,
+    OrderKind::Pause,
+    OrderKind::Fog,
+    OrderKind::Ai,
+    OrderKind::IdleEngineer,
+    OrderKind::AttackGround,
+    OrderKind::FireState,
+    OrderKind::PauseBuild,
+    OrderKind::Ferry,
+    OrderKind::Teleport,
+    OrderKind::MutateA,
+    OrderKind::MutateB,
+    OrderKind::Gate,
+    OrderKind::Tether,
+    OrderKind::Deploy,
+    OrderKind::Hardpoint0,
+    OrderKind::Hardpoint1,
+    OrderKind::Hardpoint2,
+    OrderKind::Scrap,
+];
+
+/// Phase 142b: FA order-icon stem (`textures/ui/common/game/orders/<stem>_btn_up.dds`)
+/// and FA grid slot (`lua/ui/game/orders.lua` `defaultOrdersTable`:
+/// move 1, attack 2, patrol 3, stop 4, guard 5, fire-state 6, overcharge 7,
+/// unload 8, nuke/teleport/ferry 9, reclaim 10, repair 12). Farust-only
+/// orders take the nearest FA slot family.
+pub fn order_fa(kind: OrderKind) -> (&'static str, u8) {
+    match kind {
+        OrderKind::Move => ("move", 1),
+        OrderKind::Attack => ("attack", 2),
+        OrderKind::Patrol => ("patrol", 3),
+        OrderKind::Stop => ("stop", 4),
+        OrderKind::Assist => ("area-assist", 5),
+        OrderKind::Guard => ("guard", 5),
+        OrderKind::FireState => ("stand-ground", 6),
+        OrderKind::Overcharge => ("overcharge", 7),
+        OrderKind::ToggleShield => ("shield", 7),
+        OrderKind::Unload => ("unload", 8),
+        OrderKind::Load => ("load", 8),
+        OrderKind::LaunchMissile => ("launch-nuke", 9),
+        OrderKind::Teleport => ("teleport", 9),
+        OrderKind::Ferry => ("ferry", 9),
+        OrderKind::Reclaim => ("reclaim", 10),
+        OrderKind::Deploy => ("deploy", 10),
+        OrderKind::Repair => ("repair", 12),
+        OrderKind::ToggleRepeat => ("production", 9),
+        OrderKind::PauseBuild => ("production", 9),
+        OrderKind::AttackGround => ("attack", 2),
+        OrderKind::Pause => ("stop", 4),
+        OrderKind::Fog => ("intel", 8),
+        OrderKind::Ai => ("production", 9),
+        OrderKind::IdleEngineer => ("repair", 12),
+        OrderKind::MutateA | OrderKind::MutateB => ("activate-weapon", 11),
+        OrderKind::Gate => ("teleport", 9),
+        OrderKind::Tether => ("intel", 8),
+        OrderKind::Hardpoint0 | OrderKind::Hardpoint1 | OrderKind::Hardpoint2 => ("activate-weapon", 11),
+        OrderKind::Scrap => ("reclaim", 10),
+    }
+}
+
+/// Stable variant bits for [`mesh_icon`] (FNV-1a of the type id).
+pub fn icon_variant(type_id: &str) -> u32 {
+    let mut h = 0x811c9dc5u32;
+    for b in type_id.bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(0x01000193);
+    }
+    h
+}
+
+/// Atlas id of an order icon (`order:move`, …) in the bound HUD atlas.
+pub fn order_icon_id(kind: OrderKind) -> String {
+    format!("order:{}", order_fa(kind).0)
+}
+
+// --- Phase 142b original pictograms (no-install fallback for order icons) ---
+
+struct Pic {
+    px: [u8; 48 * 48 * 4],
+}
+impl Pic {
+    fn new() -> Self {
+        Self { px: [0; 48 * 48 * 4] }
+    }
+    fn set(&mut self, x: i32, y: i32, c: [u8; 4]) {
+        if (0..48).contains(&x) && (0..48).contains(&y) {
+            let i = ((y * 48 + x) * 4) as usize;
+            self.px[i..i + 4].copy_from_slice(&c);
+        }
+    }
+    fn line(&mut self, mut a: (i32, i32), b: (i32, i32), c: [u8; 4], thick: i32) {
+        let (dx, dy) = ((b.0 - a.0).abs(), -(b.1 - a.1).abs());
+        let (sx, sy) = (if a.0 < b.0 { 1 } else { -1 }, if a.1 < b.1 { 1 } else { -1 });
+        let mut err = dx + dy;
+        loop {
+            for ox in -thick..=thick {
+                for oy in -thick..=thick {
+                    if ox * ox + oy * oy <= thick * thick {
+                        self.set(a.0 + ox, a.1 + oy, c);
+                    }
+                }
+            }
+            if a == b {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                a.0 += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                a.1 += sy;
+            }
+        }
+    }
+    fn circle(&mut self, cx: i32, cy: i32, r: i32, c: [u8; 4], thick: i32) {
+        for a in 0..360i32 {
+            let (s, co) = ((a as f32).to_radians().sin(), (a as f32).to_radians().cos());
+            for rr in (r - thick)..=(r + thick) {
+                self.set(cx + (co * rr as f32) as i32, cy + (s * rr as f32) as i32, c);
+            }
+        }
+    }
+    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 4], fill: bool) {
+        for yy in y..y + h {
+            for xx in x..x + w {
+                if fill || xx == x || xx == x + w - 1 || yy == y || yy == y + h - 1 {
+                    self.set(xx, yy, c);
+                }
+            }
+        }
+    }
+    fn tri(&mut self, a: (i32, i32), b: (i32, i32), c: (i32, i32), col: [u8; 4]) {
+        let edge = |p: (i32, i32), q: (i32, i32), r: (i32, i32)| (r.0 - p.0) * (q.1 - p.1) - (r.1 - p.1) * (q.0 - p.0);
+        let (x0, x1) = (a.0.min(b.0).min(c.0), a.0.max(b.0).max(c.0));
+        let (y0, y1) = (a.1.min(b.1).min(c.1), a.1.max(b.1).max(c.1));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let p = (x, y);
+                let (d1, d2, d3) = (edge(a, b, p), edge(b, c, p), edge(c, a, p));
+                if (d1 >= 0 && d2 >= 0 && d3 >= 0) || (d1 <= 0 && d2 <= 0 && d3 <= 0) {
+                    self.set(x, y, col);
+                }
+            }
+        }
+    }
+    fn arrow(&mut self, from: (i32, i32), to: (i32, i32), c: [u8; 4]) {
+        self.line(from, to, c, 1);
+        let ang = (to.1 - from.1) as f32;
+        let angx = (to.0 - from.0) as f32;
+        let base = f32::atan2(ang, angx);
+        for d in [2.6f32, -2.6] {
+            let a = base + d;
+            self.line(to, (to.0 + (a.cos() * 9.0) as i32, to.1 + (a.sin() * 9.0) as i32), c, 1);
+        }
+    }
+    fn img(self) -> RgbaImage {
+        RgbaImage { width: 48, height: 48, pixels: self.px.to_vec() }
+    }
+}
+
+/// Phase 142b: an original 48×48 pictogram for `kind` (arrow, crosshair,
+/// loop, square, shield, wrench, recycle, bolt, missile, …) — never letters.
+pub fn order_pictogram(kind: OrderKind) -> RgbaImage {
+    let w: [u8; 4] = [235, 240, 245, 255];
+    let a: [u8; 4] = [120, 200, 255, 255];
+    let g: [u8; 4] = [120, 255, 150, 255];
+    let y: [u8; 4] = [255, 210, 90, 255];
+    let r: [u8; 4] = [255, 120, 100, 255];
+    let mut p = Pic::new();
+    match kind {
+        OrderKind::Move => p.arrow((10, 32), (36, 16), a),
+        OrderKind::Attack | OrderKind::AttackGround => {
+            p.circle(24, 24, 13, r, 1);
+            p.line((24, 4), (24, 16), r, 1);
+            p.line((24, 32), (24, 44), r, 1);
+            p.line((4, 24), (16, 24), r, 1);
+            p.line((32, 24), (44, 24), r, 1);
+            p.set(24, 24, r);
+        }
+        OrderKind::Patrol => {
+            p.circle(24, 24, 13, a, 1);
+            p.tri((36, 12), (42, 20), (30, 20), a);
+        }
+        OrderKind::Stop | OrderKind::Pause => p.rect(14, 14, 20, 20, r, false),
+        OrderKind::Guard => {
+            p.line((24, 6), (38, 12), g, 1);
+            p.line((38, 12), (38, 26), g, 1);
+            p.line((38, 26), (24, 42), g, 1);
+            p.line((24, 42), (10, 26), g, 1);
+            p.line((10, 26), (10, 12), g, 1);
+            p.line((10, 12), (24, 6), g, 1);
+        }
+        OrderKind::Assist => {
+            p.arrow((8, 14), (22, 24), g);
+            p.arrow((40, 14), (26, 24), g);
+            p.circle(24, 30, 4, g, 1);
+        }
+        OrderKind::Repair | OrderKind::IdleEngineer => {
+            p.line((14, 34), (32, 16), y, 2);
+            p.circle(35, 13, 6, y, 1);
+            p.line((31, 17), (38, 10), [0, 0, 0, 0], 1);
+        }
+        OrderKind::Reclaim | OrderKind::Scrap => {
+            p.circle(24, 18, 9, y, 1);
+            p.tri((31, 10), (38, 16), (27, 17), y);
+            p.circle(24, 32, 9, y, 1);
+            p.tri((17, 40), (10, 34), (21, 33), y);
+        }
+        OrderKind::Load => {
+            p.arrow((24, 6), (24, 28), a);
+            p.line((10, 32), (38, 32), w, 1);
+            p.line((10, 32), (14, 40), w, 1);
+            p.line((38, 32), (34, 40), w, 1);
+            p.line((14, 40), (34, 40), w, 1);
+        }
+        OrderKind::Unload => {
+            p.arrow((24, 30), (24, 8), a);
+            p.line((10, 36), (38, 36), w, 1);
+            p.line((10, 36), (14, 44), w, 1);
+            p.line((38, 36), (34, 44), w, 1);
+        }
+        OrderKind::Overcharge => {
+            p.tri((26, 4), (14, 26), (22, 26), y);
+            p.tri((22, 26), (18, 44), (34, 20), y);
+            p.tri((34, 20), (26, 20), (22, 26), y);
+        }
+        OrderKind::LaunchMissile => {
+            p.rect(20, 8, 8, 22, r, false);
+            p.tri((20, 8), (28, 8), (24, 2), r);
+            p.tri((20, 30), (16, 40), (20, 38), y);
+            p.tri((28, 30), (32, 40), (28, 38), y);
+        }
+        OrderKind::ToggleShield => {
+            p.circle(24, 26, 15, a, 1);
+            p.line((9, 26), (39, 26), a, 1);
+        }
+        OrderKind::Teleport | OrderKind::Gate => {
+            p.circle(24, 24, 14, [200, 150, 255, 255], 1);
+            p.circle(24, 24, 7, [200, 150, 255, 255], 1);
+            p.set(24, 24, w);
+        }
+        OrderKind::Ferry => {
+            p.arrow((8, 36), (36, 12), a);
+            p.circle(10, 38, 3, w, 1);
+            p.circle(38, 10, 3, w, 1);
+        }
+        OrderKind::FireState => {
+            p.tri((24, 6), (14, 30), (34, 30), r);
+            p.tri((24, 20), (18, 40), (30, 40), y);
+        }
+        OrderKind::PauseBuild => {
+            p.rect(16, 12, 6, 24, w, true);
+            p.rect(26, 12, 6, 24, w, true);
+        }
+        OrderKind::ToggleRepeat => {
+            p.circle(24, 24, 12, g, 1);
+            p.tri((35, 14), (41, 22), (29, 21), g);
+            p.tri((13, 34), (7, 26), (19, 27), g);
+        }
+        OrderKind::Fog => {
+            p.circle(24, 24, 12, w, 1);
+            p.circle(24, 24, 4, w, 1);
+            p.line((12, 36), (36, 12), r, 1);
+        }
+        OrderKind::Ai => {
+            p.rect(14, 14, 20, 20, a, false);
+            for k in 0..3 {
+                p.line((18 + k * 6, 14), (18 + k * 6, 8), a, 0);
+                p.line((18 + k * 6, 34), (18 + k * 6, 40), a, 0);
+            }
+        }
+        OrderKind::MutateA => {
+            p.arrow((24, 38), (14, 12), y);
+            p.arrow((24, 38), (34, 12), y);
+        }
+        OrderKind::MutateB => {
+            p.arrow((24, 10), (14, 36), y);
+            p.arrow((24, 10), (34, 36), y);
+        }
+        OrderKind::Tether => {
+            p.circle(16, 24, 7, a, 1);
+            p.circle(32, 24, 7, a, 1);
+        }
+        OrderKind::Deploy => {
+            p.arrow((24, 6), (24, 30), g);
+            p.line((8, 38), (40, 38), w, 1);
+            p.line((16, 30), (24, 38), g, 1);
+            p.line((32, 30), (24, 38), g, 1);
+        }
+        OrderKind::Hardpoint0 | OrderKind::Hardpoint1 | OrderKind::Hardpoint2 => {
+            for yy in [14, 24, 34] {
+                for xx in [14, 24, 34] {
+                    p.circle(xx, yy, 3, y, 1);
+                }
+            }
+        }
+    }
+    p.img()
+}
+
+/// Phase 142b: order icons for the HUD atlas — FA's
+/// `orders/<stem>_btn_up.dds` from the install when available, the
+/// original pictogram otherwise. One `(atlas id, 64×64 image)` per kind.
+pub fn order_icons(game_dir: Option<&Path>) -> Vec<(String, RgbaImage)> {
+    let mut fa: std::collections::HashMap<String, RgbaImage> = std::collections::HashMap::new();
+    if let Some(dir) = game_dir {
+        let stems: std::collections::HashSet<&str> = ORDER_KINDS.iter().map(|k| order_fa(*k).0).collect();
+        let scd = crate::scd::gamedata_dir(dir).join("textures.scd");
+        let files = crate::scd::read_scd_matching(&scd, |name| {
+            let l = name.to_ascii_lowercase();
+            stems.iter().any(|s| l.ends_with(&format!("game/orders/{s}_btn_up.dds")))
+        });
+        if let Ok(files) = files {
+            for (name, bytes) in files {
+                let l = name.to_ascii_lowercase();
+                if let Some(stem) = stems.iter().find(|s| l.ends_with(&format!("game/orders/{s}_btn_up.dds")))
+                    && let Ok(img) = decode_dds_rgba8(&bytes)
+                {
+                    fa.insert(stem.to_string(), resize_rgba_bilinear(&img, ICON_CELL as u32, ICON_CELL as u32));
+                }
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    ORDER_KINDS
+        .iter()
+        .filter_map(|k| {
+            let stem = order_fa(*k).0;
+            if !seen.insert(stem) {
+                return None;
+            }
+            let img = fa
+                .get(stem)
+                .cloned()
+                .unwrap_or_else(|| resize_rgba_bilinear(&order_pictogram(*k), ICON_CELL as u32, ICON_CELL as u32));
+            Some((format!("order:{stem}"), img))
+        })
+        .collect()
+}
+
+/// Phase 142b: a distinct icon rendered from a unit mesh's own geometry:
+/// top-down silhouette shaded by height, role glyph badge top-right and
+/// tech bars bottom-left (like FA's build icons). Two different meshes
+/// give different silhouettes.
+pub fn mesh_icon(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    tint: [f32; 4],
+    spec: crate::strategic_icons::IconSpec,
+    footprint: (f32, f32),
+    weapons: u8,
+    variant: u32,
+) -> RgbaImage {
+    let n = 64usize;
+    let mut pixels = vec![0u8; n * n * 4];
+    let set = |pixels: &mut Vec<u8>, x: i32, y: i32, c: [u8; 4]| {
+        if (0..64).contains(&x) && (0..64).contains(&y) {
+            let i = (y as usize * n + x as usize) * 4;
+            pixels[i..i + 4].copy_from_slice(&c);
+        }
+    };
+    if positions.len() >= 3 {
+        let (mut x0, mut x1, mut y0, mut y1, mut z0, mut z1) =
+            (f32::MAX, f32::MIN, f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for p in positions {
+            x0 = x0.min(p[0]);
+            x1 = x1.max(p[0]);
+            y0 = y0.min(p[1]);
+            y1 = y1.max(p[1]);
+            z0 = z0.min(p[2]);
+            z1 = z1.max(p[2]);
+        }
+        let (sx, sz, sy) = ((x1 - x0).max(1e-3), (z1 - z0).max(1e-3), (y1 - y0).max(1e-3));
+        // Aspect-preserving top-down projection (a long hull stays long).
+        let k = 52.0 / sx.max(sz);
+        let proj =
+            |p: [f32; 3]| (32.0 + (p[0] - (x0 + x1) * 0.5) * k, 30.0 + (p[2] - (z0 + z1) * 0.5) * k, (p[1] - y0) / sy);
+        for t in indices.as_chunks::<3>().0 {
+            let (a, b, c) = (positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize]);
+            let (pa, pb, pc) = (proj(a), proj(b), proj(c));
+            let shade = 0.62 + 0.38 * ((pa.2 + pb.2 + pc.2) / 3.0);
+            let col = [
+                (tint[0] * 255.0 * shade) as u8,
+                (tint[1] * 255.0 * shade) as u8,
+                (tint[2] * 255.0 * shade) as u8,
+                255,
+            ];
+            let edge =
+                |p: (f32, f32), q: (f32, f32), r: (f32, f32)| (r.0 - p.0) * (q.1 - p.1) - (r.1 - p.1) * (q.0 - p.0);
+            let (xa, xb) = (pa.0.min(pb.0).min(pc.0) as i32, pa.0.max(pb.0).max(pc.0) as i32);
+            let (ya, yb) = (pa.1.min(pb.1).min(pc.1) as i32, pa.1.max(pb.1).max(pc.1) as i32);
+            for yy in ya.clamp(0, 63)..=yb.clamp(0, 63) {
+                for xx in xa.clamp(0, 63)..=xb.clamp(0, 63) {
+                    let r = (xx as f32, yy as f32);
+                    let (d1, d2, d3) = (
+                        edge((pa.0, pa.1), (pb.0, pb.1), r),
+                        edge((pb.0, pb.1), (pc.0, pc.1), r),
+                        edge((pc.0, pc.1), (pa.0, pa.1), r),
+                    );
+                    if (d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0) {
+                        set(&mut pixels, xx, yy, col);
+                    }
+                }
+            }
+        }
+    }
+    // Tech bars (bottom-left, white), as on FA build icons.
+    for k in 0..spec.tier.min(3) as usize {
+        for yy in 56..60 {
+            for xx in (4 + k * 8)..(9 + k * 8) {
+                set(&mut pixels, xx as i32, yy, [255, 255, 255, 255]);
+            }
+        }
+    }
+    // Role badge (top-right): the Phase 141 glyph bitmap in white on a plate.
+    for yy in 3..17 {
+        for xx in 47..61 {
+            set(&mut pixels, xx, yy, [18, 22, 30, 230]);
+        }
+    }
+    for (row, line) in spec.glyph.bitmap().iter().enumerate() {
+        for (col, ch) in line.chars().enumerate() {
+            if ch == '#' {
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        set(&mut pixels, 49 + col as i32 * 2 + dx, 5 + row as i32 * 2 + dy, [255, 255, 255, 255]);
+                    }
+                }
+            }
+        }
+    }
+    // Variant stripe (bottom-centre): a stable 6-bit mark from the unit's
+    // blueprint identity, so even reskins of one hull stay tellable apart.
+    for k in 0..6 {
+        let on = (variant >> k) & 1 == 1;
+        for yy in 57..61 {
+            for xx in (24 + k * 6)..(28 + k * 6) {
+                set(&mut pixels, xx, yy, if on { [255, 255, 255, 255] } else { [40, 46, 56, 255] });
+            }
+        }
+    }
+    // Footprint frame + weapon pips: units sharing one hull in the content
+    // pack still differ by their blueprint footprint and armament.
+    let fw = (footprint.0.max(0.4) * 3.0).min(18.0) as i32;
+    let fh = (footprint.1.max(0.4) * 3.0).min(18.0) as i32;
+    for xx in 2..(2 + fw) {
+        set(&mut pixels, xx, 61, [160, 170, 180, 255]);
+        set(&mut pixels, xx, 61 - fh.min(8), [160, 170, 180, 255]);
+    }
+    for k in 0..weapons.min(6) as i32 {
+        for yy in 3..6 {
+            for xx in (3 + k * 5)..(6 + k * 5) {
+                set(&mut pixels, xx, yy, [255, 180, 90, 255]);
+            }
+        }
+    }
+    // Domain marker (bottom-right): shape-specific pixel pattern, so two
+    // units sharing a hull (e.g. a land crawler and its naval barge
+    // variant) still get different icons.
+    let shape_rows: &[&str] = match spec.shape {
+        crate::strategic_icons::Shape::Ship | crate::strategic_icons::Shape::Sub => &[".#.", "###", ".#."],
+        crate::strategic_icons::Shape::Fighter
+        | crate::strategic_icons::Shape::Bomber
+        | crate::strategic_icons::Shape::Gunship => &["..#..", ".###.", "#####"],
+        crate::strategic_icons::Shape::Factory | crate::strategic_icons::Shape::Structure => {
+            &["#####", "#...#", "#####"]
+        }
+        crate::strategic_icons::Shape::Commander | crate::strategic_icons::Shape::Experimental => {
+            &["#...#", ".#.#.", "..#.."]
+        }
+        _ => &[".###.", "#...#", ".###."],
+    };
+    for (row, line) in shape_rows.iter().enumerate() {
+        for (col, ch) in line.chars().enumerate() {
+            if ch == '#' {
+                set(&mut pixels, 50 + col as i32, 54 + row as i32, [255, 220, 120, 255]);
+            }
+        }
+    }
+    RgbaImage { width: n as u32, height: n as u32, pixels }
+}
+
+/// Phase 142b: append `extra` icons to a packed atlas (rebuilt with more
+/// rows; ids keep their cells in order, so existing UVs stay valid).
+pub fn extend_atlas(base: (RgbaImage, Vec<String>), extra: Vec<(String, RgbaImage)>) -> (RgbaImage, Vec<String>) {
+    let (img, mut ids) = base;
+    let mut cells: Vec<RgbaImage> = Vec::with_capacity(ids.len() + extra.len());
+    // Recover base cells.
+    for (slot, _) in ids.iter().enumerate() {
+        let (cx, cy) = ((slot % ICON_COLS) * ICON_CELL, (slot / ICON_COLS) * ICON_CELL);
+        let mut px = vec![0u8; ICON_CELL * ICON_CELL * 4];
+        for y in 0..ICON_CELL {
+            let src = (((cy + y) * img.width as usize) + cx) * 4;
+            px[y * ICON_CELL * 4..(y + 1) * ICON_CELL * 4].copy_from_slice(&img.pixels[src..src + ICON_CELL * 4]);
+        }
+        cells.push(RgbaImage { width: ICON_CELL as u32, height: ICON_CELL as u32, pixels: px });
+    }
+    for (id, im) in extra {
+        if !ids.contains(&id) {
+            ids.push(id);
+            cells.push(resize_rgba_bilinear(&im, ICON_CELL as u32, ICON_CELL as u32));
+        }
+    }
+    let rows = cells.len().div_ceil(ICON_COLS).max(1);
+    let (tw, th) = (ICON_COLS * ICON_CELL, rows * ICON_CELL);
+    let mut pixels = vec![0u8; tw * th * 4];
+    for (slot, cell) in cells.iter().enumerate() {
+        let (cx, cy) = ((slot % ICON_COLS) * ICON_CELL, (slot / ICON_COLS) * ICON_CELL);
+        for y in 0..ICON_CELL {
+            let dst = (((cy + y) * tw) + cx) * 4;
+            pixels[dst..dst + ICON_CELL * 4].copy_from_slice(&cell.pixels[y * ICON_CELL * 4..(y + 1) * ICON_CELL * 4]);
+        }
+    }
+    (RgbaImage { width: tw as u32, height: th as u32, pixels }, ids)
+}
+
 /// UV rect `[u0, v0, u1, v1]` of `unit_type` in the bound atlas.
 pub fn icon_uv(unit_type: &str) -> Option<[f32; 4]> {
     let g = ATLAS.read().ok()?;
@@ -2331,6 +2863,84 @@ mod tests {
 
     fn ids(v: &[CardItem]) -> Vec<&str> {
         v.iter().map(|i| i.unit_type.as_str()).collect()
+    }
+
+    #[test]
+    fn phase142b_order_pictograms_are_distinct_pictures_not_letters() {
+        let mut seen = std::collections::HashSet::new();
+        for k in [
+            OrderKind::Move,
+            OrderKind::Attack,
+            OrderKind::Patrol,
+            OrderKind::Stop,
+            OrderKind::Guard,
+            OrderKind::Repair,
+            OrderKind::Reclaim,
+            OrderKind::Overcharge,
+            OrderKind::LaunchMissile,
+            OrderKind::Teleport,
+        ] {
+            let img = order_pictogram(k);
+            assert_eq!((img.width, img.height), (48, 48));
+            let lit = img.pixels.iter().filter(|p| **p > 0).count();
+            assert!(lit > 100, "{k:?} pictogram nearly empty ({lit})");
+            assert!(seen.insert(img.pixels.clone()), "{k:?} pictogram duplicates another");
+        }
+        // FA grid order for the common orders.
+        let slots: Vec<u8> = [
+            OrderKind::Move,
+            OrderKind::Attack,
+            OrderKind::Patrol,
+            OrderKind::Stop,
+            OrderKind::Guard,
+            OrderKind::Repair,
+        ]
+        .iter()
+        .map(|k| order_fa(*k).1)
+        .collect();
+        assert_eq!(slots, [1, 2, 3, 4, 5, 12]);
+        // Without an install every kind still gets an atlas icon.
+        let icons = order_icons(None);
+        assert!(icons.len() >= 20 && icons.iter().all(|(_, i)| i.width == 64));
+    }
+
+    #[test]
+    fn phase142b_mesh_icons_differ_per_mesh() {
+        let box_mesh = |w: f32, h: f32, d: f32| -> (Vec<[f32; 3]>, Vec<u32>) {
+            let p = vec![[0.0, 0.0, 0.0], [w, 0.0, 0.0], [w, h, d], [0.0, h, d], [0.0, 0.0, d], [w, 0.0, d]];
+            (p, vec![0, 1, 2, 0, 2, 3, 0, 4, 5, 0, 5, 1])
+        };
+        let (p1, i1) = box_mesh(2.0, 1.0, 1.0);
+        let (p2, i2) = box_mesh(0.7, 2.5, 0.6);
+        let a = mesh_icon(
+            &p1,
+            &i1,
+            [0.6, 0.65, 0.72, 1.0],
+            crate::strategic_icons::IconSpec {
+                shape: crate::strategic_icons::Shape::Land,
+                glyph: crate::strategic_icons::Glyph::DirectFire,
+                tier: 1,
+            },
+            (2.0, 1.0),
+            1,
+            0b101010,
+        );
+        let b = mesh_icon(
+            &p2,
+            &i2,
+            [0.6, 0.65, 0.72, 1.0],
+            crate::strategic_icons::IconSpec {
+                shape: crate::strategic_icons::Shape::Land,
+                glyph: crate::strategic_icons::Glyph::DirectFire,
+                tier: 1,
+            },
+            (2.0, 1.0),
+            1,
+            0b101010,
+        );
+        assert_ne!(a.pixels, b.pixels, "different meshes must give different icons");
+        let lit = a.pixels.chunks(4).filter(|p| p[3] > 0).count();
+        assert!(lit > 50, "mesh icon nearly empty ({lit})");
     }
 
     #[test]

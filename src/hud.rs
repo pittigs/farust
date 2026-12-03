@@ -499,7 +499,7 @@ const ORD_BW: f32 = 48.0;
 const ORD_BH: f32 = 48.0;
 const ORD_COLS: usize = 6;
 const ORD_W: f32 = 6.0 + ORD_COLS as f32 * (ORD_BW + 4.0) + 2.0;
-const QUEUE_H: f32 = 78.0;
+const QUEUE_H: f32 = 64.0;
 const ENH_ROW_H: f32 = 22.0;
 
 /// Command card geometry (tabs, category chips, page button, grid slots).
@@ -567,7 +567,9 @@ impl QueueLayout {
         if fac.is_none() && upgrade.is_none() && upgrading.is_none() {
             return None;
         }
-        let panel = [x0, top - MARGIN - QUEUE_H, full_w, QUEUE_H];
+        // Phase 142b (H-10): the queue strip sits flush on the construction
+        // panel (FA's `que-panel_*` inside the construction panel), no gap.
+        let panel = [x0, top - QUEUE_H, full_w, QUEUE_H];
         let right = x0 + full_w - 8.0;
         let btn_x = right - 128.0;
         let max_entries = ((btn_x - 8.0 - (x0 + 8.0)) / 48.0).floor().max(1.0) as usize;
@@ -726,7 +728,9 @@ impl HudLayout {
         let card = CardLayout::compute(session.card_model(), card_x, card_y);
         // Phase 142: the orders panel fits its drawn icon rows (FA: 2 rows of
         // 12 slots); empty chrome no longer swallows world clicks (H-26).
-        let order_kinds = session.order_buttons();
+        let mut order_kinds = session.order_buttons();
+        // Phase 142b: FA's grid order (`orders.lua` preferredSlot).
+        order_kinds.sort_by_key(|(k, _)| crate::command_card::order_fa(*k).1);
         let ord_rows = (order_kinds.len().div_ceil(ORD_COLS)).clamp(1, 4);
         let ord_h = 12.0 + ord_rows as f32 * (ORD_BH + 4.0);
         let orders_panel = [orders_x, h - MARGIN - ord_h, ORD_W, ord_h];
@@ -1840,11 +1844,12 @@ fn build_hud_geometry_impl(
                 push_rect(&mut fg_v, &mut fg_i, ux - 3.0, uy - 3.0, 6.0, 6.0, col, w, h);
             }
         }
-        // Objective list (phase title + visible objectives) below the top bar.
+        // Objective list (phase title + visible objectives). Phase 142b
+        // (H-25): FA puts objectives at the right top, under the score/info
+        // container (`objectives2_mini.lua`: AtRightTopIn).
         if !session.menu.is_open() && !rt.mission.objectives.is_empty() {
-            let x0 = 12.0;
             let mut y =
-                if layout.classic { layout.top_panels.first().map_or(62.0, |p| p[1] + p[3] + 8.0) } else { 56.0 };
+                if layout.classic { layout.top_panels.get(1).map_or(62.0, |p| p[1] + p[3] + 8.0) } else { 56.0 };
             let mut lines: Vec<(String, [f32; 4])> = Vec::new();
             if let Some(p) = rt.current_phase() {
                 lines.push((p.title.to_uppercase(), [0.96, 0.84, 0.45, 1.0]));
@@ -1861,9 +1866,23 @@ fn build_hud_geometry_impl(
             }
             let bw = lines.iter().map(|(t, _)| text_w(t, 1.35)).fold(0.0f32, f32::max) + 14.0;
             let bh = lines.len() as f32 * 14.0 + 8.0;
+            let x0 = (w - bw - 8.0).max(12.0);
             push_rect(&mut v, &mut i, x0 - 4.0, y - 4.0, bw, bh, [0.03, 0.05, 0.08, 0.62], w, h);
             for (t, col) in lines {
-                draw_text(&mut fg_v, &mut fg_i, x0 + 2.0, y, 1.35, &t, col, w, h);
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    x0 + 2.0,
+                    y,
+                    1.35,
+                    &t,
+                    col,
+                    w,
+                    h,
+                );
                 y += 14.0;
             }
         }
@@ -2157,7 +2176,20 @@ fn build_hud_geometry_impl(
             },
             MatchMenu::None => "",
         };
-        draw_text(&mut fg_v, &mut fg_i, px + 16.0, py + 12.0, 2.0, title_str, title_gold, w, h);
+        draw_label(
+            &mut fg_v,
+            &mut fg_i,
+            &mut ttf_v,
+            &mut ttf_i,
+            ttf_fonts.as_deref(),
+            px + 16.0,
+            py + 12.0,
+            2.0,
+            title_str,
+            title_gold,
+            w,
+            h,
+        );
 
         if let MatchMenu::LoadList { entries, selected } = &session.menu {
             if entries.is_empty() {
@@ -2182,7 +2214,20 @@ fn build_hud_geometry_impl(
                     push_rect_outline(&mut fg_v, &mut fg_i, r[0], r[1], r[2], r[3], 1.0, brd, w, h);
                     let row_txt = format!("{}  [{}]", e.label, e.map_id);
                     let trim: String = row_txt.chars().take(62).collect();
-                    draw_text(&mut fg_v, &mut fg_i, r[0] + 8.0, r[1] + 8.0, 1.45, &trim, [0.92, 0.95, 1.0, 1.0], w, h);
+                    draw_label(
+                        &mut fg_v,
+                        &mut fg_i,
+                        &mut ttf_v,
+                        &mut ttf_i,
+                        ttf_fonts.as_deref(),
+                        r[0] + 8.0,
+                        r[1] + 8.0,
+                        1.45,
+                        &trim,
+                        [0.92, 0.95, 1.0, 1.0],
+                        w,
+                        h,
+                    );
                 }
             }
         }
@@ -2194,7 +2239,20 @@ fn build_hud_geometry_impl(
                 "{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}",
                 "ARMY", "BUILT", "LOST", "KILLS", "DAMAGE", "MASS+", "ENGY+", "APM"
             );
-            draw_text(&mut fg_v, &mut fg_i, px + 18.0, ty, 1.45, &hdr, [0.58, 0.72, 0.84, 1.0], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                px + 18.0,
+                ty,
+                1.45,
+                &hdr,
+                [0.58, 0.72, 0.84, 1.0],
+                w,
+                h,
+            );
             for (ri, r) in rows.iter().take(8).enumerate() {
                 let ry = ty + 20.0 + ri as f32 * 22.0;
                 let rgb = army_rgb(&session.world, r.army);
@@ -2205,7 +2263,20 @@ fn build_hud_geometry_impl(
                     nm, r.built, r.lost, r.kills, r.damage, r.mass_collected, r.energy_collected, r.apm
                 );
                 let col = if r.defeated { [0.62, 0.66, 0.72, 1.0] } else { [0.92, 0.96, 1.0, 1.0] };
-                draw_text(&mut fg_v, &mut fg_i, px + 30.0, ry + 2.0, 1.45, &line, col, w, h);
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    px + 30.0,
+                    ry + 2.0,
+                    1.45,
+                    &line,
+                    col,
+                    w,
+                    h,
+                );
             }
 
             if let Some([gx, gy, gw, gh]) = ml.graph {
@@ -2269,7 +2340,20 @@ fn build_hud_geometry_impl(
             let col = if b.disabled { [0.46, 0.50, 0.56, 1.0] } else { [0.94, 0.97, 1.0, 1.0] };
             let tx = b.rect[0] + 10.0;
             let ty = b.rect[1] + (b.rect[3] - 7.5) * 0.5;
-            draw_text(&mut fg_v, &mut fg_i, tx, ty, 1.45, &b.label, col, w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                tx,
+                ty,
+                1.45,
+                &b.label,
+                col,
+                w,
+                h,
+            );
         }
     }
 
@@ -2848,11 +2932,18 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         let rgb = kind.rgb();
         b.fg([r[0], r[1], r[2], 3.0], [rgb[0], rgb[1], rgb[2], 0.95]);
         b.outline(r, 1.2, if btn.active { slot_brd_active } else { slot_brd });
-        // Phase 142 (H-03/H-17): FA order tiles are 48 px icons; the tile
-        // carries the glyph monogram, counts/hotkeys stay in the tooltip.
-        let mono = crate::command_card::order_monogram(kind);
-        let tw = b.text_w2(mono, 1.7);
-        b.text(r[0] + ((r[2] - tw) * 0.5).max(2.0), r[1] + 12.0, 1.7, mono, [0.94, 0.97, 1.0, 1.0]);
+        // Phase 142b (H-03/H-17): FA order icons from the install
+        // (`orders/<stem>_btn_up.dds`), original pictograms without it;
+        // name + hotkey live in the tooltip, never letter monograms.
+        if !b.icon(
+            &crate::command_card::order_icon_id(kind),
+            [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 4.0],
+            if btn.active { 1.0 } else { 0.92 },
+        ) {
+            let mono = crate::command_card::order_monogram(kind);
+            let tw = b.text_w2(mono, 1.7);
+            b.text(r[0] + ((r[2] - tw) * 0.5).max(2.0), r[1] + 12.0, 1.7, mono, [0.94, 0.97, 1.0, 1.0]);
+        }
         let badge = if kind == OrderKind::IdleEngineer {
             format!("{}", session.hud_cache.borrow_mut().idle_engineers(session))
         } else if kind == OrderKind::LaunchMissile {
@@ -4523,6 +4614,42 @@ mod tests {
                     fa_layout_coverage(w, h)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn phase142b_content_faction_mesh_icons_are_pairwise_distinct() {
+        // Real content catalog + mesh cache; skips cleanly without an install.
+        let game_dir = crate::scd::default_game_dir();
+        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else { return };
+        let content_dir = std::path::Path::new("content/farust-content");
+        let Ok(content) = crate::mods::Mod::load_dir(content_dir) else { return };
+        let mod_list = vec![content];
+        let Ok(catalog) = crate::skirmish::Catalog::from_roots_with_mods(&game_dir, fa_roots, &mod_list) else {
+            return;
+        };
+        let meshes = crate::play::UnitMeshCache::load(Some(&game_dir), &catalog);
+        for prefix in ["bloom_", "lattice_", "rustborn_"] {
+            let mut seen: std::collections::HashMap<Vec<u8>, String> = std::collections::HashMap::new();
+            let mut n = 0;
+            for t in catalog.types.values().filter(|t| t.id.to_lowercase().starts_with(prefix)) {
+                let Some(m) = meshes.mesh(&t.id) else { continue };
+                let spec = crate::strategic_icons::classify(t, None);
+                let icon = crate::command_card::mesh_icon(
+                    &m.positions,
+                    &m.indices,
+                    [0.62, 0.68, 0.75, 1.0],
+                    spec,
+                    (t.size[0] as f32 / crate::sim::SCALE as f32, t.size[2] as f32 / crate::sim::SCALE as f32),
+                    t.weapons.len().min(255) as u8,
+                    crate::command_card::icon_variant(&t.id),
+                );
+                n += 1;
+                if let Some(other) = seen.insert(icon.pixels.clone(), t.id.clone()) {
+                    panic!("{prefix} units {other} and {} share the same mesh icon", t.id);
+                }
+            }
+            assert!(n >= 10, "{prefix}: only {n} mesh icons checked");
         }
     }
 

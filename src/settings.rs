@@ -340,11 +340,15 @@ impl UiScale {
     }
 }
 
-/// Scale `auto` picks: the display's DPI factor or the window height against a 1080p layout,
+/// Scale `auto` picks: the display's DPI factor or the window size against a
+/// 1440p layout (Phase 142b: at 1440p the default is 100 % and at 4K 150 %,
+/// so the HUD is clearly smaller relative to the screen than at 1080p and
+/// text stays near FA's physical size; the 75–200 % setting is the lever),
 /// whichever is larger, snapped down to a quarter step, never below 100 %.
 pub fn auto_ui_scale(w: u32, h: u32, dpi: f32) -> f32 {
-    let by_size = (w as f32 / 1920.0).min(h as f32 / 1080.0);
-    let want = by_size.max(if dpi.is_finite() { dpi } else { 1.0 }).max(1.0);
+    let by_size = (w as f32 / 2560.0).min(h as f32 / 1440.0);
+    let dpi_capped = if dpi.is_finite() { dpi.clamp(1.0, 1.5) } else { 1.0 };
+    let want = by_size.max(dpi_capped).max(1.0);
     ((want * 4.0 + 1e-3).floor() / 4.0).min(UI_SCALE_MAX as f32 / 100.0)
 }
 
@@ -1715,6 +1719,13 @@ mod tests {
         assert_eq!(w.len(), 9, "{w:?}");
         assert!(w.iter().any(|m| m.contains("unknown key 'bogus'")));
         assert!(w.iter().any(|m| m.starts_with("line 12") && m.contains("missing '='")));
+    }
+
+    #[test]
+    fn phase142b_auto_scale_shrinks_at_1440p_and_4k() {
+        assert_eq!(auto_ui_scale(1920, 1080, 1.0), 1.0);
+        assert_eq!(auto_ui_scale(2560, 1440, 1.0), 1.0, "1440p default no longer 125 %");
+        assert_eq!(auto_ui_scale(3840, 2160, 1.0), 1.5, "4K default 150 %, not 200 %");
     }
 
     #[test]

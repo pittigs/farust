@@ -588,7 +588,7 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
         if let Some(ref mm) = minimap {
             resources.set_minimap_texture(&device, &queue, mm);
         }
-        play::upload_hud_icons(Some(&game_dir), &device, &queue, &mut resources, &session);
+        play::upload_hud_icons(Some(&game_dir), &device, &queue, &mut resources, &session, &meshes);
         let templates = play::upload_unit_templates(&device, &queue, &resources, &meshes);
 
         if let Some(steps) = sweep {
@@ -1525,7 +1525,7 @@ pub fn run_latency_probe_on(
             if let Some(ref mm) = minimap {
                 resources.set_minimap_texture(&device, &queue, mm);
             }
-            play::upload_hud_icons(game_dir, &device, &queue, &mut resources, &session);
+            play::upload_hud_icons(game_dir, &device, &queue, &mut resources, &session, &meshes);
             let templates = play::upload_unit_templates(&device, &queue, &resources, &meshes);
             Some(OffscreenGpu {
                 device,

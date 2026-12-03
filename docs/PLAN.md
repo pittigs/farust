@@ -6049,6 +6049,18 @@ Coverage (one unit selected, `hud::hud_coverage`): 1280×720 classic
 0.280 → 0.225 (FA target 0.248), modern 0.311 → 0.259; full table in
 `docs/phase142/README.md`, snapshots in `docs/phase142/`.
 
+**Follow-up (2026-12-03, merged roadmap review):** order buttons now use
+FA's real order icons from the install in FA's grid order (original
+pictograms without it, never letter monograms); content-faction build
+icons are distinct per unit (mesh-silhouette + role badge + tech bars,
+pairwise-distinct test); range rings are thin, single-colour per type
+and merged per unit type; health bars are small, at the unit, and only
+for damaged/selected units; `--snapshot-human` proves the human default
+is compact (the earlier wide score/graph shots were the spectated
+snapshot harness); default UI scale at 1440p/4K dropped (coverage
+0.060 classic at both, FA 0.062/0.028); H-10/H-23/H-24/H-25 closed.
+Issue list now 38 rows: 34 fixed, 3 waived, 1 open (H-35).
+
 ### Phase 143 — Controls & feel (implemented; awaiting the owner's sign-off)
 - Same two steps for input: selection (click, box, double-click same type, shift / ctrl
   groups), order feedback (click markers, waypoint lines, queued orders), camera (edge
