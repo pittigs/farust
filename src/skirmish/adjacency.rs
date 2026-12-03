@@ -1203,3 +1203,55 @@ pub fn preview_adjacency_links(world: &Skirmish, army: ArmyId, btype: &str, pos:
     }
     out
 }
+
+/// Phase 145: one touching same-army structure pair where `giver` grants `effects` to
+/// `receiver` (render / UI only; the sim keeps its own sweep in `recompute_adjacency`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdjPair {
+    pub giver: UnitId,
+    pub receiver: UnitId,
+    pub effects: Vec<AdjPairEffect>,
+}
+
+/// Phase 145: every live giver → receiver adjacency pair in the world (FA table only, both
+/// directions reported separately), sorted by `(receiver, giver)`. Uses the same contact rule
+/// as the sim (`RectBox::touches_edge` on the structure boxes, same army) with a sweep-line
+/// over box left edges, so it stays cheap with hundreds of structures.
+pub fn adjacency_pairs(world: &Skirmish) -> Vec<AdjPair> {
+    let mut entries: Vec<(RectBox, UnitId, ArmyId, &UnitType)> = world
+        .units()
+        .filter(|u| u.alive && u.role.is_structure() && u.carried_by.is_none())
+        .filter_map(|u| world.catalog().get(&u.type_id).map(|t| (u.footprint_box(), u.id, u.army, t)))
+        .collect();
+    entries.sort_unstable_by_key(|&(r, id, _, _)| (r.x0, id));
+    let table = &world.catalog().adjacency;
+    let mut out = Vec::new();
+    for i in 0..entries.len() {
+        let (ra, ia, aa, ta) = entries[i];
+        for &(rb, ib, ab, tb) in &entries[i + 1..] {
+            if rb.x0 > ra.x1 {
+                break;
+            }
+            if aa != ab || !ra.touches_edge(&rb) {
+                continue;
+            }
+            for (giver, gt, receiver, rt) in [(ia, ta, ib, tb), (ib, tb, ia, ta)] {
+                let effects = table.pair_effects(gt, rt);
+                if !effects.is_empty() {
+                    out.push(AdjPair { giver, receiver, effects });
+                }
+            }
+        }
+    }
+    out.sort_unstable_by_key(|p| (p.receiver, p.giver));
+    out
+}
+
+/// Phase 145: true when a structure of type `a` and one of type `b` would exchange at least
+/// one FA adjacency bonus in either direction (factories included — unlike
+/// [`is_adjacency_pair_in`], which only picks click-ring anchors).
+pub fn exchanges_adjacency(table: &AdjacencyTable, a: &UnitType, b: &UnitType) -> bool {
+    a.role.is_structure()
+        && b.role.is_structure()
+        && (!table.pair_effects(a, b).is_empty() || !table.pair_effects(b, a).is_empty())
+}
