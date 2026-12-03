@@ -386,6 +386,17 @@ pub fn composition_report(
             let mut built: Built = [BTreeMap::new(), BTreeMap::new()];
             let mut last = w.units().map(|u| u.id).max().unwrap_or(0);
             let mut snap = [[0i64; 2]; 2];
+            // Kill attribution: target -> type of the last enemy unit seen shooting it; when a
+            // mobile unit dies its mass is credited to that shooter type (per losing side).
+            let mut shooter: BTreeMap<crate::skirmish::UnitId, String> = BTreeMap::new();
+            let mut alive_mob: BTreeMap<crate::skirmish::UnitId, (u8, i64)> = BTreeMap::new();
+            let mut killed_by: [BTreeMap<String, i64>; 2] = [BTreeMap::new(), BTreeMap::new()];
+            let mut acu_killer: [Option<String>; 2] = [None, None];
+            let acu_ids: Vec<(crate::skirmish::UnitId, u8)> = w
+                .units()
+                .filter(|u| u.role == crate::skirmish::Role::Commander && (u.army as usize) < 2)
+                .map(|u| (u.id, u.army))
+                .collect();
             while w.tick() < max_ticks && w.result().is_none() {
                 a0.think(&mut w);
                 a1.think(&mut w);
@@ -405,6 +416,30 @@ pub fn composition_report(
                     snap = [snap[1], army];
                 }
                 if w.tick().is_multiple_of(10) {
+                    let now = w.tick();
+                    for u in w.units().filter(|u| u.alive) {
+                        if let Some((tid, t)) = u.last_shot
+                            && now.saturating_sub(t) <= 10
+                        {
+                            shooter.insert(tid, u.type_id.clone());
+                        }
+                    }
+                    let mut next = BTreeMap::new();
+                    for u in w.units().filter(|u| u.alive && u.speed > 0 && (u.army as usize) < 2) {
+                        let m = w.catalog().get(&u.type_id).map(|t| t.cost_mass / crate::sim::SCALE).unwrap_or(0);
+                        next.insert(u.id, (u.army, m));
+                    }
+                    for (id, (army, m)) in &alive_mob {
+                        if !next.contains_key(id)
+                            && let Some(k) = shooter.get(id)
+                        {
+                            *killed_by[*army as usize].entry(k.clone()).or_insert(0) += m;
+                            if acu_ids.iter().any(|(a, _)| a == id) {
+                                acu_killer[*army as usize] = Some(k.clone());
+                            }
+                        }
+                    }
+                    alive_mob = next;
                     let mut hi = last;
                     for u in w.units().filter(|u| u.id > last) {
                         hi = hi.max(u.id);
@@ -435,7 +470,16 @@ pub fn composition_report(
             let army = snap[0];
             let mine = army[side as usize];
             let theirs = army[1 - side as usize];
-            Ok::<_, String>((built, won, w.tick(), adj, (mine, theirs)))
+            // Last enemy type seen shooting a commander that died (between samples).
+            for (id, army) in &acu_ids {
+                if acu_killer[*army as usize].is_none()
+                    && w.unit(*id).is_none_or(|u| !u.alive)
+                    && let Some(k) = shooter.get(id)
+                {
+                    acu_killer[*army as usize] = Some(k.clone());
+                }
+            }
+            Ok::<_, String>((built, won, w.tick(), adj, (mine, theirs), killed_by, acu_killer))
         })
         .into_iter()
         .collect::<Result<Vec<_>, String>>()?;
@@ -443,7 +487,21 @@ pub fn composition_report(
         let mut wins = 0;
         let mut adj_sum = [(0u32, 0u32, 0i64); 2];
         let (mut lost_ahead, mut lost_n, mut won_behind) = (0u32, 0u32, 0u32);
-        for (g, (built, won, _, adj, (mine, theirs))) in games.iter().zip(&res) {
+        let mut kills: [BTreeMap<String, i64>; 2] = [BTreeMap::new(), BTreeMap::new()];
+        let mut acu_k: [BTreeMap<String, u32>; 2] = [BTreeMap::new(), BTreeMap::new()];
+        for (g, (built, won, _, adj, (mine, theirs), killed_by, acu_killer)) in games.iter().zip(&res) {
+            for side in 0..2 {
+                let me = if (g.factions.0 == fi) == (side == 0) { 0 } else { 1 };
+                if let Some(k) = &acu_killer[side] {
+                    *acu_k[me].entry(k.to_ascii_lowercase()).or_insert(0) += 1;
+                }
+            }
+            for side in 0..2 {
+                let me = if (g.factions.0 == fi) == (side == 0) { 0 } else { 1 };
+                for (k, m) in &killed_by[side] {
+                    *kills[me].entry(k.clone()).or_insert(0) += m;
+                }
+            }
             wins += u32::from(*won == Some(true));
             if *won == Some(false) {
                 lost_n += 1;
@@ -485,6 +543,16 @@ pub fn composition_report(
             let top: Vec<String> =
                 v.iter().take(14).map(|(k, c)| format!("{}:{:.1}", k.to_ascii_lowercase(), **c as f64 / n)).collect();
             println!("    {}", top.join(" "));
+            let mut kv: Vec<(&String, &i64)> = kills[side].iter().collect();
+            kv.sort_by_key(|(k, m)| (std::cmp::Reverse(**m), (*k).clone()));
+            let tot: i64 = kills[side].values().sum::<i64>().max(1);
+            let list: Vec<String> = kv
+                .iter()
+                .take(10)
+                .map(|(k, m)| format!("{}:{:.0}%", k.to_ascii_lowercase(), 100.0 * **m as f64 / tot as f64))
+                .collect();
+            println!("    mobile mass lost {:.0}/game, killed by: {}", tot as f64 / n, list.join(" "));
+            println!("    commander killed by: {:?}", acu_k[side]);
             let a = adj_sum[side];
             println!(
                 "    at the end: {:.1} structures, {:.1} with adjacency, extractor mass bonus {:+.1} extractor-equivalents",

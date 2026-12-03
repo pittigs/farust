@@ -39,6 +39,7 @@ ARTY_RANGE_ADD = [8.0, 0.0, 0.0]   # metres added to mobile artillery (INDIRECTF
 ARTY_DMG = [200, 100, 100]         # mobile artillery damage per shot, per tier (percent)
 RAIDER_SPEED = 100       # T1 raider (Spark) speed, percent
 DRONE_MOTION = "RULEUMT_Hover"   # land drones' motion type
+KERNEL_HP = 10200        # The Kernel's max health (Phase 127 knob; design: FA ACU -15 %)
 FIELD_PCT = 150          # control-field radius of every node (mobile, static, commander, experimental)
 
 if os.environ.get("LATTICE_TUNE"):
@@ -153,7 +154,7 @@ BUILD_BY = {1: BUILD_T1, 2: BUILD_T2, 3: BUILD_T3}
 # --- Commander: The Kernel -------------------------------------------------------------------
 unit("lattice_kernel", "The Kernel",
      "Armoured Command Unit: projects a 25 m control field (40 supply); fast, pulse beam and stunning Spike overcharge.",
-     "lattice_kernel", tier=1, kind="commander", hp=10200, mass=18000, energy=5000000, bt=60000,
+     "lattice_kernel", tier=1, kind="commander", hp=KERNEL_HP, mass=18000, energy=5000000, bt=60000,
      speed=1.80, regen=10, build_rate=10, vision=26,
      weapons=[weapon("PulseBeam", 100, 1.0, 22, mv=42)],
      buildable=["BUILTBYCOMMANDER " + FAC, "BUILTBYTIER2COMMANDER " + FAC, "BUILTBYTIER3COMMANDER " + FAC],

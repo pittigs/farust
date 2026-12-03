@@ -824,7 +824,11 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      fire) on real edge contact, FA structure maintenance upkeep
 ///      (`MaintenanceConsumptionPerSecond*`, unpowered intel / fabricators shut off) and
 ///      `EnergyRequired` weapon charging. Changes every game.
-pub const RULES_VERSION: u32 = 26;
+/// 27 = Phase 127 cross-faction balance: content factions' own adjacency sets (faction file
+///      `Adjacency`), AI adjacency filling, AI profile knobs / reactions and counter-battery
+///      curves for content factions, retuned content data. FA-vs-FA games simulate identically
+///      to rules 26.
+pub const RULES_VERSION: u32 = 27;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
