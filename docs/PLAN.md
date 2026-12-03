@@ -6480,17 +6480,38 @@ and the online / release arc (106–121) stay behind this block.
 
 ### Arc AB — Feedback loop (147–148)
 
-### Phase 147 — Playtest feedback capture (planned)
-- One hotkey in a match (default `F9`) freezes nothing but records a report: screenshot,
-  camera, selection, hovered unit / panel, sim tick, map, factions, settings, the replay so
-  far, and a one-line note typed in a small box (optional voice-free; text only).
-- Reports land in `playtest/` under the user data dir as one folder each;
-  `farust playtest list|show|export` turns them into `docs/PLAYTEST.md` rows (id, note,
-  screenshot, tick, status) that agents can work from and close; a report can be replayed
-  to its tick with `farust playtest open ID` (replay + camera restored).
-- Main menu shows the number of open reports; a post-game prompt asks "anything wrong?".
-- Exit: a report taken in a live match reproduces the same frame headless from the replay
-  (pixel-compared within tolerance); owner files five reports in one match without leaving it.
+### Phase 147 — Playtest feedback capture (done, awaiting the owner's live sign-off)
+- One hotkey in a match (default `F9`, rebindable in Options → Keys; Quickload moved to
+  `Shift+F9`) opens a one-line note box: single player pauses while typing, multiplayer
+  keeps running; Enter files the report, Esc cancels. A report is one folder
+  `<user data dir>/playtest/<UTC timestamp>-<n>/` with `shot.png` (the frame as seen, HUD
+  included), `report.json` (note, sim tick + hash, map, factions/armies, seed, game mode,
+  rules/protocol versions, build, camera, selection, hovered unit/panel, cursor, window,
+  UI scale, relevant settings, OS) and `replay.farust-replay` (the match so far, via the
+  existing `MatchRecorder::to_replay`; no replay format change). Writing runs on a
+  background thread and never crashes the match: failures surface as a toast, success
+  confirms "Report N saved". Reports stay local; `report.json` holds no machine paths.
+- `farust playtest list [--open]|show ID|export [--out docs/PLAYTEST.md]|close ID
+  [--note TEXT]|reopen ID|open ID [--snapshot OUT.png]`; status lives in `report.json`.
+  `open` re-simulates the report's replay to its tick (hash-verified), restores camera
+  and selection, renders the frame with the shader clock pinned (or opens the live
+  window there), and prints the pixel difference against the saved shot.
+- Main menu shows `PLAYTEST REPORTS (N open)` with a list screen (screenshot thumbnail,
+  note, map, tick; open at that moment via replay seek, mark closed/reopen, delete);
+  the post-game score screen prompts "Anything wrong? (F9 during a match records a
+  report)" and lists the reports taken in that match. Strings in all 11 languages;
+  `docs/PLAYTEST.md` carries the three-sentence owner workflow over the export table.
+- Exit: `playtest::tests::report_reproduces_the_same_frame_headless` (scripted session
+  on SCMP_001, tick 150) reproduces the frame from the replay: same-process diff
+  mean 0.000 / 0.00 % changed pixels; a fresh-process `playtest open --snapshot` round
+  trip measured mean 0.42 / 1.37 % changed (tolerance: mean < 6, changed < 5 %). A second
+  scripted test files five reports in one match; the final sim hash is identical with
+  and without reports, and each report's replay re-simulates to its tick/hash.
+  `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`; rules 26 / protocol 30
+  untouched (no hard-coded version: the report reads the live constants).
+- Open: the owner files five reports in a live match (agents cannot press keys in a
+  live window; the note box, pause-while-typing and toast paths are code-verified and
+  scripted-tested, not key-pressed live).
 
 ### Phase 148 — FA reference set & side-by-side harness (planned)
 - A guided capture list (`docs/REFERENCE-SHOTS.md`): about 60 named situations in the

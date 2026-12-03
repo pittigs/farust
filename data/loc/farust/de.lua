@@ -478,3 +478,12 @@ ui.adj.for="für"
 ui.adj.from="von"
 ui.adj.to="an"
 ui.adj.now="jetzt"
+
+-- Phase 147 playtest reports.
+key.playtest_capture="Problem melden (Playtest)"
+ui.playtest="PLAYTEST-BERICHTE"
+playtest.prompt="BERICHT>"
+playtest.saved="BERICHT GESPEICHERT"
+playtest.failed="BERICHT FEHLGESCHLAGEN"
+playtest.postgame="Etwas falsch? (F9 im Match zeichnet einen Bericht auf)"
+playtest.hint="F9 im Match druecken, eine Zeile tippen, Enter druecken."

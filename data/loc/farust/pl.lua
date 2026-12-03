@@ -613,3 +613,12 @@ ui.adj.for="dla"
 ui.adj.from="od"
 ui.adj.to="do"
 ui.adj.now="teraz"
+
+-- Phase 147 playtest reports.
+key.playtest_capture="Zglos problem (playtest)"
+ui.playtest="RAPORTY Z PLAYTESTU"
+playtest.prompt="RAPORT>"
+playtest.saved="RAPORT ZAPISANY"
+playtest.failed="RAPORT NIEUDANY"
+playtest.postgame="Cos jest nie tak? (F9 podczas meczu zapisuje raport)"
+playtest.hint="Nacisnij F9 w meczu, wpisz jedna linie i nacisnij Enter."
