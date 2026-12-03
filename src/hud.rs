@@ -2010,6 +2010,15 @@ fn build_hud_geometry_impl(
         let col = if inp.allies { [0.45, 0.95, 0.65, 1.0] } else { [0.95, 0.97, 1.0, 1.0] };
         draw_text(&mut fg_v, &mut fg_i, 18.0, iy + 6.0, 1.5, &shown, col, w, h);
     }
+    // Phase 147: playtest note box (one line; Enter files the report, Esc cancels).
+    if let Some(ref note) = session.playtest.note {
+        let iy = chat_base_y - 52.0;
+        push_rect(&mut fg_v, &mut fg_i, 12.0, iy, 560.0, 22.0, [0.10, 0.07, 0.03, 0.94], w, h);
+        push_rect_outline(&mut fg_v, &mut fg_i, 12.0, iy, 560.0, 22.0, 1.2, [0.98, 0.80, 0.30, 0.95], w, h);
+        let prompt = crate::loc::tr("playtest.prompt", "REPORT>");
+        let shown: String = format!("{prompt} {note}_").chars().take(80).collect();
+        draw_text(&mut fg_v, &mut fg_i, 18.0, iy + 6.0, 1.5, &shown, [1.0, 0.92, 0.55, 1.0], w, h);
+    }
 
     // 6. Phase 21 save-load progress bar (blocking sim while re-simulating)
     if let Some((cur_t, target_t)) = session.load_progress() {
@@ -2354,6 +2363,25 @@ fn build_hud_geometry_impl(
                 w,
                 h,
             );
+        }
+        // Phase 147: post-game playtest prompt + this match's reports (score screen).
+        if matches!(session.menu, MatchMenu::Score { .. }) && session.world.result().is_some() {
+            let prompt = crate::loc::tr("playtest.postgame", "Anything wrong? (F9 during a match records a report)");
+            draw_text(&mut fg_v, &mut fg_i, px + 18.0, py + ph - 66.0, 1.4, &prompt, [1.0, 0.88, 0.45, 1.0], w, h);
+            for (i, id) in session.playtest.match_reports.iter().take(3).enumerate() {
+                let line = format!("Report {}: {}", i + 1, id);
+                draw_text(
+                    &mut fg_v,
+                    &mut fg_i,
+                    px + 18.0,
+                    py + ph - 66.0 + 16.0 + i as f32 * 14.0,
+                    1.25,
+                    &line,
+                    [0.80, 0.85, 0.90, 1.0],
+                    w,
+                    h,
+                );
+            }
         }
     }
 
