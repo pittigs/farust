@@ -14115,6 +14115,33 @@ pub(crate) mod tests {
         assert_eq!((silo.missile_damage, silo.missile_range), (6_000 * SCALE, 256 * SCALE));
     }
 
+    /// Phase 144: every FA ACU's `DeathWeapon` ("Death Nuke") in the install reads
+    /// `NukeInnerRingDamage = 45000`, `NukeInnerRingRadius = 30` (outer ring 5000 / 40);
+    /// the loader must surface the inner ring as the death weapon. Skips without FA data.
+    #[test]
+    fn fa_acu_death_weapons_match_blueprints() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load(&game_dir) else {
+            return;
+        };
+        for id in ["UEL0001", "UAL0001", "URL0001", "XSL0001"] {
+            let t = cat.get(id).unwrap_or_else(|| panic!("{id} in catalog"));
+            println!(
+                "Phase144 ACU {id}: loaded death_damage={} death_radius={} (blueprint inner 45000/30, outer 5000/40)",
+                t.ext.death_damage / SCALE,
+                t.ext.death_radius / SCALE
+            );
+            assert_eq!(
+                (t.ext.death_damage, t.ext.death_radius),
+                (45_000 * SCALE, 30 * SCALE),
+                "{id} death weapon = FA Death Nuke inner ring"
+            );
+        }
+    }
+
     /// Regression (needs FA game data, skipped otherwise): on the SCMP_013 duel map no
     /// commander dies in the first two minutes, for every faction pairing with Seraphim and
     /// with the scripted AI playing, and every real ACU's auto weapons reach <= 22.

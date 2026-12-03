@@ -2114,8 +2114,270 @@ pub fn compute_weapon_coverage(game_dir: &Path) -> Result<(CoverageReport, Vec<W
     Ok((report, mapped_list))
 }
 
+/// Phase 144: frames in one `effects strip` snapshot.
+pub const STRIP_FRAMES: usize = 8;
+/// Phase 144: pixel size of one strip frame.
+pub const STRIP_FRAME_W: u32 = 256;
+pub const STRIP_FRAME_H: u32 = 192;
+
+/// Phase 144: evenly spaced capture times (seconds) over an effect's lifetime.
+pub fn strip_frame_times(duration: f32, frames: usize) -> Vec<f32> {
+    let n = frames.max(2);
+    let d = if duration.is_finite() && duration > 0.0 { duration } else { 1.0 };
+    (0..n).map(|i| d * i as f32 / (n - 1) as f32).collect()
+}
+
+/// What an `effects strip` snapshot shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StripKind {
+    /// A commander's death (the nuke sequence).
+    AcuDeath,
+    /// Any other unit's death, scaled by its world radius in metres.
+    Death,
+    /// A strategic-nuke impact.
+    NukeImpact,
+    /// The named unit type's primary-weapon impact.
+    Impact(String),
+}
+
+/// Phase 144: peak live particles and the finished strip image of one render.
+pub struct StripRender {
+    pub image: RgbaImage,
+    pub peak_particles: usize,
+    pub duration: f32,
+}
+
+fn strip_spawn(
+    vfx: &mut crate::vfx::VfxSystem,
+    lib: &EffectLibrary,
+    kind: &StripKind,
+    radius_m: f32,
+) {
+    let pos = [0.0, 0.6, 0.0];
+    let up = [0.0, 1.0, 0.0];
+    match kind {
+        StripKind::AcuDeath | StripKind::NukeImpact => {
+            if !lib.nuke.is_empty() {
+                vfx.spawn_emitters(&lib.nuke, pos, up, 2.5, None, crate::vfx::FxClass::Burst);
+            }
+            vfx.spawn_acu_nuke(pos);
+        }
+        StripKind::Death => {
+            let rad = (radius_m * 1.4).clamp(0.8, 30.0);
+            let fx = lib.explosion_fx(rad);
+            if !fx.is_empty() {
+                vfx.spawn_emitters(
+                    fx,
+                    pos,
+                    up,
+                    (rad * 0.45).clamp(0.6, 4.0),
+                    None,
+                    crate::vfx::FxClass::Burst,
+                );
+            } else {
+                vfx.spawn_explosion(pos, rad);
+            }
+        }
+        StripKind::Impact(unit_id) => {
+            let imp = lib
+                .unit_weapon_fx(unit_id)
+                .filter(|w| !w.impact.is_empty())
+                .map(|w| w.impact.as_slice());
+            if let Some(imp) = imp {
+                vfx.spawn_emitters(imp, pos, up, 1.4, None, crate::vfx::FxClass::Burst);
+            } else if !lib.explosion_med.is_empty() {
+                vfx.spawn_emitters(&lib.explosion_med, pos, up, 1.2, None, crate::vfx::FxClass::Burst);
+            } else {
+                vfx.spawn_explosion(pos, 2.6);
+            }
+        }
+    }
+}
+
+/// Phase 144: software-renders one effect into an 8-frame strip (side view, CPU particles;
+/// no GPU, no sim). Mirrors the death / impact spawns of `render_prep` so the strip shows
+/// what the game draws.
+pub fn render_strip(lib: &EffectLibrary, kind: &StripKind, radius_m: f32) -> StripRender {
+    let (duration, extent) = match kind {
+        StripKind::AcuDeath | StripKind::NukeImpact => (12.0, 110.0),
+        StripKind::Death if radius_m >= 6.0 => (7.0, 52.0),
+        StripKind::Death => (4.0, 24.0),
+        StripKind::Impact(_) => (3.0, 24.0),
+    };
+    let times = strip_frame_times(duration, STRIP_FRAMES);
+    let (fw, fh) = (STRIP_FRAME_W as usize, STRIP_FRAME_H as usize);
+    let mut img = RgbaImage {
+        width: STRIP_FRAME_W * STRIP_FRAMES as u32,
+        height: STRIP_FRAME_H,
+        pixels: vec![0u8; (STRIP_FRAME_W * STRIP_FRAMES as u32 * STRIP_FRAME_H * 4) as usize],
+    };
+    // Dark sky / ground background per frame.
+    for f in 0..STRIP_FRAMES {
+        let ground = (fh as f32 * 0.78) as usize;
+        for y in 0..fh {
+            for x in 0..fw {
+                let i = ((y * STRIP_FRAMES * fw + f * fw + x) * 4) as usize;
+                let (r, g, b) = if y >= ground { (26u8, 20, 13) } else { (10, 13, 20) };
+                img.pixels[i] = r;
+                img.pixels[i + 1] = g;
+                img.pixels[i + 2] = b;
+                img.pixels[i + 3] = 255;
+            }
+        }
+    }
+    let mut vfx = crate::vfx::VfxSystem::new();
+    strip_spawn(&mut vfx, lib, kind, radius_m);
+    let mut peak = 0usize;
+    let mut t_prev = 0.0f32;
+    for (f, &t) in times.iter().enumerate() {
+        if t > t_prev {
+            vfx.step(t - t_prev);
+            t_prev = t;
+        }
+        peak = peak.max(vfx.active_count());
+        let ground_py = fh as f32 * 0.78;
+        let scale = fw as f32 / extent;
+        // Accumulate additively into a float buffer, alpha-over for smoke.
+        let mut buf = vec![0.0f32; fw * fh * 3];
+        for slot in 0..vfx.slot_count() {
+            let Some(p) = vfx.particle(slot) else { continue };
+            let frac = if p.lifetime > 0.0 { (p.age / p.lifetime).clamp(0.0, 1.0) } else { 1.0 };
+            let size = p.size_start + (p.size_end - p.size_start) * frac;
+            let col = p.ramp.sample(frac);
+            if col[3] <= 0.01 || size <= 0.0 {
+                continue;
+            }
+            let cx = fw as f32 * 0.5 + p.pos[0] * scale;
+            let cy = ground_py - p.pos[1] * scale;
+            let rx = (size * 0.5 * scale).max(1.0);
+            let ry = if p.flat { (rx * 0.22).max(1.0) } else { rx };
+            let additive = p.mode == 0.0 || p.mode == 5.0 || p.mode == 2.0;
+            let x0 = ((cx - rx) as i32).max(0) as usize;
+            let x1 = ((cx + rx) as i32).min(fw as i32 - 1).max(0) as usize;
+            let y0 = ((cy - ry) as i32).max(0) as usize;
+            let y1 = ((cy + ry) as i32).min(fh as i32 - 1).max(0) as usize;
+            for py in y0..=y1 {
+                for px in x0..=x1 {
+                    let dx = (px as f32 - cx) / rx;
+                    let dy = (py as f32 - cy) / ry;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 > 1.0 {
+                        continue;
+                    }
+                    let fall = (1.0 - d2).powf(1.5) * col[3];
+                    let idx = py * fw + px;
+                    if additive {
+                        buf[idx * 3] += col[0] * fall;
+                        buf[idx * 3 + 1] += col[1] * fall;
+                        buf[idx * 3 + 2] += col[2] * fall;
+                    } else {
+                        let a = fall.clamp(0.0, 0.85);
+                        buf[idx * 3] = buf[idx * 3] * (1.0 - a) + col[0] * a;
+                        buf[idx * 3 + 1] = buf[idx * 3 + 1] * (1.0 - a) + col[1] * a;
+                        buf[idx * 3 + 2] = buf[idx * 3 + 2] * (1.0 - a) + col[2] * a;
+                    }
+                }
+            }
+        }
+        for y in 0..fh {
+            for x in 0..fw {
+                let idx = y * fw + x;
+                let i = ((y * STRIP_FRAMES * fw + f * fw + x) * 4) as usize;
+                for c in 0..3 {
+                    let v = (buf[idx * 3 + c] * 255.0).clamp(0.0, 255.0) as u8;
+                    img.pixels[i + c] = img.pixels[i + c].saturating_add(v);
+                }
+            }
+        }
+    }
+    StripRender { image: img, peak_particles: peak, duration }
+}
+
+/// Phase 144: writes `img` as a 216-colour indexed PNG (small review strips).
+pub fn write_indexed_png(img: &RgbaImage, out: &Path) -> Result<(), String> {
+    let mut palette = Vec::with_capacity(216 * 3);
+    for r in 0..6u8 {
+        for g in 0..6u8 {
+            for b in 0..6u8 {
+                palette.extend_from_slice(&[r * 51, g * 51, b * 51]);
+            }
+        }
+    }
+    let q = |v: u8| -> u8 { ((v as u16 * 5 + 127) / 255) as u8 };
+    let mut indices = Vec::with_capacity((img.width * img.height) as usize);
+    for px in img.pixels.chunks_exact(4) {
+        indices.push(q(px[0]) * 36 + q(px[1]) * 6 + q(px[2]));
+    }
+    let file = std::fs::File::create(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width, img.height);
+    enc.set_color(png::ColorType::Indexed);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_palette(palette);
+    let mut w = enc.write_header().map_err(|e| e.to_string())?;
+    w.write_image_data(&indices).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn cmd_effects_strip(args: &[String]) -> Result<(), String> {
+    let pos = args.iter().position(|a| a == "strip").expect("strip present");
+    let target = args
+        .get(pos + 1)
+        .filter(|a| !a.starts_with("--"))
+        .ok_or_else(|| "usage: farust effects strip <UNIT_ID|impact:UNIT_ID|NUKE> [--out FILE.png] [GAME_DIR]".to_string())?;
+    let out = args
+        .iter()
+        .position(|a| a == "--out")
+        .and_then(|i| args.get(i + 1))
+        .map_or_else(|| std::path::PathBuf::from("effects-strip.png"), std::path::PathBuf::from);
+    let game_dir = args
+        .iter()
+        .skip(pos + 2)
+        .find(|a| !a.starts_with("--") && args.iter().position(|x| x == "--out").is_none_or(|o| args[o + 1] != **a))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(scd::default_game_dir);
+    let has_fa = scd::gamedata_dir(&game_dir).join("units.scd").is_file();
+    let (kind, unit_id, radius_m) = if let Some(id) = target.strip_prefix("impact:") {
+        let id = id.to_ascii_uppercase();
+        (StripKind::Impact(id.clone()), id, 2.0)
+    } else if target.eq_ignore_ascii_case("NUKE") {
+        (StripKind::NukeImpact, "NUKE".to_string(), 30.0)
+    } else {
+        let id = target.to_ascii_uppercase();
+        let (is_acu, radius) = if has_fa {
+            crate::skirmish::Catalog::load(&game_dir).ok().and_then(|c| {
+                c.get(&id).map(|t| (t.role == crate::skirmish::Role::Commander, t.radius as f32 / crate::sim::SCALE as f32))
+            }).unwrap_or((id.ends_with("0001") && id.len() == 7, 2.0))
+        } else {
+            (id.ends_with("0001") && id.len() == 7, 2.0)
+        };
+        if is_acu { (StripKind::AcuDeath, id, radius) } else { (StripKind::Death, id, radius) }
+    };
+    let lib = if has_fa {
+        load_effect_library(&game_dir, std::slice::from_ref(&unit_id))
+    } else {
+        EffectLibrary::default()
+    };
+    let r = render_strip(&lib, &kind, radius_m);
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    write_indexed_png(&r.image, &out)?;
+    println!(
+        "effects strip {target}: kind={kind:?} frames={STRIP_FRAMES} over {:.1}s peak_particles={} -> {}",
+        r.duration,
+        r.peak_particles,
+        out.display()
+    );
+    Ok(())
+}
+
 /// CLI handler for `farust effects [--check] [--coverage] [GAME_DIR]`.
 pub fn cmd_effects(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "strip") {
+        return cmd_effects_strip(args);
+    }
     let do_check = args.iter().any(|a| a == "--check");
     let do_coverage = args.iter().any(|a| a == "--coverage");
     let both = !do_check && !do_coverage;
@@ -2285,6 +2547,23 @@ TrailEmitterBlueprint {
         assert_eq!(t.blend_mode, BlendMode::Alpha);
         assert_eq!(t.repeat_texture, "textures/particles/trail_white_01.dds");
         assert!((t.trail_length - 10.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn strip_times_cover_the_lifetime_and_procedural_strips_render() {
+        let t = strip_frame_times(12.0, STRIP_FRAMES);
+        assert_eq!(t.len(), 8);
+        assert_eq!(t[0], 0.0);
+        assert!((t[7] - 12.0).abs() < 1e-5);
+        assert!(t.windows(2).all(|w| w[1] > w[0]));
+        // No FA data needed: the procedural fallbacks must still draw a visible effect.
+        let lib = EffectLibrary::default();
+        let acu = render_strip(&lib, &StripKind::AcuDeath, 2.0);
+        assert!(acu.peak_particles >= 20, "ACU nuke spawns layered particles ({})", acu.peak_particles);
+        let lit = acu.image.pixels.chunks_exact(4).filter(|p| p[0] > 40 || p[1] > 40).count();
+        assert!(lit > 300, "strip has lit pixels ({lit})");
+        let death = render_strip(&lib, &StripKind::Death, 2.0);
+        assert!(death.peak_particles >= 8, "unit death spawns particles ({})", death.peak_particles);
     }
 
     #[test]
