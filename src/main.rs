@@ -80,9 +80,9 @@ mod pack_lint;
 mod pathfinding;
 mod pending_orders;
 mod perf_cmds;
-mod platform;
 #[cfg(test)]
 mod pick_tests;
+mod platform;
 mod play;
 mod profiler;
 mod profiles;

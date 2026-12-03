@@ -3,11 +3,11 @@
 
 use crate::camera::OrbitCamera;
 use crate::controls::{pick_unit_screen, project_to_screen, unit_pick_center};
+use crate::flowfield::NavDomain;
 use crate::play::{PlaySession, sample_terrain_y};
 use crate::scmap::{ScMap, WaterInfo};
 use crate::sim::SCALE;
 use crate::skirmish::tests::test_world;
-use crate::flowfield::NavDomain;
 use crate::skirmish::{Command, Role, UnitId};
 
 pub(crate) fn flat_scmap() -> ScMap {
@@ -263,6 +263,45 @@ fn fa_selection_hotkeys_resolve() {
     assert_eq!(m.lookup(KeyCode::KeyA, true, true, false, false), Some(crate::keymap::Action::SelectAir));
     assert_eq!(m.lookup(KeyCode::Comma, false, false, false, false), Some(crate::keymap::Action::GotoCommander));
     assert_eq!(m.lookup(KeyCode::Period, false, false, true, false), Some(crate::keymap::Action::SelectIdleAll));
+}
+
+#[test]
+fn camera_edge_pan_follow_and_zoom_speed() {
+    // Edge scroll direction at each border.
+    assert_eq!(crate::command_card::edge_scroll_dir(1.0, 300.0, 800.0, 600.0, 4.0), (-1.0, 0.0));
+    assert_eq!(crate::command_card::edge_scroll_dir(799.0, 0.0, 800.0, 600.0, 4.0), (1.0, 1.0));
+    assert_eq!(crate::command_card::edge_scroll_dir(400.0, 300.0, 800.0, 600.0, 4.0), (0.0, 0.0));
+    // Keyboard pan applies a first-frame impulse; follow glides onto a unit.
+    let (sess, scmap, small, ..) = fixture();
+    let cam0 = cam_on(&sess, &scmap, small, 80.0);
+    let mut cam = cam0.clone();
+    let mut smooth = crate::camera::SmoothCamera::new(&cam);
+    let bounds = (256.0, 256.0);
+    assert!(smooth.set_key(crate::camera::CameraKey::PanRight, true, &mut cam, bounds));
+    let u = sess.world.unit(small).unwrap();
+    let p = [u.pos.x as f32 / SCALE as f32, 20.0, u.pos.y as f32 / SCALE as f32];
+    smooth.follow(&cam, p, bounds);
+    assert!((smooth.desired_target[0] - p[0]).abs() < 0.01, "follow targets the unit");
+    // Zoom honours the options speed multiplier (bigger setting, bigger step).
+    let (pan_s, zoom_s) = crate::settings::camera_speeds();
+    assert!(pan_s > 0.0 && zoom_s > 0.0);
+    let mut cam2 = cam0.clone();
+    let mut smooth2 = crate::camera::SmoothCamera::new(&cam2);
+    smooth2.add_zoom(&mut cam2, 1.0);
+    assert!(cam2.distance < cam0.distance, "wheel step zooms in the same frame");
+}
+
+#[test]
+fn queued_order_shows_path_before_next_tick() {
+    let (mut sess, scmap, small, ..) = fixture();
+    sess.selected = vec![small];
+    sess.issue_right_click((90 * SCALE, 90 * SCALE), false, 3 * SCALE);
+    sess.issue_right_click((120 * SCALE, 120 * SCALE), true, 3 * SCALE); // shift-queued
+    let now = sess.ui.now_secs();
+    assert!(sess.pending.has_active_markers(now));
+    let (mut v, mut i) = (Vec::new(), Vec::new());
+    crate::pending_orders::append_pending_overlays(&sess, &scmap, &mut v, &mut i, 1.0);
+    assert!(!v.is_empty() && !i.is_empty(), "waypoint lines drawn without a sim tick");
 }
 
 #[test]

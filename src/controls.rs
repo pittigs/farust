@@ -571,19 +571,21 @@ pub fn unit_pick_center(session: &PlaySession, scmap: &ScMap, u: &crate::skirmis
     let interp = session.interp.borrow();
     let v = interp.unit_visual(u);
     let ty = sample_terrain_y(scmap, v.xz[0], v.xz[1]);
-    let half_h = session
-        .world
-        .catalog()
-        .get(&u.type_id)
-        .map(|t| (t.size[1] as f32 / scale) * 0.5)
-        .unwrap_or(0.5);
+    let half_h = session.world.catalog().get(&u.type_id).map(|t| (t.size[1] as f32 / scale) * 0.5).unwrap_or(0.5);
     [v.xz[0], ty + v.altitude + half_h.max(0.2), v.xz[1]]
 }
 
 /// Phase 143: pick half-size (px) of a unit at `camera`: its blueprint selection box
 /// projected to pixels, floored at [`MIN_PICK_HALF_PX`], and at strategic zoom at least
 /// the full drawn strategic icon.
-pub fn unit_pick_half_px(session: &PlaySession, camera: &OrbitCamera, scmap: &ScMap, u: &crate::skirmish::Unit, w: f32, h: f32) -> f32 {
+pub fn unit_pick_half_px(
+    session: &PlaySession,
+    camera: &OrbitCamera,
+    scmap: &ScMap,
+    u: &crate::skirmish::Unit,
+    w: f32,
+    h: f32,
+) -> f32 {
     let scale = SCALE as f32;
     let c = unit_pick_center(session, scmap, u);
     let Some((cx, cy)) = project_to_screen(camera, c, w, h) else {
@@ -601,13 +603,13 @@ pub fn unit_pick_half_px(session: &PlaySession, camera: &OrbitCamera, scmap: &Sc
             best = best.max((px - cx).hypot(py - cy));
         }
     }
-    if camera.distance >= crate::strategic_icons::FA_ICON_FADE_IN_ZOOM {
-        if let Some(t) = session.world.catalog().get(&u.type_id) {
-            let spec = crate::strategic_icons::parse_name(&t.strategic_icon)
-                .unwrap_or_else(|| crate::strategic_icons::classify(t, None));
-            let (iw, ih) = spec.drawn_size(session.selected.contains(&u.id));
-            best = best.max(iw.max(ih) * 0.5);
-        }
+    if camera.distance >= crate::strategic_icons::FA_ICON_FADE_IN_ZOOM
+        && let Some(t) = session.world.catalog().get(&u.type_id)
+    {
+        let spec = crate::strategic_icons::parse_name(&t.strategic_icon)
+            .unwrap_or_else(|| crate::strategic_icons::classify(t, None));
+        let (iw, ih) = spec.drawn_size(session.selected.contains(&u.id));
+        best = best.max(iw.max(ih) * 0.5);
     }
     best
 }
@@ -631,6 +633,7 @@ pub fn project_to_screen(camera: &OrbitCamera, p: [f32; 3], width: f32, height: 
 /// mobile units before structures (structures before nothing else here; wrecks/props
 /// are resolved by callers only when no unit hits, so they can never steal a unit
 /// click). `army_filter` / `hostile_to` mirror `Skirmish::unit_at`.
+#[allow(clippy::too_many_arguments)] // pick context: session, camera, map, cursor, viewport, filters
 pub fn pick_unit_screen(
     session: &PlaySession,
     camera: &OrbitCamera,
@@ -665,7 +668,9 @@ pub fn pick_unit_screen(
         let prio: u8 = if u.role.is_structure() { 1 } else { 0 };
         let better = match best {
             None => true,
-            Some((bp, bd, bid)) => prio < bp || (prio == bp && (d < bd - 0.01 || ((d - bd).abs() <= 0.01 && u.id < bid))),
+            Some((bp, bd, bid)) => {
+                prio < bp || (prio == bp && (d < bd - 0.01 || ((d - bd).abs() <= 0.01 && u.id < bid)))
+            }
         };
         if better {
             best = Some((prio, d, u.id));
@@ -874,8 +879,7 @@ impl PlaySession {
                 self.select_same_type_visible(h, camera, scmap, width, height, shift);
                 // A first Ctrl+click still arms the double-click timer so a second
                 // Ctrl+click within it becomes Ctrl+double (same type on map).
-                self.ui.last_click =
-                    if ctrl && !double { Some(ClickRecord { unit: h, at: now }) } else { None };
+                self.ui.last_click = if ctrl && !double { Some(ClickRecord { unit: h, at: now }) } else { None };
                 return;
             }
         }
@@ -1880,13 +1884,13 @@ impl PlaySession {
         height: f32,
     ) -> bool {
         let viewer = self.fog_viewer();
-        let new = cursor_px
-            .and_then(|px| pick_unit_screen(self, camera, scmap, px, width, height, None, None))
-            .filter(|&id| {
+        let new = cursor_px.and_then(|px| pick_unit_screen(self, camera, scmap, px, width, height, None, None)).filter(
+            |&id| {
                 viewer.is_none_or(|v| {
                     self.world.unit(id).is_some_and(|u| self.world.intel_visibility(v, u) == IntelVisibility::Visible)
                 })
-            });
+            },
+        );
         let changed = new != self.ui.hover_unit;
         self.ui.hover_unit = new;
         changed
@@ -1978,9 +1982,7 @@ impl PlaySession {
                     .selected
                     .iter()
                     .copied()
-                    .filter(|id| {
-                        self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.speed > 0)
-                    })
+                    .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.speed > 0))
                     .collect();
                 if !units.is_empty() {
                     self.issue_local(Command::Attack { units, target, queue });
