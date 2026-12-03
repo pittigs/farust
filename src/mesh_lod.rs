@@ -166,14 +166,22 @@ pub(crate) fn digit_tile(d: u8, cell: u32) -> crate::dds_decode::RgbaImage {
     crate::dds_decode::RgbaImage { width: cell, height: cell, pixels }
 }
 
-/// A strategic icon on screen: NDC centre, atlas uv, tint, size in pixels, units it stands for.
+/// A strategic icon on screen: NDC centre, atlas uv, tint, size `[w, h]` in screen pixels
+/// (Phase 141: FA's native texture size × the integer pixel scale), units it stands for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ScreenIcon {
     pub ndc: [f32; 2],
     pub uv: [f32; 4],
     pub color: [f32; 4],
-    pub px: f32,
+    pub size: [f32; 2],
     pub count: u32,
+}
+
+impl ScreenIcon {
+    /// The larger side in pixels (merge radius unit).
+    pub(crate) fn px(&self) -> f32 {
+        self.size[0].max(self.size[1])
+    }
 }
 
 /// Merge radius as a fraction of the icon size at camera distance `dist`: `0` below
@@ -202,7 +210,7 @@ pub(crate) fn declutter_icons(icons: &[ScreenIcon], width: f32, height: f32, rad
     }
     let key = |i: &ScreenIcon| {
         let mut k = 0xcbf2_9ce4_8422_2325u64;
-        for w in i.uv.iter().chain(&i.color).chain([&i.px]) {
+        for w in i.uv.iter().chain(&i.color).chain(&i.size) {
             k = (k ^ u64::from(w.to_bits())).wrapping_mul(0x0000_0100_0000_01b3);
         }
         k
@@ -210,7 +218,7 @@ pub(crate) fn declutter_icons(icons: &[ScreenIcon], width: f32, height: f32, rad
     let mut stacks: Vec<Stack> = Vec::new();
     let mut grid: std::collections::HashMap<(i32, i32, u64), Vec<u32>> = std::collections::HashMap::new();
     for (i, ic) in icons.iter().enumerate() {
-        let r = (radius * ic.px).max(1.0);
+        let r = (radius * ic.px()).max(1.0);
         let p = to_px(ic.ndc);
         let k = key(ic);
         let (cx, cy) = ((p[0] / r).floor() as i32, (p[1] / r).floor() as i32);
@@ -251,7 +259,8 @@ pub(crate) fn declutter_icons(icons: &[ScreenIcon], width: f32, height: f32, rad
 }
 
 /// HUD quads (NDC) of `icons`, plus a count label (atlas digits `digit_uv[0..10]`) in the
-/// lower-right corner of every stack of two or more.
+/// lower-right corner of every stack of two or more. Phase 141: quads are snapped to whole
+/// screen pixels so FA's pixel-art icons stay crisp (sampled texel-centred, nearest).
 pub(crate) fn icon_quads(
     icons: &[ScreenIcon],
     width: f32,
@@ -261,35 +270,43 @@ pub(crate) fn icon_quads(
     let mut v = Vec::with_capacity(icons.len() * 4);
     let mut idx = Vec::with_capacity(icons.len() * 6);
     let (w, h) = (width.max(1.0), height.max(1.0));
-    let mut quad = |c: [f32; 2], hx: f32, hy: f32, uv: [f32; 4], color: [f32; 4]| {
+    // Pixel-space rect (left, top, width, height) → NDC quad.
+    let mut quad = |l: f32, t: f32, qw: f32, qh: f32, uv: [f32; 4], color: [f32; 4]| {
         let base = v.len() as u32;
-        for (dx, dy, u, vv) in
-            [(-hx, hy, uv[0], uv[1]), (hx, hy, uv[2], uv[1]), (hx, -hy, uv[2], uv[3]), (-hx, -hy, uv[0], uv[3])]
+        let x0 = l / w * 2.0 - 1.0;
+        let x1 = (l + qw) / w * 2.0 - 1.0;
+        let y0 = 1.0 - t / h * 2.0;
+        let y1 = 1.0 - (t + qh) / h * 2.0;
+        for (x, y, u, vv) in
+            [(x0, y0, uv[0], uv[1]), (x1, y0, uv[2], uv[1]), (x1, y1, uv[2], uv[3]), (x0, y1, uv[0], uv[3])]
         {
-            v.push(crate::viewer::HudVertex { pos: [c[0] + dx, c[1] + dy], uv: [u, vv], color });
+            v.push(crate::viewer::HudVertex { pos: [x, y], uv: [u, vv], color });
         }
         idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     };
     for ic in icons {
-        let (hx, hy) = (ic.px / w, ic.px / h);
-        quad(ic.ndc, hx, hy, ic.uv, ic.color);
+        let cx = (ic.ndc[0] * 0.5 + 0.5) * w;
+        let cy = (0.5 - ic.ndc[1] * 0.5) * h;
+        let (iw, ih) = (ic.size[0].round().max(1.0), ic.size[1].round().max(1.0));
+        let (l, t) = ((cx - iw * 0.5).round(), (cy - ih * 0.5).round());
+        quad(l, t, iw, ih, ic.uv, ic.color);
         if ic.count < 2 {
             continue;
         }
         let Some(digits) = digit_uv else {
             continue;
         };
-        // Glyph cells are square; the digits sit right-aligned on the icon's lower edge.
-        let s = ic.px * 0.5;
-        let adv = s * 0.6;
+        // Square glyph cells (5×7 digit in a 32 px cell), right-aligned on the lower edge.
+        let s = (ih * 0.75).round().max(10.0);
+        let adv = (s * 0.6).round();
         let text = ic.count.min(9999).to_string();
         let label = [1.0, 1.0, 1.0, ic.color[3]];
-        let right = ic.ndc[0] + hx + 0.25 * s / w;
-        let cy = ic.ndc[1] - hy + 0.35 * s / h;
+        let right = l + iw + (0.3 * s).round();
+        let top = t + ih - (0.55 * s).round();
         for (k, ch) in text.bytes().rev().enumerate() {
             let d = usize::from(ch - b'0');
-            let cx = right - (k as f32 + 0.5) * 2.0 * adv / w;
-            quad([cx, cy], s / w, s / h, digits[d], label);
+            let left = right - (k as f32 + 1.0) * adv - (s - adv) * 0.5;
+            quad(left.round(), top, s, s, digits[d], label);
         }
     }
     (v, idx)
@@ -673,7 +690,13 @@ mod tests {
     }
 
     fn sicon(x: f32, y: f32, kind: f32, army: f32) -> ScreenIcon {
-        ScreenIcon { ndc: [x, y], uv: [kind, 0.0, kind + 0.1, 0.1], color: [army, 0.0, 0.0, 1.0], px: 22.0, count: 1 }
+        ScreenIcon {
+            ndc: [x, y],
+            uv: [kind, 0.0, kind + 0.1, 0.1],
+            color: [army, 0.0, 0.0, 1.0],
+            size: [22.0, 22.0],
+            count: 1,
+        }
     }
 
     /// Overlapping icons of one kind and army stack (count, mean position); other kinds,

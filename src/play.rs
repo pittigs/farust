@@ -1483,9 +1483,13 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let zoom_boost = (camera.distance / 320.0).clamp(1.0, 3.2);
     // Phase 77: meshes dither out and strategic icons fade in over a camera-distance band
     // (`mesh_fade` is applied by the culler to icon-faded records, `icon_alpha` to the icons).
-    let (mesh_fade, icon_alpha) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
+    // Phase 141: icons fade in at FA's `IconFadeInZoom` (130) and sit over the shrinking meshes
+    // until those dither out (FA's look), so the hand-over has no gap and no pop.
+    let (mesh_fade, _) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
+    let icon_alpha = crate::strategic_icons::icon_alpha(crate::mesh_lod::lod_distance(camera));
     let strategic_zoom = mesh_fade <= 0.0;
     let icons_on = icon_alpha > 0.0;
+    let hover_unit = session.ui.hover_unit;
     let world = &session.world;
     let selected_set = &session.selected;
     let fow_viewer = session.fog_viewer();
@@ -1597,7 +1601,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 let yaw = wt.yaw.unwrap_or_else(|| {
                     ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU
                 });
-                let render_scale = zoom_boost * 1.10;
+                let render_scale = 1.10;
                 let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch, wt.roll);
                 let mut intern = |k: &str| match out.keys.iter().position(|x| x == k) {
                     Some(b) => b as u32,
@@ -1703,13 +1707,16 @@ pub(crate) fn build_skirmish_render_frame_ex(
             return;
         }
 
-        let render_scale = if u.role.is_structure() { zoom_boost.powf(0.45) } else { zoom_boost * 1.15 };
+        // Phase 141: meshes keep their true size when zooming out (they shrink on screen like
+        // FA's); the strategic icons take over readability.
+        let render_scale = if u.role.is_structure() { 1.0 } else { 1.15 };
         let cull_r = (u.radius as f32 / scale).max(1.0) * render_scale * 2.5 + 6.0;
         let on_screen = frustum.sphere_visible([wx, wy, wz], cull_r);
         let is_sel = is_unit_selected(u.id);
 
         if icons_on && u.carried_by.is_none() {
-            match view.strategic_icon(u, [wx, wy + 0.5, wz], [color[0], color[1], color[2]], is_sel) {
+            let state = crate::strategic_icons::IconState::of(is_sel, hover_unit == Some(u.id));
+            match view.strategic_icon(u, [wx, wy + 0.5, wz], [color[0], color[1], color[2]], state) {
                 Some(mut icon) => {
                     icon.2[3] *= icon_alpha;
                     out.icons.push(icon);

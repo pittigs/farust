@@ -1475,7 +1475,7 @@ pub struct UnitType {
     pub ext: UnitTypeExt,
 }
 
-fn default_strategic_icon(role: Role, tier: u8) -> &'static str {
+pub(crate) fn default_strategic_icon(role: Role, tier: u8) -> &'static str {
     match role {
         Role::Commander => "icon_commander_generic",
         Role::Factory => match tier {

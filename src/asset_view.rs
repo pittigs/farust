@@ -293,6 +293,12 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
                     let d = (y * ATLAS_W + k * 48 + x) * 4;
                     if x < icon.width as usize && y < icon.height as usize {
                         atlas.pixels[d..d + 4].copy_from_slice(&icon.pixels[s..s + 4]);
+                        // Phase 141: the icon pass tints with FA's overlay blend (mid-grey =
+                        // army colour); authored icons use a light fill (#E8EEF5), so map
+                        // their light levels onto mid-grey (black ink stays black).
+                        for c in &mut atlas.pixels[d..d + 3] {
+                            *c = (u16::from(*c) * 141 / 255) as u8;
+                        }
                     }
                 }
             }
@@ -306,7 +312,7 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
                     ndc,
                     uv: [0.0, 0.0, 32.0 / ATLAS_W as f32, 1.0],
                     color: [rgb[0], rgb[1], rgb[2], icon_alpha],
-                    px: 32.0,
+                    size: [32.0, 32.0],
                     count: 1,
                 })
             })

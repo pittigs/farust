@@ -109,6 +109,7 @@ mod stats;
 #[cfg(feature = "steam")]
 mod steam_client;
 mod steam_net;
+mod strategic_icons;
 mod templates;
 mod terrain;
 mod transmission;

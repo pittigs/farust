@@ -1017,8 +1017,8 @@ struct BuilderFx {
     faction: crate::effects::Faction,
 }
 
-/// Strategic icon anchor: world position, atlas UV rect, tint, size in pixels.
-pub(crate) type IconAnchor = ([f32; 3], [f32; 4], [f32; 4], f32);
+/// Strategic icon anchor: world position, atlas UV rect, tint, native size `[w, h]` in pixels.
+pub(crate) type IconAnchor = ([f32; 3], [f32; 4], [f32; 4], [f32; 2]);
 /// Tracer streak: tail, head, width, rgba.
 type Streak = ([f32; 3], [f32; 3], f32, [f32; 4]);
 /// Active shield bubble: owner, center, radius, army, rgb.
@@ -2592,10 +2592,12 @@ impl LivingBattlefield {
     /// and the strategic icon atlas for every catalog unit type.
     /// Archive reads are batched, parsing is parallel.
     pub fn load(game_dir: Option<&Path>, catalog: &crate::skirmish::Catalog) -> Self {
-        let icon_names: BTreeMap<String, String> =
-            catalog.types.iter().map(|(id, t)| (id.clone(), t.strategic_icon.clone())).collect();
+        let icon_names = crate::strategic_icons::catalog_icon_names(catalog);
         let Some(game_dir) = game_dir else {
-            return Self { icon_names: Arc::new(icon_names), ..Self::default() };
+            // Phase 141: without an install every unit still gets its procedural symbol.
+            let list: Vec<String> = icon_names.values().cloned().collect();
+            let atlas = crate::scene::load_strategic_icon_atlas(None, &list);
+            return Self { icon_names: Arc::new(icon_names), icon_atlas: Some(Arc::new(atlas)), ..Self::default() };
         };
         let units_scd = crate::scd::gamedata_dir(game_dir).join("units.scd");
         let ids: Vec<String> = catalog.types.keys().cloned().collect();
@@ -3100,16 +3102,16 @@ impl UnitPassView<'_> {
         Some(keys.zip(a.lod_cutoffs.iter().copied()).collect())
     }
 
-    /// Strategic icon for `u` (far zoom); `None` when no atlas is loaded.
+    /// Strategic icon for `u` in `state` (selected / hovered); `None` when no atlas is loaded.
     pub(crate) fn strategic_icon(
         &self,
         u: &crate::skirmish::Unit,
         pos: [f32; 3],
         rgb: [f32; 3],
-        selected: bool,
+        state: crate::strategic_icons::IconState,
     ) -> Option<IconAnchor> {
         let atlas = self.icon_atlas?;
-        Some(icon_anchor(atlas, self.icon_names, u, pos, rgb, selected))
+        Some(icon_anchor(atlas, self.icon_names, u, pos, rgb, state))
     }
 }
 
@@ -4251,7 +4253,8 @@ impl LivingBattlefield {
         let Some(atlas) = &self.icon_atlas else {
             return false;
         };
-        let icon = icon_anchor(atlas, &self.icon_names, u, pos, rgb, selected);
+        let state = crate::strategic_icons::IconState::of(selected, false);
+        let icon = icon_anchor(atlas, &self.icon_names, u, pos, rgb, state);
         self.frame.borrow_mut().icons.push(icon);
         true
     }
@@ -4386,7 +4389,12 @@ impl LivingBattlefield {
                 f.icons_uploaded = true;
             }
             // Phase 77: overlapping icons of one kind and army stack with a count at far zoom.
-            let screen = project_icons(&f.icons, &camera.view_proj_matrix());
+            // Phase 141: FA's native pixel sizes × the whole-pixel UI scale.
+            let mut screen = project_icons(&f.icons, &camera.view_proj_matrix());
+            let k = crate::strategic_icons::pixel_scale(width, height);
+            for s in &mut screen {
+                s.size = [s.size[0] * k, s.size[1] * k];
+            }
             let (w, h) = (width.max(1) as f32, height.max(1) as f32);
             let stacked = crate::mesh_lod::declutter_icons(
                 &screen,
@@ -4394,10 +4402,7 @@ impl LivingBattlefield {
                 h,
                 crate::mesh_lod::declutter_radius(crate::mesh_lod::lod_distance(camera)),
             );
-            let digits: Option<[[f32; 4]; 10]> = (0..10)
-                .map(|d| atlas.uv_rects.get(&format!("digit:{d}")).copied())
-                .collect::<Option<Vec<_>>>()
-                .and_then(|v| v.try_into().ok());
+            let digits = atlas.digit_uvs();
             let (iv, ii) = crate::mesh_lod::icon_quads(&stacked, w, h, digits.as_ref());
             resources.set_hud_strategic_icons(device, &iv, &ii);
         }
@@ -4638,19 +4643,13 @@ fn icon_anchor(
     u: &crate::skirmish::Unit,
     pos: [f32; 3],
     rgb: [f32; 3],
-    selected: bool,
+    state: crate::strategic_icons::IconState,
 ) -> IconAnchor {
+    // Phase 141: FA's texture for the state at its native size, always in the army colour
+    // (the overlay tint keeps the selection rim white and the outline black).
     let name = icon_names.get(&u.type_id).map(String::as_str).unwrap_or("icon_land1_directfire");
-    let uv = atlas.uv(name, selected);
-    let px = if u.role == crate::skirmish::Role::Commander {
-        30.0
-    } else if u.role.is_structure() {
-        20.0
-    } else {
-        22.0
-    };
-    let c = if selected { [1.0, 1.0, 1.0, 1.0] } else { [rgb[0], rgb[1], rgb[2], 1.0] };
-    (pos, uv, c, px)
+    let r = atlas.rect(name, state);
+    (pos, r.uv, [rgb[0], rgb[1], rgb[2], 1.0], r.size)
 }
 
 /// CPU-only snapshot warm-up: builds (and discards) the render frame for each of the last
@@ -4680,7 +4679,7 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
 /// Projects world-space icon anchors to screen icons (NDC centres; off-screen ones dropped).
 fn project_icons(icons: &[IconAnchor], vp: &[[f32; 4]; 4]) -> Vec<crate::mesh_lod::ScreenIcon> {
     let mut out = Vec::with_capacity(icons.len());
-    for &(p, uv, color, px) in icons {
+    for &(p, uv, color, size) in icons {
         let cx = vp[0][0] * p[0] + vp[1][0] * p[1] + vp[2][0] * p[2] + vp[3][0];
         let cy = vp[0][1] * p[0] + vp[1][1] * p[1] + vp[2][1] * p[2] + vp[3][1];
         let cw = vp[0][3] * p[0] + vp[1][3] * p[1] + vp[2][3] * p[2] + vp[3][3];
@@ -4691,7 +4690,7 @@ fn project_icons(icons: &[IconAnchor], vp: &[[f32; 4]; 4]) -> Vec<crate::mesh_lo
         if nx.abs() > 1.1 || ny.abs() > 1.1 {
             continue;
         }
-        out.push(crate::mesh_lod::ScreenIcon { ndc: [nx, ny], uv, color, px, count: 1 });
+        out.push(crate::mesh_lod::ScreenIcon { ndc: [nx, ny], uv, color, size, count: 1 });
     }
     out
 }
@@ -5511,14 +5510,19 @@ mod tests {
         let cam = crate::camera::OrbitCamera::for_map(256.0, 256.0, 0.0, 1.0);
         let vp = cam.view_proj_matrix();
         let icons = vec![
-            (cam.target, [0.0, 0.0, 0.5, 0.5], [1.0; 4], 20.0),
-            ([cam.target[0] + 1.0e5, 0.0, cam.target[2]], [0.0; 4], [1.0; 4], 20.0),
+            (cam.target, [0.0, 0.0, 0.5, 0.5], [1.0; 4], [20.0, 16.0]),
+            ([cam.target[0] + 1.0e5, 0.0, cam.target[2]], [0.0; 4], [1.0; 4], [20.0, 16.0]),
         ];
         let (v, i) = build_icon_quads(&icons, &vp, 400, 400);
         assert_eq!(v.len(), 4);
         assert_eq!(i, vec![0, 1, 2, 0, 2, 3]);
         let w = v[1].pos[0] - v[0].pos[0];
         assert!((w - 0.1).abs() < 1e-4, "20px of 400px = 0.1 NDC, got {w}");
+        let hgt = v[0].pos[1] - v[3].pos[1];
+        assert!((hgt - 0.08).abs() < 1e-4, "16px of 400px = 0.08 NDC, got {hgt}");
+        // Pixel-aligned: the left edge sits on a whole pixel.
+        let left_px = (v[0].pos[0] + 1.0) * 200.0;
+        assert!((left_px - left_px.round()).abs() < 1e-3, "{left_px}");
         assert!(v[0].pos[0].abs() < 0.1 && v[0].pos[1].abs() < 0.1);
     }
 
