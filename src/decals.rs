@@ -122,12 +122,12 @@ impl DecalTracker {
         let gone_cmdrs: Vec<crate::skirmish::ArmyId> =
             self.cmdr_last.keys().filter(|a| w.commander_of(**a).is_none()).copied().collect();
         for a in gone_cmdrs {
-            if let Some((x, z)) = self.cmdr_last.remove(&a) {
-                if !first {
-                    self.push(SCORCH, Mark { x, z, radius: 30.0, yaw: 0.4, born: tick });
-                    self.push(CRATER, Mark { x, z, radius: 22.0, yaw: 0.4, born: tick });
-                    changed = true;
-                }
+            if let Some((x, z)) = self.cmdr_last.remove(&a)
+                && !first
+            {
+                self.push(SCORCH, Mark { x, z, radius: 30.0, yaw: 0.4, born: tick });
+                self.push(CRATER, Mark { x, z, radius: 22.0, yaw: 0.4, born: tick });
+                changed = true;
             }
         }
         if self.wrecks_seen.len() > 4 * BUDGET[CRATER] {
