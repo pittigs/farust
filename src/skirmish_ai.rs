@@ -4397,7 +4397,7 @@ mod tests {
             // Losing sides fall at nearly the same rate against hard and against an idle opponent,
             // so their mean levels sit within a few percent of each other (rules 26: pgens packed
             // against factories moved side 0 from 234 to 182 vs 212 idle; both end at level 0).
-            let slack = LEVEL_MAX as i64 / 20;
+            let slack = LEVEL_MAX / 20;
             assert!(vs_hard.4 + slack >= vs_idle.4, "never softer against hard (mean level): {ends:?}");
             assert!(vs_idle.2 == 0 && vs_idle.3 < 0, "bottoms out against an idle opponent: {ends:?}");
             assert_eq!(vs_hard.2 > c.start, vs_hard.3 > 0, "ends on the side of its lead: {ends:?}");

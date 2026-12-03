@@ -29,6 +29,9 @@ use crate::skirmish::{
     is_adjacency_pair_in, preview_adjacency_links, snap_grid_axis, unit_adjacency_links,
 };
 
+/// One candidate build site and the adjacency links a structure placed there would make.
+pub type SiteAdjLinks = ((i64, i64), Vec<AdjLink>);
+
 /// Max seconds between two taps/clicks to count as a double-tap/double-click.
 pub const DOUBLE_TAP_SECS: f64 = 0.35;
 /// Upper bound on structures laid by one construction drag.
@@ -971,11 +974,7 @@ impl PlaySession {
 
     /// Computes adjacency preview links and a localized summary for placing `btype` at `world_xz`
     /// (covering single grid/magnetic placement as well as full ring hover preview).
-    pub fn build_adjacency_preview(
-        &self,
-        world_xz: (i64, i64),
-        btype: &str,
-    ) -> (Vec<((i64, i64), Vec<AdjLink>)>, String) {
+    pub fn build_adjacency_preview(&self, world_xz: (i64, i64), btype: &str) -> (Vec<SiteAdjLinks>, String) {
         let Some(bt) = self.world.catalog().get(btype) else {
             return (Vec::new(), String::new());
         };

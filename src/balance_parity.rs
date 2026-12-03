@@ -1318,7 +1318,7 @@ pub fn measure_adjacency_parity(roots: &BTreeMap<String, Value>, cat: &Catalog) 
         let base_req = w0.get_f64("EnergyRequired").unwrap_or(0.0);
         let Some(m_e) = ref_mult(recv, &[(giver, count)], AdjAffect::EnergyWeapon) else { continue };
         let ref_e = base_req * m_e;
-        let base_cycle = RefWeapon::from_blueprint(&w0).map(|rw| rw.cycle as f64);
+        let base_cycle = RefWeapon::from_blueprint(w0).map(|rw| rw.cycle as f64);
         let m_rof = ref_mult(recv, &[(giver, count)], AdjAffect::RateOfFire).unwrap_or(1.0);
 
         let measured = (|| -> Option<(f64, Option<f64>)> {
@@ -1329,7 +1329,7 @@ pub fn measure_adjacency_parity(roots: &BTreeMap<String, Value>, cat: &Catalog) 
                 return None;
             }
             let range = cat.get(recv)?.max_range();
-            let dist = (range / 2).max(16 * SCALE).min(200 * SCALE);
+            let dist = (range / 2).clamp(16 * SCALE, 200 * SCALE);
             let tpos = (center.0 + dist, center.1);
             let tid = w.spawn_unit(1, "UEL0201", tpos)?;
             w.bench_unit_mut(tid)?.fire_state = FireState::HoldFire;

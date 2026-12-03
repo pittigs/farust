@@ -6,7 +6,7 @@ economy bar, minimap, avatars, objectives, transmissions, chat / pings, score, t
 hotkeys) and the matching farust implementation. Every row is either **done** (with a
 pointer to the code and the test that covers it) or **waived** with a reason.
 
-Status: **62 / 62 rows resolved — 57 done, 5 waived.**
+Status: **63 / 63 rows resolved — 58 done, 5 waived.**
 
 Legend: ✅ done · ⚪ waived (reason given).
 
