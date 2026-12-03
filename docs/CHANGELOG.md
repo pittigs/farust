@@ -10,6 +10,27 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v26 — current (protocol v30, replay header v9, settings schema 14)
 
+- **Strategic zoom (Phase 141, render / UI only, no rules change).** The zoomed-out view
+  now uses FA's own strategic icons the way FA does. Bug fix: FA blueprints carry
+  `StrategicIconName` at the top level, but the catalog read it from `Display`, so nearly
+  every FA unit fell back to a role icon (every mobile unit was a T1 land direct-fire diamond).
+  Icons come from the install's `strategicicons/*.dds` at their native pixel size
+  (12–24 px, drawn 1:1 or at whole-pixel UI scales, nearest sampling, pixel-aligned), in all
+  four states (rest, selected with FA's white rim, hover, selected + hover), tinted in
+  the army colour with FA's overlay blend (mid-grey = army colour, black and white kept).
+  The Bloom, Lattice and Rustborn units get original procedural symbols in the same language
+  (shape = domain, glyph = role, white bars = tech), classified from their blueprint
+  categories; without an install every unit gets these symbols instead of nothing. Icons
+  fade in at FA's `IconFadeInZoom` (130) over the shrinking meshes (meshes no longer grow
+  when zooming out), only heavily overlapping icons of one type and army merge into a
+  counted stack, and the camera zooms to the cursor and tilts towards top-down as it zooms
+  out, so one motion goes from ground level to the whole map. Range and layer rings (Bloom
+  biomass / spore / root, Lattice field coverage, salvage radii) show only for the selection
+  (root and field coverage while placing or with drones selected); `Ctrl+Shift+R` shows every
+  unit's. Minimap: the camera frame is the real ground footprint, and unit dots have a dark
+  rim. New `farust icon-audit [GAME_DIR] [--json] [--all] [--mismatches]`: 570 / 570 units of
+  the seven factions resolve to a proper icon (376 FA textures, 194 procedural).
+
 - **FA structure adjacency parity** (bug fix: building power generators next to a factory did
   nothing). Adjacency now comes from the install's own data: each structure blueprint's
   `Adjacency` buff set and the 95 buff blueprints in `lua/sim/AdjacencyBuffs.lua`

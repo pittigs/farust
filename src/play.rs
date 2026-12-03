@@ -5737,7 +5737,9 @@ mod tests {
                 if (c1.0 - c0.0).hypot(c1.1 - c0.1) > 0.1 {
                     sess.interp.borrow_mut().set_alpha(0.5);
                     let cm = sess.unit_visual_xz(cu);
+                    sess.ui.range_overlay = true;
                     let (rings, lines) = crate::controls::field_overlay(&sess);
+                    sess.ui.range_overlay = false;
                     assert!(
                         rings.iter().any(|r| (r.0.0 - cm.0).abs() < 1e-3 && (r.0.1 - cm.1).abs() < 1e-3),
                         "moving Conduit field ring must follow interpolated position {cm:?}"

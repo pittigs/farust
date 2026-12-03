@@ -5701,7 +5701,7 @@ None of these may change the sim: `RULES_VERSION` and all sim hashes stay as the
 - Exit: contrast above the agreed threshold for every unit on every stock terrain; side by
   side with FA screenshots at the same zoom; owner confirms.
 
-### Phase 141 — Strategic zoom (planned)
+### Phase 141 — Strategic zoom (implemented; awaiting the owner's sign-off)
 - Owner request: the icons are "not right" today and should be NATO-style symbols, which is
   what FA's strategic icons are (shape = domain: land / air / naval / structure; inner glyph
   = role: direct fire, artillery, anti-air, engineer, ...; bars = tech level). Use FA's own
@@ -5714,6 +5714,56 @@ None of these may change the sim: `RULES_VERSION` and all sim hashes stay as the
 - Zoom from ground level to the full map in one continuous motion, cursor-anchored.
 - Exit: snapshots at 5 zoom levels on 3 maps match FA's icon choice and size per unit class;
   200-unit battle stays readable at full zoom-out; owner confirms.
+
+**Findings (what was wrong, with evidence).**
+- Wrong icon per unit: FA blueprints carry `StrategicIconName` at the top level (e.g.
+  `UEA0104_unit.bp`: `StrategicIconName = 'icon_gunship2_transport'` after `SizeZ`), but
+  `UnitType::from_blueprint` read it from `Display`, so nearly every FA unit got
+  `default_strategic_icon(role, tier)`: every mobile unit `icon_land1_directfire`, T2 / T3
+  drawn as T1, aircraft / ships / subs as land diamonds. The classifier cross-check of
+  `farust icon-audit` showed it: 54 % tier and 70 % shape agreement before the fix (wrong
+  reference), 98.7 % / 96.3 % after.
+- Wrong size and blur: FA's icons are 12×12 … 24×20 px DXT5 textures meant to be drawn 1:1
+  (selected = rest + 4 px). The atlas resized every one to 32×32 (stretching 16×12 icons), and
+  they were drawn at 20 / 22 / 30 px with linear filtering at sub-pixel positions.
+- Wrong tint: the textures are greyscale (fill `0x7b`, shade `0x5a`, black outline / glyph,
+  white tech stem); multiplying by the army colour gave ~48 % dark, muddy icons, and selected
+  icons were tinted pure white (army colour lost) instead of using FA's `_selected` rim.
+- No icons at all without an install (the atlas was only built from `textures.scd`; boxes
+  were drawn instead); content factions used the role fallback names.
+- Fade: icons only appeared from camera distance 290 (FA: `IconFadeInZoom = 130` for 528 of
+  568 stock blueprints) while meshes were scaled up to 3.2× when zooming out (they should
+  shrink).
+- Rings: the content-faction layer rings (Bloom biomass / spore, root network, patches,
+  salvage auto-reclaim, Lattice field coverage) were drawn for every unit at all times; that is
+  what buried the zoomed-out view. Weapon / vision / radar rings were already selection-only.
+- Camera: zoom was centred on the screen, at a fixed pitch, so zooming out never showed the
+  whole map; the minimap frame was an axis-aligned guess (`distance × 0.45`).
+
+**What changed.** `src/strategic_icons.rs` (FA name parser, category-driven classifier,
+procedural renderer in FA's greyscale convention, FA fade, pixel scale), `src/icon_audit.rs`
+(`farust icon-audit`), atlas with native sizes and four states (`scene.rs`), overlay-tint
+pipeline with nearest sampling (`viewer.rs`), pixel-snapped quads and stack labels that never
+overlap, merge radius 0.6 icon widths instead of 1.5 (`mesh_lod.rs`), hover state and no mesh
+inflation (`play.rs`), top-level `StrategicIconName` (`skirmish.rs`, display string only),
+cursor anchor and strategic tilt (`camera.rs`), selection-only layer rings and the
+`Ctrl+Shift+R` "range rings: all units" toggle (`controls.rs`, `keymap.rs`, 11 languages),
+minimap footprint frame and rimmed dots (`hud.rs`).
+
+**Measured.** `farust icon-audit`: 570 / 570 units of UEF 97, Cybran 103, Aeon 94,
+Seraphim 82, Bloom 66, Lattice 71, Rustborn 57 resolve to a proper icon (376 FA textures,
+194 procedural; no generic). The content classifier, run on the FA units against FA's own
+icon choice: shape 96.3 %, glyph 92.6 %, tier 98.7 % (the misses are FA's naval special
+cases: frigates as intel, destroyers as anti-navy). Snapshots in `docs/phase141/`: 5 zoom
+levels (40, 130, 260, a third of max, full map) on Winter Duel (UEF vs Cybran), Finn's
+Revenge (Aeon vs Seraphim) and Seton's Clutch (Bloom vs Lattice vs Rustborn), plus the
+200-unit `bench-render` battle at 600 / 1200 / 2150.
+
+**Open.** The owner's sign-off after playing. No side-by-side FA screenshots at the same zoom
+(none exist in the repo; the icon choice and sizes are checked against the textures
+themselves). Icons are not click targets yet (Phase 143). Radar blips are still boxes, not FA's
+unknown-unit icons. `IconFadeInZoom` is FA's dominant 130 for every unit, not read per
+blueprint (the 40 exceptions are props, beacons and drones).
 
 ### Phase 142 — In-game HUD II (planned)
 - Step 1: issue list from play. Owner plays 2–3 skirmishes; every complaint goes into

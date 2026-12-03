@@ -1714,13 +1714,15 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
     // Phase 141: radius rings belong to the selection (or every unit behind the range overlay
     // toggle); drawn for every unit at once they buried the zoomed-out view.
     let ringed = |u: &crate::skirmish::Unit| session.ui.range_overlay || session.selected.contains(&u.id);
+    // The root network (where Bloom may build) shows while placing a structure.
+    let placing = (builder_selected && session.build_mode.is_some()) || session.ui.range_overlay;
     if has_layers {
         for u in world.units().filter(|u| u.alive && u.carried_by.is_none()) {
             let c = interp.unit_visual_xz(u);
             if u.lay.bio_r > 0 && visible(u) && ringed(u) {
                 out.push((c, u.lay.bio_r as f32 / scale, 1.0, [0.45, 0.85, 0.25, 0.30]));
             }
-            if builder_selected && u.lay.root_r > 0 && world.are_allies(me, u.army) {
+            if placing && u.lay.root_r > 0 && world.are_allies(me, u.army) {
                 out.push((c, u.lay.root_r as f32 / scale, 0.7, [0.85, 0.62, 0.30, 0.35]));
             }
             if let Some(t) = world.catalog().get(&u.type_id) {
@@ -1737,7 +1739,7 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
                 out.push((c, (u.radius as f32 / scale).max(1.0) * 1.6, 1.4, [0.95, 0.95, 0.90, 0.55]));
             }
         }
-        if let Some(l) = world.layers().filter(|_| builder_selected || session.ui.range_overlay) {
+        if let Some(l) = world.layers().filter(|_| placing) {
             for p in &l.patches {
                 if world.are_allies(me, p.army) {
                     out.push((
@@ -1818,10 +1820,14 @@ pub fn field_overlay(session: &PlaySession) -> (Vec<LayerRing>, Vec<FieldLine>) 
     let me = session.human_army;
     let interp = session.interp.borrow();
     let m = |p: (i64, i64)| (p.0 as f32 / scale, p.1 as f32 / scale);
-    // Phase 141: the network's coverage shows while own units are selected (drones must stay
-    // inside it, builders extend it) or behind the range overlay toggle; never by default.
+    // Phase 141: the network's coverage shows while field-bound units (drones) are selected,
+    // while placing a structure, or behind the range overlay toggle; never by default.
     let coverage =
-        session.ui.range_overlay || session.selected.iter().filter_map(|id| world.unit(*id)).any(|u| u.army == me);
+        session.ui.range_overlay
+            || session.build_mode.is_some()
+            || session.selected.iter().filter_map(|id| world.unit(*id)).any(|u| {
+                u.army == me && world.catalog().get(&u.type_id).is_some_and(|t| t.ext.layer.field.needs_field)
+            });
     for u in world.units().filter(|u| u.alive && u.carried_by.is_none() && world.are_allies(me, u.army)) {
         let Some(t) = world.catalog().get(&u.type_id) else { continue };
         let c = interp.unit_visual_xz(u);
