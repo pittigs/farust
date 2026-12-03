@@ -915,6 +915,12 @@ impl PlaySession {
     /// resource markers; structures near a free flush adjacency slot snap magnetically to it;
     /// everything else snaps to FA's odd/even build grid.
     pub fn snap_single_build_pos(&self, btype: &str, world_xz: (i64, i64)) -> (i64, i64) {
+        self.snap_single_build_pos_with(btype, world_xz, true)
+    }
+
+    /// [`Self::snap_single_build_pos`]; `flush = false` is the pre-Phase-145 behaviour (ring-slot
+    /// magnet + grid only), kept for the adjacency reproduction's before / after comparison.
+    pub fn snap_single_build_pos_with(&self, btype: &str, world_xz: (i64, i64), flush: bool) -> (i64, i64) {
         let Some(bt) = self.world.catalog().get(btype) else {
             return self.world.snap_build_pos(btype, world_xz.0, world_xz.1);
         };
@@ -951,7 +957,25 @@ impl PlaySession {
                 }
             }
         }
-        best.map(|(_, p)| p).unwrap_or_else(|| self.world.snap_build_pos(btype, world_xz.0, world_xz.1))
+        if let Some((_, p)) = best {
+            return p;
+        }
+        // Phase 145: otherwise snap flush against any own structure this one would exchange an
+        // FA adjacency bonus with (factories included), so a placement aimed "next to" the
+        // building really touches it instead of leaving a one-cell gap.
+        let grid = self.world.snap_build_pos(btype, world_xz.0, world_xz.1);
+        if !flush {
+            return grid;
+        }
+        crate::adjacency_view::flush_snap(
+            &self.world,
+            self.human_army,
+            btype,
+            world_xz,
+            grid,
+            &self.queued_build_boxes(),
+        )
+        .unwrap_or(grid)
     }
 
     /// Phase 60: flush neighbour ring slots around `anchor_id` for `btype`, marking slots
@@ -1979,9 +2003,9 @@ pub fn append_ui_overlays(
     append_adjacency_overlays(session, scmap, verts, indices, zoom_boost);
 }
 
-/// Draws 3-D adjacency link beams between structures exchanging FA adjacency bonuses:
-/// during build hover (candidate site(s) -> touching neighbours) and when hovering or selecting
-/// existing structures (showing which neighbours give or receive bonuses).
+/// Draws the adjacency overlays: Phase 145's always-on FA-style link between every giver and
+/// receiver (emphasised on hover / selection), the links a build candidate would make, and
+/// outlines of the neighbours exchanging bonuses with the hovered / selected structures.
 fn append_adjacency_overlays(
     session: &PlaySession,
     scmap: &ScMap,
@@ -1991,7 +2015,6 @@ fn append_adjacency_overlays(
 ) {
     let scale = SCALE as f32;
     let world = &session.world;
-    let beam_w = (0.14 * zoom_boost.sqrt()).clamp(0.10, 0.42);
     let outline_w = (0.09 * zoom_boost.sqrt()).clamp(0.06, 0.30);
     let col_in = [0.30, 0.94, 1.0, 0.55];
     let col_out = [1.0, 0.84, 0.28, 0.55];
@@ -2005,27 +2028,29 @@ fn append_adjacency_overlays(
         RectBox { x0: b.x0 + dx, x1: b.x1 + dx, z0: b.z0 + dz, z1: b.z1 + dz }
     };
 
-    let mut draw_links = |src: (f32, f32), links: &[AdjLink]| {
-        let (sx, sz) = src;
-        let sy = sample_terrain_y(scmap, sx, sz) + 0.55;
-        for link in links {
-            let Some(nb) = world.unit(link.neighbour_id) else {
-                continue;
-            };
-            let (nx, nz) = interp.unit_visual_xz(nb);
-            let ny = sample_terrain_y(scmap, nx, nz) + 0.55;
-            let col = if link.incoming { col_in } else { col_out };
-            append_beam(verts, indices, [sx, sy, sz], [nx, ny, nz], beam_w, col);
-            append_box_outline(verts, indices, scmap, visual_box(nb), outline_w, 0.32, [col[0], col[1], col[2], 0.38]);
-        }
-    };
+    // Phase 145: FA's always-on link effect between every giver and receiver.
+    crate::adjacency_view::append_link_effects(session, scmap, verts, indices, zoom_boost);
 
     if let (Some(btype), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
         let hx = ((hover[0] * scale).round() as i64, (hover[2] * scale).round() as i64);
         let (per_site, _) = session.build_adjacency_preview(hx, btype);
-        for (pos, links) in &per_site {
-            // Candidate sites are build-grid positions, not units: drawn where they are.
-            draw_links((pos.0 as f32 / scale, pos.1 as f32 / scale), links);
+        // Candidate sites are build-grid positions, not units: hubs on the candidate box edge.
+        crate::adjacency_view::append_candidate_links(session, scmap, verts, indices, zoom_boost, btype, &per_site);
+        for (_, links) in &per_site {
+            for link in links {
+                if let Some(nb) = world.unit(link.neighbour_id) {
+                    let col = if link.incoming { col_in } else { col_out };
+                    append_box_outline(
+                        verts,
+                        indices,
+                        scmap,
+                        visual_box(nb),
+                        outline_w,
+                        0.32,
+                        [col[0], col[1], col[2], 0.38],
+                    );
+                }
+            }
         }
         return;
     }
@@ -2048,9 +2073,22 @@ fn append_adjacency_overlays(
         let Some(u) = world.unit(id) else {
             continue;
         };
-        let links = unit_adjacency_links(world, id);
-        if !links.is_empty() {
-            draw_links(interp.unit_visual_xz(u), &links);
+        // The links themselves are drawn emphasised by `append_link_effects`; outline the
+        // neighbours (cyan = gives to this one, amber = receives from it).
+        let _ = u;
+        for link in unit_adjacency_links(world, id) {
+            if let Some(nb) = world.unit(link.neighbour_id) {
+                let col = if link.incoming { col_in } else { col_out };
+                append_box_outline(
+                    verts,
+                    indices,
+                    scmap,
+                    visual_box(nb),
+                    outline_w,
+                    0.32,
+                    [col[0], col[1], col[2], 0.38],
+                );
+            }
         }
     }
 }

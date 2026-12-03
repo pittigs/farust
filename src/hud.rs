@@ -1030,7 +1030,9 @@ fn build_hud_geometry_impl(
             );
             push_rect_outline(&mut fg_v, &mut fg_i, mx0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
             let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
-            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out);
+            let adj_gain = session.hud_cache.borrow_mut().adj_gain(&session.world, session.human_army);
+            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out)
+                + &crate::adjacency_view::bar_suffix(adj_gain.0);
             draw_text(&mut fg_v, &mut fg_i, mx0, econ[1] + 27.0, 1.5, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
             if stalling(a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out) {
                 push_rect_outline(
@@ -1061,7 +1063,8 @@ fn build_hud_geometry_impl(
                 h,
             );
             push_rect_outline(&mut fg_v, &mut fg_i, ex0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
-            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out);
+            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out)
+                + &crate::adjacency_view::bar_suffix(adj_gain.1);
             draw_text(&mut fg_v, &mut fg_i, ex0, econ[1] + 27.0, 1.5, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
             if stalling(a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out) {
                 push_rect_outline(
@@ -1159,7 +1162,9 @@ fn build_hud_geometry_impl(
                 h,
             );
             let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
-            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out);
+            let adj_gain = session.hud_cache.borrow_mut().adj_gain(&session.world, session.human_army);
+            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out)
+                + &crate::adjacency_view::bar_suffix(adj_gain.0);
             draw_text(&mut fg_v, &mut fg_i, 14.0, 26.0, 1.6, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
             if stalling(a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out) {
                 push_rect_outline(&mut fg_v, &mut fg_i, 12.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
@@ -1178,7 +1183,8 @@ fn build_hud_geometry_impl(
                 w,
                 h,
             );
-            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out);
+            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out)
+                + &crate::adjacency_view::bar_suffix(adj_gain.1);
             draw_text(&mut fg_v, &mut fg_i, 214.0, 26.0, 1.6, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
             if stalling(a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out) {
                 push_rect_outline(&mut fg_v, &mut fg_i, 212.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
@@ -1753,11 +1759,14 @@ fn build_hud_geometry_impl(
                     && let (Some(btype), Some(hover)) = (session.build_mode.as_deref(), session.hover_world)
                 {
                     let hx = ((hover[0] * SCALE as f32).round() as i64, (hover[2] * SCALE as f32).round() as i64);
-                    let (_, adj_txt) = session.build_adjacency_preview(hx, btype);
-                    if !adj_txt.is_empty() {
-                        let aw = text_w(&adj_txt, 1.35) + 8.0;
-                        hb.fg([cur.0 + 16.0, cur.1 + 28.0, aw, 12.0], [0.0, 0.0, 0.0, 0.72]);
-                        hb.text(cur.0 + 20.0, cur.1 + 31.0, 1.35, &adj_txt, [0.45, 0.95, 1.0, 1.0]);
+                    // Phase 145: one line per direction, naming the neighbour and the saving now.
+                    let (per_site, _) = session.build_adjacency_preview(hx, btype);
+                    let lines = crate::adjacency_view::placement_lines(&session.world, btype, &per_site);
+                    for (k, adj_txt) in lines.iter().enumerate() {
+                        let y = cur.1 + 28.0 + k as f32 * 13.0;
+                        let aw = text_w(adj_txt, 1.35) + 8.0;
+                        hb.fg([cur.0 + 16.0, y, aw, 12.0], [0.0, 0.0, 0.0, 0.72]);
+                        hb.text(cur.0 + 20.0, y + 3.0, 1.35, adj_txt, [0.45, 0.95, 1.0, 1.0]);
                     }
                 }
             }
@@ -2911,6 +2920,10 @@ pub struct HudCache {
     /// Phase 100: the army's summed per-unit income / drain (economy bar).
     army_econ: Option<(WorldStamp, crate::skirmish::ArmyId, crate::ui_parity::UnitEcon)>,
     idle_engineers: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
+    /// Phase 145: every live adjacency giver → receiver pair (the always-on link effect).
+    adj_pairs: Option<(WorldStamp, crate::adjacency_view::PairList)>,
+    /// Phase 145: what adjacency is worth to the army per second `(mass, energy)` (economy bar).
+    adj_gain: Option<(WorldStamp, crate::skirmish::ArmyId, (f32, f32))>,
     dots: Vec<DotLayer>,
     /// Unclaimed mass pad overlay of the 3D frame: `(stamp, zoom boost bits, map)` key.
     mass_pads: Option<(MassPadKey, MassPads)>,
@@ -2962,6 +2975,32 @@ impl HudCache {
                 let e = crate::ui_parity::army_econ(world, army);
                 self.army_econ = Some((stamp, army, e));
                 e
+            }
+        }
+    }
+
+    /// Phase 145: the adjacency pair list, rebuilt when the world stamp moves.
+    pub(crate) fn adjacency_pairs(&mut self, world: &crate::skirmish::Skirmish) -> crate::adjacency_view::PairList {
+        let stamp = WorldStamp::of(world);
+        match &self.adj_pairs {
+            Some((s, p)) if *s == stamp => p.clone(),
+            _ => {
+                let p = crate::adjacency_view::build_pair_list(world);
+                self.adj_pairs = Some((stamp, p.clone()));
+                p
+            }
+        }
+    }
+
+    /// Phase 145: adjacency gain of `army` per second `(mass, energy)` for the economy bar.
+    pub(crate) fn adj_gain(&mut self, world: &crate::skirmish::Skirmish, army: crate::skirmish::ArmyId) -> (f32, f32) {
+        let stamp = WorldStamp::of(world);
+        match self.adj_gain {
+            Some((s, a, g)) if s == stamp && a == army => g,
+            _ => {
+                let g = crate::adjacency_view::army_adj_gain(world, army);
+                self.adj_gain = Some((stamp, army, g));
+                g
             }
         }
     }

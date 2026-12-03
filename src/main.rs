@@ -1,4 +1,5 @@
 mod achievements;
+mod adjacency_view;
 mod ai_build;
 mod ai_legacy;
 mod ai_threat;
@@ -268,6 +269,9 @@ fn print_usage() {
     );
     eprintln!("  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]");
     eprintln!(
+        "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH]   (Phase 145: scripted adjacency reproduction / link snapshots)"
+    );
+    eprintln!(
         "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]"
     );
     eprintln!(
@@ -393,6 +397,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "rendezvous" => cmd_rendezvous(args),
         "ai-arena" => cmd_ai_arena(args),
         "balance-parity" => balance_parity::cmd_balance_parity(args),
+        "adjacency" => adjacency_view::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
         "faction-balance" => faction_balance::cmd(args, parse_game_options(args)?),
         "inventory" => {
