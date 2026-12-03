@@ -231,14 +231,17 @@ const DEATH_HOLD_SECS: f32 = 0.25;
 pub const SNAPSHOT_WARMUP_TICKS: u64 = 40;
 
 /// Normalization `(offset, scale)` mapping raw `.scm` space onto the play template space
-/// (`p_norm = (p_raw - offset) * scale`): XZ-centered, feet on `y = 0`, footprint `target_span`.
+/// (`p_norm = (p_raw - offset) * scale`): XZ-centered, footprint `target_span`, and (Phase 139)
+/// the mesh origin on `y = 0` like FA, which puts the model origin on the terrain: structure
+/// foundations below the origin stay underground and a mesh authored above its origin keeps
+/// its height (before, the lowest vertex sat on the ground and lifted every foundation).
 pub fn normalization_for_bounds(min: [f32; 3], max: [f32; 3], target_span: f32) -> ([f32; 3], f32) {
     let cx = (min[0] + max[0]) * 0.5;
     let cz = (min[2] + max[2]) * 0.5;
     let ex = (max[0] - min[0]).abs();
     let ez = (max[2] - min[2]).abs();
     let span = ex.max(ez).max(1e-3);
-    ([cx, min[1], cz], target_span / span)
+    ([cx, 0.0, cz], target_span / span)
 }
 
 /// Deterministic per-unit animation phase in `[0, 1)` so neighbours don't walk in lock-step.
@@ -788,6 +791,134 @@ struct UnitRenderAssets {
     /// Template height (normalized units, before instance scale) for the build-up clip plane.
     height: f32,
     fx: UnitFxInfo,
+    /// Phase 139: template half extents `[x, z]` (footprint for slope fit / corner checks).
+    half_ext: [f32; 2],
+    /// Phase 139: pose grounding of land units and structures (`None`: air, naval, hover).
+    ground: Option<PoseGround>,
+    /// Phase 139: FA hover height of a hover-model unit (`Physics.Elevation` in this template's
+    /// scale, before instance scale): FA rides the mesh origin that high above the surface.
+    hover_elevation: f32,
+}
+
+/// Phase 139: per-bone hull points of a land unit / structure mesh, to keep its animated pose
+/// on the ground: the posed lowest point is held where the rest pose has it (walk cycles, idle,
+/// open / activate clips may otherwise lift the whole model off the terrain).
+struct PoseGround {
+    /// `(bone, template point)`: each bone's extreme vertices along 26 directions.
+    points: Vec<(u32, [f32; 3])>,
+    /// Lowest template `y` in the rest pose (`< 0` for foundations below the FA origin).
+    rest_floor: f32,
+    /// Structures are only lowered (an anim may never raise the foundation out of the ground);
+    /// mobile units are held on the floor both ways (feet stay planted).
+    structure: bool,
+}
+
+impl PoseGround {
+    fn new(positions: impl Iterator<Item = ([f32; 3], u32)>, structure: bool) -> Option<Self> {
+        let mut dirs = Vec::with_capacity(26);
+        for x in -1i32..=1 {
+            for y in -1i32..=1 {
+                for z in -1i32..=1 {
+                    if (x, y, z) != (0, 0, 0) {
+                        dirs.push([x as f32, y as f32, z as f32]);
+                    }
+                }
+            }
+        }
+        let mut best: BTreeMap<u32, Vec<(f32, [f32; 3])>> = BTreeMap::new();
+        let mut rest_floor = f32::INFINITY;
+        for (p, b) in positions {
+            rest_floor = rest_floor.min(p[1]);
+            let e = best.entry(b).or_insert_with(|| vec![(f32::NEG_INFINITY, p); dirs.len()]);
+            for (slot, d) in e.iter_mut().zip(&dirs) {
+                let v = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
+                if v > slot.0 {
+                    *slot = (v, p);
+                }
+            }
+        }
+        if !rest_floor.is_finite() {
+            return None;
+        }
+        let mut points = Vec::new();
+        for (b, ext) in best {
+            for (_, p) in ext {
+                if !points.iter().any(|&(pb, q): &(u32, [f32; 3])| pb == b && q == p) {
+                    points.push((b, p));
+                }
+            }
+        }
+        Some(Self { points, rest_floor, structure })
+    }
+
+    /// Lowest template `y` of the hull points under `palette`.
+    fn posed_floor(&self, palette: &[[[f32; 4]; 4]]) -> f32 {
+        self.points
+            .iter()
+            .filter_map(|&(b, p)| palette.get(b as usize).map(|m| crate::sca::skin_point(m, p)[1]))
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Shifts `palette` (template-space translation) so the posed floor rests where the rest
+    /// pose's does; returns the shift.
+    fn apply(&self, palette: &mut [[[f32; 4]; 4]]) -> f32 {
+        let floor = self.posed_floor(palette);
+        if !floor.is_finite() {
+            return 0.0;
+        }
+        let mut dy = self.rest_floor - floor;
+        if self.structure {
+            dy = dy.min(0.0);
+        }
+        if dy.abs() > 1e-6 {
+            for m in palette.iter_mut() {
+                m[3][1] += dy;
+            }
+        }
+        dy
+    }
+}
+
+/// Phase 139: pitch / roll `(rad)` of the drawn terrain under a footprint centred on `xz` with
+/// heading `yaw` and half extents `half = [right, forward]` (conventions of [`ypr_basis`]:
+/// nose-up pitch positive, positive roll lowers the local +X side).
+pub fn ground_tilt(scmap: &ScMap, xz: [f32; 2], yaw: f32, half: [f32; 2]) -> (f32, f32) {
+    let (sy, cy) = yaw.sin_cos();
+    let (hx, hz) = (half[0].max(0.25), half[1].max(0.25));
+    let h = |dx: f32, dz: f32| crate::play::sample_terrain_y(scmap, xz[0] + dx, xz[1] + dz);
+    let (front, back) = (h(sy * hz, cy * hz), h(-sy * hz, -cy * hz));
+    let (right, left) = (h(cy * hx, -sy * hx), h(-cy * hx, sy * hx));
+    (((front - back) / (2.0 * hz)).atan(), ((left - right) / (2.0 * hx)).atan())
+}
+
+/// Phase 139: drop (`<= 0`) that rests a level structure on the lowest drawn-terrain point of
+/// its footprint (FA flattens the ground under a structure; the render terrain is fixed, so a
+/// structure on uneven ground sinks into the high side instead of hanging over the low side).
+pub fn footprint_drop(scmap: &ScMap, xz: [f32; 2], half: [f32; 2]) -> f32 {
+    let h = |dx: f32, dz: f32| crate::play::sample_terrain_y(scmap, xz[0] + dx, xz[1] + dz);
+    let c = h(0.0, 0.0);
+    let lowest = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)]
+        .iter()
+        .map(|&(a, b)| h(a * half[0], b * half[1]))
+        .fold(c, f32::min);
+    lowest - c
+}
+
+/// Phase 139: largest height above the drawn terrain of the four base corners (template
+/// `y = 0` plane, half extents `half` along `l` / `fw`) of a hull at `pos` with basis
+/// `(l, _, fw)`; `> 0` means a corner hangs in the air.
+pub fn footprint_hang(scmap: &ScMap, pos: [f32; 3], l: [f32; 3], fw: [f32; 3], half: [f32; 2]) -> f32 {
+    [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+        .iter()
+        .map(|&(a, b)| {
+            let p = [
+                pos[0] + l[0] * a * half[0] + fw[0] * b * half[1],
+                pos[1] + l[1] * a * half[0] + fw[1] * b * half[1],
+                pos[2] + l[2] * a * half[0] + fw[2] * b * half[1],
+            ];
+            p[1] - crate::play::sample_terrain_y(scmap, p[0], p[2])
+        })
+        .fold(f32::NEG_INFINITY, f32::max)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -893,6 +1024,11 @@ struct UnitVis {
     carried_override_roll: f32,
     // Naval heave / hover lift cached for play.rs.
     extra_lift: f32,
+    // Phase 139: land units pitch / roll with the drawn terrain under their footprint;
+    // structures drop (`<= 0`) onto the lowest point of theirs.
+    ground_pitch: f32,
+    ground_roll: f32,
+    ground_dy: f32,
     // Shields.
     shield_hp: i64,
     hit_dir: [f32; 3],
@@ -964,6 +1100,9 @@ impl Default for UnitVis {
             carried_override_pitch: 0.0,
             carried_override_roll: 0.0,
             extra_lift: 0.0,
+            ground_pitch: 0.0,
+            ground_roll: 0.0,
+            ground_dy: 0.0,
             shield_hp: 0,
             hit_dir: [0.0, 1.0, 0.0],
             hit_at: f32::NEG_INFINITY,
@@ -1097,13 +1236,20 @@ fn pose_palette_len(assets: &[UnitRenderAssets], j: &PoseJob) -> usize {
 /// Samples `j`'s blended clip pose + procedural layers into `out`
 /// (`out.len() == pose_palette_len(assets, j)`).
 fn compute_pose_palette_into(assets: &[UnitRenderAssets], j: &PoseJob, out: &mut [[[f32; 4]; 4]]) {
-    let Some(rig) = assets.get(j.asset_idx).and_then(|a| a.rig.as_ref()) else {
+    let Some(asset) = assets.get(j.asset_idx) else {
+        return;
+    };
+    let Some(rig) = asset.rig.as_ref() else {
         return;
     };
     POSE_SCRATCH.with(|sc| match sc.try_borrow_mut() {
         Ok(mut sc) => sample_job_pose(rig, j, out, &mut sc),
         Err(_) => sample_job_pose(rig, j, out, &mut PoseScratch::default()),
     });
+    // Phase 139: no clip lifts a land unit / structure off the ground.
+    if let Some(g) = &asset.ground {
+        g.apply(out);
+    }
 }
 
 /// Phase 74: reused per-thread pose buffers of [`compute_pose_palette_into`].
@@ -1776,7 +1922,8 @@ fn update_unit_vis<'a>(
         let (hp, hr, hl) = hover_motion(t, ph, speed, st.accel, st.yaw_rate);
         st.pitch = hp;
         st.bank = hr;
-        st.extra_lift = hl;
+        // Phase 139: FA's hover height (the mesh origin is the ground line) plus the bob.
+        st.extra_lift = hl + asset.map_or(0.0, |a| a.hover_elevation) * render_scale;
     } else if fx.motion_kind == MotionAnimKind::TrackedWheeled {
         let ph = unit_anim_phase(u.id) * std::f32::consts::TAU;
         let (vp, vr) = vehicle_suspension(t, ph, speed, st.accel);
@@ -1796,11 +1943,45 @@ fn update_unit_vis<'a>(
         st.water_w = if primed { approach(st.water_w, tw, dt / 0.6) } else { tw };
     }
 
+    // Phase 139: ground contact. Land units (not hover, not carried) pitch / roll with the
+    // drawn terrain under their footprint; structures rest on its lowest point.
+    st.ground_pitch = 0.0;
+    st.ground_roll = 0.0;
+    st.ground_dy = 0.0;
+    if u.carried_by.is_none()
+        && u.domain != NavDomain::Air
+        && u.domain != NavDomain::Naval
+        && fx.motion_kind != MotionAnimKind::HoverModel
+    {
+        let half = match asset {
+            Some(a) => a.half_ext,
+            // No FA rig (content units): the template spans `max(size, 1.6)` on its long axis
+            // (`play::UnitMeshCache`); the square of it is the conservative footprint.
+            None => {
+                let sz = world.catalog().get(&u.type_id).map_or([0; 3], |t| t.size);
+                let h = (sz[0].max(sz[2]) as f32 / scale).max(1.6) * 0.5;
+                [h, h]
+            }
+        };
+        let half = [half[0] * render_scale, half[1] * render_scale];
+        if u.is_immobile_structure() {
+            st.ground_dy = footprint_drop(scmap, xy, half);
+        } else {
+            let yaw = if st.heading_init { st.heading } else { 0.0 };
+            let (gp, gr) = ground_tilt(scmap, xy, yaw, half);
+            st.ground_pitch = gp;
+            st.ground_roll = gr;
+            // Suspension pitch / roll (and crests) pivot on the base edge that stays down
+            // instead of lifting the other end off the ground.
+            let (l, _, fw) = ypr_basis(yaw, st.pitch + gp, st.bank + gr);
+            st.ground_dy = -footprint_hang(scmap, [xy[0], terrain_y, xy[1]], l, fw, half).max(0.0);
+        }
+    }
     let lift = if u.domain == NavDomain::Air && uvis.altitude > 0.0 {
         let bob = (t * 1.6 + unit_anim_phase(u.id) * std::f32::consts::TAU).sin() * 0.35 * st.alt_factor;
         (uvis.altitude * st.alt_factor + bob).max(0.0)
     } else {
-        st.extra_lift
+        st.extra_lift + st.ground_dy
     };
     let pos = [xy[0], terrain_y + 0.9 * zb + lift, xy[1]];
     if vis {
@@ -1814,7 +1995,7 @@ fn update_unit_vis<'a>(
     // Current-frame interpolated hull transform for exact zero-lag bone lookups (muzzles, build nozzles, attach points).
     let hull_inst = {
         let yw = if st.heading_init { st.heading } else { 0.0 };
-        let (l, up, fw) = ypr_basis(yw, st.pitch, st.bank);
+        let (l, up, fw) = ypr_basis(yw, st.pitch + st.ground_pitch, st.bank + st.ground_roll);
         GpuUnitInstance::from_basis([xy[0], terrain_y + lift, xy[1]], l, up, fw, [render_scale; 3], [1.0; 4], [0.0; 4])
     };
 
@@ -2744,7 +2925,8 @@ impl LivingBattlefield {
                 let b = scm.bounds?;
                 let (norm_offset, norm_scale) = normalization_for_bounds(b.min, b.max, target_span);
                 let span_raw = (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs());
-                let height = ((b.max[1] - b.min[1]).abs() * norm_scale).max(0.2);
+                // Above-ground height (the origin is the ground line).
+                let height = (b.max[1] * norm_scale).max(0.2);
                 let vertex_bones: Vec<f32> = scm.vertices.iter().map(|v| f32::from(v.bone_indices[0])).collect();
                 let dir_key = format!("units/{}", id.to_ascii_lowercase());
                 let fscas = folder_scas.get(&dir_key).map(Vec::as_slice).unwrap_or(&[]);
@@ -2873,7 +3055,48 @@ impl LivingBattlefield {
                     *last = crate::gpu_cull::NEVER;
                 }
                 audit.cutoffs = lod_cutoffs.clone();
-                Some(UnitRenderAssets { id: id.clone(), rig, vertex_bones, lods, lod_cutoffs, audit, height, fx })
+                let half_ext =
+                    [0.5 * (b.max[0] - b.min[0]).abs() * norm_scale, 0.5 * (b.max[2] - b.min[2]).abs() * norm_scale];
+                // Phase 139: land units and structures keep animated poses on the ground.
+                let ground = (rig.is_some()
+                    && utype.domain != crate::flowfield::NavDomain::Air
+                    && utype.domain != crate::flowfield::NavDomain::Naval
+                    && fx.motion_kind != MotionAnimKind::HoverModel)
+                    .then(|| {
+                        PoseGround::new(
+                            scm.vertices.iter().map(|v| {
+                                (
+                                    [
+                                        (v.position[0] - norm_offset[0]) * norm_scale,
+                                        (v.position[1] - norm_offset[1]) * norm_scale,
+                                        (v.position[2] - norm_offset[2]) * norm_scale,
+                                    ],
+                                    u32::from(v.bone_indices[0]),
+                                )
+                            }),
+                            utype.role.is_structure(),
+                        )
+                    })
+                    .flatten();
+                let hover_elevation = match infos[i].as_ref() {
+                    Some(inf) if fx.motion_kind == MotionAnimKind::HoverModel => {
+                        inf.elevation * norm_scale / inf.uniform_scale
+                    }
+                    _ => 0.0,
+                };
+                Some(UnitRenderAssets {
+                    id: id.clone(),
+                    rig,
+                    vertex_bones,
+                    lods,
+                    lod_cutoffs,
+                    audit,
+                    height,
+                    fx,
+                    half_ext,
+                    ground,
+                    hover_elevation,
+                })
             });
             let mut assets = Vec::new();
             let mut asset_index = HashMap::new();
@@ -2979,6 +3202,20 @@ impl LivingBattlefield {
     /// Current render frame time (call after [`Self::begin_frame`]).
     pub fn frame_time(&self) -> f32 {
         self.frame.borrow().time
+    }
+
+    /// Phase 139: `type_id` is drawn with the hover motion model (hover lift and tilt).
+    pub(crate) fn is_hover_model(&self, type_id: &str) -> bool {
+        self.asset(type_id).is_some_and(|a| a.fx.motion_kind == MotionAnimKind::HoverModel)
+    }
+
+    /// Phase 139: CPU copy of this frame's bone palette, exactly as [`Self::upload`] writes it
+    /// to the GPU (`farust ground-audit`, tests).
+    pub(crate) fn palette_snapshot(&self) -> Vec<[[f32; 4]; 4]> {
+        let f = self.frame.borrow();
+        let mut out = vec![[[0.0; 4]; 4]; f.palette.len()];
+        f.palette.write(&self.assets, &mut out, self.render_pool());
+        out
     }
 
     #[cfg(test)]
@@ -3171,7 +3408,7 @@ fn pose_override_of(
             } else {
                 0.0
             };
-            st.extra_lift + drop_dy
+            st.extra_lift + st.ground_dy + drop_dy
         };
         (lift, None, None)
     }
@@ -4149,7 +4386,11 @@ impl LivingBattlefield {
                 };
                 let ct = ((t - d.start) * clip.rate).clamp(0.0, clip.clip.duration());
                 let pose = rig.sample_pose(Some(&clip.clip), ct, false);
-                let mats = rig.palette_from_pose(&pose, crate::sca::AimPose::default());
+                let mut mats = rig.palette_from_pose(&pose, crate::sca::AimPose::default());
+                // Phase 139: a falling unit keeps its lowest point on the ground too.
+                if let Some(g) = self.asset(&d.type_id).and_then(|a| a.ground.as_ref()) {
+                    g.apply(&mut mats);
+                }
                 let mut inst = d.inst;
                 if !mats.is_empty() {
                     inst.extra[0] = f.palette.push(&mats) as f32 + 1.0;
@@ -4489,14 +4730,13 @@ fn skin_unit(
                     }
                     Some((st.pitch, st.bank))
                 }
+                // Phase 139: suspension on top of the terrain slope (`ground_*` are 0 off land).
                 MotionAnimKind::TrackedWheeled => {
-                    if st.pitch.abs() > 1e-4 || st.bank.abs() > 1e-4 {
-                        Some((st.pitch, st.bank))
-                    } else {
-                        None
-                    }
+                    let (p, r) = (st.pitch + st.ground_pitch, st.bank + st.ground_roll);
+                    (p.abs() > 1e-4 || r.abs() > 1e-4).then_some((p, r))
                 }
-                _ => None,
+                _ => (st.ground_pitch.abs() > 1e-4 || st.ground_roll.abs() > 1e-4)
+                    .then_some((st.ground_pitch, st.ground_roll)),
             },
         }
     };
@@ -5461,7 +5701,8 @@ mod tests {
     #[test]
     fn living_normalization_matches_template_space() {
         let (off, s) = normalization_for_bounds([-2.0, 1.0, -4.0], [2.0, 5.0, 4.0], 4.0);
-        assert_eq!(off, [0.0, 1.0, 0.0]);
+        // Phase 139: the mesh origin (not the lowest vertex) is the ground line.
+        assert_eq!(off, [0.0, 0.0, 0.0]);
         assert!((s - 0.5).abs() < 1e-6);
         // Degenerate bounds never divide by zero.
         let (_, s2) = normalization_for_bounds([0.0; 3], [0.0; 3], 2.0);
