@@ -200,6 +200,10 @@ struct TerrainParamsUniform {
     norm_scales_0: [f32; 4],
     norm_scales_1: [f32; 4],
     norm_scales_2: [f32; 4], // 8, unused, unused, unused
+    /// Phase 146: the map's `SpecularColor` (`effects/terrain.fx` specular terms).
+    specular: [f32; 4],
+    /// Phase 146: x = technique (0 = `TTerrainXP` 8 strata, 1 = `TTerrain` 4 strata).
+    terrain_extra: [f32; 4],
 }
 
 #[repr(C)]
@@ -306,6 +310,8 @@ struct Uniforms {
     ambient_color: vec4<f32>,
     fog_color: vec4<f32>,
     fog_params: vec4<f32>,
+    shadow_params: vec4<f32>,
+    unit_light: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -355,15 +361,16 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
     let v = normalize(u.eye_pos.xyz - in.world_pos);
     let h = normalize(l + v);
 
-    let hemi_t = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    let ambient = mix(u.ambient_color.rgb * 0.75, u.ambient_color.rgb * 1.45 + vec3<f32>(0.10, 0.13, 0.18), hemi_t);
-
+    // Phase 146: FA's `ComputeLight` in gamma space (effects/mesh.fx), the same
+    // model as the splat terrain and the instanced units; no shadow map is bound
+    // on this fallback path, as before.
     let ndotl = max(dot(n, l), 0.0);
-    let sun = u.sun_color.rgb * (u.sun_dir.w * 0.65) * ndotl;
-
+    let pre = u.sun_color.rgb * ndotl + u.unit_light.rgb;
+    let light = u.sun_dir.w * pre + u.ambient_color.rgb * (vec3<f32>(1.0) - pre);
+    let base_g = pow(max(base_rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     let spec = pow(max(dot(n, h), 0.0), 36.0) * spec_strength * (0.20 + 0.80 * ndotl);
     let emissive = base_rgb * (sg.g * 3.2);
-    var lit = base_rgb * (ambient + sun) + vec3<f32>(spec) + emissive;
+    var lit = pow(base_g * max(light, vec3<f32>(0.0)), vec3<f32>(2.2)) + vec3<f32>(spec) + emissive;
 
     let dist = length(u.eye_pos.xyz - in.world_pos);
     let fog_start = max(u.fog_params.x, max(u.eye_pos.y, 40.0) * 1.35 + 280.0);
@@ -430,6 +437,7 @@ struct Uniforms {
     fog_color: vec4<f32>,
     fog_params: vec4<f32>,
     shadow_params: vec4<f32>,
+    unit_light: vec4<f32>,
 };
 
 struct TerrainParams {
@@ -439,6 +447,8 @@ struct TerrainParams {
     norm_scales_0: vec4<f32>,
     norm_scales_1: vec4<f32>,
     norm_scales_2: vec4<f32>,
+    specular: vec4<f32>,
+    terrain_extra: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -508,67 +518,96 @@ fn sample_shadow_pcf(world_pos: vec3<f32>) -> f32 {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let b0 = textureSample(t_tm0, s_clamp, in.uv);
     let b1 = textureSample(t_tm1, s_clamp, in.uv);
+    // Phase 146: FA's albedo weights are `saturate(mask * 2 - 1)` (`TerrainPS` /
+    // `TerrainAlbedoXP` in effects/terrain.fx); the stored texturemap values span
+    // 0..1 with most texels at 0, so the raw value over-blends every upper stratum.
+    // FA's normals passes (`TerrainNormalsPS` / `TerrainNormalsXP`) use the raw
+    // mask instead, so the `tnm` blends below take `b0` / `b1` unmodified.
+    let m0 = clamp(b0 * 2.0 - vec4<f32>(1.0), vec4<f32>(0.0), vec4<f32>(1.0));
+    let m1 = clamp(b1 * 2.0 - vec4<f32>(1.0), vec4<f32>(0.0), vec4<f32>(1.0));
+    // `TTerrain` / `TTerrainGlow` blend the lower layer + strata 0..3 only,
+    // `TTerrainXP` adds strata 4..7 (terrain_extra.x: 1 = base technique).
+    let base_tech = tp.terrain_extra.x > 0.5;
+    let xp_w = select(0.0, 1.0, !base_tech);
 
-    let s0 = max(tp.alb_scales_0.x, 1.0) * 2.4;
-    var rgb = textureSample(t_alb, s_repeat, in.world_pos.xz / s0, 0).rgb;
-    let ns0 = max(tp.norm_scales_0.x, 1.0) * 2.4;
-    var tnorm = textureSample(t_norm, s_repeat, in.world_pos.xz / ns0, 0).xyz * 2.0 - vec3<f32>(1.0);
+    // One tile spans `scale` world units (effects/terrain.fx:
+    // `position * TerrainScale * <Layer>Tile` with the `.scmap` scale as tile size).
+    // Samples stay unconditional with literal layer indices: implicit derivatives
+    // are undefined inside data-dependent branches.
+    var alb = textureSample(t_alb, s_repeat, in.world_pos.xz / max(tp.alb_scales_0.x, 0.05), 0);
+    var tnm = textureSample(t_norm, s_repeat, in.world_pos.xz / max(tp.norm_scales_0.x, 0.05), 0) * 2.0 - vec4<f32>(1.0);
+    alb = mix(alb, textureSample(t_alb, s_repeat, in.world_pos.xz / max(tp.alb_scales_0.y, 0.05), 1), m0.x * select(0.0, 1.0, tp.alb_scales_0.y > 0.05));
+    tnm = mix(tnm, textureSample(t_norm, s_repeat, in.world_pos.xz / max(tp.norm_scales_0.y, 0.05), 1) * 2.0 - vec4<f32>(1.0), b0.x * select(0.0, 1.0, tp.norm_scales_0.y > 0.05));
+    alb = mix(alb, textureSample(t_alb, s_repeat, in.world_pos.xz / max(tp.alb_scales_0.z, 0.05), 2), m0.y * select(0.0, 1.0, tp.alb_scales_0.z > 0.05));
+    tnm = mix(tnm, textureSample(t_norm, s_repeat, in.world_pos.xz / max(tp.norm_scales_0.z, 0.05), 2) * 2.0 - vec4<f32>(1.0), b0.y * select(0.0, 1.0, tp.norm_scales_0.z > 0.05));
+    alb = mix(alb, textureSample(t_alb, s_repeat, in.world_pos.xz / max(tp.alb_scales_0.w, 0.05), 3), m0.z * select(0.0, 1.0, tp.alb_scales_0.w > 0.05));
+    tnm = mix(tnm, textureSample(t_norm, s_repeat, in.world_pos.xz / max(tp.norm_scales_0.w, 0.05), 3) * 2.0 - vec4<f32>(1.0), b0.z * select(0.0, 1.0, tp.norm_scales_0.w > 0.05));
+    alb = mix(alb, textureSample(t_alb, s_repeat, in.world_pos.xz / max(tp.alb_scales_1.x, 0.05), 4), m0.w * select(0.0, 1.0, tp.alb_scales_1.x > 0.05));
+    tnm = mix(tnm, textureSample(t_norm, s_repeat, in.world_pos.xz / max(tp.norm_scales_1.x, 0.05), 4) * 2.0 - vec4<f32>(1.0), b0.w * select(0.0, 1.0, tp.norm_scales_1.x > 0.05));
+    alb = mix(alb, textureSample(t_alb, s_repeat, in.world_pos.xz / max(tp.alb_scales_1.y, 0.05), 5), m1.x * xp_w * select(0.0, 1.0, tp.alb_scales_1.y > 0.05));
+    tnm = mix(tnm, textureSample(t_norm, s_repeat, in.world_pos.xz / max(tp.norm_scales_1.y, 0.05), 5) * 2.0 - vec4<f32>(1.0), b1.x * xp_w * select(0.0, 1.0, tp.norm_scales_1.y > 0.05));
+    alb = mix(alb, textureSample(t_alb, s_repeat, in.world_pos.xz / max(tp.alb_scales_1.z, 0.05), 6), m1.y * xp_w * select(0.0, 1.0, tp.alb_scales_1.z > 0.05));
+    tnm = mix(tnm, textureSample(t_norm, s_repeat, in.world_pos.xz / max(tp.norm_scales_1.z, 0.05), 6) * 2.0 - vec4<f32>(1.0), b1.y * xp_w * select(0.0, 1.0, tp.norm_scales_1.z > 0.05));
+    alb = mix(alb, textureSample(t_alb, s_repeat, in.world_pos.xz / max(tp.alb_scales_1.w, 0.05), 7), m1.z * xp_w * select(0.0, 1.0, tp.alb_scales_1.w > 0.05));
+    tnm = mix(tnm, textureSample(t_norm, s_repeat, in.world_pos.xz / max(tp.norm_scales_1.w, 0.05), 7) * 2.0 - vec4<f32>(1.0), b1.z * xp_w * select(0.0, 1.0, tp.norm_scales_1.w > 0.05));
+    alb = mix(alb, textureSample(t_alb, s_repeat, in.world_pos.xz / max(tp.alb_scales_2.x, 0.05), 8), m1.w * xp_w * select(0.0, 1.0, tp.alb_scales_2.x > 0.05));
+    tnm = mix(tnm, textureSample(t_norm, s_repeat, in.world_pos.xz / max(tp.norm_scales_2.x, 0.05), 8) * 2.0 - vec4<f32>(1.0), b1.w * xp_w * select(0.0, 1.0, tp.norm_scales_2.x > 0.05));
+    // FA's upper layer: `lerp(albedo.rgb, upper.rgb, upper.a)` at its own scale.
+    let up = textureSample(t_alb, s_repeat, in.world_pos.xz / max(tp.alb_scales_2.y, 0.05), 9);
+    alb = vec4<f32>(mix(alb.rgb, up.rgb, up.a * select(0.0, 1.0, tp.alb_scales_2.y > 0.05)), alb.a);
 
-    // Layer 1 (tm0.r)
-    rgb = mix(rgb, textureSample(t_alb, s_repeat, in.world_pos.xz / (max(tp.alb_scales_0.y, 1.0) * 2.4), 1).rgb, b0.x * select(0.0, 1.0, tp.alb_scales_0.y > 0.0));
-    tnorm = mix(tnorm, textureSample(t_norm, s_repeat, in.world_pos.xz / (max(tp.norm_scales_0.y, 1.0) * 2.4), 1).xyz * 2.0 - vec3<f32>(1.0), b0.x * select(0.0, 1.0, tp.norm_scales_0.y > 0.0));
-
-    // Layer 2 (tm0.g)
-    rgb = mix(rgb, textureSample(t_alb, s_repeat, in.world_pos.xz / (max(tp.alb_scales_0.z, 1.0) * 2.4), 2).rgb, b0.y * select(0.0, 1.0, tp.alb_scales_0.z > 0.0));
-    tnorm = mix(tnorm, textureSample(t_norm, s_repeat, in.world_pos.xz / (max(tp.norm_scales_0.z, 1.0) * 2.4), 2).xyz * 2.0 - vec3<f32>(1.0), b0.y * select(0.0, 1.0, tp.norm_scales_0.z > 0.0));
-
-    // Layer 3 (tm0.b)
-    rgb = mix(rgb, textureSample(t_alb, s_repeat, in.world_pos.xz / (max(tp.alb_scales_0.w, 1.0) * 2.4), 3).rgb, b0.z * select(0.0, 1.0, tp.alb_scales_0.w > 0.0));
-    tnorm = mix(tnorm, textureSample(t_norm, s_repeat, in.world_pos.xz / (max(tp.norm_scales_0.w, 1.0) * 2.4), 3).xyz * 2.0 - vec3<f32>(1.0), b0.z * select(0.0, 1.0, tp.norm_scales_0.w > 0.0));
-
-    // Layer 4 (tm0.a)
-    rgb = mix(rgb, textureSample(t_alb, s_repeat, in.world_pos.xz / (max(tp.alb_scales_1.x, 1.0) * 2.4), 4).rgb, b0.w * select(0.0, 1.0, tp.alb_scales_1.x > 0.0));
-    tnorm = mix(tnorm, textureSample(t_norm, s_repeat, in.world_pos.xz / (max(tp.norm_scales_1.x, 1.0) * 2.4), 4).xyz * 2.0 - vec3<f32>(1.0), b0.w * select(0.0, 1.0, tp.norm_scales_1.x > 0.0));
-
-    // Layer 5 (tm1.r)
-    rgb = mix(rgb, textureSample(t_alb, s_repeat, in.world_pos.xz / (max(tp.alb_scales_1.y, 1.0) * 2.4), 5).rgb, b1.x * select(0.0, 1.0, tp.alb_scales_1.y > 0.0));
-    tnorm = mix(tnorm, textureSample(t_norm, s_repeat, in.world_pos.xz / (max(tp.norm_scales_1.y, 1.0) * 2.4), 5).xyz * 2.0 - vec3<f32>(1.0), b1.x * select(0.0, 1.0, tp.norm_scales_1.y > 0.0));
-
-    // Layer 6 (tm1.g)
-    rgb = mix(rgb, textureSample(t_alb, s_repeat, in.world_pos.xz / (max(tp.alb_scales_1.z, 1.0) * 2.4), 6).rgb, b1.y * select(0.0, 1.0, tp.alb_scales_1.z > 0.0));
-    tnorm = mix(tnorm, textureSample(t_norm, s_repeat, in.world_pos.xz / (max(tp.norm_scales_1.z, 1.0) * 2.4), 6).xyz * 2.0 - vec3<f32>(1.0), b1.y * select(0.0, 1.0, tp.norm_scales_1.z > 0.0));
-
-    // Layer 7 (tm1.b)
-    rgb = mix(rgb, textureSample(t_alb, s_repeat, in.world_pos.xz / (max(tp.alb_scales_1.w, 1.0) * 2.4), 7).rgb, b1.z * select(0.0, 1.0, tp.alb_scales_1.w > 0.0));
-    tnorm = mix(tnorm, textureSample(t_norm, s_repeat, in.world_pos.xz / (max(tp.norm_scales_1.w, 1.0) * 2.4), 7).xyz * 2.0 - vec3<f32>(1.0), b1.z * select(0.0, 1.0, tp.norm_scales_1.w > 0.0));
-
-    // Layer 8 (tm1.a)
-    rgb = mix(rgb, textureSample(t_alb, s_repeat, in.world_pos.xz / (max(tp.alb_scales_2.x, 1.0) * 2.4), 8).rgb, b1.w * select(0.0, 1.0, tp.alb_scales_2.x > 0.0));
-    tnorm = mix(tnorm, textureSample(t_norm, s_repeat, in.world_pos.xz / (max(tp.norm_scales_2.x, 1.0) * 2.4), 8).xyz * 2.0 - vec3<f32>(1.0), b1.w * select(0.0, 1.0, tp.norm_scales_2.x > 0.0));
-
-    let macro_col = textureSample(t_alb, s_repeat, in.uv * 1.5, 9).rgb;
-    let macro_mod = select(vec3<f32>(1.0), vec3<f32>(0.68) + 0.64 * macro_col, tp.alb_scales_2.y > 0.0);
-    rgb = rgb * macro_mod;
-
-    // Perturb geometric normal with blended tangent-space stratum normal.
+    // Blended tangent-space stratum normal over the geometric normal (FA blends the
+    // same way in `TerrainNormalsPS` / `TerrainNormalsXP` and normalises).
     let g_n = normalize(in.normal);
-    let t = normalize(vec3<f32>(1.0, 0.0, 0.0) - g_n * g_n.x);
+    var tang = vec3<f32>(1.0, 0.0, 0.0);
+    if (abs(g_n.x) > 0.9) {
+        tang = vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let t = normalize(tang - g_n * dot(g_n, tang));
     let b = normalize(cross(g_n, t));
-    let n = normalize(g_n * max(tnorm.z, 0.25) + t * (tnorm.x * 0.55) + b * (tnorm.y * 0.55));
+    let tn = normalize(tnm.xyz);
+    let n = normalize(t * tn.x + b * tn.y + g_n * tn.z);
 
     let l = normalize(u.sun_dir.xyz);
     let ndotl = max(dot(n, l), 0.0);
     let shadow = sample_shadow_pcf(in.world_pos);
-    let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    let ambient = mix(u.ambient_color.rgb * 0.55 + vec3<f32>(0.12, 0.13, 0.16), u.ambient_color.rgb + vec3<f32>(0.24, 0.27, 0.34), hemi);
-    let sun = u.sun_color.rgb * (u.sun_dir.w * 0.65) * ndotl * shadow;
+    let view_dir = normalize(in.world_pos - u.eye_pos.xyz);
+    // Phase 146: FA's terrain light in gamma space, exactly the unit shader's shape
+    // (`CalculateLighting` in effects/terrain.fx = `ComputeLight` in effects/mesh.fx):
+    // light = LightingMultiplier * (SunColor * N.L * shadow + SunAmbience + specular)
+    //         + ShadowFillColor * (1 - that), on gamma albedo, back to linear after.
+    // The light is clamped at 0 before the pow (FA's D3D9 target clamped on write;
+    // the unit shader clamps the same way). The strata array is uploaded as plain
+    // Unorm, so `alb.rgb` already is FA's gamma albedo (FA filtered its DXT
+    // textures in gamma space; an sRGB upload would filter in linear and brighten
+    // every speckled stratum).
+    let alb_g = max(alb.rgb, vec3<f32>(0.0));
+    var lit_g: vec3<f32>;
+    if (base_tech) {
+        // `CalculateLighting`: specular = pow(saturate(dot(R, viewDir)), 80) *
+        // SpecularColor.x * (1 - albedo.a), inside the light.
+        let r = l - 2.0 * dot(l, n) * n;
+        let spec = pow(clamp(dot(r, view_dir), 0.0, 1.0), 80.0) * tp.specular.x * (1.0 - alb.a);
+        let pre = u.sun_color.rgb * (ndotl * shadow) + u.unit_light.rgb + vec3<f32>(spec);
+        let light = u.sun_dir.w * pre + u.ambient_color.rgb * (vec3<f32>(1.0) - pre);
+        lit_g = alb_g * max(light, vec3<f32>(0.0));
+    } else {
+        // `TerrainAlbedoXP`: specular = pow(saturate(dot(reflect(viewDir, n), Sun)), 80)
+        // * albedo.a * SpecularColor.a * SpecularColor.rgb, added to the albedo.
+        let r = reflect(view_dir, n);
+        let spec = pow(clamp(dot(r, l), 0.0, 1.0), 80.0) * alb.a * tp.specular.w * tp.specular.rgb;
+        let pre = u.sun_color.rgb * (ndotl * shadow) + u.unit_light.rgb;
+        let light = u.sun_dir.w * pre + u.ambient_color.rgb * (vec3<f32>(1.0) - pre);
+        lit_g = max(light, vec3<f32>(0.0)) * (alb_g + spec);
+    }
+    var lit = pow(max(lit_g, vec3<f32>(0.0)), vec3<f32>(2.2));
 
-    var lit = rgb * (ambient + sun);
-
-    // Subtle darkened seabed attenuation under water elevation
-    let depth_under = max(u.sun_color.w - in.world_pos.y, 0.0);
-    let wet = smoothstep(0.0, 0.9, depth_under);
-    lit = mix(lit, lit * vec3<f32>(0.48, 0.58, 0.65), wet);
+    // Seabed tint under water (FA lerps towards its `WaterRamp` by depth; here the
+    // same depth-normalised darkening by the map's elevation / abyss levels).
+    let depth_m = max(u.sun_color.w - in.world_pos.y, 0.0);
+    let depth_range = max(u.sun_color.w - u.fog_params.w, 1.0);
+    let wet = clamp(depth_m / depth_range * 1.4, 0.0, 0.8);
+    lit = mix(lit, lit * vec3<f32>(0.45, 0.60, 0.70), wet);
 
     let fow = textureSample(t_fow, s_clamp, in.uv).r;
     lit = lit * mix(0.32, 1.0, fow);
@@ -924,6 +963,8 @@ struct Uniforms {
     ambient_color: vec4<f32>,
     fog_color: vec4<f32>,
     fog_params: vec4<f32>,
+    shadow_params: vec4<f32>,
+    unit_light: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -964,11 +1005,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let n = normalize(in.normal);
     let l = normalize(u.sun_dir.xyz);
-    let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    let ambient = mix(u.ambient_color.rgb * 0.55 + vec3<f32>(0.12, 0.13, 0.16), u.ambient_color.rgb + vec3<f32>(0.24, 0.27, 0.34), hemi);
     let ndotl = max(dot(n, l), 0.0);
-    let sun = u.sun_color.rgb * (u.sun_dir.w * 0.55) * ndotl;
-    var lit = tex.rgb * in.color.rgb * (ambient + sun);
+    // Phase 146: same FA light as the terrain (decals drape on it): gamma-space
+    // `ComputeLight` with the map's lighting; the CSM variant adds the shadow term.
+    let shadow = 1.0;
+    let pre = u.sun_color.rgb * (ndotl * shadow) + u.unit_light.rgb;
+    let light = u.sun_dir.w * pre + u.ambient_color.rgb * (vec3<f32>(1.0) - pre);
+    let base_g = pow(max(tex.rgb * in.color.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    var lit = pow(base_g * max(light, vec3<f32>(0.0)), vec3<f32>(2.2));
 
     let dist = length(u.eye_pos.xyz - in.world_pos);
     let fog_start = max(u.fog_params.x, max(u.eye_pos.y, 40.0) * 1.35 + 280.0);
@@ -6529,6 +6573,16 @@ fn upload_terrain_bind_group(
         norm_scales_0: [ts.normal_scales[0], ts.normal_scales[1], ts.normal_scales[2], ts.normal_scales[3]],
         norm_scales_1: [ts.normal_scales[4], ts.normal_scales[5], ts.normal_scales[6], ts.normal_scales[7]],
         norm_scales_2: [ts.normal_scales[8], 0.0, 0.0, 0.0],
+        specular: ts.lighting.specular_color,
+        terrain_extra: [
+            match ts.technique {
+                crate::terrain_audit::TerrainTechnique::Base => 1.0,
+                crate::terrain_audit::TerrainTechnique::Xp => 0.0,
+            },
+            0.0,
+            0.0,
+            0.0,
+        ],
     };
     let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("terrain_params_buf"),
@@ -6538,11 +6592,14 @@ fn upload_terrain_bind_group(
     let tm0_view = upload_texture_2d(device, queue, &ts.tm0, wgpu::TextureFormat::Rgba8Unorm, "tm0");
     let tm1_view = upload_texture_2d(device, queue, &ts.tm1, wgpu::TextureFormat::Rgba8Unorm, "tm1");
     let cap = |v: &[RgbaImage]| v.iter().map(|i| capped_rgba(i).into_owned()).collect::<Vec<_>>();
+    // Phase 146: plain Unorm, not sRGB — FA's terrain shader works on the gamma
+    // values directly and D3D9 filtered them in gamma space (see the terrain
+    // fragment shader). The unit/instanced path keeps its sRGB uploads.
     let alb_view = upload_texture_2d_array(
         device,
         queue,
         &cap(&ts.strata_albedo),
-        wgpu::TextureFormat::Rgba8UnormSrgb,
+        wgpu::TextureFormat::Rgba8Unorm,
         "strata_albedo_array",
     );
     let norm_view = upload_texture_2d_array(
@@ -7183,15 +7240,19 @@ mod tests {
     /// same uniforms and no shadow pass, so its image is the old one. The cascaded variants
     /// differ only in the receiver code. Phase 140 re-pinned the instanced shader: units are lit
     /// with FA's `ComputeLight` in gamma space (terrain and decal shaders unchanged).
+    /// Phase 146 re-pinned the terrain and decal shaders deliberately: both now evaluate
+    /// FA's terrain light (`CalculateLighting` / `ComputeLight`, gamma space) with the
+    /// map's `SunAmbience` / `SpecularColor`, FA's `saturate(mask * 2 - 1)` layer weights,
+    /// per-layer `.scmap` tile scales and the map's technique (`TTerrain` vs `TTerrainXP`).
     #[test]
     fn shadows_off_uses_the_pre_phase_shaders() {
         let fnv = |src: &str| {
             src.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
         };
         let (t, i, d) = shadow_variant_sources(false);
-        assert_eq!(fnv(&t), 0xd1ef_0b87_8bfe_063a, "terrain shader (shadows off) changed");
+        assert_eq!(fnv(&t), 0x891d_5b04_0099_d9d7, "terrain shader (shadows off) changed");
         assert_eq!(fnv(&i), 0x03e6_f71d_03de_8a7f, "instanced shader (shadows off) changed");
-        assert_eq!(fnv(&d), 0x7346_6e59_e9bd_4bbe, "decal shader (shadows off) changed");
+        assert_eq!(fnv(&d), 0xfdb4_4c49_6823_6615, "decal shader (shadows off) changed");
         let (t_on, i_on, d_on) = shadow_variant_sources(true);
         for src in [&t_on, &i_on, &d_on] {
             assert!(src.contains("fn sample_shadow_csm(") && src.contains("var<uniform> csm: Csm;"));
