@@ -182,7 +182,9 @@ impl UnitMeshCache {
     pub(crate) fn team_mask_coverage(&self, type_id: &str) -> Option<f32> {
         let a = self.by_type.get(type_id)?.albedo.as_ref()?;
         let n = a.pixels.len() / 4;
-        (n > 0).then(|| a.pixels.chunks_exact(4).map(|p| u32::from(p[3])).sum::<u32>() as f32 / (255.0 * n as f32))
+        (n > 0).then(|| {
+            a.pixels.as_chunks::<4>().0.iter().map(|p| u32::from(p[3])).sum::<u32>() as f32 / (255.0 * n as f32)
+        })
     }
 
     /// Loads normalized `.scm` meshes (`LOD1`/`LOD0`) and `_Albedo`+`_SpecTeam` textures from

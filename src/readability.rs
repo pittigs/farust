@@ -444,17 +444,19 @@ fn pick_spots(map: &crate::skirmish::MapContext, starts: &[(f32, f32)], n: usize
         z += step;
     }
     // Per layer: the purest, flattest spot; layers by how many spots they dominate.
-    let mut by_layer: std::collections::BTreeMap<usize, (usize, (f32, f32, (f32, f32)))> = Default::default();
+    // layer -> (spots it dominates, best score, best centre)
+    type LayerBest = (usize, f32, (f32, f32));
+    let mut by_layer: std::collections::BTreeMap<usize, LayerBest> = Default::default();
     for (layer, share, relief, c) in cands {
         let score = share - relief * 0.02;
-        let e = by_layer.entry(layer).or_insert((0, (f32::MIN, 0.0, c)));
+        let e = by_layer.entry(layer).or_insert((0, f32::MIN, c));
         e.0 += 1;
-        if score > e.1.0 {
-            e.1 = (score, relief, c);
+        if score > e.1 {
+            (e.1, e.2) = (score, c);
         }
     }
     let mut layers: Vec<(usize, usize, (f32, f32))> =
-        by_layer.into_iter().map(|(l, (cnt, (_, _, c)))| (l, cnt, c)).collect();
+        by_layer.into_iter().map(|(l, (cnt, _, c))| (l, cnt, c)).collect();
     layers.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let ts = tileset(sc);
     layers
@@ -1135,7 +1137,7 @@ mod tests {
         assert_eq!(MIN_RENDERED_ARMY_DE, 10.0);
         assert_eq!(MIN_ARMY_DE, 20.0);
         assert_eq!(MIN_TEAM_COVER, 0.05);
-        assert!(MIN_UNIT_DE >= colorblind::MIN_TEAM_DE);
+        const { assert!(MIN_UNIT_DE >= colorblind::MIN_TEAM_DE) };
         assert_eq!((MIN_RING_PX, MIN_RING_RADIUS_PX, MIN_BAR_H_PX, MIN_BAR_W_PX), (2.0, 7.0, 3.0, 18.0));
     }
 
