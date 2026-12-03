@@ -41,31 +41,11 @@ use crate::viewer::{self, GpuMeshTemplate, GpuSceneResources, GpuUnitInstance};
 // Terrain sampling & mouse-ray picking
 // ---------------------------------------------------------------------------
 
+/// Ground height under world `(wx, wz)` as drawn (water surface where it is higher). Phase 139:
+/// the drawn terrain mesh ([`scene::sample_terrain_mesh_height`]), not the bilinear heightmap,
+/// so everything placed with it (units, wrecks, rings, markers) touches the visible terrain.
 pub fn sample_terrain_y(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
-    let hm_w = scmap.heightmap_width;
-    let hm_h = scmap.heightmap_height;
-    if hm_w == 0 || hm_h == 0 {
-        return 0.0;
-    }
-    let mw = if scmap.map_width > 0.0 { scmap.map_width } else { hm_w as f32 };
-    let mh = if scmap.map_height > 0.0 { scmap.map_height } else { hm_h as f32 };
-    let gx = ((wx / mw) * hm_w as f32).clamp(0.0, hm_w as f32);
-    let gz = ((wz / mh) * hm_h as f32).clamp(0.0, hm_h as f32);
-    let x0 = (gx.floor() as u32).min(hm_w);
-    let z0 = (gz.floor() as u32).min(hm_h);
-    let x1 = (x0 + 1).min(hm_w);
-    let z1 = (z0 + 1).min(hm_h);
-    let tx = (gx - x0 as f32).clamp(0.0, 1.0);
-    let tz = (gz - z0 as f32).clamp(0.0, 1.0);
-
-    let h00 = scmap.height_at(x0, z0).unwrap_or(0.0);
-    let h10 = scmap.height_at(x1, z0).unwrap_or(h00);
-    let h01 = scmap.height_at(x0, z1).unwrap_or(h00);
-    let h11 = scmap.height_at(x1, z1).unwrap_or(h00);
-
-    let h0 = h00 + (h10 - h00) * tx;
-    let h1 = h01 + (h11 - h01) * tx;
-    let terrain = h0 + (h1 - h0) * tz;
+    let terrain = scene::sample_terrain_mesh_height(scmap, wx, wz);
     if scmap.water.has_water { terrain.max(scmap.water.elevation) } else { terrain }
 }
 
@@ -360,19 +340,14 @@ fn normalize_scm(scm: &ScmMesh, target_span: f32) -> Option<NormalizedMesh> {
         return None;
     }
     let bounds = scm.bounds?;
-    let cx = (bounds.min[0] + bounds.max[0]) * 0.5;
-    let cz = (bounds.min[2] + bounds.max[2]) * 0.5;
-    let min_y = bounds.min[1];
-    let ex = (bounds.max[0] - bounds.min[0]).abs();
-    let ez = (bounds.max[2] - bounds.min[2]).abs();
-    let span = ex.max(ez).max(1e-3);
-    let s = target_span / span;
+    // Phase 139: same normalization as the living rigs (the FA mesh origin on the ground).
+    let ([cx, oy, cz], s) = crate::render_prep::normalization_for_bounds(bounds.min, bounds.max, target_span);
 
     let mut positions = Vec::with_capacity(scm.vertices.len());
     let mut normals = Vec::with_capacity(scm.vertices.len());
     let mut uvs = Vec::with_capacity(scm.vertices.len());
     for v in &scm.vertices {
-        positions.push([(v.position[0] - cx) * s, (v.position[1] - min_y) * s, (v.position[2] - cz) * s]);
+        positions.push([(v.position[0] - cx) * s, (v.position[1] - oy) * s, (v.position[2] - cz) * s]);
         normals.push(normalize_or_up(v.normal));
         uvs.push(v.uv0);
     }
@@ -1455,6 +1430,33 @@ fn army_color(world: &Skirmish, army: ArmyId) -> [f32; 4] {
     [c[0], c[1], c[2], 0.45]
 }
 
+/// Wreck mesh placement `(origin, right, up, forward, scale)`: the settle / fall pose of
+/// [`crate::render_prep::WreckView::pose`] on the drawn terrain. Phase 139: the wreck lies on the
+/// terrain slope plus its resting tilt and sinks until no corner of its base hangs in the air
+/// (also used by `farust ground-audit`).
+pub(crate) fn wreck_placement(
+    scmap: &ScMap,
+    catalog: &Catalog,
+    w: &crate::skirmish::Wreck,
+    wt: &crate::render_prep::WreckTransform,
+    zoom_boost: f32,
+) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32) {
+    let scale = SCALE as f32;
+    let (wx, wz) = (w.pos.x as f32 / scale, w.pos.y as f32 / scale);
+    let wy = sample_terrain_y(scmap, wx, wz) + wt.dy;
+    let yaw =
+        wt.yaw.unwrap_or_else(|| ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU);
+    let render_scale = zoom_boost * 1.10;
+    let half = catalog.get(&w.type_id).map_or(0.8, |t| (t.size[0].max(t.size[2]) as f32 / scale).max(1.6) * 0.5)
+        * render_scale;
+    let (tp, tr) = crate::render_prep::ground_tilt(scmap, [wx, wz], yaw, [half, half]);
+    let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch + tp, wt.roll + tr);
+    // A falling air wreck (`dy > 0`) is checked against its resting height.
+    let rest_y = wy - wt.dy.max(0.0) - 0.12 * render_scale;
+    let hang = crate::render_prep::footprint_hang(scmap, [wx, rest_y, wz], l, fw, [half, half]).max(0.0);
+    ([wx, wy - 0.12 * render_scale - hang, wz], l, up, fw, render_scale)
+}
+
 pub(crate) fn build_skirmish_render_frame(
     session: &PlaySession,
     scmap: &ScMap,
@@ -1598,11 +1600,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 );
             } else {
                 let use_tex = if tex_lookup.mesh_for(&w.type_id, Role::Mobile).albedo.is_some() { 1.0 } else { 0.0 };
-                let yaw = wt.yaw.unwrap_or_else(|| {
-                    ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU
-                });
-                let render_scale = 1.10;
-                let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch, wt.roll);
+                // Phase 141: meshes keep their true size when zoomed out (no zoom boost).
+                let (pos, l, up, fw, render_scale) = wreck_placement(scmap, world.catalog(), w, &wt, 1.0);
                 let mut intern = |k: &str| match out.keys.iter().position(|x| x == k) {
                     Some(b) => b as u32,
                     None => {
@@ -1619,7 +1618,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 };
                 out.records.push(crate::gpu_cull::make_record(
                     GpuUnitInstance::from_basis(
-                        [wx, wy - 0.12 * render_scale, wz],
+                        pos,
                         l,
                         up,
                         fw,

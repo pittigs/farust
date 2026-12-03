@@ -457,6 +457,11 @@ pub struct UnitDisplayInfo {
     pub has_treads: bool,
     /// `RULEUMT_Hover` or `Display.MovementEffects.Land.Hover` present.
     pub has_hover_fx: bool,
+    /// Phase 139: `Physics.Elevation` (FA world units the mesh origin of a hover unit rides
+    /// above the surface; `0` when absent).
+    pub elevation: f32,
+    /// Phase 139: `Display.UniformScale` (FA's raw mesh to world scale, `1` when absent).
+    pub uniform_scale: f32,
     pub weapons: Vec<WeaponDisplayInfo>,
     /// `Defense.Shield.PersonalShield`.
     pub personal_shield: bool,
@@ -627,6 +632,12 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         motion_type,
         has_treads,
         has_hover_fx,
+        elevation: physics.and_then(|p| p.get_f64("Elevation")).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0)
+            as f32,
+        uniform_scale: display
+            .and_then(|d| d.get_f64("UniformScale"))
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(1.0) as f32,
         weapons: parse_weapon_display_info(bp),
         personal_shield,
         bank_factor: air_f("BankFactor").abs(),
@@ -1011,8 +1022,7 @@ pub fn build_terrain_and_overlay_meshes_opts(
         return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
 
-    let max_dim = hm_w.max(hm_h);
-    let step = (max_dim / 512).max(1);
+    let step = terrain_mesh_step(scmap);
     let cells_x = hm_w.div_ceil(step);
     let cells_z = hm_h.div_ceil(step);
     let nx = cells_x + 1;
@@ -1563,6 +1573,43 @@ fn resolve_rel_vfs_path(base_dir: &str, raw: &str) -> String {
 }
 
 #[allow(dead_code)]
+/// Heightmap samples between two vertices of the drawn terrain mesh (1 up to 512 samples per
+/// edge, 2 on 20 km maps, 4 on 40 km, 8 on 81 km).
+pub(crate) fn terrain_mesh_step(scmap: &ScMap) -> u32 {
+    (scmap.heightmap_width.max(scmap.heightmap_height) / 512).max(1)
+}
+
+/// Phase 139: height of the drawn terrain mesh ([`build_terrain_and_overlay_meshes_opts`]: its
+/// grid step and its `c10`-`c01` triangle diagonal) at world `(wx, wz)`, no water. Units, wrecks
+/// and props are placed on this surface so they touch the terrain the player sees; the bilinear
+/// heightmap ([`sample_scmap_height`]) differs by up to several units where the mesh is coarser.
+pub(crate) fn sample_terrain_mesh_height(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
+    let (hw, hh) = (scmap.heightmap_width, scmap.heightmap_height);
+    if hw == 0 || hh == 0 {
+        return 0.0;
+    }
+    let step = terrain_mesh_step(scmap);
+    let sx = if scmap.map_width > 0.0 { scmap.map_width / hw as f32 } else { 1.0 };
+    let sz = if scmap.map_height > 0.0 { scmap.map_height / hh as f32 } else { 1.0 };
+    let gx = (wx / sx).clamp(0.0, hw as f32);
+    let gz = (wz / sz).clamp(0.0, hh as f32);
+    let cx = ((gx / step as f32).floor() as u32).min(hw.div_ceil(step) - 1);
+    let cz = ((gz / step as f32).floor() as u32).min(hh.div_ceil(step) - 1);
+    let (x0, z0) = ((cx * step).min(hw), (cz * step).min(hh));
+    let (x1, z1) = (((cx + 1) * step).min(hw), ((cz + 1) * step).min(hh));
+    let h = |x: u32, z: u32| scmap.height_at(x, z).unwrap_or(0.0);
+    let fx = if x1 > x0 { ((gx - x0 as f32) / (x1 - x0) as f32).clamp(0.0, 1.0) } else { 0.0 };
+    let fz = if z1 > z0 { ((gz - z0 as f32) / (z1 - z0) as f32).clamp(0.0, 1.0) } else { 0.0 };
+    // Cell triangles (c00, c01, c10) and (c10, c01, c11).
+    if fx + fz <= 1.0 {
+        let h00 = h(x0, z0);
+        h00 + (h(x1, z0) - h00) * fx + (h(x0, z1) - h00) * fz
+    } else {
+        let h11 = h(x1, z1);
+        h11 + (h(x0, z1) - h11) * (1.0 - fx) + (h(x1, z0) - h11) * (1.0 - fz)
+    }
+}
+
 pub(crate) fn sample_scmap_height(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
     let hm_w = scmap.heightmap_width;
     let hm_h = scmap.heightmap_height;
@@ -1915,8 +1962,12 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
                     .refs
                     .iter()
                     .map(|p| {
+                        // Phase 139: a prop never hangs above the drawn terrain (props were
+                        // authored on FA's full-resolution terrain; the mesh can be coarser).
+                        let ground = sample_terrain_mesh_height(scmap, p.position[0], p.position[2]);
+                        let pos = [p.position[0], p.position[1].min(ground), p.position[2]];
                         GpuUnitInstance::from_basis(
-                            p.position,
+                            pos,
                             p.rot_x,
                             p.rot_y,
                             p.rot_z,
