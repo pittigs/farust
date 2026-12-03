@@ -51,6 +51,7 @@ mod hpath;
 mod http_fetch;
 mod hud;
 mod hud_parity;
+mod icon_audit;
 mod install_check;
 mod interp;
 mod jobs;
@@ -110,6 +111,7 @@ mod stats;
 #[cfg(feature = "steam")]
 mod steam_client;
 mod steam_net;
+mod strategic_icons;
 mod templates;
 mod terrain;
 mod transmission;
@@ -211,6 +213,9 @@ fn print_usage() {
         "  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]"
     );
     eprintln!("  farust lod --coverage [GAME_DIR] [--map MAP]   (Phase 77 unit / prop LOD chain audit)");
+    eprintln!(
+        "  farust icon-audit [GAME_DIR] [--content DIR] [--json] [--all] [--mismatches]   (Phase 141 strategic icon per unit, 7 factions)"
+    );
     eprintln!(
         "  farust asset import SRC.glb|SRC_DIR --package DIR [--id ID] [--faction F] [--class C] [--name N] [--dry-run] [--strict]"
     );
@@ -555,6 +560,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "effects" => effects::cmd_effects(args),
         "anim" => cmd_anim(args),
         "lod" => mesh_lod::cmd_lod(args),
+        "icon-audit" => icon_audit::cmd_icon_audit(args),
         "asset" | "content" => content_pack::cmd_asset(args),
         "audio" => cmd_audio(args),
         "view-unit" => cmd_view_unit(args),

@@ -201,31 +201,58 @@ pub struct DecalBatch {
     pub albedo: Option<RgbaImage>,
 }
 
-/// Packed `32x32` strategic icon texture atlas (`16` columns) with `:rest` and `:sel` UV rects.
+/// Phase 141: one atlas cell — uv rect and FA's native pixel size of the texture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IconRect {
+    pub uv: [f32; 4],
+    pub size: [f32; 2],
+}
+
+/// Where an atlas icon came from (for `farust icon-audit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconSource {
+    /// FA's own `_rest/_selected/_over/_selectedover.dds` from the install.
+    FaTexture,
+    /// Procedurally drawn in FA's symbol language (content factions, or no FA install).
+    Procedural,
+    /// Neither: name outside the symbol language and no texture (drawn as a generic symbol).
+    Generic,
+}
+
+/// Packed strategic icon atlas (`16` columns of `32x32` cells, each icon at its native size in
+/// the cell's top-left corner) with `:rest`, `:sel`, `:over` and `:selover` rects per icon.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct StrategicIconAtlas {
     pub image: RgbaImage,
-    pub uv_rects: BTreeMap<String, [f32; 4]>,
-    pub default_uv: [f32; 4],
+    pub rects: BTreeMap<String, IconRect>,
+    pub sources: BTreeMap<String, IconSource>,
+    pub default_rect: IconRect,
 }
 
 impl StrategicIconAtlas {
+    /// Rect of `name` in `state` (falls back to the rest state, then the default icon).
+    pub fn rect(&self, name: &str, state: crate::strategic_icons::IconState) -> IconRect {
+        let base = normalize_icon_base_name(name);
+        if let Some(&r) = self.rects.get(&format!("{base}:{}", state.key())) {
+            return r;
+        }
+        if let Some(&r) = self.rects.get(&format!("{base}:rest")) {
+            return r;
+        }
+        self.default_rect
+    }
+
+    /// Uv rect of `name` (rest or selected).
     #[allow(dead_code)]
     pub fn uv(&self, name: &str, selected: bool) -> [f32; 4] {
-        let base = normalize_icon_base_name(name);
-        let suffix = if selected { "sel" } else { "rest" };
-        let key = format!("{base}:{suffix}");
-        if let Some(&rect) = self.uv_rects.get(&key) {
-            return rect;
-        }
-        if selected {
-            let rest_key = format!("{base}:rest");
-            if let Some(&rect) = self.uv_rects.get(&rest_key) {
-                return rect;
-            }
-        }
-        self.default_uv
+        self.rect(name, crate::strategic_icons::IconState::of(selected, false)).uv
+    }
+
+    /// Uv rects of the count-label digits `0..=9`.
+    pub fn digit_uvs(&self) -> Option<[[f32; 4]; 10]> {
+        let v: Option<Vec<[f32; 4]>> = (0..10).map(|d| self.rects.get(&format!("digit:{d}")).map(|r| r.uv)).collect();
+        v.and_then(|v| v.try_into().ok())
     }
 }
 
@@ -1951,90 +1978,34 @@ fn normalize_icon_base_name(raw: &str) -> String {
     let leaf = s.rsplit('/').next().unwrap_or(&s);
     let no_ext = strip_suffix_ci(leaf, ".dds").unwrap_or(leaf);
     let base = strip_suffix_ci(no_ext, "_rest")
+        .or_else(|| strip_suffix_ci(no_ext, "_selectedover"))
         .or_else(|| strip_suffix_ci(no_ext, "_selected"))
         .or_else(|| strip_suffix_ci(no_ext, "_over"))
         .unwrap_or(no_ext);
     base.to_ascii_lowercase()
 }
 
-#[allow(dead_code)]
-fn strategic_icon_sdf(name: &str, dx: f32, dy: f32) -> f32 {
-    let adx = dx.abs();
-    let ady = dy.abs();
-    if name.contains("commander") {
-        (adx + ady - 12.0).min(adx.max(ady) - 7.5)
-    } else if name.contains("experimental") {
-        (adx + ady - 13.0).min(adx.max(ady) - 9.0)
-    } else if name.contains("factory") {
-        adx.max(ady) - 10.5
-    } else if name.contains("fighter") || name.contains("bomber") || name.contains("gunship") {
-        let half_w = ((dy + 10.5) / 20.0) * 11.0;
-        (-dy - 10.5).max(dy - 9.5).max(adx - half_w)
-    } else if name.contains("ship") || name.contains("naval") {
-        let half_w = ((10.5 - dy) / 18.0) * 11.5;
-        (-dy - 7.5).max(dy - 9.5).max(adx - half_w)
-    } else if name.contains("engineer") {
-        (adx - 3.5).max(ady - 10.5).min((ady - 3.5).max(adx - 10.5))
-    } else if name.contains("artillery") || name.contains("missile") {
-        (adx * 1.45 + ady) - 11.5
-    } else if name.contains("structure")
-        || name.contains("shield")
-        || name.contains("intel")
-        || name.contains("mass")
-        || name.contains("energy")
-        || name.contains("antiair")
-    {
-        adx.max(ady).max((adx + ady) * 0.72) - 9.5
-    } else {
-        (adx + ady) - 10.5
+/// Phase 141: the procedural symbol for `name` (FA name, `farust_` name, or a generic land
+/// symbol for names outside the language) and whether the name parsed.
+fn procedural_strategic_icon(name: &str, state: crate::strategic_icons::IconState) -> (RgbaImage, bool) {
+    use crate::strategic_icons::{Glyph, IconSpec, Shape, parse_name, render};
+    match parse_name(name) {
+        Some(spec) => (render(spec, state), true),
+        None => (render(IconSpec { shape: Shape::Land, glyph: Glyph::Generic, tier: 0 }, state), false),
     }
 }
 
-#[allow(dead_code)]
-fn render_fallback_strategic_icon(name: &str, selected: bool) -> RgbaImage {
-    const CELL: usize = 32;
-    let mut pixels = vec![0u8; CELL * CELL * 4];
-    for y in 0..CELL {
-        let dy = y as f32 - 15.5;
-        for x in 0..CELL {
-            let dx = x as f32 - 15.5;
-            let adx = dx.abs();
-            let ady = dy.abs();
-            let sd = strategic_icon_sdf(name, dx, dy);
-            let mut inner_cut = false;
-            if sd <= -2.5 && name.contains("commander") {
-                inner_cut = adx <= 1.2 && ady <= 4.2 || ady <= 1.2 && adx <= 4.2;
-            } else if sd <= -2.5 && name.contains("factory") {
-                inner_cut = adx <= 5.0 && ady <= 1.5;
-            } else if sd <= -2.5 && name.contains("shield") {
-                inner_cut = adx + ady <= 4.0;
-            }
-
-            let rgba: [u8; 4] = if inner_cut {
-                if selected { [255, 224, 96, 255] } else { [36, 44, 56, 255] }
-            } else if sd <= -1.5 {
-                if selected { [255, 255, 255, 255] } else { [232, 238, 245, 255] }
-            } else if sd <= 0.5 {
-                if selected { [255, 224, 96, 255] } else { [16, 20, 26, 255] }
-            } else if selected && adx.max(ady) >= 12.0 && adx.max(ady) <= 14.5 && adx >= 8.0 && ady >= 8.0 {
-                [255, 232, 110, 255]
-            } else {
-                [0, 0, 0, 0]
-            };
-
-            let off = (y * CELL + x) * 4;
-            pixels[off..off + 4].copy_from_slice(&rgba);
-        }
-    }
-    RgbaImage { width: CELL as u32, height: CELL as u32, pixels }
-}
-
-/// Loads FA strategic icon DDS textures (`_rest.dds` & `_selected.dds`) from `textures.scd`
-/// and packs them into a `16`-column `32x32` RGBA atlas with procedural fallback icons.
+/// Loads FA strategic icon DDS textures (`_rest`, `_selected`, `_over`, `_selectedover`) from
+/// `textures.scd` at their native pixel size (FA draws them 1:1) and packs them into a
+/// `16`-column atlas of `32x32` cells. `farust_*` names (content factions) and every name
+/// without an FA texture (no install) are drawn procedurally in FA's symbol language
+/// ([`crate::strategic_icons::render`]); nothing from FA is ever written to disk.
 #[allow(dead_code)]
 pub fn load_strategic_icon_atlas(game_dir: Option<&Path>, icon_names: &[String]) -> StrategicIconAtlas {
+    use crate::strategic_icons::{IconState, PROCEDURAL_PREFIX};
     const CELL: u32 = 32;
     const COLS: u32 = 16;
+    const DIR: &str = "textures/ui/common/game/strategicicons/";
 
     let mut unique = BTreeSet::new();
     for &core in CORE_STRATEGIC_ICONS {
@@ -2053,7 +2024,7 @@ pub fn load_strategic_icon_atlas(game_dir: Option<&Path>, icon_names: &[String])
             scd::read_scd_matching(&textures_scd, |entry_name| {
                 let norm = entry_name.replace('\\', "/").to_ascii_lowercase();
                 let trimmed = norm.trim_start_matches('/');
-                trimmed.starts_with("textures/ui/common/game/strategicicons/") && trimmed.ends_with(".dds")
+                trimmed.starts_with(DIR) && trimmed.ends_with(".dds")
             })
             .ok()
         })
@@ -2065,26 +2036,41 @@ pub fn load_strategic_icon_atlas(game_dir: Option<&Path>, icon_names: &[String])
         })
         .unwrap_or_default();
 
-    let mut slots_meta = Vec::with_capacity(unique.len() * 2);
-    for name in unique {
-        let rest_path = format!("textures/ui/common/game/strategicicons/{name}_rest.dds");
-        let sel_path = format!("textures/ui/common/game/strategicicons/{name}_selected.dds");
-        slots_meta.push((name.clone(), false, format!("{name}:rest"), rest_path));
-        slots_meta.push((name.clone(), true, format!("{name}:sel"), sel_path));
+    let mut slots_meta: Vec<(String, IconState, String)> = Vec::with_capacity(unique.len() * 4);
+    for name in &unique {
+        for st in IconState::ALL {
+            slots_meta.push((name.clone(), st, format!("{name}:{}", st.key())));
+        }
     }
 
     let threads = jobs::default_thread_count();
-    let mut tiles: Vec<RgbaImage> = jobs::par_map_ordered(&slots_meta, threads, |_, (name, selected, _, rel_path)| {
-        if let Some(bytes) = dds_map.get(rel_path)
-            && let Ok(img) = decode_dds_rgba8(bytes)
-        {
-            return resize_rgba_bilinear(&img, CELL, CELL);
+    let decoded: Vec<(RgbaImage, IconSource)> = jobs::par_map_ordered(&slots_meta, threads, |_, (name, st, _)| {
+        if !name.starts_with(PROCEDURAL_PREFIX) {
+            let path = format!("{DIR}{name}_{}.dds", st.fa_suffix());
+            if let Some(bytes) = dds_map.get(&path)
+                && let Ok(img) = decode_dds_rgba8(bytes)
+                && img.width > 0
+                && img.height > 0
+            {
+                let img =
+                    if img.width > CELL || img.height > CELL { resize_rgba_bilinear(&img, CELL, CELL) } else { img };
+                return (img, IconSource::FaTexture);
+            }
         }
-        render_fallback_strategic_icon(name, *selected)
+        let (img, parsed) = procedural_strategic_icon(name, *st);
+        (img, if parsed { IconSource::Procedural } else { IconSource::Generic })
     });
+    let mut sources = BTreeMap::new();
+    let mut tiles: Vec<RgbaImage> = Vec::with_capacity(decoded.len() + 10);
+    for ((name, st, _), (img, src)) in slots_meta.iter().zip(decoded) {
+        if *st == IconState::Rest {
+            sources.insert(name.clone(), src);
+        }
+        tiles.push(img);
+    }
     // Phase 77: digit glyphs for the count labels of de-cluttered icon stacks (`digit:0`..`digit:9`).
     for d in 0..10u8 {
-        slots_meta.push((String::new(), false, format!("digit:{d}"), String::new()));
+        slots_meta.push((String::new(), IconState::Rest, format!("digit:{d}")));
         tiles.push(crate::mesh_lod::digit_tile(d, CELL));
     }
 
@@ -2093,37 +2079,37 @@ pub fn load_strategic_icon_atlas(game_dir: Option<&Path>, icon_names: &[String])
     let atlas_w = COLS * CELL;
     let atlas_h = rows * CELL;
     let mut pixels = vec![0u8; (atlas_w as usize) * (atlas_h as usize) * 4];
-    let mut uv_rects = BTreeMap::new();
+    let mut rects = BTreeMap::new();
 
-    let pad_u = 0.5 / atlas_w as f32;
-    let pad_v = 0.5 / atlas_h as f32;
-
-    for (idx, ((_, _, key, _), tile)) in slots_meta.into_iter().zip(tiles).enumerate() {
+    for (idx, ((_, _, key), tile)) in slots_meta.into_iter().zip(tiles).enumerate() {
         let idx_u32 = idx as u32;
         let col = idx_u32 % COLS;
         let row = idx_u32 / COLS;
+        let (tw, th) = (tile.width.min(CELL), tile.height.min(CELL));
         let dst_x = (col * CELL) as usize;
         let dst_y = (row * CELL) as usize;
-        let row_bytes = CELL as usize * 4;
-        for y in 0..CELL as usize {
-            let src_off = y * row_bytes;
+        for y in 0..th as usize {
+            let src_off = y * tile.width as usize * 4;
             let dst_off = ((dst_y + y) * atlas_w as usize + dst_x) * 4;
-            pixels[dst_off..dst_off + row_bytes].copy_from_slice(&tile.pixels[src_off..src_off + row_bytes]);
+            pixels[dst_off..dst_off + tw as usize * 4]
+                .copy_from_slice(&tile.pixels[src_off..src_off + tw as usize * 4]);
         }
-        let u0 = (col * CELL) as f32 / atlas_w as f32 + pad_u;
-        let v0 = (row * CELL) as f32 / atlas_h as f32 + pad_v;
-        let u1 = ((col + 1) * CELL) as f32 / atlas_w as f32 - pad_u;
-        let v1 = ((row + 1) * CELL) as f32 / atlas_h as f32 - pad_v;
-        uv_rects.insert(key, [u0, v0, u1, v1]);
+        // Exact texel rect: icons are drawn pixel-aligned at whole-pixel scales with nearest
+        // sampling, so every screen pixel samples a texel centre inside the rect.
+        let u0 = (col * CELL) as f32 / atlas_w as f32;
+        let v0 = (row * CELL) as f32 / atlas_h as f32;
+        let u1 = (col * CELL + tw) as f32 / atlas_w as f32;
+        let v1 = (row * CELL + th) as f32 / atlas_h as f32;
+        rects.insert(key, IconRect { uv: [u0, v0, u1, v1], size: [tw as f32, th as f32] });
     }
 
-    let default_uv = uv_rects
+    let default_rect = rects
         .get("icon_land1_directfire:rest")
-        .or_else(|| uv_rects.values().next())
+        .or_else(|| rects.values().next())
         .copied()
-        .unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        .unwrap_or(IconRect { uv: [0.0, 0.0, 1.0, 1.0], size: [16.0, 16.0] });
 
-    StrategicIconAtlas { image: RgbaImage { width: atlas_w, height: atlas_h, pixels }, uv_rects, default_uv }
+    StrategicIconAtlas { image: RgbaImage { width: atlas_w, height: atlas_h, pixels }, rects, sources, default_rect }
 }
 
 /// Loads FA `64x64` HUD unit icons from `textures.scd` into a horizontal `(64*N)x64` atlas.
@@ -2583,7 +2569,13 @@ mod tests {
 
     #[test]
     fn strategic_icon_atlas_fallback_generation_and_uv_lookup() {
-        let custom = vec!["icon_custom_cruiser".to_string(), "ICON_COMMANDER_GENERIC".to_string(), "  ".to_string()];
+        use crate::strategic_icons::IconState;
+        let custom = vec![
+            "icon_custom_cruiser".to_string(),
+            "ICON_COMMANDER_GENERIC".to_string(),
+            "farust_ship2_antinavy".to_string(),
+            "  ".to_string(),
+        ];
         let atlas = load_strategic_icon_atlas(None, &custom);
 
         assert_eq!(atlas.image.width, 16 * 32);
@@ -2591,28 +2583,26 @@ mod tests {
         assert_eq!(atlas.image.pixels.len(), (atlas.image.width * atlas.image.height * 4) as usize);
 
         for &name in CORE_STRATEGIC_ICONS {
-            let rest_key = format!("{name}:rest");
-            let sel_key = format!("{name}:sel");
-            assert!(atlas.uv_rects.contains_key(&rest_key), "missing {rest_key}");
-            assert!(atlas.uv_rects.contains_key(&sel_key), "missing {sel_key}");
-            let r_uv = atlas.uv(name, false);
-            let s_uv = atlas.uv(name, true);
-            assert_ne!(r_uv, s_uv);
-            for uv in [r_uv, s_uv] {
+            assert_eq!(atlas.sources.get(name), Some(&IconSource::Procedural), "{name}");
+            let rest = atlas.rect(name, IconState::Rest);
+            let sel = atlas.rect(name, IconState::Selected);
+            let over = atlas.rect(name, IconState::Over);
+            assert_ne!(rest.uv, sel.uv);
+            assert_ne!(rest.uv, over.uv);
+            // FA's convention: the selected texture is 4 px larger (2 px rim).
+            assert_eq!(sel.size, [rest.size[0] + 4.0, rest.size[1] + 4.0], "{name}");
+            for uv in [rest.uv, sel.uv] {
                 assert!(uv[0] >= 0.0 && uv[0] < uv[2] && uv[2] <= 1.0);
                 assert!(uv[1] >= 0.0 && uv[1] < uv[3] && uv[3] <= 1.0);
             }
+            // Native pixel size: uv extent × atlas size.
+            assert!(((rest.uv[2] - rest.uv[0]) * atlas.image.width as f32 - rest.size[0]).abs() < 1e-3);
         }
-
-        assert!(atlas.uv_rects.contains_key("icon_custom_cruiser:rest"));
-        assert!(atlas.uv_rects.contains_key("icon_custom_cruiser:sel"));
-        assert_eq!(atlas.uv("unknown_unit_icon", false), atlas.default_uv);
-
-        let tile_rest = render_fallback_strategic_icon("icon_commander_generic", false);
-        let tile_sel = render_fallback_strategic_icon("icon_commander_generic", true);
-        assert_ne!(tile_rest.pixels, tile_sel.pixels);
-        assert_eq!(tile_rest.pixels[(15 * 32 + 15) * 4 + 3], 255);
-        assert_eq!(tile_rest.pixels[3], 0);
+        assert_eq!(atlas.sources.get("farust_ship2_antinavy"), Some(&IconSource::Procedural));
+        assert_eq!(atlas.sources.get("icon_custom_cruiser"), Some(&IconSource::Generic));
+        assert!(atlas.rects.contains_key("icon_custom_cruiser:selover"));
+        assert_eq!(atlas.rect("unknown_unit_icon", IconState::Rest), atlas.default_rect);
+        assert!(atlas.digit_uvs().is_some());
     }
 
     #[test]

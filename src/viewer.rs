@@ -867,6 +867,22 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let tex = textureSample(t_hud, s_hud, in.uv);
     return tex * in.color;
 }
+
+// Phase 141: FA strategic icons are greyscale; mid-grey stands for the army colour. Overlay
+// blend in display (gamma) space like FA's D3D9 path: black stays black, white stays white,
+// 0x80 becomes exactly the army colour (`in.color.rgb`, which the other HUD elements output
+// as is); the result goes back to the linear value the (sRGB) target expects.
+@fragment
+fn fs_strat_icon(in: VsOut) -> @location(0) vec4<f32> {
+    let tex = textureSample(t_hud, s_hud, in.uv);
+    let g = vec3<f32>(1.0 / 2.2);
+    let t = pow(clamp(tex.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), g);
+    let c = pow(clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), g);
+    let lo = 2.0 * t * c;
+    let hi = vec3<f32>(1.0) - 2.0 * (vec3<f32>(1.0) - t) * (vec3<f32>(1.0) - c);
+    let rgb = pow(select(hi, lo, t < vec3<f32>(0.5)), vec3<f32>(2.2));
+    return vec4<f32>(rgb, tex.a * in.color.a);
+}
 "#;
 
 const DECAL_SHADER_WGSL: &str = r#"
@@ -1650,6 +1666,8 @@ pub(crate) struct GpuSceneResources {
     /// Phase 75: cascaded shadow-map caster pipelines + per-cascade matrices.
     casters: crate::shadows::CasterPipelines,
     hud_pipeline: wgpu::RenderPipeline,
+    /// Phase 141: strategic icons (FA overlay tint, nearest sampling).
+    strat_icon_pipeline: wgpu::RenderPipeline,
     bright_pipeline: wgpu::RenderPipeline,
     downsample_pipeline: wgpu::RenderPipeline,
     upsample_pipeline: wgpu::RenderPipeline,
@@ -4190,12 +4208,37 @@ impl GpuSceneResources {
             vertex: wgpu::VertexState {
                 module: &hud_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[hud_vertex_layout],
+                buffers: std::slice::from_ref(&hud_vertex_layout),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
                 module: &hud_shader,
                 entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let strat_icon_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("strat_icon_pipeline"),
+            layout: Some(&decal_pl),
+            vertex: wgpu::VertexState {
+                module: &hud_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[hud_vertex_layout],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &hud_shader,
+                entry_point: Some("fs_strat_icon"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -4298,6 +4341,7 @@ impl GpuSceneResources {
             scene_pipes,
             casters,
             hud_pipeline,
+            strat_icon_pipeline,
             bright_pipeline,
             downsample_pipeline,
             upsample_pipeline,
@@ -5287,12 +5331,21 @@ impl GpuSceneResources {
     }
 
     pub(crate) fn set_strategic_icons_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &RgbaImage) {
+        // Phase 141: FA's icons are pixel art drawn 1:1 (or at whole-pixel scales): nearest.
+        let nearest = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("strat_icons_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
         self.strat_icons_bind_group = create_rgba_bind_group(
             device,
             queue,
             &self.bind_group_layout,
             &self.uniform_buf,
-            &self.sampler_clamp,
+            &nearest,
             img,
             "strat_icons_tex",
         );
@@ -6317,8 +6370,8 @@ impl GpuSceneResources {
                 timestamp_writes: post_ts(false, true),
                 occlusion_query_set: None,
             });
-            hpass.set_pipeline(&self.hud_pipeline);
             if let Some((vb, ib, n)) = &self.hud_strat_icons {
+                hpass.set_pipeline(&self.strat_icon_pipeline);
                 hpass.set_bind_group(0, &self.strat_icons_bind_group, &[]);
                 hpass.set_vertex_buffer(0, vb.slice(..));
                 hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -6327,6 +6380,7 @@ impl GpuSceneResources {
                     hpass.draw_indexed(0..*n, 0, 0..1);
                 }
             }
+            hpass.set_pipeline(&self.hud_pipeline);
             if let Some((vb, ib, n)) = hud_minimap {
                 hpass.set_bind_group(0, &self.minimap_bind_group, &[]);
                 hpass.set_vertex_buffer(0, vb.slice(..));
