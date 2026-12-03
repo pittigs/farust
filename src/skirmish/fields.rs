@@ -605,7 +605,12 @@ impl Skirmish {
         }
         // Listening Array widened field-detect radius.
         for u in self.units.values() {
-            if !u.alive || u.carried_by.is_some() || u.stunned > 0 || !self.are_allies(viewer_army, u.army) {
+            if !u.alive
+                || u.carried_by.is_some()
+                || u.stunned > 0
+                || u.maint_stalled
+                || !self.are_allies(viewer_army, u.army)
+            {
                 continue;
             }
             if let Some(t) = self.catalog.get(&u.type_id) {

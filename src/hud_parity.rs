@@ -321,6 +321,10 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 d.text(cx, y, 11.0, false, &eco, cw, [0.70, 0.95, 0.75, 1.0]);
                 y += 13.0;
             }
+            if !v.adj_line.is_empty() && y + 11.0 <= y0 + ph - 4.0 {
+                d.text(cx, y, 10.5, false, &v.adj_line, cw, [0.55, 0.94, 1.0, 1.0]);
+                y += 12.0;
+            }
             if let Some((kind, target, p)) = &v.progress {
                 let lbl = format!("{} {}  {}%", kind.label(), target, p / 10);
                 d.bar([cx, y, cw, 11.0], *p as f32 / 1000.0, [0.30, 0.70, 0.40, 0.92], &lbl);

@@ -451,3 +451,16 @@ coach.sum.combat="Kampf: gebaut {b} · verloren {l} · Abschüsse {k} · Armeema
 coach.cannot_analyze="Replay kann nicht analysiert werden: {e}"
 coach.standalone="ANALYSE: 'farust coach {p}' ausführen"
 coach.no_replay_recorded="KEIN REPLAY FÜR DIE ANALYSE AUFGEZEICHNET"
+
+-- FA-Nachbarschaftsboni.
+ui.adj.label="ADJ"
+ui.adj.gives="Gibt"
+ui.adj.gets="Erhält"
+ui.adj.energy_build="E-Bau"
+ui.adj.mass_build="M-Bau"
+ui.adj.energy_upkeep="E-Unterhalt"
+ui.adj.mass_upkeep="M-Unterhalt"
+ui.adj.energy_prod="E-Ertrag"
+ui.adj.mass_prod="M-Ertrag"
+ui.adj.energy_weapon="E-Schuss"
+ui.adj.rof="Feuerrate"

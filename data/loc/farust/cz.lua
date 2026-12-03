@@ -586,3 +586,16 @@ coach.sum.combat="Boj: postaveno {b} · ztraceno {l} · zabití {k} · zničená
 coach.cannot_analyze="Záznam nelze analyzovat: {e}"
 coach.standalone="ANALÝZA: spusťte 'farust coach {p}'"
 coach.no_replay_recorded="PRO ANALÝZU NEBYL NAHRÁN ŽÁDNÝ ZÁZNAM"
+
+-- Bonusy sousedství FA.
+ui.adj.label="SOUS."
+ui.adj.gives="Dává"
+ui.adj.gets="Získává"
+ui.adj.energy_build="E stavba"
+ui.adj.mass_build="M stavba"
+ui.adj.energy_upkeep="E provoz"
+ui.adj.mass_upkeep="M provoz"
+ui.adj.energy_prod="E produkce"
+ui.adj.mass_prod="M produkce"
+ui.adj.energy_weapon="E výstřel"
+ui.adj.rof="Kadence"

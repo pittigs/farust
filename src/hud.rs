@@ -1030,9 +1030,9 @@ fn build_hud_geometry_impl(
             );
             push_rect_outline(&mut fg_v, &mut fg_i, mx0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
             let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
-            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass, ae.mass_out);
+            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out);
             draw_text(&mut fg_v, &mut fg_i, mx0, econ[1] + 27.0, 1.5, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
-            if stalling(a.mass, a.mass_cap, a.income_mass, ae.mass_out) {
+            if stalling(a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out) {
                 push_rect_outline(
                     &mut fg_v,
                     &mut fg_i,
@@ -1061,9 +1061,9 @@ fn build_hud_geometry_impl(
                 h,
             );
             push_rect_outline(&mut fg_v, &mut fg_i, ex0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
-            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy, ae.energy_out);
+            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out);
             draw_text(&mut fg_v, &mut fg_i, ex0, econ[1] + 27.0, 1.5, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
-            if stalling(a.energy, a.energy_cap, a.income_energy, ae.energy_out) {
+            if stalling(a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out) {
                 push_rect_outline(
                     &mut fg_v,
                     &mut fg_i,
@@ -1159,9 +1159,9 @@ fn build_hud_geometry_impl(
                 h,
             );
             let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
-            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass, ae.mass_out);
+            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out);
             draw_text(&mut fg_v, &mut fg_i, 14.0, 26.0, 1.6, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
-            if stalling(a.mass, a.mass_cap, a.income_mass, ae.mass_out) {
+            if stalling(a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out) {
                 push_rect_outline(&mut fg_v, &mut fg_i, 12.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
             }
 
@@ -1178,9 +1178,9 @@ fn build_hud_geometry_impl(
                 w,
                 h,
             );
-            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy, ae.energy_out);
+            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out);
             draw_text(&mut fg_v, &mut fg_i, 214.0, 26.0, 1.6, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
-            if stalling(a.energy, a.energy_cap, a.income_energy, ae.energy_out) {
+            if stalling(a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out) {
                 push_rect_outline(&mut fg_v, &mut fg_i, 212.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
             }
         }
@@ -1749,6 +1749,17 @@ fn build_hud_geometry_impl(
                 let tw = text_w(&txt, 1.5) + 8.0;
                 hb.fg([cur.0 + 16.0, cur.1 + 14.0, tw, 13.0], [0.0, 0.0, 0.0, 0.6]);
                 hb.text(cur.0 + 20.0, cur.1 + 17.0, 1.5, &txt, [rgb[0], rgb[1], rgb[2], 1.0]);
+                if session.current_order_mode().is_none()
+                    && let (Some(btype), Some(hover)) = (session.build_mode.as_deref(), session.hover_world)
+                {
+                    let hx = ((hover[0] * SCALE as f32).round() as i64, (hover[2] * SCALE as f32).round() as i64);
+                    let (_, adj_txt) = session.build_adjacency_preview(hx, btype);
+                    if !adj_txt.is_empty() {
+                        let aw = text_w(&adj_txt, 1.35) + 8.0;
+                        hb.fg([cur.0 + 16.0, cur.1 + 28.0, aw, 12.0], [0.0, 0.0, 0.0, 0.72]);
+                        hb.text(cur.0 + 20.0, cur.1 + 31.0, 1.35, &adj_txt, [0.45, 0.95, 1.0, 1.0]);
+                    }
+                }
             }
         }
     }

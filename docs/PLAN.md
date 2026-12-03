@@ -3676,7 +3676,8 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 - Documented engine approximations (none currently pushes a unit out of tolerance, but they
   bound what the harness measures): projectiles of one salvo event and beam / DoT pulses land
   as one hit (TTK granularity); non-splash anti-air is hitscan; no `MinRadius` (minimum
-  range) in the sim; energy-charged weapons (`EnergyRequired`) are not throttled; weapon reach
+  range) in the sim; energy-charged weapons (`EnergyRequired`) are throttled since rules 26
+  (adjacency follow-up below; the bench powers them); weapon reach
   is `MaxRadius` + target radius; `DamageToShields` and scripted fragmentation (vanilla Lobo /
   Zthuee shells split in Lua; FAF-only `Physics.Fragments`) are in neither model; torpedoes can
   still hit hover units (`Disallow HOVER` ignored).
@@ -3690,6 +3691,122 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   `mods` pipeline, `*_unit.bp` merge patches) carrying the FAF balance values, with
   `balance-parity` run against a catalog built with that mod (`Catalog::from_roots_with_mods`
   already takes a mod list) so the harness gates FAF parity the same way.
+
+#### Follow-up: FA structure adjacency parity (done; user-reported bug; rules 26)
+- Bug: power generators next to a land factory did not lower its energy drain, and storages
+  did not raise extractor / generator output the FA way. `recompute_adjacency` gave one
+  hard-coded `adjacency_bonus_pct` (storage +12 %, pgen-near-factory +10 %, cap 50) on a loose
+  centre-distance test, applied only as a *production* multiplier — so factories (which
+  produce nothing) never benefited, and nothing else FA rewards existed.
+- **Source of truth = the install** (`src/skirmish/adjacency.rs`): each structure
+  blueprint's top-level `Adjacency = '<Set>'` (44 FA structures, 11 sets) and the 95
+  `BuffBlueprint`s of `lua/sim/AdjacencyBuffs.lua` in `gamedata/lua.scd`, parsed at catalog
+  load into `Catalog::adjacency` (fixed-point, parts per million). Without an install a
+  verbatim fallback table is used; `fa_lua_scd_adjacency_buffs_match_fallback_exactly`
+  checks it against the install (stock FA tags both storage buffs `BuffType =
+  'MASSBUILDBONUS'` and has `T2PowerEnergyBuildBonusSize20 = -0.0125`; kept as is). Content
+  factions take part through the same field; none of their blueprints declares one yet.
+- FA rules implemented (FA sources in `lua.scd` / `mohodata.scd`):
+
+  | Buff set (giver) | Affects (receiver check) | SIZE4 / 8 / 12 / 16 / 20 per touching giver |
+  |---|---|---|
+  | `T1PowerGeneratorAdjacencyBuffs` (L14) | EnergyActive, EnergyMaintenance | −6.25 / −3.125 / −2.0833 / −1.5625 / −1.25 % |
+  | | EnergyWeapon | −2.5 / −1.25 / −0.8333 / −0.625 / −0.5 % |
+  | | RateOfFire (`STRUCTURE SIZE4 ARTILLERY` only) | −2.5 % delay |
+  | `T2PowerGeneratorAdjacencyBuffs` (L441), `HydrocarbonAdjacencyBuffs` (L417, same buffs) | EnergyActive | −12.5 % (SIZE20: −1.25 %, stock typo L537) |
+  | | EnergyMaintenance / EnergyWeapon / RateOfFire (SIZE4 ARTILLERY) | −12.5 % / −5 % / −5 % |
+  | `T3PowerGeneratorAdjacencyBuffs` (L845) | EnergyActive, EnergyMaintenance / EnergyWeapon / RateOfFire (SIZE4 ARTILLERY) | −18.75 % / −7.5 % / −7.5 % (all sizes) |
+  | `T1/T2/T3MassExtractorAdjacencyBuffs` (L1248 / 1358 / 1468) | MassActive | T1 −10 / −5 / −3.333 / −2.5 / −2 %; T2 −15 / −7.5 / −5 / −3.75 / −3 %; T3 −20 / −10 / −6.667 / −5 / −4 % |
+  | `T1MassFabricatorAdjacencyBuffs` (L1578), `T3…` (L1687) | MassActive | T1 −2.5 / −1.25 / −0.833 / −0.625 / −0.5 %; T3 −7.5 % (all sizes) |
+  | `T1EnergyStorageAdjacencyBuffs` (L1796) | EnergyProduction | +12.5 / +6.25 / +4.1667 / +3.125 / +2.5 % |
+  | `T1MassStorageAdjacencyBuffs` (L1905) | MassProduction | +12.5 / +6.25 / +4.1667 / +3.125 / +2.5 % |
+
+  - Receiver checks (`AdjacencyBuffFunctions.lua` L24–165): build buffs need a non-empty
+    `Economy.BuildableCategory` or `STRUCTURE SILO`; maintenance buffs a
+    `MaintenanceConsumptionPerSecondEnergy`; weapon buffs a weapon that uses energy; RoF any
+    weapon; production buffs a positive `ProductionPerSecond*`. Category `STRUCTURE SIZEn`
+    is the receiver's size class (land factory SIZE16, T1 pgen / extractor / storage SIZE4,
+    T2 pgen / hydro / shield SIZE12, naval factory SIZE20).
+  - Stacking (`Buff.lua` `BuffCalculate` L452–497): every adjacency buff stacks `ALWAYS`;
+    value = `(1 + ΣAdd) × ΠMult`, Floor / Ceil applied.
+  - Application (`Unit.lua` `UpdateConsumptionValues` L690–752, `UpdateProductionValues`
+    L755–760; `defaultweapons.lua` L132–164; `Buff.lua` L400–423): build / upgrade / silo cost
+    of the *builder's own* work × `EnergyBuildAdjMod` / `MassBuildAdjMod`, floored at 1 (an
+    assisting engineer pays its share unbuffed); upkeep × `…MaintAdjMod`; production ×
+    `…ProdAdjMod`; `EnergyRequired` × `AdjEnergyMod` with `EnergyDrainPerSecond` unchanged
+    (the charge just finishes sooner); RoF scales the fire delay; build *rate* never changes.
+  - Contact (`defaultunits.lua` `OnAdjacentTo` / `OnNotAdjacentTo` L357–385; the Lua only
+    rejects units still being built — which pairs the engine reports is engine code, farust
+    assumes same army): finished, alive structures whose Phase 60 boxes share an edge of positive length;
+    corners and gaps give nothing; paused / unpowered givers keep giving; death, reclaim,
+    capture, hand-over, upgrade and moving (deployables) recompute (`adjacency_dirty`,
+    sweep-line over boxes, ascending ids; only when something changed).
+- Parts of FA economy the bonuses act on, added with them: structures pay FA
+  `MaintenanceConsumptionPerSecond{Energy,Mass}` (extractor 2 / 9 / 54 E/s, radar 20 / 250 /
+  2000, sonar, stealth, optics, fabricator 150 / 3500; shields kept their Phase 18 path),
+  all-or-nothing in id order after income — intel structures and fabricators switch off while
+  unpaid (`maint_stalled`), extractors produce in proportion to the energy paid. Army
+  `income_*` stays net of paid upkeep (as it was for fabricators), so the AI, coach,
+  missions and the top bar keep their meaning (the top bar adds upkeep back so `+` is gross).
+  Weapons with `EnergyRequired` + `EnergyDrainPerSecond` (T2 / T3 / experimental artillery,
+  Ravager, Salvation, Mavor, Scathis) charge from army energy before the next salvo
+  (`energy_debt`), also before the first unless `EnergyChargeForFirstShot = false`; ACU
+  Overcharge keeps its own path.
+- Determinism: integers only (PPM), stable order, `AdjState` / `maint_stalled` /
+  `energy_debt` in `state_hash` and the state dump, 1 thread == N threads
+  (`adjacency_determinism_1t_eq_nt_and_state_hash_coverage`). `RULES_VERSION` 25 → 26
+  (legacy entry 25 → b420695); `PROTOCOL_VERSION` stays 30 (no wire change).
+- UI: unit view `ADJ` line (bonuses received and given), link beams + neighbour outlines on
+  hover / selection (interpolated positions), placement ghost text and beams for the bonus a
+  new building would get / give, `is_adjacency_pair_in` ring pairs from the table (factories
+  never ring anchors), economy overlay / unit view with adjusted figures; strings in all 11
+  loc tables (`ui.adj.*`).
+- AI (`find_adj_site`): givers worth ≥ 10 % per contact (T2 / T3 pgens) go flush against
+  land / air factories (south exit kept clear), then shields / radar / silos; energy
+  storages against the highest-tier pgens; tech personalities ring T2 / T3 extractors with
+  mass storages. T1 pgens keep the old siting: anchoring them (−1.56 % on a SIZE16 factory)
+  made the FA hard AI lose more to every content faction (Bloom vs UEF / Cybran / Aeon /
+  Seraphim 68.0 / 47.5 / 50.0 / 45.0 % with it, 55.0 / 33.0 / 39.0 / 41.0 % without).
+- Parity tracking: `balance-parity` adds 18 adjacency checks (reference = install Lua ×
+  raw blueprint values, engine = live micro-scenarios: factory build cost E / M with T1 / T2 /
+  T3 pgens and extractors, extractor / pgen / hydro output with storages, shield / radar /
+  T3 fabricator upkeep, energy per charge and fire cycle of T2 / T3 / Ravager / Salvation,
+  diagonal / gapped storages = 0) — all within tolerance; `phase97_exit_parity_on_fa_data`
+  asserts them. Tests: `src/skirmish/adjacency_tests.rs`, `controls::tests::
+  adjacency_hover_preview_and_data_driven_ring_pairs`, `ui_parity::tests::
+  unit_view_and_econ_reflect_fa_adjacency_bonuses`.
+- Knock-on effects (measured on the merged tree, before = build of c66de53):
+  - `sim-run --ticks 10000 --hash` unchanged `35db8f2bd7a6faf2` (no structures in it);
+    `bench-scale SCMP_001 --units 10000 --ticks 100 --threads 16` 2 508 / 2 523 → 2 555 /
+    2 553 ms (≈ +1.5 %, 1t == 16t, same hash `d3281d0d694bac36`; mobile units only).
+  - Hard-AI skirmishes (`skirmish MAP --ai hard,hard`, to victory), before → after:
+    SCMP_007 uef/seraphim army 0 at 11 710 `b3b49fb23167caef` → army 1 at 22 899
+    `a0e1cab433e61748`; SCMP_015 cybran/aeon army 0 at 13 047 `97b8bb11bb50f206` → army 1 at
+    14 391 `f5106926dc76b499`; SCMP_002 aeon/uef army 0 at 16 583 `71658c931908fec6` → army 0
+    at 18 549 `7cded2b693e9e788`; SCMP_009 seraphim/cybran army 1 at 14 853
+    `fc41d63c478c1ef1` → army 1 at 9 993 `8dcddfdb61eda595`.
+  - `balance-parity`: 121 / 122 units, 908 ok, 0 suspected bugs (unchanged) + 18 / 18
+    adjacency checks within tolerance. `coach suite`: 26 / 26 PASS (case 20's idle injection
+    moved 06:00 → 07:00: storage now fills at 05:08, so the overflow block overlapped it).
+    `challenge suite --threads 4`: 15 / 15 gold (tech_up 2:35 → 2:47, first_wave 2:23 →
+    2:39). `mission --suite campaign` (human army idle): 0 / 6 as before, X1CA_003 / 004 / 005
+    end at 11:34 / 5:50 / 6:40 (was 10:59 / 5:46 / 6:41). Phase 103 FA modes test moved to
+    seed 5 (seed 7's survival game now falls on the last wave; survival over seeds 1–7:
+    6 / 7 before, 5 / 7 after).
+  - Faction win rates (`faction-balance --mod content/farust-content`, seeds 1–20, 200
+    games per pairing, not retuned — Phase 127):
+
+    | content faction vs | UEF | Cybran | Aeon | Seraphim |
+    |---|---|---|---|---|
+    | Bloom before → after | 48.5 → 53.5 | 55.0 → 33.0 | 52.0 → 36.0 | 54.5 → 42.0 |
+    | Rustborn before → after | 53.0 → 52.5 | 58.5 → 45.5 | 51.5 → 46.0 | 44.0 → 41.5 |
+    | Lattice before → after | 56.5 → 49.5 | 45.5 → 25.0 | 50.5 → 33.0 | 50.5 → 45.0 |
+
+    The FA factions now use real adjacency (storages, T2 / T3 pgens) and pay upkeep the
+    content factions mostly do not have; Cybran and Aeon gain most.
+- Not done: FA's proportional stall model for every consumer (farust: all-or-nothing
+  upkeep in id order, extractors proportional); production on / off toggles for fabricators
+  (UI-PARITY row 5, still waived); no buff of mobile units (FA has none either).
 
 ### Phase 98 — Pathfinding & formations II (done)
 - Hierarchical flow fields for large groups, FA-style formation movement (speed

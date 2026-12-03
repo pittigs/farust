@@ -2674,7 +2674,14 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 let v = self
                     .unit_id_from_val(vm, &a0)
                     .and_then(|uid| Some((self.world.script_unit_eco(uid)?, self.world.unit(uid)?)))
-                    .map(|(eco, u)| ((eco[0] + u.enh.mass_per_tick).max(0) * TICK_HZ as i64) as f64 / SCALE as f64)
+                    .map(|(eco, u)| {
+                        let base = if u.maint_stalled && u.role != crate::skirmish::Role::Extractor {
+                            0
+                        } else {
+                            crate::skirmish::AdjState::scale_prod(eco[0].max(0), u.adj.mass_prod_ppm)
+                        };
+                        ((base + u.enh.mass_per_tick).max(0) * TICK_HZ as i64) as f64 / SCALE as f64
+                    })
                     .unwrap_or(0.0);
                 Ok(NativeResult::Values(vec![Val::num(v)]))
             }
@@ -2682,7 +2689,10 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 let v = self
                     .unit_id_from_val(vm, &a0)
                     .and_then(|uid| Some((self.world.script_unit_eco(uid)?, self.world.unit(uid)?)))
-                    .map(|(eco, u)| ((eco[1] + u.enh.energy_per_tick).max(0) * TICK_HZ as i64) as f64 / SCALE as f64)
+                    .map(|(eco, u)| {
+                        let base = crate::skirmish::AdjState::scale_prod(eco[1].max(0), u.adj.energy_prod_ppm);
+                        ((base + u.enh.energy_per_tick).max(0) * TICK_HZ as i64) as f64 / SCALE as f64
+                    })
                     .unwrap_or(0.0);
                 Ok(NativeResult::Values(vec![Val::num(v)]))
             }
@@ -2690,7 +2700,13 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 let v = self
                     .unit_id_from_val(vm, &a0)
                     .and_then(|uid| Some((self.world.script_unit_eco(uid)?, self.world.unit(uid)?)))
-                    .map(|(eco, u)| ((-(eco[0] + u.enh.mass_per_tick)).max(0) * TICK_HZ as i64) as f64 / SCALE as f64)
+                    .map(|(eco, u)| {
+                        let m = crate::skirmish::AdjState::scale_maint(
+                            u.maint_eco[0] + (-eco[0]).max(0),
+                            u.adj.mass_maint_ppm,
+                        );
+                        (m * TICK_HZ as i64) as f64 / SCALE as f64
+                    })
                     .unwrap_or(0.0);
                 Ok(NativeResult::Values(vec![Val::num(v)]))
             }
@@ -2698,7 +2714,17 @@ impl<'a> NativeHost for ScriptHost<'a> {
                 let v = self
                     .unit_id_from_val(vm, &a0)
                     .and_then(|uid| Some((self.world.script_unit_eco(uid)?, self.world.unit(uid)?)))
-                    .map(|(eco, u)| ((-(eco[1] + u.enh.energy_per_tick)).max(0) * TICK_HZ as i64) as f64 / SCALE as f64)
+                    .map(|(eco, u)| {
+                        let e = crate::skirmish::AdjState::scale_maint(
+                            u.maint_eco[1] + (-eco[1]).max(0),
+                            u.adj.energy_maint_ppm,
+                        ) + if u.shield_max_hp > 0 && u.shield_on {
+                            crate::skirmish::AdjState::scale_maint(u.shield_upkeep, u.adj.energy_maint_ppm)
+                        } else {
+                            0
+                        };
+                        (e * TICK_HZ as i64) as f64 / SCALE as f64
+                    })
                     .unwrap_or(0.0);
                 Ok(NativeResult::Values(vec![Val::num(v)]))
             }

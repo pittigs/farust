@@ -606,3 +606,16 @@ coach.sum.combat="Combat: built {b} · lost {l} · kills {k} · army mass killed
 coach.cannot_analyze="Cannot analyze replay: {e}"
 coach.standalone="ANALYSIS: run 'farust coach {p}'"
 coach.no_replay_recorded="NO REPLAY RECORDED FOR ANALYSIS"
+
+-- FA structure adjacency bonuses.
+ui.adj.label="ADJ"
+ui.adj.gives="Gives"
+ui.adj.gets="Gets"
+ui.adj.energy_build="E build"
+ui.adj.mass_build="M build"
+ui.adj.energy_upkeep="E upkeep"
+ui.adj.mass_upkeep="M upkeep"
+ui.adj.energy_prod="E output"
+ui.adj.mass_prod="M output"
+ui.adj.energy_weapon="E shot"
+ui.adj.rof="RoF"

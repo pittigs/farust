@@ -36,6 +36,9 @@ use crate::terrain::HeightField;
 mod abilities;
 #[cfg(test)]
 mod ability_tests;
+pub mod adjacency;
+#[cfg(test)]
+mod adjacency_tests;
 #[cfg(test)]
 mod field_tests;
 pub mod fields;
@@ -51,6 +54,10 @@ mod state_dump;
 pub use abilities::{
     ActiveBuff, AuraSpec, BuffAffect, BuffDef, BuffMod, BuffRef, BuffStacks, MissileSpec, ShieldSpec, ShieldTiming,
     TeleportSpec, buff_calc,
+};
+pub use adjacency::{
+    ADJ_PPM, AdjAffect, AdjLink, AdjState, AdjacencyTable, is_adjacency_pair_in, preview_adjacency_links,
+    unit_adjacency_links,
 };
 pub use layers::{EnhLayers, LayerSpec, LayerState, UnitLayers};
 pub use salvage::{DeployMode, EnhSalvage, SalvageSpec, UnitSalvage};
@@ -391,6 +398,14 @@ pub struct UnitTypeExt {
     pub content_art: Option<String>,
     /// Phase 124: rollover help of content units (blueprint `Help`, localized as `<id>_help`).
     pub help: Option<String>,
+    /// FA `Adjacency` buff-set name from the unit blueprint (e.g. `T1PowerGeneratorAdjacencyBuffs`).
+    pub adjacency: Option<String>,
+    /// True when `Economy.BuildableCategory` is non-empty (FA `EnergyBuildBuffCheck`/`MassBuildBuffCheck`).
+    pub has_buildable_category: bool,
+    /// Non-shield structure energy upkeep per tick (`Economy.MaintenanceConsumptionPerSecondEnergy`).
+    pub maint_energy_per_tick: i64,
+    /// Structure mass upkeep per tick (`Economy.MaintenanceConsumptionPerSecondMass`).
+    pub maint_mass_per_tick: i64,
 }
 
 /// Phase 30: air staging platform data (`Transport.DockingSlots`, `AI.Refueling*`,
@@ -712,6 +727,13 @@ pub struct WeaponType {
     pub sub_only: bool,
     /// Phase 97: FA fire cycle (salvos, racks); `damage` is per projectile.
     pub burst: Burst,
+    /// FA `EnergyRequired` (milli-energy per shot; 0 = no energy charge).
+    pub energy_required: i64,
+    /// FA `EnergyDrainPerSecond` (milli-energy per tick).
+    pub energy_drain_per_tick: i64,
+    /// The weapon charges before its first salvo (FA default; `EnergyChargeForFirstShot = false`
+    /// clears it).
+    pub energy_charge_first: bool,
 }
 
 /// Phase 33: the first `BuffType = 'STUN'` entry of a weapon's `Buffs` list that applies
@@ -797,7 +819,12 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      drone stop / decay, supply capacity, residual failover, Phase Gates
 ///      (`Command::GateTransit`), Lattice Wells, Conduit network tether (`Command::TetherNode`).
 ///      FA-only, Bloom-only and Rustborn-only games simulate identically to rules 24.
-pub const RULES_VERSION: u32 = 25;
+/// 26 = FA structure adjacency parity: buff sets / values from the install's
+///      `lua/sim/AdjacencyBuffs.lua` (build cost, upkeep, production, weapon energy, rate of
+///      fire) on real edge contact, FA structure maintenance upkeep
+///      (`MaintenanceConsumptionPerSecond*`, unpowered intel / fabricators shut off) and
+///      `EnergyRequired` weapon charging. Changes every game.
+pub const RULES_VERSION: u32 = 26;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -864,7 +891,6 @@ impl RectBox {
     }
 
     /// True iff the two boxes share a positive-length edge without overlapping.
-    #[cfg(test)]
     pub const fn touches_edge(&self, other: &Self) -> bool {
         let touch_x = (self.x1 == other.x0 || self.x0 == other.x1) && self.z0 < other.z1 && self.z1 > other.z0;
         let touch_z = (self.z1 == other.z0 || self.z0 == other.z1) && self.x0 < other.x1 && self.x1 > other.x0;
@@ -1017,27 +1043,6 @@ pub fn ring_slots_around_box(anchor: RectBox, build_half: (i64, i64)) -> Vec<(i6
         }
     }
     out
-}
-
-/// Phase 60: whether hovering `anchor` while placing `build` activates snappy ring
-/// adjacency slots (mass storages / pgens around a mex, pgens / mass storages around a
-/// fabricator, energy storages / fabricators around a pgen or hydro).
-pub fn is_adjacency_pair(anchor: &UnitType, build: &UnitType) -> bool {
-    if !anchor.role.is_structure() || !build.role.is_structure() {
-        return false;
-    }
-    let anchor_fab = anchor.is_fabricator();
-    let build_fab = build.is_fabricator();
-    let anchor_pgen = (anchor.role == Role::Generator && !anchor_fab) || anchor.role == Role::Hydro;
-    let build_pgen = build.role == Role::Generator && !build_fab;
-    match anchor.role {
-        Role::Extractor => build.role == Role::MassStorage || build_pgen,
-        Role::Generator if anchor_fab => build_pgen || build.role == Role::MassStorage,
-        Role::Generator | Role::Hydro if anchor_pgen => build.role == Role::EnergyStorage || build_fab,
-        // Factories, shields etc. are deliberately not ring anchors: a stray click on a
-        // factory must not queue a dozen pgens (drag-rows still pack flush against them).
-        _ => false,
-    }
 }
 
 /// Phase 29: milliradians per degree, scaled by 1000 (17.453 mrad / deg).
@@ -1377,6 +1382,14 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
     } else {
         0
     };
+    // FA `defaultweapons.lua` `StartEconomyDrain` (L132-149): a weapon charges only with both
+    // `EnergyRequired` and `EnergyDrainPerSecond`; the charge takes at least 0.1 s (one tick).
+    let req = t.get_f64("EnergyRequired").filter(|&v| v > 0.0).map(q).unwrap_or(0);
+    let drain = t.get_f64("EnergyDrainPerSecond").filter(|&v| v > 0.0).map(per_tick).unwrap_or(0);
+    let (energy_required, energy_drain_per_tick) = if req > 0 && drain > 0 { (req, drain) } else { (0, 0) };
+    // `EnergyChargeForFirstShot = false` (L81-83): the first salvo is free (Mavor, Scathis);
+    // every other energy weapon charges before its first shot too.
+    let energy_charge_first = energy_required > 0 && t.get_bool("EnergyChargeForFirstShot") != Some(false);
     Some(WeaponType {
         label,
         damage: q(d),
@@ -1400,6 +1413,9 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         naval_only: naval_only || sub_only,
         sub_only,
         burst,
+        energy_required,
+        energy_drain_per_tick,
+        energy_charge_first,
     })
 }
 
@@ -2010,6 +2026,22 @@ impl UnitTypeExt {
         out.salv = SalvageSpec::from_blueprint(root, role, tier, is_winged);
         out.content_art = root.get("Display").and_then(|d| d.get_str("ContentUnit")).map(str::to_string);
         out.help = root.get_str("Help").map(str::to_string);
+        out.adjacency = root.get_str("Adjacency").filter(|s| !s.is_empty()).map(str::to_string);
+        let econ = root.get("Economy");
+        out.has_buildable_category =
+            econ.and_then(|e| e.get("BuildableCategory")).is_some_and(|b| !b.string_list().is_empty());
+        let has_bp_shield =
+            root.get("Defense").and_then(|d| d.get("Shield")).and_then(|s| s.get_f64("ShieldMaxHealth")).unwrap_or(0.0)
+                > 0.0;
+        if role.is_structure() {
+            if !has_bp_shield {
+                out.maint_energy_per_tick = per_tick(
+                    econ.and_then(|e| e.get_f64("MaintenanceConsumptionPerSecondEnergy")).unwrap_or(0.0).max(0.0),
+                );
+            }
+            out.maint_mass_per_tick =
+                per_tick(econ.and_then(|e| e.get_f64("MaintenanceConsumptionPerSecondMass")).unwrap_or(0.0).max(0.0));
+        }
 
         // Phase 89: data-driven abilities.
         out.categories = cats.iter().map(|c| c.to_ascii_uppercase()).collect();
@@ -2389,6 +2421,9 @@ pub struct Catalog {
     /// Phase 124: directories of the enabled mods / content packages, searched for the
     /// `Display.ContentUnit` art of content units (presentation only).
     pub content_dirs: Vec<std::path::PathBuf>,
+    /// FA adjacency buff table loaded from `gamedata/lua.scd` (`lua/sim/AdjacencyBuffs.lua`),
+    /// falling back to [`AdjacencyTable::fa_fallback`] when the install is absent.
+    pub adjacency: Arc<AdjacencyTable>,
 }
 
 impl Catalog {
@@ -2614,16 +2649,7 @@ impl Catalog {
             let (Some(role), Some(root)) = (e.role, roots.get(id)) else {
                 continue;
             };
-            let mut t = UnitType::from_blueprint(id, role, root);
-            if role == Role::Generator {
-                // Mass fabricators trade energy for mass.
-                let upkeep = root
-                    .get("Economy")
-                    .and_then(|e| e.get_f64("MaintenanceConsumptionPerSecondEnergy"))
-                    .unwrap_or(0.0)
-                    .max(0.0);
-                t.energy_per_tick -= (upkeep * SCALE as f64).round() as i64 / TICK_HZ as i64;
-            }
+            let t = UnitType::from_blueprint(id, role, root);
             self.types.insert(id.clone(), t);
         }
         // Phase 32: mobile units with produce / build options become mobile factories /
@@ -2753,7 +2779,11 @@ impl Catalog {
         art_source: BTreeMap<String, String>,
     ) -> Result<Self, String> {
         let units_scd = scd::gamedata_dir(game_dir).join("units.scd");
-        let mut cat = Catalog { art_source, ..Catalog::default() };
+        let mut cat = Catalog {
+            art_source,
+            adjacency: Arc::new(AdjacencyTable::load_from_game_dir(game_dir)),
+            ..Catalog::default()
+        };
 
         let load_id = |types: &mut BTreeMap<String, UnitType>, id: &str, role: Role| -> Result<(), String> {
             if types.contains_key(id) {
@@ -3227,6 +3257,12 @@ pub struct WeaponState {
     pub shot_idx: u16,
     /// Phase 29: current turret yaw (mrad, `atan2(dx, dz)` convention).
     pub yaw: i64,
+    /// FA `EnergyRequired` (milli-energy per shot; 0 = no energy charge).
+    pub energy_required: i64,
+    /// FA `EnergyDrainPerSecond` (milli-energy per tick).
+    pub energy_drain_per_tick: i64,
+    /// Remaining milli-energy to drain before the next shot can fire (0 = charged).
+    pub energy_debt: i64,
 }
 
 impl WeaponState {
@@ -3253,6 +3289,11 @@ impl WeaponState {
             burst: w.burst,
             shot_idx: 0,
             yaw: 0,
+            energy_required: w.energy_required,
+            energy_drain_per_tick: w.energy_drain_per_tick,
+            // The first charge uses the blueprint value (FA starts it when the weapon goes idle
+            // on completion; later salvos use the adjacency-scaled `EnergyRequired`).
+            energy_debt: if w.energy_charge_first { w.energy_required } else { 0 },
         }
     }
 
@@ -3305,7 +3346,8 @@ pub struct Unit {
     pub hydro_point: Option<usize>,
     pub silo_missiles: u32,
     pub silo_progress: i64,
-    pub adjacency_bonus_pct: i64,
+    /// FA adjacency multipliers in PPM (`ADJ_PPM = 1_000_000` = neutral).
+    pub adj: AdjState,
     pub turret_yaw_mrad: i64,
     pub moving: bool,
     pub orders: VecDeque<UnitOrder>,
@@ -3364,7 +3406,11 @@ pub struct Unit {
     pub build_paused: bool,
     /// Phase 54: cached type economy `[mass/tick, energy/tick, mass storage, energy
     /// storage]` (refreshed on upgrade) so per-tick passes avoid catalog lookups.
-    eco: [i64; 4],
+    pub(crate) eco: [i64; 4],
+    /// Cached non-shield structure maintenance `[mass/tick, energy/tick]` (refreshed on upgrade).
+    pub maint_eco: [i64; 2],
+    /// True when this structure could not pay its maintenance upkeep on the last tick.
+    pub maint_stalled: bool,
     /// Phase 59: current forward speed (milli-units/tick, ramps up to `self.speed`).
     pub cur_speed: i64,
     /// Phase 59: current hull/flight heading (mrad, `atan2(dx, dy)` convention).
@@ -3842,6 +3888,10 @@ pub struct Skirmish {
     /// land-grid cell (row-major, `base_grid` layout).
     wall_cells: Vec<u16>,
     walls_dirty: bool,
+    /// Set when any structure spawns, upgrades, dies, is reclaimed, moves, or changes army.
+    adjacency_dirty: bool,
+    /// Fast-path flag: true while any unit has a weapon with `energy_debt > 0`.
+    weapon_charge_active: bool,
     /// Phase 29: integer terrain heights (flat on synthetic maps).
     terrain: Arc<HeightField>,
     /// Phase 34: reclaimable map props still standing (key = index in the map's list).
@@ -3970,6 +4020,8 @@ impl Skirmish {
             projectiles: BTreeMap::new(),
             wall_cells: vec![0; (grid_arc.width as usize) * (grid_arc.height as usize)],
             walls_dirty: false,
+            adjacency_dirty: false,
+            weapon_charge_active: false,
             grid: Arc::clone(&grid_arc),
             naval_grid: Arc::clone(&grid_arc),
             amphib_grid: Arc::clone(&grid_arc),
@@ -4054,6 +4106,7 @@ impl Skirmish {
             w.spawn_unit(i as ArmyId, &faction.commander, s.start)
                 .ok_or_else(|| format!("commander {} missing from catalog", faction.commander))?;
         }
+        w.sync_adjacency();
         w.recompute_caps();
         for a in &mut w.armies {
             a.mass = a.mass_cap;
@@ -4465,6 +4518,7 @@ impl Skirmish {
         if let Some(u) = self.units.remove(&id) {
             if u.role.is_structure() {
                 self.walls_dirty = true;
+                self.adjacency_dirty = true;
             }
             for slot in &mut self.mass_claims {
                 if *slot == Some(id) {
@@ -4485,7 +4539,9 @@ impl Skirmish {
         if (new_army as usize) >= self.armies.len() || from == new_army {
             return Some(id);
         }
+        let mut is_struct = false;
         if let Some(u) = self.units.get_mut(&id) {
+            is_struct = u.role.is_structure();
             u.army = new_army;
             u.orders.clear();
             u.path.clear();
@@ -4493,6 +4549,9 @@ impl Skirmish {
             u.production.clear();
             u.build = None;
             u.formation = 0;
+        }
+        if is_struct {
+            self.adjacency_dirty = true;
         }
         Some(id)
     }
@@ -4680,6 +4739,14 @@ impl Skirmish {
         self.units.get_mut(&id)
     }
 
+    /// Phase 97 (balance-parity bench): set an army's stored resources (milli). Never used in play.
+    pub fn bench_set_resources(&mut self, army: ArmyId, mass: i64, energy: i64) {
+        if let Some(a) = self.armies.get_mut(army as usize) {
+            a.mass = mass;
+            a.energy = energy;
+        }
+    }
+
     /// Phase 49: sets `id`'s hit points to `pct`% (`1..=100`) of its max health.
     pub fn set_unit_hp_pct(&mut self, id: UnitId, pct: u8) {
         if let Some(u) = self.units.get_mut(&id) {
@@ -4733,6 +4800,8 @@ impl Skirmish {
             }
         }
         self.sync_walls();
+        self.adjacency_dirty = true;
+        self.sync_adjacency();
         self.recompute_caps();
         for a in &mut self.armies {
             a.mass = a.mass_cap;
@@ -4775,6 +4844,8 @@ impl Skirmish {
         if had_structure {
             self.walls_dirty = true;
             self.sync_walls();
+            self.adjacency_dirty = true;
+            self.sync_adjacency();
         }
     }
 
@@ -5268,7 +5339,7 @@ impl Skirmish {
                 continue;
             }
             let d2 = dist_sq((u.pos.x, u.pos.y), tp);
-            if u.omni_radius > 0 {
+            if u.omni_radius > 0 && !u.maint_stalled {
                 let omni = (u.omni_radius + target.radius) as i128;
                 if d2 <= omni * omni {
                     return IntelVisibility::Visible;
@@ -5278,7 +5349,7 @@ impl Skirmish {
             if d2 <= vis * vis && !target.cloaked {
                 return IntelVisibility::Visible;
             }
-            if u.radar_radius > 0 && !target.radar_stealth {
+            if u.radar_radius > 0 && !u.maint_stalled && !target.radar_stealth {
                 let rad = (u.radar_radius + target.radius) as i128;
                 if d2 <= rad * rad {
                     radar_hit = true;
@@ -5299,7 +5370,7 @@ impl Skirmish {
         let sensors: Vec<(i64, i64, i64, i64)> = self
             .units()
             .filter(|u| self.are_allies(viewer_army, u.army) && u.carried_by.is_none())
-            .map(|u| (u.pos.x, u.pos.y, u.vision_radius, u.radar_radius))
+            .map(|u| (u.pos.x, u.pos.y, u.vision_radius, if u.maint_stalled { 0 } else { u.radar_radius }))
             .collect();
         let epoch = self.tick / JAMMER_BLIP_PERIOD;
         for u in self.units() {
@@ -6046,12 +6117,14 @@ impl Skirmish {
                 }
                 i += 1;
             }
+            let mut moved_struct = false;
             for g in group {
                 self.cancel_build(g);
                 let Some(u) = self.units.get_mut(&g) else { continue };
                 if !u.alive || u.army != from {
                     continue;
                 }
+                moved_struct |= u.role.is_structure();
                 u.army = to;
                 if !on_defeat && u.given_by.is_none() {
                     u.given_by = Some(from);
@@ -6066,6 +6139,9 @@ impl Skirmish {
                 u.rally = None;
                 u.last_shot = None;
                 moved += 1;
+            }
+            if moved_struct {
+                self.adjacency_dirty = true;
             }
         }
         moved
@@ -6703,11 +6779,17 @@ impl Skirmish {
         let id = self.next_id;
         self.next_id += 1;
         let weapons: Vec<WeaponState> = t.weapons.iter().map(WeaponState::from_type).collect();
+        if weapons.iter().any(|w| w.energy_debt > 0) {
+            self.weapon_charge_active = true;
+        }
         let can_aa = weapons.iter().any(|w| w.anti_air);
         let can_surf = weapons.iter().any(|w| w.anti_surface);
         let shield_init = t.shield_max_hp;
-        if t.role.is_structure() && t.speed_per_tick == 0 {
-            self.walls_dirty = true;
+        if t.role.is_structure() {
+            self.adjacency_dirty = true;
+            if t.speed_per_tick == 0 {
+                self.walls_dirty = true;
+            }
         }
         let spawn_pods = t.ext.pods.clone();
         let start_deployed = t.ext.salv.deploy.as_ref().is_some_and(|d| d.start_deployed);
@@ -6750,7 +6832,9 @@ impl Skirmish {
                 hydro_point: None,
                 silo_missiles: 0,
                 silo_progress: 0,
-                adjacency_bonus_pct: 0,
+                adj: AdjState::NEUTRAL,
+                maint_eco: [t.ext.maint_mass_per_tick, t.ext.maint_energy_per_tick],
+                maint_stalled: false,
                 turret_yaw_mrad: 0,
                 moving: false,
                 orders: VecDeque::new(),
@@ -6992,50 +7076,97 @@ impl Skirmish {
         }
     }
 
+    /// Recomputes FA structure adjacency multipliers whenever structure layout or ownership changed.
+    ///
+    /// Uses an O(S log S) 1-D sweep-line over completed alive structure skirt boxes (`RectBox::touches_edge`,
+    /// never diagonal corners or gaps), strictly deterministic in ascending `UnitId` order.
+    pub fn sync_adjacency(&mut self) {
+        if !self.adjacency_dirty {
+            return;
+        }
+        self.recompute_adjacency();
+    }
+
     fn recompute_adjacency(&mut self) {
-        let structs: Vec<(UnitId, ArmyId, Role, i64, i64, i64)> = self
+        let mut entries: Vec<(UnitId, ArmyId, RectBox)> = self
             .units
             .values()
-            .filter(|u| u.alive && u.role.is_structure())
-            .map(|u| (u.id, u.army, u.role, u.pos.x, u.pos.y, u.radius))
+            .filter(|u| u.alive && u.role.is_structure() && u.carried_by.is_none())
+            .map(|u| (u.id, u.army, u.footprint_box()))
             .collect();
-
-        for (id, army, role, x, y, r) in &structs {
-            let mut bonus = 0i64;
-            for (oid, oarmy, orole, ox, oy, orad) in &structs {
-                if oid == id || oarmy != army {
-                    continue;
+        if entries.is_empty() {
+            self.adjacency_dirty = false;
+            return;
+        }
+        // Sort by left edge x0 (tie-break by id) for a deterministic 1-D sweep-line.
+        entries.sort_unstable_by_key(|&(id, _, r)| (r.x0, id));
+        let mut neighbours: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
+        for i in 0..entries.len() {
+            let (id_a, army_a, rect_a) = entries[i];
+            for &(id_b, army_b, rect_b) in &entries[i + 1..] {
+                if rect_b.x0 > rect_a.x1 {
+                    break;
                 }
-                let max_d = r + orad + 6 * SCALE;
-                if dist_sq((*x, *y), (*ox, *oy)) > (max_d as i128) * (max_d as i128) {
-                    continue;
+                if army_a == army_b && rect_a.touches_edge(&rect_b) {
+                    neighbours.entry(id_a).or_default().push(id_b);
+                    neighbours.entry(id_b).or_default().push(id_a);
                 }
-                match (role, orole) {
-                    (Role::Extractor, Role::MassStorage) => bonus += 12,
-                    (Role::Generator | Role::Hydro, Role::EnergyStorage) => bonus += 12,
-                    (Role::Factory | Role::AirFactory | Role::NavalFactory, Role::Generator | Role::Hydro) => {
-                        bonus += 10;
-                    }
-                    // Phase 126: power generators (Cores) gain extra adjacency bonus next to field nodes.
-                    (Role::Generator, Role::NetworkNode) if self.fields().is_some() => {
-                        if let Some(rule) = self.field_rule(*army)
-                            && rule.node_adj_energy_pct > 0
-                            && self.units.get(id).is_some_and(|u| u.eco[1] > 0)
-                            && self
-                                .units
-                                .get(oid)
-                                .and_then(|o| self.catalog.get(&o.type_id).map(|t| fields::field_radius_of(t, o)))
-                                .is_some_and(|r| r > 0)
+            }
+        }
+        let has_fields = self.fields().is_some();
+        let struct_ids: Vec<UnitId> = self
+            .units
+            .values()
+            .filter(|u| u.alive && u.role.is_structure() && u.carried_by.is_none())
+            .map(|u| u.id)
+            .collect();
+        let mut rof_changed: Vec<UnitId> = Vec::new();
+        for id in struct_ids {
+            let (army, role, eco1, type_id, old_rof_ppm) = {
+                let u = &self.units[&id];
+                (u.army, u.role, u.eco[1], u.type_id.clone(), u.adj.effective_rof_ppm())
+            };
+            let mut new_adj = AdjState::NEUTRAL;
+            if let Some(mut nb_ids) = neighbours.remove(&id)
+                && let Some(ut) = self.catalog.get(&type_id)
+            {
+                nb_ids.sort_unstable();
+                let givers: Vec<&UnitType> = nb_ids
+                    .iter()
+                    .filter_map(|nid| self.units.get(nid).and_then(|o| self.catalog.get(&o.type_id)))
+                    .collect();
+                new_adj = self.catalog.adjacency.compute_state(ut, &givers);
+                // Phase 126: Lattice power generators (Cores) gain extra energy production next to live field nodes.
+                if has_fields
+                    && role == Role::Generator
+                    && eco1 > 0
+                    && let Some(rule) = self.field_rule(army)
+                    && rule.node_adj_energy_pct > 0
+                {
+                    let mut node_bonus_pct = 0i64;
+                    for &nid in &nb_ids {
+                        if let Some(o) = self.units.get(&nid)
+                            && o.role == Role::NetworkNode
+                            && self.catalog.get(&o.type_id).is_some_and(|ot| fields::field_radius_of(ot, o) > 0)
                         {
-                            bonus += rule.node_adj_energy_pct;
+                            node_bonus_pct += rule.node_adj_energy_pct;
                         }
                     }
-                    _ => {}
+                    if node_bonus_pct > 0 {
+                        new_adj.energy_prod_ppm += node_bonus_pct.min(50) * 10_000;
+                    }
                 }
             }
-            if let Some(u) = self.units.get_mut(id) {
-                u.adjacency_bonus_pct = bonus.min(50);
+            if let Some(u) = self.units.get_mut(&id) {
+                u.adj = new_adj;
+                if u.adj.effective_rof_ppm() != old_rof_ppm {
+                    rof_changed.push(id);
+                }
             }
+        }
+        self.adjacency_dirty = false;
+        for id in rof_changed {
+            self.refresh_abilities(id);
         }
     }
 
@@ -7057,9 +7188,9 @@ impl Skirmish {
         }
         // Phase 124: cocoons (inert without layered units).
         self.step_cocoons();
-        if self.tick == 1 || self.tick.is_multiple_of(10) {
+        if self.adjacency_dirty {
             let _p = scope("sim.adjacency");
-            self.recompute_adjacency();
+            self.sync_adjacency();
         }
         {
             let _p = scope("sim.economy");
@@ -7068,6 +7199,7 @@ impl Skirmish {
             self.step_enhancements();
             self.step_abilities();
             self.step_silos();
+            self.step_weapon_charge();
         }
         {
             let _p = scope("sim.fields");
@@ -7079,6 +7211,10 @@ impl Skirmish {
             self.step_eng_stations();
             self.step_construction();
             self.sync_walls();
+        }
+        if self.adjacency_dirty {
+            let _p = scope("sim.adjacency");
+            self.sync_adjacency();
         }
         {
             let _p = scope("sim.layers");
@@ -7110,6 +7246,9 @@ impl Skirmish {
         for (id, p) in start {
             if let Some(u) = self.units.get_mut(&id) {
                 u.vel = (u.pos.x - p.0, u.pos.y - p.1);
+                if u.role.is_structure() && u.vel != (0, 0) {
+                    self.adjacency_dirty = true;
+                }
             }
         }
         // Phase 126: drones that stepped outside a control field lose power immediately so they
@@ -7134,6 +7273,10 @@ impl Skirmish {
         {
             let _p = scope("sim.cleanup");
             self.step_cleanup();
+        }
+        if self.adjacency_dirty {
+            let _p = scope("sim.adjacency");
+            self.sync_adjacency();
         }
         if let Some(mut m) = self.mission.take() {
             let _p = scope("sim.mission");
@@ -7185,45 +7328,94 @@ impl Skirmish {
     }
 
     fn step_income(&mut self) {
-        // Storage caps and income in one pass over the cached per-unit economy.
-        let mut caps = vec![(0i64, 0i64); self.armies.len()];
-        let mut income = vec![(0i64, 0i64); self.armies.len()];
+        // Storage caps, gross production and structure maintenance upkeep (ascending ID order).
+        let n_armies = self.armies.len();
+        let mut caps = vec![(0i64, 0i64); n_armies];
+        let mut income = vec![(0i64, 0i64); n_armies];
+        let mut maint_units: Vec<UnitId> = Vec::new();
         for u in self.units.values().filter(|u| u.alive) {
             let a = u.army as usize;
             caps[a].0 += u.eco[2];
             caps[a].1 += u.eco[3];
-            if u.eco[0] != 0 || u.eco[1] != 0 {
-                let mult = 100 + u.adjacency_bonus_pct;
-                income[a].0 += u.eco[0] * mult / 100;
-                if !self.deploy_blocks_power(u) {
-                    income[a].1 += u.eco[1] * mult / 100;
-                }
+            let has_maint = u.maint_eco[0] > 0 || u.maint_eco[1] > 0 || u.eco[0] < 0 || u.eco[1] < 0;
+            if u.eco[1] > 0 && !self.deploy_blocks_power(u) {
+                income[a].1 += AdjState::scale_prod(u.eco[1], u.adj.energy_prod_ppm);
+            }
+            if u.eco[0] > 0 && !has_maint {
+                income[a].0 += AdjState::scale_prod(u.eco[0], u.adj.mass_prod_ppm);
+            }
+            if has_maint {
+                maint_units.push(u.id);
             }
             // Phase 18: Resource Allocation enhancements.
             income[a].0 += u.enh.mass_per_tick;
             income[a].1 += u.enh.energy_per_tick;
         }
         // Phase 71: storage and income of the mission's base managers.
-        for (a, eco) in self.mission_eco.iter().enumerate().take(self.armies.len()) {
+        for (a, eco) in self.mission_eco.iter().enumerate().take(n_armies) {
             caps[a].0 += eco[2];
             caps[a].1 += eco[3];
             income[a].0 += eco[0];
             income[a].1 += eco[1];
         }
-        for (a, (m, e)) in self.armies.iter_mut().zip(caps) {
-            a.mass_cap = m;
-            a.energy_cap = e;
+        // Credit gross energy and unconditional mass income before deducting maintenance upkeep,
+        // so full storage does not clip incoming energy before paying structure upkeep.
+        for (i, a) in self.armies.iter_mut().enumerate() {
+            a.mass_cap = caps[i].0;
+            a.energy_cap = caps[i].1;
+            a.mass += income[i].0;
+            a.energy += income[i].1;
         }
-        let mut overflow = vec![(0i64, 0i64); self.armies.len()];
+        // Non-shield structure maintenance (extractors, fabricators, radar, sonar, stealth, optics).
+        for id in maint_units {
+            let (army, role, eco0, eco1, maint_m, maint_e, adj) = {
+                let u = &self.units[&id];
+                (u.army, u.role, u.eco[0], u.eco[1], u.maint_eco[0], u.maint_eco[1], u.adj)
+            };
+            let need_m = AdjState::scale_maint(maint_m + (-eco0).max(0), adj.mass_maint_ppm);
+            let need_e = AdjState::scale_maint(maint_e + (-eco1).max(0), adj.energy_maint_ppm);
+            let a = &mut self.armies[army as usize];
+            if a.mass >= need_m && a.energy >= need_e {
+                a.mass -= need_m;
+                a.energy -= need_e;
+                // `income_*` stays net of the upkeep paid (as when fabricators carried a
+                // negative `energy_per_tick`): the AI, HUD, coach and missions read it so.
+                income[army as usize].0 -= need_m;
+                income[army as usize].1 -= need_e;
+                if let Some(u) = self.units.get_mut(&id) {
+                    u.maint_stalled = false;
+                }
+                if eco0 > 0 {
+                    let prod_m = AdjState::scale_prod(eco0, adj.mass_prod_ppm);
+                    income[army as usize].0 += prod_m;
+                    a.mass += prod_m;
+                }
+            } else {
+                if let Some(u) = self.units.get_mut(&id) {
+                    u.maint_stalled = true;
+                }
+                // FA extractors scale output proportionally during energy stall; fabricators and
+                // intel structures shut off until full upkeep can be paid.
+                if role == Role::Extractor && eco0 > 0 && need_e > 0 && a.mass >= need_m {
+                    a.mass -= need_m;
+                    let paid_e = a.energy.min(need_e).max(0);
+                    a.energy -= paid_e;
+                    let full_m = AdjState::scale_prod(eco0, adj.mass_prod_ppm);
+                    let prod_m = ((full_m as i128 * paid_e as i128) / need_e as i128) as i64;
+                    income[army as usize].0 += prod_m - need_m;
+                    income[army as usize].1 -= paid_e;
+                    a.mass += prod_m;
+                }
+            }
+        }
+        let mut overflow = vec![(0i64, 0i64); n_armies];
         for (i, (a, (m, e))) in self.armies.iter_mut().zip(income).enumerate() {
             a.income_mass = m;
             a.income_energy = e;
             a.mass_from_income += m.max(0);
-            let (want_m, want_e) = (a.mass + m, a.energy + e);
-            a.mass = (a.mass + m).min(a.mass_cap.max(a.mass));
-            a.energy = (a.energy + e).min(a.energy_cap.max(a.energy));
-            a.mass = a.mass.min(a.mass_cap.max(0)).max(0);
-            a.energy = a.energy.min(a.energy_cap.max(0)).max(0);
+            let (want_m, want_e) = (a.mass, a.energy);
+            a.mass = want_m.clamp(0, a.mass_cap.max(0));
+            a.energy = want_e.clamp(0, a.energy_cap.max(0));
             overflow[i] = ((want_m - a.mass).clamp(0, m.max(0)), (want_e - a.energy).clamp(0, e.max(0)));
         }
         self.share_overflow(&overflow);
@@ -7278,9 +7470,13 @@ impl Skirmish {
         let ids: Vec<UnitId> = self.units.values().filter(|u| u.shield_max_hp > 0).map(|u| u.id).collect();
         for id in ids {
             let (army, max_sh, upkeep, on, cd) = match self.units.get(&id) {
-                Some(u) if u.alive && u.shield_max_hp > 0 => {
-                    (u.army, u.shield_max_hp, u.shield_upkeep, u.shield_on, u.shield_recharge_cd)
-                }
+                Some(u) if u.alive && u.shield_max_hp > 0 => (
+                    u.army,
+                    u.shield_max_hp,
+                    AdjState::scale_maint(u.shield_upkeep, u.adj.energy_maint_ppm),
+                    u.shield_on,
+                    u.shield_recharge_cd,
+                ),
                 _ => continue,
             };
             if !on {
@@ -7322,7 +7518,7 @@ impl Skirmish {
     fn step_silos(&mut self) {
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for id in ids {
-            let (army, missiles, progress, cm, ce, pos) = match self.units.get(&id) {
+            let (army, missiles, progress, cm, ce, pos, adj) = match self.units.get(&id) {
                 Some(u) if u.alive && u.role == Role::MissileSilo && u.silo_missiles < 4 => {
                     let t = self.catalog.get(&u.type_id);
                     (
@@ -7332,6 +7528,7 @@ impl Skirmish {
                         t.map(|x| x.missile_cost_mass).unwrap_or(250 * SCALE),
                         t.map(|x| x.missile_cost_energy).unwrap_or(5_000 * SCALE),
                         (u.pos.x, u.pos.y, u.altitude),
+                        u.adj,
                     )
                 }
                 // Phase 18: strategic missile defense builds its interceptor ammo.
@@ -7347,13 +7544,14 @@ impl Skirmish {
                         ANTI_NUKE_COST_MASS,
                         ANTI_NUKE_COST_ENERGY,
                         (u.pos.x, u.pos.y, u.altitude),
+                        u.adj,
                     )
                 }
                 _ => continue,
             };
             let _ = missiles;
-            let step_m = (cm / 150).max(SCALE);
-            let step_e = (ce / 150).max(10 * SCALE);
+            let step_m = AdjState::scale_build_step((cm / 150).max(SCALE), adj.mass_build_ppm);
+            let step_e = AdjState::scale_build_step((ce / 150).max(10 * SCALE), adj.energy_build_ppm);
             let a = &mut self.armies[army as usize];
             if a.mass >= step_m && a.energy >= step_e {
                 a.mass -= step_m;
@@ -7370,6 +7568,33 @@ impl Skirmish {
                 }
             }
         }
+    }
+
+    /// Recharges energy-hungry weapons (`EnergyRequired` / `EnergyDrainPerSecond` in FA
+    /// `defaultweapons.lua` L132-164). Fast-paths out immediately when no weapon has debt.
+    fn step_weapon_charge(&mut self) {
+        if !self.weapon_charge_active {
+            return;
+        }
+        let mut any_left = false;
+        for u in self.units.values_mut() {
+            if !u.alive || u.carried_by.is_some() {
+                continue;
+            }
+            let a = &mut self.armies[u.army as usize];
+            for w in &mut u.weapons {
+                if w.energy_debt > 0 {
+                    let rate = if w.energy_drain_per_tick > 0 { w.energy_drain_per_tick } else { w.energy_debt };
+                    let pay = w.energy_debt.min(rate).min(a.energy.max(0));
+                    a.energy -= pay;
+                    w.energy_debt -= pay;
+                    if w.energy_debt > 0 {
+                        any_left = true;
+                    }
+                }
+            }
+        }
+        self.weapon_charge_active = any_left;
     }
 
     fn new_job(
@@ -7389,12 +7614,31 @@ impl Skirmish {
         Some(BuildJob { unit_type: unit_type.to_string(), x, y, project, mass_point: mp })
     }
 
-    fn progress_job_with_rate(armies: &mut [Army], army: ArmyId, job: &mut BuildJob, effective_rate: i64) -> bool {
+    fn progress_job_with_adj(
+        armies: &mut [Army],
+        army: ArmyId,
+        job: &mut BuildJob,
+        own_rate: i64,
+        assist_rate: i64,
+        mass_ppm: i64,
+        energy_ppm: i64,
+    ) -> bool {
+        let own = own_rate.max(0);
+        let assist = assist_rate.max(0);
+        let total = (own + assist).max(1);
+        let blend = |ppm: i64| -> i64 {
+            if ppm == ADJ_PPM || assist == 0 {
+                ppm
+            } else {
+                ((own as i128 * ppm as i128 + assist as i128 * ADJ_PPM as i128 + (total as i128) / 2) / total as i128)
+                    as i64
+            }
+        };
         let saved = job.project.build_rate;
-        job.project.build_rate = effective_rate.max(1);
+        job.project.build_rate = total;
         let a = &mut armies[army as usize];
         let mut stock = (a.mass, a.energy);
-        let done = job.project.step(&mut stock);
+        let done = job.project.step_scaled(&mut stock, blend(mass_ppm), blend(energy_ppm));
         a.mass = stock.0;
         a.energy = stock.1;
         job.project.build_rate = saved;
@@ -7411,6 +7655,7 @@ impl Skirmish {
         let old_max = u.max_hp.max(1);
         let new_hp = ((u.hp as i128 * new_t.max_hp as i128) / old_max as i128).max(1).min(new_t.max_hp as i128) as i64;
         let was_immobile_struct = u.is_immobile_structure();
+        let was_struct = u.role.is_structure();
         u.type_id = new_t.id.clone();
         u.role = new_t.role;
         u.tier = new_t.tier;
@@ -7439,8 +7684,14 @@ impl Skirmish {
         u.half_extents = new_t.box_half();
         u.height = new_t.size[1].max(SCALE / 4);
         u.eco = [new_t.mass_per_tick, new_t.energy_per_tick, new_t.storage_mass, new_t.storage_energy];
+        u.maint_eco = [new_t.ext.maint_mass_per_tick, new_t.ext.maint_energy_per_tick];
+        u.maint_stalled = false;
+        u.adj = AdjState::NEUTRAL;
         if was_immobile_struct || (new_t.role.is_structure() && new_t.speed_per_tick == 0) {
             self.walls_dirty = true;
+        }
+        if was_struct || new_t.role.is_structure() {
+            self.adjacency_dirty = true;
         }
         u.vision_radius = new_t.vision_radius;
         u.radar_radius = new_t.radar_radius;
@@ -7457,6 +7708,9 @@ impl Skirmish {
         u.salv.hardpoint = 0;
         u.salv.swap = None;
         u.weapons = new_t.weapons.iter().map(WeaponState::from_type).collect();
+        if u.weapons.iter().any(|w| w.energy_debt > 0) {
+            self.weapon_charge_active = true;
+        }
         u.can_fire_aa = u.weapons.iter().any(|w| w.anti_air);
         u.can_fire_surface = u.weapons.iter().any(|w| w.anti_surface);
         let ev_pos = (u.pos.x, u.pos.y, u.altitude);
@@ -7714,7 +7968,11 @@ impl Skirmish {
         u.enh.installed.sort();
         let ev = (u.pos.x, u.pos.y, u.altitude + 2 * SCALE);
         let army = u.army;
+        let is_struct = u.role.is_structure();
         self.refresh_abilities(id);
+        if is_struct {
+            self.adjacency_dirty = true;
+        }
         self.emit_event(SimEvent::UpgradeComplete { pos: ev, army });
     }
 
@@ -7813,6 +8071,8 @@ impl Skirmish {
 
         let old_cd: Vec<u32> = u.weapons.iter().map(|w| w.cooldown).collect();
         let old_yaw: Vec<i64> = u.weapons.iter().map(|w| w.yaw).collect();
+        let old_debt: Vec<i64> = u.weapons.iter().map(|w| w.energy_debt).collect();
+        let adj_rof_ppm = u.adj.effective_rof_ppm();
         // Phase 125: modular hardpoint loadout replaces the blueprint's base weapons.
         let base_weapons: &[WeaponType] = t
             .ext
@@ -7831,10 +8091,12 @@ impl Skirmish {
                 let splash = buff_calc(w.splash_radius, on(BuffAffect::DamageRadius)).max(0);
                 let r = buff_calc(w.range, on(BuffAffect::MaxRadius)).max(0);
                 let rof_val = buff_calc(SCALE, on(BuffAffect::RateOfFire));
-                // Phase 97: rate-of-fire buffs scale the whole fire cycle (`RateOfFire` Mult
-                // 0.5 = twice as fast; never shorter than the cycle's salvo).
-                let reset = if rof_val != SCALE && rof_val > 0 {
-                    ((i64::from(w.reset) * rof_val + SCALE / 2) / SCALE)
+                // Phase 97 + FA adjacency: rate-of-fire buffs scale the whole fire cycle
+                // (`RateOfFire` Mult < 1 = faster; never shorter than the cycle's salvo).
+                let combined_rof_ppm =
+                    ((rof_val as i128 * adj_rof_ppm as i128 + (SCALE as i128) / 2) / SCALE as i128) as i64;
+                let reset = if combined_rof_ppm != ADJ_PPM && combined_rof_ppm > 0 {
+                    ((i64::from(w.reset) * combined_rof_ppm + ADJ_PPM / 2) / ADJ_PPM)
                         .max(i64::from(w.burst.last_offset()) + 1)
                         .min(i64::from(u32::MAX)) as u32
                 } else {
@@ -7847,6 +8109,7 @@ impl Skirmish {
                     cooldown: old_cd.get(i).copied().unwrap_or(0).min(reset),
                     splash_radius: splash,
                     yaw: old_yaw.get(i).copied().unwrap_or(0),
+                    energy_debt: old_debt.get(i).copied().unwrap_or(0),
                     ..WeaponState::from_type(w)
                 }
             })
@@ -7966,7 +8229,7 @@ impl Skirmish {
                     u.radius,
                     self.unit_build_stats(u),
                     u.orders.front().cloned(),
-                    u.adjacency_bonus_pct,
+                    u.adj,
                     u.silo_missiles,
                     u.type_id.clone(),
                 ),
@@ -8029,13 +8292,23 @@ impl Skirmish {
             if let Some(UnitOrder::Upgrade(target_type)) = head.as_ref()
                 && !role.is_builder()
             {
-                let upg_rate = rate.map(|r| r.0).unwrap_or(15).max(15) + assist_bonus.get(&id).copied().unwrap_or(0);
+                let own_upg_rate = rate.map(|r| r.0).unwrap_or(15).max(15);
+                let assist = assist_bonus.get(&id).copied().unwrap_or(0);
+                let upg_rate = own_upg_rate + assist;
                 if self.units[&id].build.is_none() {
                     let job = self.new_job(army, upg_rate, target_type, pos.0, pos.1, None);
                     self.units.get_mut(&id).unwrap().build = job;
                 }
                 if let Some(mut job) = self.units.get_mut(&id).unwrap().build.take() {
-                    if Self::progress_job_with_rate(&mut self.armies, army, &mut job, upg_rate) {
+                    if Self::progress_job_with_adj(
+                        &mut self.armies,
+                        army,
+                        &mut job,
+                        own_upg_rate,
+                        assist,
+                        adj.mass_build_ppm,
+                        adj.energy_build_ppm,
+                    ) {
                         let done_tid = job.unit_type.clone();
                         self.units.get_mut(&id).unwrap().orders.pop_front();
                         self.complete_upgrade(id, &done_tid);
@@ -8049,12 +8322,15 @@ impl Skirmish {
             let Some((build_rate, build_range)) = rate else {
                 continue;
             };
-            let mut assisted_rate = build_rate * (100 + adj) / 100 + assist_bonus.get(&id).copied().unwrap_or(0);
+            // FA adjacency (`EnergyActive` / `MassActive`) reduces resource cost, never build rate.
+            let mut own_rate = build_rate;
+            let mut eff_assist = assist_bonus.get(&id).copied().unwrap_or(0);
             // Phase 71: build-rate bonus of a mission base manager's army.
             if let Some(eco) = self.mission_eco.get(army as usize)
                 && eco[4] > 0
             {
-                assisted_rate = assisted_rate * eco[4] / 100;
+                own_rate = own_rate * eco[4] / 100;
+                eff_assist = eff_assist * eco[4] / 100;
             }
 
             let (mobile_factory, mobile_builder) =
@@ -8067,14 +8343,20 @@ impl Skirmish {
                 };
                 let pct = self.root_rate_pct(&self.units[&id], site);
                 if pct != 100 {
-                    assisted_rate = (assisted_rate * pct / 100).max(1);
+                    own_rate = (own_rate * pct / 100).max(1);
+                    if eff_assist > 0 {
+                        eff_assist = (eff_assist * pct / 100).max(1);
+                    }
                 }
             }
             // Phase 125: unanchored mobile crawler factories produce at their moving build rate.
             if self.salvage_active {
                 let pct = self.crawler_build_rate_pct(&self.units[&id]);
                 if pct != 100 {
-                    assisted_rate = (assisted_rate * pct / 100).max(1);
+                    own_rate = (own_rate * pct / 100).max(1);
+                    if eff_assist > 0 {
+                        eff_assist = (eff_assist * pct / 100).max(1);
+                    }
                 }
             }
             if role.is_factory() || mobile_factory {
@@ -8092,7 +8374,15 @@ impl Skirmish {
                     Some(j) => j,
                     None => continue,
                 };
-                if Self::progress_job_with_rate(&mut self.armies, army, &mut job, assisted_rate) {
+                if Self::progress_job_with_adj(
+                    &mut self.armies,
+                    army,
+                    &mut job,
+                    own_rate,
+                    eff_assist,
+                    adj.mass_build_ppm,
+                    adj.energy_build_ppm,
+                ) {
                     let half_z = self.units[&id].half_extents.1.max(radius);
                     let exit = (pos.0, (pos.1 + half_z + 2 * SCALE).min(self.size.1));
                     // Phase 18 repeat-build: the finished unit goes back to the queue's end.
@@ -8218,7 +8508,15 @@ impl Skirmish {
                         let Some(mut job) = self.units.get_mut(&id).unwrap().build.take() else {
                             continue;
                         };
-                        if Self::progress_job_with_rate(&mut self.armies, army, &mut job, assisted_rate) {
+                        if Self::progress_job_with_adj(
+                            &mut self.armies,
+                            army,
+                            &mut job,
+                            own_rate,
+                            eff_assist,
+                            adj.mass_build_ppm,
+                            adj.energy_build_ppm,
+                        ) {
                             if let Some(sid) = self.spawn_unit(army, &job.unit_type, (job.x, job.y)) {
                                 self.armies[army as usize].units_built += 1;
                                 if let Some(i) = job.mass_point {
@@ -8292,6 +8590,7 @@ impl Skirmish {
                                         self.units.get_mut(&id).unwrap().orders.pop_front();
                                         if structure {
                                             self.walls_dirty = true;
+                                            self.adjacency_dirty = true;
                                         }
                                     }
                                 }
@@ -8400,7 +8699,15 @@ impl Skirmish {
                         let Some(mut job) = self.units.get_mut(&id).unwrap().build.take() else {
                             continue;
                         };
-                        if Self::progress_job_with_rate(&mut self.armies, army, &mut job, assisted_rate) {
+                        if Self::progress_job_with_adj(
+                            &mut self.armies,
+                            army,
+                            &mut job,
+                            own_rate,
+                            eff_assist,
+                            adj.mass_build_ppm,
+                            adj.energy_build_ppm,
+                        ) {
                             self.units.get_mut(&id).unwrap().orders.pop_front();
                             self.complete_enhancement(id, &name);
                         } else {
@@ -10161,6 +10468,7 @@ impl Skirmish {
             }
             if let Some(i) = spec
                 && !i.gated
+                && !u.maint_stalled
             {
                 if i.stealth_field_radius > 0 {
                     fields.push((u.army, u.pos.x, u.pos.y, i.stealth_field_radius, false));
@@ -10176,7 +10484,7 @@ impl Skirmish {
             if enh_on && u.enh.cloak_field_radius > 0 {
                 fields.push((u.army, u.pos.x, u.pos.y, u.enh.cloak_field_radius, true));
             }
-            if u.omni_radius > 0 {
+            if u.omni_radius > 0 && !u.maint_stalled {
                 omni.push((u.army, u.pos.x, u.pos.y, u.omni_radius));
             }
         }
@@ -10653,6 +10961,9 @@ impl Skirmish {
                         continue;
                     }
                 }
+                if w.energy_debt > 0 {
+                    continue;
+                }
                 let Some((tid, tp, tr, t_alt, t_air, t_height, t_vel)) = tinfo else {
                     continue;
                 };
@@ -10705,12 +11016,23 @@ impl Skirmish {
                         let bonus = max_bonus_pct * i64::from(me.lay.field.ramp_ticks) / i64::from(ramp_ticks.max(1));
                         w.damage = w.damage * (100 + bonus) / 100;
                     }
+                    let debt = if next_idx == 0 && w.energy_required > 0 {
+                        AdjState::scale_weapon_energy(w.energy_required, self.units[&id].adj.energy_weapon_ppm)
+                    } else {
+                        0
+                    };
                     {
                         let me = self.units.get_mut(&id).unwrap();
                         me.weapons[wi].cooldown = next_cd;
                         me.weapons[wi].shot_idx = next_idx;
+                        if debt > 0 {
+                            me.weapons[wi].energy_debt = debt;
+                        }
                         me.last_shot = Some((tid, tick));
                         me.turret_yaw_mrad = yaw_mrad;
+                    }
+                    if debt > 0 {
+                        self.weapon_charge_active = true;
                     }
                     self.shots_fired += 1;
                     self.emit_event(SimEvent::WeaponFired {
@@ -10882,19 +11204,30 @@ impl Skirmish {
                     continue;
                 }
             }
-            if !w.anti_surface || w.kamikaze || w.naval_only || dist_sq(pos, g) > w.range_sq {
+            if w.energy_debt > 0 || !w.anti_surface || w.kamikaze || w.naval_only || dist_sq(pos, g) > w.range_sq {
                 continue;
             }
             let tick = self.tick;
             let (shots, next_cd, next_idx) = w.burst_next();
             w.damage *= shots;
+            let debt = if next_idx == 0 && w.energy_required > 0 {
+                AdjState::scale_weapon_energy(w.energy_required, self.units[&id].adj.energy_weapon_ppm)
+            } else {
+                0
+            };
             {
                 let me = self.units.get_mut(&id).unwrap();
                 me.weapons[wi].cooldown = next_cd;
                 me.weapons[wi].shot_idx = next_idx;
+                if debt > 0 {
+                    me.weapons[wi].energy_debt = debt;
+                }
                 me.weapons[wi].yaw = combat::atan2_mrad(g.0 - pos.0, g.1 - pos.1);
                 me.turret_yaw_mrad = me.weapons[wi].yaw;
                 me.last_shot = Some((0, tick));
+            }
+            if debt > 0 {
+                self.weapon_charge_active = true;
             }
             self.shots_fired += 1;
             let gz = self.terrain.height_at(g.0, g.1);
@@ -11642,6 +11975,7 @@ impl Skirmish {
         }
         if self.units.values().any(|u| !u.alive && u.role.is_structure()) {
             self.walls_dirty = true;
+            self.adjacency_dirty = true;
         }
         self.units.retain(|_, u| u.alive);
         let live: Vec<UnitId> = self.units.keys().copied().collect();
@@ -11782,11 +12116,21 @@ impl Skirmish {
             if let Some(j) = &u.build {
                 m(&mut h, &j.project.progress.to_le_bytes());
             }
-            for w in &u.weapons {
+            for (wi, w) in u.weapons.iter().enumerate() {
                 m(&mut h, &w.cooldown.to_le_bytes());
                 if w.shot_idx > 0 {
                     m(&mut h, &w.shot_idx.to_le_bytes());
                 }
+                if w.energy_debt > 0 {
+                    m(&mut h, b"ADJW");
+                    m(&mut h, &(wi as u32).to_le_bytes());
+                    m(&mut h, &w.energy_debt.to_le_bytes());
+                }
+            }
+            // Rules v26: FA adjacency state & maintenance stall flag.
+            u.adj.mix_hash(&mut |b| m(&mut h, b));
+            if u.maint_stalled {
+                m(&mut h, b"ADJS");
             }
             // Phase 18 state, mixed only when non-default so pre-Phase-18 hashes are kept.
             if u.carried_by.is_some()
@@ -11952,6 +12296,9 @@ pub(crate) mod tests {
                     naval_only: false,
                     sub_only: false,
                     burst: Burst::SINGLE,
+                    energy_required: 0,
+                    energy_drain_per_tick: 0,
+                    energy_charge_first: false,
                 }]
             } else {
                 vec![]
@@ -12055,11 +12402,50 @@ pub(crate) mod tests {
                 Role::NavalFactory => (12, 14),
                 _ => (1, 1),
             },
-            ext: UnitTypeExt {
-                transport_class: if matches!(role, Role::Mobile | Role::Engineer | Role::Commander) { 1 } else { 0 },
-                intercept_tactical: role == Role::MissileDefense,
-                intercept_reset: if role == Role::MissileDefense { 20 } else { 0 },
-                ..UnitTypeExt::default()
+            ext: {
+                let mut cats = Vec::new();
+                if role.is_structure() {
+                    cats.push("STRUCTURE".to_string());
+                    let sc = match role {
+                        Role::Wall | Role::PointDefense | Role::AntiAir => "SIZE4",
+                        Role::Extractor
+                        | Role::Generator
+                        | Role::MassStorage
+                        | Role::EnergyStorage
+                        | Role::Radar
+                        | Role::EngStation => "SIZE4",
+                        Role::MissileDefense => "SIZE8",
+                        Role::Hydro | Role::Shield | Role::MissileSilo | Role::AirStaging => "SIZE12",
+                        Role::Factory | Role::AirFactory | Role::Orbital => "SIZE16",
+                        Role::NavalFactory => "SIZE20",
+                        _ => "SIZE4",
+                    };
+                    cats.push(sc.to_string());
+                    if matches!(role, Role::MissileSilo | Role::MissileDefense) {
+                        cats.push("SILO".to_string());
+                    }
+                }
+                let adjacency = match role {
+                    Role::Generator => Some("T1PowerGeneratorAdjacencyBuffs".into()),
+                    Role::Hydro => Some("HydrocarbonAdjacencyBuffs".into()),
+                    Role::Extractor => Some("T1MassExtractorAdjacencyBuffs".into()),
+                    Role::MassStorage => Some("T1MassStorageAdjacencyBuffs".into()),
+                    Role::EnergyStorage => Some("T1EnergyStorageAdjacencyBuffs".into()),
+                    _ => None,
+                };
+                UnitTypeExt {
+                    transport_class: if matches!(role, Role::Mobile | Role::Engineer | Role::Commander) {
+                        1
+                    } else {
+                        0
+                    },
+                    intercept_tactical: role == Role::MissileDefense,
+                    intercept_reset: if role == Role::MissileDefense { 20 } else { 0 },
+                    categories: cats,
+                    adjacency,
+                    has_buildable_category: role.is_factory() || role.is_builder() || role == Role::EngStation,
+                    ..UnitTypeExt::default()
+                }
             },
         }
     }
@@ -12428,12 +12814,17 @@ pub(crate) mod tests {
         let mut fab = ty("RFAB3", Role::Generator, 600, 0, 0, 0);
         fab.tier = 3;
         fab.mass_per_tick = 1200;
-        fab.energy_per_tick = -350_000;
+        fab.energy_per_tick = 0;
+        fab.ext.maint_energy_per_tick = 350_000;
+        fab.ext.categories = vec!["STRUCTURE".into(), "SIZE12".into()];
+        fab.ext.adjacency = Some("T3MassFabricatorAdjacencyBuffs".into());
         fab.footprint_cells = (3, 3);
         fab.skirt_cells = (6, 6);
         fab.radius = 3 * SCALE;
         let mut pgen3 = ty("RP3", Role::Generator, 1000, 0, 0, 0);
         pgen3.tier = 3;
+        pgen3.ext.categories = vec!["STRUCTURE".into(), "SIZE16".into()];
+        pgen3.ext.adjacency = Some("T3PowerGeneratorAdjacencyBuffs".into());
         pgen3.footprint_cells = (5, 5);
         pgen3.skirt_cells = (8, 8);
         pgen3.radius = 4 * SCALE;
@@ -12483,7 +12874,7 @@ pub(crate) mod tests {
         w.run(200);
         let built_ms: Vec<&Unit> = w.units().filter(|u| u.role == Role::MassStorage).collect();
         assert_eq!(built_ms.len(), 4, "all 4 flush storages completed");
-        assert_eq!(w.unit(mex_id).unwrap().adjacency_bonus_pct, 48, "4 adjacent storages = +48%");
+        assert_eq!(w.unit(mex_id).unwrap().adj.mass_prod_ppm, 1_500_000, "4 adjacent storages = +50% (4 x +12.5%)");
 
         // T3 Mass Fabricator (6×6) ringed with T1 pgens (2×2 → 12 flush) & T3 pgens (8×8 → 4 pinwheel).
         let fab_id = w.spawn_unit(0, "RFAB3", (160 * SCALE + SCALE / 2, 160 * SCALE + SCALE / 2)).unwrap();

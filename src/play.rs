@@ -5094,6 +5094,7 @@ mod tests {
         ms.role = Role::MassStorage;
         ms.energy_per_tick = 0;
         ms.storage_mass = 500 * SCALE;
+        ms.ext.adjacency = Some("T1MassStorageAdjacencyBuffs".into());
         cat.types.insert("RMS".into(), ms);
         cat.factions[0].mass_storage = "RMS".into();
         let mut w = Skirmish::new(

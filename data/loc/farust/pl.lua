@@ -586,3 +586,16 @@ coach.sum.combat="Walka: zbudowano {b} · stracono {l} · zabójstwa {k} · masa
 coach.cannot_analyze="Nie można przeanalizować powtórki: {e}"
 coach.standalone="ANALIZA: uruchom 'farust coach {p}'"
 coach.no_replay_recorded="BRAK NAGRANEJ POWTÓRKI DO ANALIZY"
+
+-- Premie sąsiedztwa FA.
+ui.adj.label="SĄSIED."
+ui.adj.gives="Daje"
+ui.adj.gets="Otrzymuje"
+ui.adj.energy_build="E budowa"
+ui.adj.mass_build="M budowa"
+ui.adj.energy_upkeep="E utrzym."
+ui.adj.mass_upkeep="M utrzym."
+ui.adj.energy_prod="E produkcja"
+ui.adj.mass_prod="M produkcja"
+ui.adj.energy_weapon="E strzał"
+ui.adj.rof="Szybkostr."

@@ -586,3 +586,16 @@ coach.sum.combat="전투: 생산 {b} · 손실 {l} · 처치 {k} · 격파한 �
 coach.cannot_analyze="리플레이를 분석할 수 없음: {e}"
 coach.standalone="분석: 'farust coach {p}' 실행"
 coach.no_replay_recorded="분석할 리플레이가 기록되지 않음"
+
+-- FA 인접 보너스.
+ui.adj.label="인접"
+ui.adj.gives="제공"
+ui.adj.gets="받음"
+ui.adj.energy_build="에너지 건설"
+ui.adj.mass_build="질량 건설"
+ui.adj.energy_upkeep="에너지 유지"
+ui.adj.mass_upkeep="질량 유지"
+ui.adj.energy_prod="에너지 생산"
+ui.adj.mass_prod="질량 생산"
+ui.adj.energy_weapon="발사 에너지"
+ui.adj.rof="연사력"

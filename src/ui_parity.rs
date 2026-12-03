@@ -21,7 +21,10 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use crate::play::PlaySession;
 use crate::sim::{SCALE, TICK_HZ};
-use crate::skirmish::{Command, EnhancementSpec, Role, Skirmish, Unit, UnitId, UnitOrder};
+use crate::skirmish::{
+    AdjAffect, AdjLink, AdjState, Command, EnhancementSpec, Role, Skirmish, Unit, UnitId, UnitOrder,
+    unit_adjacency_links,
+};
 
 // ---------------------------------------------------------------------------
 // UI sounds
@@ -201,6 +204,11 @@ pub struct UnitEcon {
     pub mass_out: f32,
     pub energy_in: f32,
     pub energy_out: f32,
+    /// Part of `*_out` that `step_income` already nets out of `Army::income_*` (structure
+    /// maintenance actually paid), milli per tick — the top bar adds it back so its `+income`
+    /// is gross and the upkeep shows once, in `-drain`.
+    pub upkeep_mass_tick: i64,
+    pub upkeep_energy_tick: i64,
 }
 
 impl UnitEcon {
@@ -217,41 +225,67 @@ impl UnitEcon {
     }
 }
 
-/// What unit `u` produces and drains right now: blueprint production (with its adjacency
-/// bonus, as `step_income` pays it), Resource Allocation enhancements, construction /
-/// upgrade / enhancement / missile drain at its build rate, shield and ability upkeep.
+/// What unit `u` produces and drains right now: blueprint production (with FA adjacency
+/// multipliers as `step_income` pays them), maintenance upkeep (extractors, fabricators,
+/// radar / sonar / stealth / optics, shields), Resource Allocation enhancements,
+/// construction / upgrade / enhancement / silo drain (scaled by adjacency cost modifiers),
+/// and active energy-weapon recharge drain.
 pub fn unit_econ(world: &Skirmish, u: &Unit) -> UnitEcon {
     let per_s = |milli_per_tick: i64| milli_per_tick as f32 * TICK_HZ as f32 / SCALE as f32;
     let mut e = UnitEcon::default();
     if !u.alive || u.carried_by.is_some() {
         return e;
     }
-    if let Some(t) = world.catalog().get(&u.type_id) {
-        let mult = 100 + u.adjacency_bonus_pct;
-        let (m, en) = (t.mass_per_tick, t.energy_per_tick);
-        if m >= 0 {
-            e.mass_in += per_s(m * mult / 100);
-        } else {
-            e.mass_out += per_s(-m);
-        }
-        if en >= 0 {
-            e.energy_in += per_s(en * mult / 100);
-        } else {
-            e.energy_out += per_s(-en);
-        }
+    if u.eco[0] > 0 && (!u.maint_stalled || u.role == Role::Extractor) {
+        e.mass_in += per_s(AdjState::scale_prod(u.eco[0], u.adj.mass_prod_ppm));
+    }
+    if u.eco[1] > 0 {
+        e.energy_in += per_s(AdjState::scale_prod(u.eco[1], u.adj.energy_prod_ppm));
+    }
+    let maint_m = AdjState::scale_maint(u.maint_eco[0] + (-u.eco[0]).max(0), u.adj.mass_maint_ppm);
+    let maint_e = AdjState::scale_maint(u.maint_eco[1] + (-u.eco[1]).max(0), u.adj.energy_maint_ppm);
+    e.mass_out += per_s(maint_m);
+    e.energy_out += per_s(maint_e);
+    if !u.maint_stalled {
+        e.upkeep_mass_tick = maint_m;
+        e.upkeep_energy_tick = maint_e;
     }
     e.mass_in += per_s(u.enh.mass_per_tick.max(0));
     e.energy_in += per_s(u.enh.energy_per_tick.max(0));
     e.energy_out += per_s(u.enh.upkeep_per_tick.max(0));
     if u.shield_max_hp > 0 && u.shield_on {
-        e.energy_out += per_s(u.shield_upkeep.max(0));
+        e.energy_out += per_s(AdjState::scale_maint(u.shield_upkeep.max(0), u.adj.energy_maint_ppm));
     }
     if let Some(job) = &u.build
         && !u.build_paused
     {
-        let (m, en) = job.project.cost_per_step();
+        let (m, en) = job.project.cost_per_step_scaled(u.adj.mass_build_ppm, u.adj.energy_build_ppm);
         e.mass_out += per_s(m);
         e.energy_out += per_s(en);
+    }
+    if u.role == Role::MissileSilo && u.silo_missiles < 4 {
+        let t = world.catalog().get(&u.type_id);
+        let cm = t.map(|x| x.missile_cost_mass).unwrap_or(250 * SCALE);
+        let ce = t.map(|x| x.missile_cost_energy).unwrap_or(5_000 * SCALE);
+        e.mass_out += per_s(AdjState::scale_build_step((cm / 150).max(SCALE), u.adj.mass_build_ppm));
+        e.energy_out += per_s(AdjState::scale_build_step((ce / 150).max(10 * SCALE), u.adj.energy_build_ppm));
+    } else if u.role == Role::MissileDefense
+        && world.catalog().get(&u.type_id).is_some_and(|t| t.ext.ammo_cap > u.silo_missiles)
+    {
+        e.mass_out += per_s(AdjState::scale_build_step(
+            (crate::skirmish::ANTI_NUKE_COST_MASS / 150).max(SCALE),
+            u.adj.mass_build_ppm,
+        ));
+        e.energy_out += per_s(AdjState::scale_build_step(
+            (crate::skirmish::ANTI_NUKE_COST_ENERGY / 150).max(10 * SCALE),
+            u.adj.energy_build_ppm,
+        ));
+    }
+    for w in &u.weapons {
+        if w.energy_debt > 0 {
+            let rate = if w.energy_drain_per_tick > 0 { w.energy_drain_per_tick } else { w.energy_debt };
+            e.energy_out += per_s(w.energy_debt.min(rate));
+        }
     }
     e
 }
@@ -265,6 +299,8 @@ pub fn army_econ(world: &Skirmish, army: crate::skirmish::ArmyId) -> UnitEcon {
         t.mass_out += e.mass_out;
         t.energy_in += e.energy_in;
         t.energy_out += e.energy_out;
+        t.upkeep_mass_tick += e.upkeep_mass_tick;
+        t.upkeep_energy_tick += e.upkeep_energy_tick;
     }
     t
 }
@@ -273,6 +309,97 @@ pub fn army_econ(world: &Skirmish, army: crate::skirmish::ArmyId) -> UnitEcon {
 pub fn ui_clock_secs() -> f32 {
     static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f32()
+}
+
+/// Localized short label for one FA adjacency affect kind.
+pub fn adj_affect_label(affect: AdjAffect) -> String {
+    match affect {
+        AdjAffect::EnergyActive => crate::loc::tr("ui.adj.energy_build", "E build"),
+        AdjAffect::MassActive => crate::loc::tr("ui.adj.mass_build", "M build"),
+        AdjAffect::EnergyMaintenance => crate::loc::tr("ui.adj.energy_upkeep", "E upkeep"),
+        AdjAffect::MassMaintenance => crate::loc::tr("ui.adj.mass_upkeep", "M upkeep"),
+        AdjAffect::EnergyProduction => crate::loc::tr("ui.adj.energy_prod", "E output"),
+        AdjAffect::MassProduction => crate::loc::tr("ui.adj.mass_prod", "M output"),
+        AdjAffect::EnergyWeapon => crate::loc::tr("ui.adj.energy_weapon", "E shot"),
+        AdjAffect::RateOfFire => crate::loc::tr("ui.adj.rof", "RoF"),
+    }
+}
+
+/// Formats one signed PPM delta for display (e.g. `"-25% E build"`, `"+50% M output"`, `"+7.5% RoF"`).
+pub fn fmt_adj_delta(affect: AdjAffect, delta_ppm: i64) -> String {
+    // RateOfFire negative delay = faster firing rate (display with '+' so players see a bonus).
+    let display_ppm = if affect == AdjAffect::RateOfFire { -delta_ppm } else { delta_ppm };
+    let sign = if display_ppm < 0 { "-" } else { "+" };
+    // Hundredths of a percent, rounded half up in integers (6.25 %, 1.56 %, 12.5 %, 50 %).
+    let h = (display_ppm.abs() + 50) / 100;
+    let num = if h % 100 == 0 {
+        format!("{}", h / 100)
+    } else if h % 10 == 0 {
+        format!("{}.{}", h / 100, (h % 100) / 10)
+    } else {
+        format!("{}.{:02}", h / 100, h % 100)
+    };
+    format!("{sign}{num}% {}", adj_affect_label(affect))
+}
+
+/// Compact localized summary of active adjacency bonuses on a selected/hovered structure.
+pub fn format_unit_adj_line(adj: &AdjState, links: &[AdjLink]) -> String {
+    let mut incoming: Vec<String> = Vec::new();
+    for affect in AdjAffect::ALL {
+        let delta = adj.get(affect) - crate::skirmish::ADJ_PPM;
+        if delta != 0 {
+            incoming.push(fmt_adj_delta(affect, delta));
+        }
+    }
+    let mut out_totals: BTreeMap<AdjAffect, i64> = BTreeMap::new();
+    for link in links.iter().filter(|l| !l.incoming) {
+        for eff in &link.effects {
+            *out_totals.entry(eff.affect).or_insert(0) += eff.delta_ppm;
+        }
+    }
+    let outgoing: Vec<String> =
+        out_totals.into_iter().filter(|&(_, d)| d != 0).map(|(a, d)| fmt_adj_delta(a, d)).collect();
+    if incoming.is_empty() && outgoing.is_empty() {
+        return String::new();
+    }
+    let lbl = crate::loc::tr("ui.adj.label", "ADJ");
+    let mut parts = Vec::new();
+    if !incoming.is_empty() {
+        parts.push(incoming.join(", "));
+    }
+    if !outgoing.is_empty() {
+        let gives = crate::loc::tr("ui.adj.gives", "Gives");
+        parts.push(format!("{gives} {}", outgoing.join(", ")));
+    }
+    format!("{lbl}: {}", parts.join(" | "))
+}
+
+/// Compact localized summary of adjacency bonuses a candidate build placement would give/receive.
+pub fn format_build_adj_preview(links: &[AdjLink]) -> String {
+    let mut in_totals: BTreeMap<AdjAffect, i64> = BTreeMap::new();
+    let mut out_totals: BTreeMap<AdjAffect, i64> = BTreeMap::new();
+    for link in links {
+        let map = if link.incoming { &mut in_totals } else { &mut out_totals };
+        for eff in &link.effects {
+            *map.entry(eff.affect).or_insert(0) += eff.delta_ppm;
+        }
+    }
+    let inc: Vec<String> = in_totals.into_iter().filter(|&(_, d)| d != 0).map(|(a, d)| fmt_adj_delta(a, d)).collect();
+    let out: Vec<String> = out_totals.into_iter().filter(|&(_, d)| d != 0).map(|(a, d)| fmt_adj_delta(a, d)).collect();
+    if inc.is_empty() && out.is_empty() {
+        return String::new();
+    }
+    let lbl = crate::loc::tr("ui.adj.label", "ADJ");
+    let mut parts = Vec::new();
+    if !inc.is_empty() {
+        let gets = crate::loc::tr("ui.adj.gets", "Gets");
+        parts.push(format!("{gets} {}", inc.join(", ")));
+    }
+    if !out.is_empty() {
+        let gives = crate::loc::tr("ui.adj.gives", "Gives");
+        parts.push(format!("{gives} {}", out.join(", ")));
+    }
+    format!("{lbl}: {}", parts.join(" / "))
 }
 
 /// `"+5.0"` / `"-12"` style rate text (one decimal below 10).
@@ -345,6 +472,10 @@ pub struct UnitView {
     /// Top speed (world units / s; 0 for structures).
     pub speed: f32,
     pub econ: UnitEcon,
+    /// Localized summary of active FA adjacency bonuses (`""` when neutral with no links).
+    pub adj_line: String,
+    /// Active touching-neighbour adjacency links (incoming and outgoing).
+    pub adj_links: Vec<AdjLink>,
     /// `(kind, target display name, per-mille)`.
     pub progress: Option<(ProgressKind, String, i64)>,
     pub slots: Vec<SlotView>,
@@ -446,7 +577,7 @@ impl UnitView {
         if u.cloaked {
             flags.push("CLOAKED".to_string());
         }
-        if u.enh.stalled {
+        if u.enh.stalled || u.maint_stalled {
             flags.push("NO POWER".to_string());
         }
         if u.repeat_queue {
@@ -478,6 +609,8 @@ impl UnitView {
         let hold_cap = world.unit_hold_cap(u);
         let hold = (hold_cap > 0).then_some((u.salv.hold, hold_cap));
         let missiles = (u.role == Role::MissileSilo || u.enh.missile.is_some()).then_some(u.silo_missiles);
+        let adj_links = unit_adjacency_links(world, id);
+        let adj_line = format_unit_adj_line(&u.adj, &adj_links);
         Some(Self {
             id,
             type_id: u.type_id.clone(),
@@ -499,6 +632,8 @@ impl UnitView {
             range: u.max_range as f32 / SCALE as f32,
             speed: if u.speed > 0 { u.speed as f32 * TICK_HZ as f32 / SCALE as f32 } else { 0.0 },
             econ: unit_econ(world, u),
+            adj_line,
+            adj_links,
             progress,
             slots,
             flags,
@@ -1541,5 +1676,58 @@ mod tests {
         }
         assert_eq!(UiSound::CommIn(Some(CommFaction::Cybran)).cue(), "UI_Comm_CYB_In");
         assert_eq!(UiSound::CommOut(None).cue(), "UI_Comm_UEF_Out");
+    }
+
+    #[test]
+    fn unit_view_and_econ_reflect_fa_adjacency_bonuses() {
+        use crate::pathfinding::PathGrid;
+        use crate::skirmish::{ArmySetup, Skirmish};
+
+        let mut cat = crate::skirmish::tests::test_catalog();
+        let mut ms = cat.get("RP").unwrap().clone();
+        ms.id = "RMS".into();
+        ms.role = Role::MassStorage;
+        ms.energy_per_tick = 0;
+        ms.storage_mass = 500 * SCALE;
+        ms.ext.adjacency = Some("T1MassStorageAdjacencyBuffs".into());
+        cat.types.insert("RMS".into(), ms);
+
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            404,
+        )
+        .unwrap();
+        let c = (120 * SCALE + SCALE / 2, 120 * SCALE + SCALE / 2);
+        let fac = w.spawn_unit(0, "RF", c).unwrap();
+        let pgen_slots: Vec<(i64, i64)> = w.adjacency_ring_slots(fac, "RP").into_iter().map(|(p, _)| p).collect();
+        for p in pgen_slots.iter().take(4) {
+            w.spawn_unit(0, "RP", *p).unwrap();
+        }
+        let mex = w.spawn_unit(0, "RM", (160 * SCALE + SCALE / 2, 120 * SCALE + SCALE / 2)).unwrap();
+        for (p, _) in w.adjacency_ring_slots(mex, "RMS") {
+            w.spawn_unit(0, "RMS", p).unwrap();
+        }
+        w.step();
+
+        // Start a build on the factory and verify UnitEcon shows adjacency-reduced energy drain!
+        assert!(w.apply_command_direct(0, Command::Produce { factory: fac, unit_type: "RT".into(), count: 1 }));
+        w.step();
+        let fv = UnitView::of(&w, fac, 1, None).unwrap();
+        // Base tank E drain at rate 20 over work 200 (10 ticks): 25 E/tick = 250 E/s; -6.25% => 234.375 E/s.
+        assert!((fv.econ.energy_out - 234.375).abs() < 0.2, "factory E drain reduced: {}", fv.econ.energy_out);
+        assert!(fv.adj_line.contains("-6.25%"), "factory adj line shows E build discount: {}", fv.adj_line);
+        assert_eq!(fv.adj_links.len(), 4);
+
+        // Mex + 4 Mass Storages shows +50% M output and 3.0 M/s!
+        let mv = UnitView::of(&w, mex, 1, None).unwrap();
+        assert!((mv.econ.mass_in - 3.0).abs() < 0.01, "mex +50% mass output: {}", mv.econ.mass_in);
+        assert!(mv.adj_line.contains("+50%"), "mex adj line shows +50%: {}", mv.adj_line);
     }
 }

@@ -586,3 +586,16 @@ coach.sum.combat="战斗：建造 {b} · 损失 {l} · 击杀 {k} · 击毁军�
 coach.cannot_analyze="无法分析录像：{e}"
 coach.standalone="分析：运行 'farust coach {p}'"
 coach.no_replay_recorded="没有可供分析的录像"
+
+-- FA 邻接加成。
+ui.adj.label="邻接"
+ui.adj.gives="提供"
+ui.adj.gets="获得"
+ui.adj.energy_build="能量建造"
+ui.adj.mass_build="质量建造"
+ui.adj.energy_upkeep="能量维护"
+ui.adj.mass_upkeep="质量维护"
+ui.adj.energy_prod="能量产出"
+ui.adj.mass_prod="质量产出"
+ui.adj.energy_weapon="射击耗能"
+ui.adj.rof="射速"

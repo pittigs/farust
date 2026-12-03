@@ -586,3 +586,16 @@ coach.sum.combat="Бой: построено {b} · потеряно {l} · уб
 coach.cannot_analyze="Не удаётся проанализировать запись: {e}"
 coach.standalone="АНАЛИЗ: запустите 'farust coach {p}'"
 coach.no_replay_recorded="НЕТ ЗАПИСИ МАТЧА ДЛЯ АНАЛИЗА"
+
+-- Бонусы соседства FA.
+ui.adj.label="СОСЕД."
+ui.adj.gives="Даёт"
+ui.adj.gets="Получает"
+ui.adj.energy_build="Э стройка"
+ui.adj.mass_build="М стройка"
+ui.adj.energy_upkeep="Э содерж."
+ui.adj.mass_upkeep="М содерж."
+ui.adj.energy_prod="Э выработка"
+ui.adj.mass_prod="М добыча"
+ui.adj.energy_weapon="Э выстрел"
+ui.adj.rof="Скоростр."
