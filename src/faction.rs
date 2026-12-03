@@ -165,6 +165,21 @@ pub struct AiReact {
     pub knobs: Vec<(String, i64)>,
 }
 
+/// Phase 127 AI table for control-field factions (see [`FactionDef::field_ai`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldAi {
+    /// Mass income (per second) before engineers push static nodes over the extractors.
+    pub eco_node_min_income: i64,
+    /// Static nodes kept per extractor (percent; the Phase 126 rule is one per two + 2).
+    pub eco_nodes_per_mex_pct: i64,
+}
+
+impl Default for FieldAi {
+    fn default() -> Self {
+        Self { eco_node_min_income: 0, eco_nodes_per_mex_pct: 50 }
+    }
+}
+
 /// Phase 124 biomass rule (Verdant Bloom): ground layer spread by blueprint
 /// `FactionLayers.BiomassRadius` sources. Own units on it regenerate, enemies are slowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -657,6 +672,10 @@ pub struct FactionDef {
     /// the enemy's faction key; later rules win). Empty for the FA factions.
     pub ai_profile: Vec<(String, i64)>,
     pub ai_react: Vec<AiReact>,
+    /// Phase 127: `Ai.Fields = { EcoNodeMinIncome, EcoNodesPerMexPct }` — when a control-field
+    /// faction's engineers start pushing static nodes over its extractors, and how many (defaults
+    /// 0 / 50: the Phase 126 behaviour).
+    pub field_ai: FieldAi,
     /// FNV-1a of the definition's source (and its mod's content hash).
     pub content_hash: u64,
 }
@@ -1201,6 +1220,22 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
             .collect::<Result<Vec<_>, String>>()?,
         None => Vec::new(),
     };
+    let field_ai = match ai.and_then(|a| a.get("Fields")) {
+        Some(t) => {
+            let d = FieldAi::default();
+            FieldAi {
+                eco_node_min_income: t
+                    .get_f64("EcoNodeMinIncome")
+                    .map(|v| v.clamp(0.0, 10_000.0) as i64)
+                    .unwrap_or(d.eco_node_min_income),
+                eco_nodes_per_mex_pct: t
+                    .get_f64("EcoNodesPerMexPct")
+                    .map(|v| v.clamp(0.0, 400.0) as i64)
+                    .unwrap_or(d.eco_nodes_per_mex_pct),
+            }
+        }
+        None => FieldAi::default(),
+    };
     let opening_factory = match ai.and_then(|a| a.get("OpeningFactory")) {
         Some(l) => l.string_list().iter().map(|s| parse_factory_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
         None => base.map(|b| b.opening_factory.clone()).unwrap_or_default(),
@@ -1244,6 +1279,7 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         adjacency_fill,
         ai_profile,
         ai_react,
+        field_ai,
         content_hash: h,
     })
 }
