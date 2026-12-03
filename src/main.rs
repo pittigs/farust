@@ -118,6 +118,7 @@ mod steam_net;
 mod strategic_icons;
 mod templates;
 mod terrain;
+mod terrain_audit;
 mod transmission;
 mod ttf;
 mod udp_transport;
@@ -180,6 +181,9 @@ fn print_usage() {
     eprintln!("  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)");
     eprintln!(
         "  farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH] [--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey]   (Phase 140: unit vs terrain / army A vs B contrast)"
+    );
+    eprintln!(
+        "  farust terrain-audit [GAME_DIR] [--json] [--maps ID,..|all] [--snapshots DIR]   (Phase 146: lit terrain vs FA terrain.fx formula, per stock map)"
     );
     eprintln!("  farust version                                    (build, rules & protocol versions)");
     eprintln!("  farust platform                                   (OS dirs + Forged Alliance install discovery)");
@@ -535,6 +539,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "gamepad" => gamepad::cmd_gamepad(args),
         "colorblind-audit" => colorblind::cmd_colorblind_audit(args),
         "readability-audit" => readability::cmd_readability_audit(args),
+        "terrain-audit" => terrain_audit::cmd_terrain_audit(args),
         "ground-audit" => ground_audit::cmd_ground_audit(args),
         "mods" => mods::cmd_mods(args),
         "mod" => mod_index::cmd_mod(args),

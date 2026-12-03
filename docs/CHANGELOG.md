@@ -17,6 +17,22 @@ of every phase are in `docs/PLAN.md`.
   1440p/4K, and the queue strip merged onto the construction panel;
   pause/chat/objectives now use the HUD TrueType font and FA's
   objectives position. `docs/HUD-ISSUES.md`: 38 rows, 34 fixed.
+- **Phase 146: terrain lighting & map look** (render only; no sim, replay or protocol
+  change). The terrain now uses FA's own terrain lighting (`effects/terrain.fx`
+  `CalculateLighting` / `TerrainAlbedoXP`, the `ComputeLight` shape of
+  `effects/mesh.fx`) with the map's `SunColor` / `SunAmbience` / `ShadowFillColor` /
+  `LightingMultiplier` / `SpecularColor`, evaluated in gamma space like the units
+  (previously a linear-space ambient + sun approximation that crushed dark maps to
+  black). Layer blending follows the technique the map names (`TTerrain` /
+  `TTerrainGlow`: 4 strata; `TTerrainXP`: 8), FA's `saturate(mask * 2 - 1)` mask
+  weights, one texture tile per `.scmap` scale in world units (was scale × 2.4),
+  the upper layer lerped by its alpha, and gamma-space texture filtering; terrain
+  decals and the baked / procedural fallback use the same light. New
+  `farust terrain-audit` compares every stock map's lit terrain at the start
+  camera against FA's formula: 61/61 within the documented ±0.09 mean-luminance
+  tolerance (pre-change shader: 43/61 under the same audit). Snapshots:
+  `docs/phase146/`.
+
 - **Phase 142: in-game HUD II** (UI only; no sim, replay or protocol change).
   New issue list `docs/HUD-ISSUES.md` (35 rows against FA's layout Lua and
   panel textures: 27 fixed, 3 waived, 5 open for the owner). Panels now use

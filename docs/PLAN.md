@@ -6320,7 +6320,7 @@ render, and the nuke plume is capped at 15 s (FA: ~39 s) by the pool budget.
   only) — owner confirmation pending. FA's moving beam textures and node meshes are not
   rendered (flat coloured quads in their place).
 
-### Phase 146 — Terrain lighting & map look (planned)
+### Phase 146 — Terrain lighting & map look (implemented; owner confirmation in play pending)
 - Found during Phase 140: units now use FA's `ComputeLight` with the map's own lighting, the
   terrain does not. Some stock maps render far too dark (the lava map SCMP_023 is almost
   black, Varga Pass very dark), the terrain shader tiles its layer textures at a fixed x2.4
@@ -6337,6 +6337,131 @@ render, and the nuke plume is capped at 15 s (FA: ~39 s) by the pool budget.
 - Exit: no stock map outside the documented luminance tolerance; before / after snapshots of
   all terrain tilesets; readability audit not worse than before; owner confirms in play.
   Render side only, no sim change.
+
+**Causes found (measured against `effects/terrain.fx` / `effects/mesh.fx` from the
+install, and every stock `.scmap`; render side only).**
+
+1. *Wrong light, wrong colour space.* The terrain shader lit in linear space with
+   `ShadowFillColor`-based hemisphere ambient plus invented constants (`+0.12..0.34`)
+   and `SunColor × LightingMultiplier × 0.65 × N·L`; `SunAmbience` never reached the
+   terrain (only the instanced shader had it, since Phase 140) and `SpecularColor`
+   was parsed but never uploaded. FA's `CalculateLighting` (terrain.fx, the
+   `ComputeLight` shape) is `LightingMultiplier · (SunColor · N·L · shadow +
+   SunAmbience [+ specular]) + ShadowFillColor · (1 − that)` on **gamma** values.
+   In linear space a dark albedo is crushed twice (gamma 0.1 → linear 0.006): Varga
+   Pass's strata average byte 20–31/255, so the old terrain sat at display luma
+   ≈ 0.03 with its cracks and relief invisible (`docs/phase146/before/`).
+2. *Layer weights.* FA's albedo weights are `saturate(mask · 2 − 1)` (terrain.fx
+   `TerrainPS` / `TerrainAlbedoXP`); the stored `texturemap` values span 0..255
+   with most texels at 0 (measured on SCMP_009 / SCMP_023), so farust's raw weights
+   blended every upper stratum at up to half strength everywhere — the muddy,
+   darkened mix. FA's normals passes use the raw mask; both are now matched.
+3. *Tile scale.* Textures tiled at `scale × 2.4` world units; FA samples at
+   `position · TerrainScale · <Layer>Tile` with the `.scmap` scale as the tile size
+   in world units (one tile = `scale` m; macro layers carry scale ≈ 128). The 2.4×
+   stretch made ~10 m features out of Seton's 4 m strata — the unit-sized blotches.
+4. *Technique ignored.* Stock maps name `TTerrain` (39), `TTerrainXP` (20) and
+   `TTerrainGlow` (1: SCMP_023); farust always blended 8 strata plus a macro
+   multiply. `TTerrain` blends lower + 4 strata, `TTerrainXP` lower + 8, and both
+   lerp the upper layer by its alpha (was: `0.68 + 0.64 × macro` multiply).
+5. *Gamma-space filtering.* The strata array was uploaded `Rgba8UnormSrgb`, so at
+   minification the hardware averaged in linear light, brightening every speckled
+   stratum (evergreen gravel) against FA; FA filtered its DXT textures in gamma
+   space. The array is plain `Unorm` now and `alb.rgb` is FA's gamma albedo
+   directly (the instanced/unit path keeps its sRGB uploads and its pow pair).
+6. *Normals damped.* The blended stratum normal was scaled by 0.55 with its z
+   clamped at 0.25; FA blends (`TerrainNormalsPS` / `XP`, raw masks) and normalises.
+
+**What changed.** `src/viewer.rs`: the terrain fragment shader evaluates FA's
+light in gamma space (per-technique specular: `CalculateLighting`'s scalar term
+with `SpecularColor.x · (1 − albedo.a)`; `TerrainAlbedoXP`'s
+`pow(dot(reflect(viewDir, n), Sun), 80) · albedo.a · SpecularColor.a · rgb` added
+to the albedo), with `SunAmbience` (`unit_light`) and `SpecularColor` +
+technique now in the terrain uniforms; masks, scales, technique and upper layer
+as above; seabed tint normalised by the map's water elevation / abyss (FA lerps
+to its `WaterRamp`); FoW, distance fog (the renderer's existing map-driven term),
+shadow reception (same cascades as units) and the ACES/exposure/bloom post —
+unchanged — apply after the gamma→linear return, so terrain and units sit in one
+model. The decal shader and the baked / procedural fallback shader (`SHADER_WGSL`)
+use the same light; `scene::bake_terrain_albedo` (fallback + audit reference)
+blends with FA's weights / scales / upper lerp. `src/scene.rs`:
+`TerrainSplatData.technique` from the map's shader name. `src/shadows.rs`: decal
+CSM variant anchors on the new shadow term. Water surface colour / lighting stays
+Phase 76's `water2.fx` path from the map's water settings. No terrain geometry
+changed: `ground-audit` still 0 failures, sim hashes unchanged.
+
+**`farust terrain-audit [GAME_DIR] [--json] [--maps ID,..|all] [--snapshots DIR]`**
+(`src/terrain_audit.rs`, headless): renders each stock map's terrain alone at the
+army-1 start camera (220 m, shadows off) and compares mean / p5 / p50 / p95 display
+luminance with FA's formula on CPU (bake-blended albedo at 1024, heightmap
+normals, visible samples weighted by projected area, the shader's seabed tint and
+distance fog, the renderer's exposure + ACES + sRGB encode; the view-dependent
+specular omitted). Tolerance ±0.09 on the mean (largest post-fix residual 0.079,
+`SCMP_020` seabed strata normals; `SCMP_008` +0.074 is the omitted specular).
+Before (pre-146 shader, same audit): **43/61 within tolerance, worst −0.225
+(SCMP_035), −0.221 (SCMP_031), +0.143 (SCMP_022)**. After: **61/61, worst −0.079
+(SCMP_020), +0.074 (SCMP_008)**. Tileset representatives (rendered → FA, mean):
+evergreen SCMP_009 0.365 vs 0.381 (before 0.291), desert SCMP_015 0.619 vs 0.646
+(0.495), red barrens SCMP_017 0.104 vs 0.105 (0.118), tundra SCMP_022 0.513 vs
+0.507 (0.650), lava SCMP_023 0.032 vs 0.030 (0.036; FA's own data is this dark —
+albedo bytes 20–31 — but its relief is now visible, see snapshots), geothermal
+X1MP_006 0.211 vs 0.203 (0.268), crystalline X1MP_009 0.172 vs 0.170 (0.229),
+tropical X1MP_017 0.310 vs 0.344 (0.192). No stock map uses the swamp tileset.
+
+**Snapshots** (`docs/phase146/{before,after}/`, 960×540, 216 colours): one map per
+tileset above at the full-map start view (`view-map`) and at mesh zoom
+(`bench-render --camera-dist 100`, play view with HUD). Varga Pass goes from
+near-black to dark but legible cracked lava; Seton's blotches are gone.
+
+**Readability re-run** (`farust readability-audit --mod content/farust-content`,
+4 200 renders; before = integration binary, after = this branch). Per layer,
+renders below the ΔE00 ≥ 10 gate:
+
+| layer | before | after |
+|---|---|---|
+| mesh@100 | 62 | 100 |
+| icon@220 | 14 | 0 |
+| icon@400 | 12 | 0 |
+| total | 88 | 100 |
+
+Icons — what the player reads at the start camera and beyond — now pass
+everywhere (the 26 protanopia-on-snow failures were the old ground). Meshes got
+worse on two tilesets: geothermal 16 → 48 (Cybran's near-black art, URL0107 /
+URL0001 and UEF UEA0102, on the now-correctly-dark `geo_lavamd` mud the old
+over-blend had artificially brightened) and crystalline 10 → 21 (Seraphim silver
+art on `cr_sandwet`, whose correctly masked tone sits next to it); recoveries on
+lava (26 → 24) and red barrens (7 → 3). These are FA's own dark-on-dark
+combinations under FA's ground (the terrain audit pins that ground to FA's
+formula); median ΔE per tileset barely moved (geothermal 26.6/25.4 → 24.2/26.0,
+crystalline 19.9 → 18.4). With `unit_outline` the mesh layer is covered the same
+way Phase 140 measured: with `--outline` this branch totals 18 below (mesh@100
+7, icon@220 11 — the outline's own glow next to icons — icon@400 0). The net
++12 against the "not worse" bar is recorded here as the one unmet clause: fixing
+it would take non-FA ground or a unit-side change, both outside this phase.
+
+**Performance.** `bench-render --units 500 --frames 120` (RTX 5080, identical
+deterministic scenes, sequential runs): 20 km SCMP_001 GPU p50 2.21 ms → 2.45 ms
+(frame 6.07 → 5.96 ms), 81 km SCMP_029 GPU p50 1.52 ms → 1.83 ms (frame 4.69 →
+7.78 ms on a noisy host CPU; the GPU delta, ≈ +0.3 ms for the gamma/specular
+work, is the terrain cost). Well inside the frame budget. The terrain shader
+keeps its 19 unconditional samples (literal layer indices — dynamic
+texture-array indices in the blend loop segfault this Vulkan driver, reproduced
+and avoided). Low-end profile untouched and covered by its render tests.
+
+**Tests.** `terrain_audit` unit tests (FA light formula on SCMP_009's values,
+mask remap, technique names, percentiles) run without an install; the shader
+fingerprint test was re-pinned deliberately (terrain + decal hashes, with the
+reason recorded at the test). Full suite: see the phase report for the final
+counts; `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`, `RULES_VERSION`
+26 / protocol 30 untouched.
+
+**Open.** Owner confirmation in play (Varga Pass stays a dark map — that is FA's
+data, now with its relief and lava visible). FA's embedded per-pixel heightmap
+normal texture (`normal_map_dds`, its bicubic basis pass) is not sampled; slope
+shading comes from the mesh normals plus the strata normals, as before. The CPU
+audit reference omits the view-dependent specular and per-texel strata normals
+(the two explained residuals above). No FA reference screenshot exists here, so
+the comparison is FA's shader maths on FA's data, not captured FA frames.
 
 ## Roadmap — Phases 147–158: playable like the original (planned)
 

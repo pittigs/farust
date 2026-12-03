@@ -553,12 +553,7 @@ pub(crate) fn instanced_variant(old: &str) -> String {
 pub(crate) fn decal_variant(old: &str) -> String {
     let anchor = "@group(0) @binding(2) var s_albedo: sampler;\n";
     let s = replace_once(old, anchor, &format!("{anchor}{CSM_WGSL}"), "decal bindings");
-    replace_once(
-        &s,
-        "let sun = u.sun_color.rgb * (u.sun_dir.w * 0.55) * ndotl;",
-        "let sun = u.sun_color.rgb * (u.sun_dir.w * 0.55) * ndotl * sample_shadow_csm(in.world_pos, n);",
-        "decal sun term",
-    )
+    replace_once(&s, "let shadow = 1.0;", "let shadow = sample_shadow_csm(in.world_pos, n);", "decal shadow term")
 }
 
 /// Depth-only caster shaders: skinned instances (`vs_inst`, alpha-tested `fs_cutout`) and
