@@ -1465,6 +1465,9 @@ pub struct UnitType {
     /// Footprint half-size (milli) and render size (milli).
     pub radius: i64,
     pub size: [i64; 3],
+    /// Phase 143: FA selection size (milli, X/Z): blueprint `SelectionSizeX/Z`, falling
+    /// back to `SizeX/Z`. UI picking only; the sim never reads it.
+    pub selection_size: [i64; 2],
     /// Phase 60: FA grid footprint (`Footprint.SizeX/SizeZ`, cells >= 1) controlling odd/even
     /// grid snapping (odd → cell centre `.5`, even → cell corner `.0`).
     pub footprint_cells: (u32, u32),
@@ -1834,6 +1837,10 @@ impl UnitType {
             intercept_radius,
             radius: q(half).max(SCALE / 4),
             size: [q(size_x), q(size_y), q(size_z)],
+            selection_size: [
+                q(root.get_f64("SelectionSizeX").filter(|v| *v >= 0.05).unwrap_or(size_x)),
+                q(root.get_f64("SelectionSizeZ").filter(|v| *v >= 0.05).unwrap_or(size_z)),
+            ],
             footprint_cells,
             skirt_cells,
             ext,
@@ -12376,6 +12383,7 @@ pub(crate) mod tests {
                 _ => SCALE / 2,
             },
             size: [SCALE; 3],
+            selection_size: [SCALE; 2],
             footprint_cells: match role {
                 Role::Wall
                 | Role::PointDefense

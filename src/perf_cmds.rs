@@ -1332,6 +1332,7 @@ pub fn synthetic_probe_map_and_catalog() -> (MapContext, Catalog) {
         footprint_cells: if role.is_structure() { (6, 6) } else { (1, 1) },
         skirt_cells: if role.is_structure() { (6, 6) } else { (1, 1) },
         size: [SCALE; 3],
+            selection_size: [SCALE; 2],
         ext: UnitTypeExt { transport_class: if role.is_structure() { 0 } else { 1 }, ..UnitTypeExt::default() },
     };
 

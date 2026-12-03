@@ -996,6 +996,9 @@ impl PlaySession {
         self.pending.reconcile(&self.world, false, now);
     }
 
+    /// World-space pick retained for headless callers; the windowed path uses the
+    /// Phase 143 screen-space pick (`controls::pick_unit_screen`).
+    #[allow(dead_code)]
     pub fn select_at(&mut self, world_xz: (i64, i64), additive: bool, pick_radius: i64) {
         let hit = self.world.unit_at(world_xz, pick_radius, Some(self.human_army), None);
         if !additive {
@@ -1009,7 +1012,28 @@ impl PlaySession {
     }
 
     pub fn select_box(&mut self, a: (i64, i64), b: (i64, i64), additive: bool) {
-        let mut hits = self.world.units_in_rect(self.human_army, a, b);
+        // Phase 143: a unit is caught when any part of its selection volume overlaps
+        // the box (FA), not only its centre.
+        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+        let mut hits: Vec<UnitId> = self
+            .world
+            .units()
+            .filter(|u| u.army == self.human_army && u.carried_by.is_none())
+            .filter(|u| {
+                let (hx, hz) = if u.role.is_structure() {
+                    u.half_extents
+                } else {
+                    self.world
+                        .catalog()
+                        .get(&u.type_id)
+                        .map(|t| (t.selection_size[0] / 2, t.selection_size[1] / 2))
+                        .unwrap_or((u.radius, u.radius))
+                };
+                u.pos.x + hx >= x0 && u.pos.x - hx <= x1 && u.pos.y + hz >= y0 && u.pos.y - hz <= y1
+            })
+            .map(|u| u.id)
+            .collect();
         let has_mobile_or_acu = hits.iter().any(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
         if has_mobile_or_acu {
             hits.retain(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
@@ -3525,6 +3549,43 @@ impl PlayApp {
                 self.session.select_army();
                 ui_changed = true;
             }
+            // Phase 143: FA selection keys.
+            KA::SelectEngineers => {
+                self.session.select_engineers(shift);
+                ui_changed = true;
+            }
+            KA::SelectAllUnits => {
+                self.session.select_all_units(shift);
+                ui_changed = true;
+            }
+            KA::SelectSameTypeMap => {
+                let seed = self.session.selected.first().copied().or(self.session.ui.hover_unit);
+                if let Some(id) = seed {
+                    self.session.select_same_type_map(id, shift);
+                }
+                ui_changed = true;
+            }
+            KA::SelectAir => {
+                self.session.select_class(crate::flowfield::NavDomain::Air, shift);
+                ui_changed = true;
+            }
+            KA::SelectNaval => {
+                self.session.select_class(crate::flowfield::NavDomain::Naval, shift);
+                ui_changed = true;
+            }
+            KA::SelectLand => {
+                self.session.select_class(crate::flowfield::NavDomain::Land, shift);
+                ui_changed = true;
+            }
+            KA::SelectIdleAll => {
+                self.session.select_idle_engineers(shift);
+                ui_changed = true;
+            }
+            KA::GotoCommander => {
+                self.session.select_commander();
+                self.center_on_selection_or_commander();
+                return;
+            }
             KA::IdleEngineer => {
                 if self.session.cycle_idle_engineer().is_some() {
                     self.center_on_selection_or_commander();
@@ -4211,11 +4272,17 @@ impl ApplicationHandler for PlayApp {
                     st.window.request_redraw();
                 }
                 let world_hit = if over_hud { None } else { hit };
-                let hover_xz = world_hit.map(world_f32_to_milli);
                 // Phase 60: keep `hover_world` live on every cursor move so entering build
                 // mode via hotkey shows the ghost immediately under the cursor.
                 self.session.hover_world = world_hit;
-                if self.session.update_hover_unit(hover_xz, pick_radius_for_camera(&st.camera)) {
+                // Phase 143: hover = the screen-space pick a click would make.
+                if self.session.update_hover_screen(
+                    &st.camera,
+                    &self.map.scmap,
+                    if over_hud { None } else { Some((cur.0 as f32, cur.1 as f32)) },
+                    st.config.width as f32,
+                    st.config.height as f32,
+                ) {
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                 }
@@ -4524,13 +4591,21 @@ impl ApplicationHandler for PlayApp {
                                         crate::pending_orders::ProbeKind::Select
                                     };
                                     self.session.latency_probe.begin_input(pkind, st.frame_index);
-                                    if !self.session.issue_left_click_action(world_xz, shift, pick_r) {
+                                    if !self.session.issue_left_click_action_screen(
+                                        (cur.0 as f32, cur.1 as f32),
+                                        world_xz,
+                                        shift,
+                                        pick_r,
+                                        &st.camera,
+                                        &self.map.scmap,
+                                        st.config.width as f32,
+                                        st.config.height as f32,
+                                    ) {
                                         let now = self.session.ui.now_secs();
                                         self.session.click_select(
-                                            world_xz,
+                                            (cur.0 as f32, cur.1 as f32),
                                             shift,
                                             st.modifiers.control_key(),
-                                            pick_r,
                                             now,
                                             &st.camera,
                                             &self.map.scmap,
@@ -4660,7 +4735,17 @@ impl ApplicationHandler for PlayApp {
                                     crate::pending_orders::ProbeKind::OrderMove
                                 };
                                 self.session.latency_probe.begin_input(pkind, st.frame_index);
-                                self.session.issue_right_click(world_f32_to_milli(hit), shift, pick_r);
+                                // Phase 143: unit targets resolve on screen first.
+                                if !self.session.issue_right_click_screen(
+                                    &st.camera,
+                                    &self.map.scmap,
+                                    (cur.0 as f32, cur.1 as f32),
+                                    st.config.width as f32,
+                                    st.config.height as f32,
+                                    shift,
+                                ) {
+                                    self.session.issue_right_click(world_f32_to_milli(hit), shift, pick_r);
+                                }
                                 self.session.latency_probe.end_input(self.session.selected.len());
                                 crate::audio_play::pump_immediate_acks(&mut self.session);
                                 st.dirty_dynamic = true;
@@ -4800,7 +4885,13 @@ impl ApplicationHandler for PlayApp {
                     (Some(OK::Assist | OK::Guard | OK::Repair), _) => CI::Copy,
                     (Some(OK::Reclaim), _) => CI::Grab,
                     (None, true) => CI::Cell,
-                    _ => CI::Default,
+                    (Some(_), _) => CI::Default,
+                    // Phase 143: cursor follows the hovered right-click target.
+                    (None, false) => match self.session.hover_context() {
+                        crate::controls::HoverContext::Attack => CI::Crosshair,
+                        crate::controls::HoverContext::Repair | crate::controls::HoverContext::Assist => CI::Copy,
+                        crate::controls::HoverContext::None => CI::Default,
+                    },
                 };
                 if want != st.cursor_icon {
                     st.cursor_icon = want;
