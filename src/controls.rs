@@ -2070,12 +2070,8 @@ fn append_adjacency_overlays(
         }
     }
     for id in subjects {
-        let Some(u) = world.unit(id) else {
-            continue;
-        };
         // The links themselves are drawn emphasised by `append_link_effects`; outline the
         // neighbours (cyan = gives to this one, amber = receives from it).
-        let _ = u;
         for link in unit_adjacency_links(world, id) {
             if let Some(nb) = world.unit(link.neighbour_id) {
                 let col = if link.incoming { col_in } else { col_out };

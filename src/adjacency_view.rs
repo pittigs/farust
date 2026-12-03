@@ -358,7 +358,7 @@ pub fn append_link_effects(
     let world = &session.world;
     let see_all = session.spectate || session.is_replay();
     let pairs = session.hud_cache.borrow_mut().adjacency_pairs(world);
-    let mut drawn: Vec<(UnitId, UnitId)> = Vec::new();
+    let mut drawn: std::collections::BTreeSet<(UnitId, UnitId)> = std::collections::BTreeSet::new();
     for p in pairs.iter() {
         let key = (p.giver.min(p.receiver), p.giver.max(p.receiver));
         if drawn.contains(&key) {
@@ -376,7 +376,7 @@ pub fn append_link_effects(
         let Some((gh, rh)) = pair_hubs(world, g.id, r.id) else {
             continue;
         };
-        drawn.push(key);
+        drawn.insert(key);
         let focus =
             [p.giver, p.receiver].iter().any(|id| session.ui.hover_unit == Some(*id) || session.selected.contains(id));
         let (alpha, emphasis) = if focus { (0.95, 1.5) } else { (0.78, 1.0) };
