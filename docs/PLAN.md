@@ -6338,6 +6338,166 @@ render, and the nuke plume is capped at 15 s (FA: ~39 s) by the pool budget.
   all terrain tilesets; readability audit not worse than before; owner confirms in play.
   Render side only, no sim change.
 
+## Roadmap — Phases 147–158: playable like the original (planned)
+
+Goal: after Phases 139–146 fixed what the first play session showed, close the remaining gap
+between "passes its audits" and "feels like Forged Alliance when the owner plays it". Three
+lessons from 2026-12-03 shape this block: (1) the owner's reports are short and general, so
+the game needs a way to capture precise feedback while playing; (2) agents cannot play, and
+snapshots judged by agents missed things the owner saw at once, so real FA reference images
+are needed; (3) several phases shipped a correct mechanism that the player could not see or
+reach (adjacency), so every phase ends with a scripted "player path" proof plus sign-off.
+
+Order: 147 and 148 first (they make every later phase cheaper to check), then 149–153 in
+parallel pairs by file area (149 + 151, 150 + 152, 153), then 154–158. Phase 127 (balance)
+and Phase 146 (terrain) are already running; 128–130 follow 127; the Nemesis arc (131–138)
+and the online / release arc (106–121) stay behind this block.
+
+### Arc AB — Feedback loop (147–148)
+
+### Phase 147 — Playtest feedback capture (planned)
+- One hotkey in a match (default `F9`) freezes nothing but records a report: screenshot,
+  camera, selection, hovered unit / panel, sim tick, map, factions, settings, the replay so
+  far, and a one-line note typed in a small box (optional voice-free; text only).
+- Reports land in `playtest/` under the user data dir as one folder each;
+  `farust playtest list|show|export` turns them into `docs/PLAYTEST.md` rows (id, note,
+  screenshot, tick, status) that agents can work from and close; a report can be replayed
+  to its tick with `farust playtest open ID` (replay + camera restored).
+- Main menu shows the number of open reports; a post-game prompt asks "anything wrong?".
+- Exit: a report taken in a live match reproduces the same frame headless from the replay
+  (pixel-compared within tolerance); owner files five reports in one match without leaving it.
+
+### Phase 148 — FA reference set & side-by-side harness (planned)
+- A guided capture list (`docs/REFERENCE-SHOTS.md`): about 60 named situations in the
+  original game (each HUD panel, each zoom level, each faction's base at T1 / T2 / T3, an ACU
+  death, ten weapon impacts, adjacency links, each terrain tileset, strategic view of a big
+  battle) with exact map, camera and setup so the owner can take them once in real FA.
+  Screenshots stay outside the repo (they are FA output); the repo stores only their hashes
+  and measured numbers.
+- `farust side-by-side SHOT_ID`: renders the same situation in farust, puts both images next
+  to each other and reports measurable differences (panel rectangles, icon sizes, colour
+  statistics of terrain / units, effect duration from frame sequences).
+- Every look-and-feel phase from here on cites reference shots in its exit.
+- Exit: the capture list is complete and the harness produces a comparison for every shot
+  the owner has supplied; the first batch of differences is filed as PLAYTEST rows.
+
+### Arc AC — Look, sound and motion (149–153)
+
+### Phase 149 — Symbols in the panels (planned)
+- Owner request (2026-12-03): "why don't we use the NATO symbols". They are used in the
+  strategic view since Phase 141 but not in the panels. For the three content factions the
+  build menu, selection strip, queue and unit portrait show the large Phase 141 symbol
+  (shape = domain, glyph = role, bars = tech) in the army colour on a faction-tinted tile,
+  with the unit name under the cursor; the pale mesh silhouettes from Phase 142 go.
+- Options (Interface tab), both off by default so FA's look stays the default:
+  "Symbols instead of unit pictures" (all seven factions use symbols in the panels) and
+  "Unit symbols on the battlefield" (a small symbol above each unit model at close zoom,
+  fading into the strategic icon when zooming out).
+- Health bars as in FA: thin, at the unit's base, only damaged or selected units, never
+  wider than the unit (open point from Phase 142's second round).
+- Exit: no content unit without a readable symbol tile (contrast-checked like Phase 140);
+  both options work in play and in snapshots; owner picks the defaults.
+
+### Phase 150 — Sound in play (planned)
+- Nobody has listened to a match yet. Audit and fix what a player hears: unit
+  acknowledgements on select / move / attack per faction, weapon and impact sounds in sync
+  and positioned, construction and factory loops, ambient per tileset, UI clicks, the
+  economy and attack warnings FA's announcer gives ("commander under attack", "energy
+  stalling"), music that follows peace / battle, the nuke siren.
+- `farust audio trace REPLAY`: which cue played when and why, against the list FA's Lua
+  would trigger for the same events; a mix check (no clipping, loudness per bus, no cue
+  repeated more than FA's cool-downs allow).
+- Content factions: placeholder voices marked as such until Phase 128.
+- Exit: every FA event class that makes a sound in FA makes one here; a recorded 10-minute
+  match mix reviewed by the owner.
+
+### Phase 151 — Motion & animation feel (planned)
+- Follow-up to the smooth-movement fix: units still need FA's motion character.
+  Acceleration, braking and turn rates from the blueprints shown without snapping; no
+  sliding feet (walk cycle speed tied to ground speed); tracked units turning in place;
+  turrets and barrels tracking smoothly and returning to rest; aircraft banking, circling
+  and landing; ships with wake and inertia; hover bob; unit collisions that push instead of
+  jitter; formations that hold shape while moving; only the idle clips FA plays.
+- Sim side only where FA data is being ignored (list each case; rules bump bundled with
+  Phase 152).
+- `farust motion-audit`: per unit, foot-slide ratio, heading jerk, speed overshoot, turret
+  lag, from scripted move orders.
+- Exit: audit within tolerance for all seven factions; side-by-side clips of ten units
+  against reference captures; owner confirms.
+
+### Phase 152 — Gameplay parity leftovers (planned; one rules bump)
+- Small known gaps against FA collected during 97, 144 and 145, done together so replays
+  break once: the ACU death nuke's outer ring (5000 damage to radius 40); energy and mass
+  stall scaling everything proportionally instead of all-or-nothing upkeep; adjacency
+  across allied armies exactly as FA's buff code does it; hover heights and build ranges
+  that Phase 139 / 143 found approximated; the AI siting T1 generators for adjacency once
+  it no longer weakens it; whatever Phase 151 lists.
+- Each item: FA source file and value, a test, the parity harness row.
+- Exit: `balance-parity` rows added and green; FA-vs-FA win rates re-measured and the
+  change explained; content factions re-checked against Phase 127's band.
+
+### Phase 153 — Water, sky, shadows and atmosphere (planned)
+- After terrain lighting (146): water with FA's wave normals, shore foam, depth colour and
+  reflections; skybox and horizon per map; unit and prop shadows with contact; fog and
+  bloom from the map; props (trees, rocks) lit like units, trees burning and falling;
+  build beams, shields and tread marks.
+- Quality presets keep the low-end path; frame budget from Phase 120.
+- Exit: side-by-side with reference shots for one map per tileset; frame budget held on the
+  reference low-end and high-end configurations.
+
+### Arc AD — Whole-game checks (154–158)
+
+### Phase 154 — Real-play performance & stability (planned)
+- Measure a full human-speed match, not benches: frame pacing (1 % lows, stutter on
+  explosions, zoom and selection), load time to first frame, memory over an hour, GPU
+  out-of-memory seen in snapshot runs (Phase 142), behaviour on window resize, alt-tab,
+  monitor change, suspend.
+- A soak mode that plays AI matches with the real renderer and scripted camera / input for
+  hours and reports stutters with the frame's profiler capture.
+- Exit: no frame above 50 ms in a 1000-unit match on the reference machine outside loading;
+  eight-hour soak without crash, leak or GPU error.
+
+### Phase 155 — AI that plays like an opponent (planned)
+- The hard AI wins or loses by numbers; nobody has watched whether it plays sensibly.
+  Review from recorded matches: build order timing against FA's AI, expansion, scouting,
+  reaction to raids, use of T2 / T3 and experimentals (matches end in 19–24 minutes before
+  they appear), retreat and regroup, not suiciding the ACU, using adjacency and shields.
+- Difficulty ladder that feels right to a human: easy loses to a beginner, hard beats an
+  average player without cheating; the owner's own win rate per level as the measure.
+- Exit: scripted "sanity" checks for each behaviour on ten maps; owner plays each level.
+
+### Phase 156 — Campaign & skirmish playthrough (planned)
+- Hands-on pass over what is only suite-tested: the first-run flow, tutorial, three campaign
+  operations per FA faction, skirmish setup options, game modes (103), challenges (104),
+  save / load mid-mission, the analysis screen (105). Each with a scripted player path and
+  an owner session through Phase 147's feedback tool.
+- Exit: every PLAYTEST row from these sessions closed or waived.
+
+### Phase 157 — Two real machines (planned)
+- Multiplayer has only run on one host. LAN and internet matches between two real
+  computers: lobby, map and mod transfer, desync check, reconnect, host migration (65),
+  spectators, a content-faction match, replay exchange between different OS builds.
+- Exit: ten complete matches without desync across two machines and two operating systems.
+
+### Phase 158 — Sign-off sweep (planned)
+- Re-open every phase since 139 marked "awaiting the owner's sign-off"; for each, the
+  reference shots, the PLAYTEST rows and the owner's verdict; fix or waive what is left;
+  then update `docs/UI-PARITY.md`, `docs/HUD-ISSUES.md` and the README screenshots.
+- Exit: no phase left in "awaiting sign-off"; the 1.x launch review (Phase 121) can start.
+
+### Order of all remaining work (as of 2026-12-03)
+
+| Step | Phases | Why here |
+|---|---|---|
+| running | 127 balance, 146 terrain lighting | started 2026-12-03 |
+| 1 | 147 feedback capture, 148 FA reference set | make every later check cheaper and more honest |
+| 2 | 149 symbols, 150 sound, 151 motion, 153 water / atmosphere | what a player sees and hears every second |
+| 3 | 152 parity leftovers (rules bump), 128 faction presentation | one replay break; needs 127 done |
+| 4 | 154 performance, 155 AI behaviour, 156 playthroughs, 157 two machines | whole-game checks |
+| 5 | 158 sign-off sweep | closes the hands-on block |
+| 6 | 129–130 faction stories, 131–138 Nemesis AI | new content on a game that feels right |
+| 7 | 106–121 online, distribution, launch review | release work last |
+
 ## Risks / non-goals
 
 - Not a drop-in `ForgedAlliance.exe` replacement; no FAF network/replay
