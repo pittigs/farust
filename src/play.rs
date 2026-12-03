@@ -1450,6 +1450,10 @@ pub(crate) fn army_rgb(world: &Skirmish, army: ArmyId) -> [f32; 3] {
     }
 }
 
+/// Phase 140: `farust readability-audit` measures bare units (no health bars / selection
+/// rings in its unit masks).
+pub(crate) static AUDIT_HIDE_UNIT_OVERLAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn army_color(world: &Skirmish, army: ArmyId) -> [f32; 4] {
     let c = army_rgb(world, army);
     [c[0], c[1], c[2], 0.45]
@@ -1653,6 +1657,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
         16
     };
     let draw_full_hp_sel_bars = selected_set.len() <= 256;
+    let hide_overlays = AUDIT_HIDE_UNIT_OVERLAYS.load(std::sync::atomic::Ordering::Relaxed);
     let tick = world.tick();
 
     let units_span = crate::profiler::scope("render.units");
@@ -1759,7 +1764,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
 
         let radius_m = (u.radius as f32 / scale) * render_scale;
 
-        if is_sel && on_screen && u.carried_by.is_none() {
+        if is_sel && on_screen && u.carried_by.is_none() && !hide_overlays {
             append_ring(
                 &mut out.verts,
                 &mut out.indices,
@@ -1773,6 +1778,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
 
         if on_screen
             && u.carried_by.is_none()
+            && !hide_overlays
             && ((is_sel && draw_full_hp_sel_bars) || u.hp < u.max_hp || u.role == Role::Commander)
         {
             let bar_y = wy + (radius_m * 1.25).max(2.4) + 1.2;
@@ -2730,11 +2736,27 @@ pub fn render_skirmish_snapshot(
     let templates = upload_unit_templates(&device, &queue, &resources, meshes);
     upload_frame_resources(&device, &mut resources, &templates, session, map, meshes, &camera, width, height);
 
+    let pixels = render_to_rgba(&device, &queue, &mut resources, width, height, scene.clear_color)?;
+    write_rgba_png(out_path, width, height, &pixels)?;
+
+    Ok(format!("{} ({:?})", adapter_info.name, adapter_info.backend))
+}
+
+/// Phase 140: draws one frame of `resources` offscreen (sRGB RGBA8, `width × height`) and
+/// reads it back (tightly packed rows).
+pub(crate) fn render_to_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    resources: &mut GpuSceneResources,
+    width: u32,
+    height: u32,
+    clear_color: [f64; 4],
+) -> Result<Vec<u8>, String> {
     let (resolve_tex, resolve_view) = viewer::create_attachment(
-        &device,
+        device,
         width,
         height,
-        format,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
         1,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         "play_snap_resolve",
@@ -2752,7 +2774,7 @@ pub fn render_skirmish_snapshot(
 
     let mut encoder =
         device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("play_snap_encoder") });
-    resources.encode_draw(&mut encoder, &resolve_view, scene.clear_color);
+    resources.encode_draw(&mut encoder, &resolve_view, clear_color);
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture: &resolve_tex,
@@ -2790,7 +2812,11 @@ pub fn render_skirmish_snapshot(
     }
     drop(mapped);
     readback_buf.unmap();
+    Ok(pixels)
+}
 
+/// Phase 140: writes tightly packed RGBA8 pixels as a PNG (parent directories created).
+pub(crate) fn write_rgba_png(out_path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -2801,9 +2827,7 @@ pub fn render_skirmish_snapshot(
     png_enc.set_color(png::ColorType::Rgba);
     png_enc.set_depth(png::BitDepth::Eight);
     let mut writer = png_enc.write_header().map_err(|e| format!("png header error: {e}"))?;
-    writer.write_image_data(&pixels).map_err(|e| format!("png write error: {e}"))?;
-
-    Ok(format!("{} ({:?})", adapter_info.name, adapter_info.backend))
+    writer.write_image_data(pixels).map_err(|e| format!("png write error: {e}"))
 }
 
 // ---------------------------------------------------------------------------
