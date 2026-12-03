@@ -8,7 +8,40 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v25 — current (protocol v30, replay header v9, settings schema 14)
+### rules v26 — current (protocol v30, replay header v9, settings schema 14)
+
+- **FA structure adjacency parity** (bug fix: building power generators next to a factory did
+  nothing). Adjacency now comes from the install's own data: each structure blueprint's
+  `Adjacency` buff set and the 95 buff blueprints in `lua/sim/AdjacencyBuffs.lua`
+  (`lua.scd`), loaded at start-up (a verbatim fallback table is used only without an
+  install). A bonus applies only when two finished, same-army structures share an edge
+  (diagonal corners and gaps give nothing) and stacks per touching neighbour with FA's
+  per-size values: power generators / hydrocarbon plants cut **build and upgrade energy
+  cost** of factories, engineers stations, silos and anything that builds, **energy upkeep**
+  (shields, radar, sonar, stealth, fabricators, extractors), **energy per shot** of
+  energy-charged weapons and the fire cycle of small artillery; extractors and fabricators
+  cut **build mass cost**; energy / mass storages raise **production** of generators,
+  hydrocarbon plants, extractors and fabricators. Assisting engineers pay their own (full)
+  share, as in FA.
+- Structures now pay FA's `MaintenanceConsumptionPerSecond*` upkeep (extractors 2 / 9 /
+  54 E/s, radar 20 / 250 / 2000, sonar, stealth, optics, fabricators 150 / 3500); intel
+  structures and fabricators switch off while it cannot be paid, extractors slow down. Army
+  income (`+` in the top bar is gross, upkeep shows in `-`) and AI planning see the net
+  figure. Weapons with `EnergyRequired` (T2 / T3 / experimental artillery, the Ravager)
+  recharge from the army's energy at `EnergyDrainPerSecond` before firing again.
+- UI: the unit view lists the bonuses a structure gets and gives, hovering / selecting a
+  structure draws links to the neighbours involved, the placement ghost previews the bonus
+  the new building would get and give; ring slots follow the pairs FA rewards (factories
+  are still never click-ring anchors). The economy overlay and unit view show
+  adjacency-adjusted figures.
+- AI: power generators go flush against land / air factories (then shields / radar / silos),
+  energy storages against the highest-tier generators, mass storages around T2 / T3
+  extractors (tech personalities).
+- `farust balance-parity` reports 16 adjacency checks (reference = install Lua + raw
+  blueprint values).
+- Every game simulates differently from rules 25 (legacy build c66de53).
+
+### rules v25 (protocol v30, replay header v9, settings schema 14)
 
 - Phase 126: **The Lattice**, the third original faction (same `farust-content` package):
   71 playable units — T1–T3 land / air / naval drones, static and mobile nodes per tier, the

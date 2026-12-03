@@ -1996,29 +1996,28 @@ fn append_adjacency_overlays(
     let outline_w = (0.09 * zoom_boost.sqrt()).clamp(0.06, 0.30);
     let col_in = [0.30, 0.94, 1.0, 0.55];
     let col_out = [1.0, 0.84, 0.28, 0.55];
+    // Structures can move (crawlers, deployables): draw at the interpolated visual position
+    // like every other unit overlay; the footprint outline is shifted by the same offset.
+    let interp = session.interp.borrow();
+    let visual_box = |u: &crate::skirmish::Unit| {
+        let (vx, vz) = interp.unit_visual_xz(u);
+        let (dx, dz) = ((vx * scale).round() as i64 - u.pos.x, (vz * scale).round() as i64 - u.pos.y);
+        let b = u.footprint_box();
+        RectBox { x0: b.x0 + dx, x1: b.x1 + dx, z0: b.z0 + dz, z1: b.z1 + dz }
+    };
 
-    let mut draw_links = |src_pos: (i64, i64), links: &[AdjLink]| {
-        let sx = src_pos.0 as f32 / scale;
-        let sz = src_pos.1 as f32 / scale;
+    let mut draw_links = |src: (f32, f32), links: &[AdjLink]| {
+        let (sx, sz) = src;
         let sy = sample_terrain_y(scmap, sx, sz) + 0.55;
         for link in links {
             let Some(nb) = world.unit(link.neighbour_id) else {
                 continue;
             };
-            let nx = nb.pos.x as f32 / scale;
-            let nz = nb.pos.y as f32 / scale;
+            let (nx, nz) = interp.unit_visual_xz(nb);
             let ny = sample_terrain_y(scmap, nx, nz) + 0.55;
             let col = if link.incoming { col_in } else { col_out };
             append_beam(verts, indices, [sx, sy, sz], [nx, ny, nz], beam_w, col);
-            append_box_outline(
-                verts,
-                indices,
-                scmap,
-                nb.footprint_box(),
-                outline_w,
-                0.32,
-                [col[0], col[1], col[2], 0.38],
-            );
+            append_box_outline(verts, indices, scmap, visual_box(nb), outline_w, 0.32, [col[0], col[1], col[2], 0.38]);
         }
     };
 
@@ -2026,7 +2025,8 @@ fn append_adjacency_overlays(
         let hx = ((hover[0] * scale).round() as i64, (hover[2] * scale).round() as i64);
         let (per_site, _) = session.build_adjacency_preview(hx, btype);
         for (pos, links) in &per_site {
-            draw_links(*pos, links);
+            // Candidate sites are build-grid positions, not units: drawn where they are.
+            draw_links((pos.0 as f32 / scale, pos.1 as f32 / scale), links);
         }
         return;
     }
@@ -2051,7 +2051,7 @@ fn append_adjacency_overlays(
         };
         let links = unit_adjacency_links(world, id);
         if !links.is_empty() {
-            draw_links((u.pos.x, u.pos.y), &links);
+            draw_links(interp.unit_visual_xz(u), &links);
         }
     }
 }
