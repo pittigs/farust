@@ -49,6 +49,21 @@ thread_local! {
     /// Phase 91: artificial slowdown `(span name, percent)` for this thread (see
     /// [`set_thread_slowdown`]).
     static SLOWDOWN: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
+    /// This thread records nothing while set (see [`set_thread_muted`]).
+    static MUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Mutes profiler recording on this thread while `muted` is set, returning the previous
+/// value. Recording is process-global (`ENABLED` plus a shared sink whose pending buffer
+/// grows by doubling), so a thread that must not be charged for shared-state growth —
+/// the fuzz harness measuring a decoder's own allocations — mutes itself instead of
+/// racing whoever happens to cross the sink's next growth boundary.
+pub fn set_thread_muted(muted: bool) -> bool {
+    MUTED.with(|m| m.replace(muted))
+}
+
+fn thread_muted() -> bool {
+    MUTED.with(std::cell::Cell::get)
 }
 
 /// Phase 91 perf-gate self-test: every span named `name` recorded on *this thread* busy-waits
@@ -162,7 +177,7 @@ pub struct Span {
 
 #[inline]
 pub fn scope(name: &'static str) -> Span {
-    if !enabled() {
+    if !enabled() || thread_muted() {
         return Span { start: None, name };
     }
     TL.with(|t| t.borrow_mut().depth += 1);
@@ -212,7 +227,7 @@ fn fold_into_totals(s: &mut Sink, events: &[Event]) {
 
 /// Records an externally measured duration (e.g. GPU timestamps) into the current frame.
 pub fn record_ms(name: &'static str, ms: f64) {
-    if !enabled() || !ms.is_finite() || ms < 0.0 {
+    if !enabled() || thread_muted() || !ms.is_finite() || ms < 0.0 {
         return;
     }
     let thread = TL.with(|t| t.borrow().id);
@@ -403,6 +418,7 @@ mod tests {
     fn spans_fold_into_frames_and_totals() {
         // Tests run in parallel; the global profiler is only reset under this lock.
         let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let was_enabled = enabled();
         set_enabled(true);
         {
             let _a = scope("test_outer");
@@ -429,6 +445,27 @@ mod tests {
         assert!(frame_times().contains(&10.0));
         assert!(report_table(None).contains("test_outer"));
         assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0, 5.0], 50.0), 3.0);
+        // Restore the process-global switch: leaving it on makes every later test in
+        // this process record spans into the shared sink (and grow its pending buffer).
+        set_enabled(was_enabled);
+    }
+
+    #[test]
+    fn muted_thread_records_nothing() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let was_enabled = enabled();
+        set_enabled(true);
+        reset();
+        let was_muted = set_thread_muted(true);
+        {
+            let _s = scope("test_muted");
+        }
+        record_ms("test_muted", 1.0);
+        set_thread_muted(was_muted);
+        end_frame(Some(1.0));
+        let (tot, _) = totals();
+        assert!(!tot.iter().any(|(n, _)| *n == "test_muted"), "muted thread recorded: {tot:?}");
+        set_enabled(was_enabled);
     }
 
     #[test]
