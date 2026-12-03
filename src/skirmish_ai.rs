@@ -37,8 +37,8 @@ use crate::flowfield::NavDomain;
 use crate::pathfinding::PathGrid;
 use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{
-    ArmyId, Command, Faction, OVERCHARGE_ENERGY_COST, OVERCHARGE_RANGE, Role, Skirmish, Unit, UnitId, UnitOrder,
-    UnitType, VictoryCondition, isqrt,
+    AdjAffect, ArmyId, Command, Faction, OVERCHARGE_ENERGY_COST, OVERCHARGE_RANGE, Role, Skirmish, Unit, UnitId,
+    UnitOrder, UnitType, VictoryCondition, isqrt,
 };
 
 /// One world unit in milli-units.
@@ -2318,9 +2318,9 @@ impl Smart {
         None
     }
 
-    /// Picks a flush FA-adjacency site for `type_id` (generators against factories / upkeep
-    /// structures or Lattice nodes, energy storages against highest-tier pgens/hydros, mass
-    /// storages against T3/T2 extractors).
+    /// Picks a flush FA-adjacency site for `type_id` (T2 / T3 generators and hydro-tier givers
+    /// against factories, then shields / radar / silos; energy storages against the
+    /// highest-tier pgens / hydros; mass storages against T3 / T2 extractors).
     fn find_adj_site(&self, v: &mut View, type_id: &str) -> Option<(i64, i64)> {
         let w = v.w;
         let bt = w.catalog().get(type_id)?;
@@ -2328,14 +2328,21 @@ impl Smart {
         let me = self.army;
         match bt.role {
             Role::Generator if !bt.is_fabricator() => {
+                // Only givers worth >= 10 % per contact (T2 / T3 pgens, hydro on factories,
+                // shields, radar) are sited against a receiver, as FA players do; a T1 pgen
+                // saves a SIZE16 factory 1.56 % and anchoring T1 pgens measurably weakened
+                // the FA hard AI (faction-balance, rules 26), so they keep the old siting.
+                let worth = |ut: &UnitType| {
+                    table.pair_effects(bt, ut).iter().any(|e| {
+                        matches!(e.affect, AdjAffect::EnergyActive | AdjAffect::EnergyMaintenance)
+                            && e.delta_ppm <= -100_000
+                    })
+                };
                 // 1. Land / air factories first (keep south exit clear so roll-offs never jam).
                 let mut facs: Vec<(i64, UnitId)> = v
                     .factories
                     .iter()
-                    .filter(|f| {
-                        f.role != Role::NavalFactory
-                            && w.catalog().get(&f.type_id).is_some_and(|ft| !table.pair_effects(bt, ft).is_empty())
-                    })
+                    .filter(|f| f.role != Role::NavalFactory && w.catalog().get(&f.type_id).is_some_and(worth))
                     .map(|f| (f.adj.energy_build_ppm, f.id))
                     .collect();
                 // Prefer factories with less existing discount (higher energy_build_ppm).
@@ -2351,25 +2358,11 @@ impl Smart {
                         u.army == me
                             && u.alive
                             && matches!(u.role, Role::Shield | Role::Radar | Role::MissileSilo)
-                            && w.catalog().get(&u.type_id).is_some_and(|ut| !table.pair_effects(bt, ut).is_empty())
+                            && w.catalog().get(&u.type_id).is_some_and(worth)
                     })
                     .map(|u| u.id)
                     .collect();
-                if let Some(s) = self.find_adj_slot(v, type_id, &upkeep_ids, false) {
-                    return Some(s);
-                }
-                // 3. Phase 126: Lattice Cores gain energy production next to live field nodes.
-                if w.fields().is_some() && w.field_rule(me).is_some_and(|r| r.node_adj_energy_pct > 0) {
-                    let nodes: Vec<UnitId> = w
-                        .units()
-                        .filter(|u| u.army == me && u.alive && u.role == Role::NetworkNode)
-                        .map(|u| u.id)
-                        .collect();
-                    if let Some(s) = self.find_adj_slot(v, type_id, &nodes, false) {
-                        return Some(s);
-                    }
-                }
-                None
+                self.find_adj_slot(v, type_id, &upkeep_ids, false)
             }
             Role::EnergyStorage => {
                 let mut gens: Vec<(std::cmp::Reverse<u8>, UnitId)> = w
@@ -4322,12 +4315,12 @@ mod tests {
         // Phase 98 (rules 18): both re-pinned deliberately — group moves are formations now
         // (hard52 was 0x7f12_b2d3_2c96_8cc9, hard 0x5476_d7ca_cdbf_3aab).
         // Rules 26 (FA adjacency parity): both re-pinned deliberately — the test catalog's
-        // structures carry FA adjacency sets and the AI packs pgens against factories
+        // structures carry FA adjacency sets and structures pay upkeep
         // (hard52 was 0x0a80_697c_58e9_cb92, hard 0x19fd_8586_e0d8_c8dd).
         let w = play(4242, [Difficulty::Hard52, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x264c_420f_aba6_3325, "hard52 match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0x0018_99b2_5fdb_7ce0, "hard52 match on the test catalog: {:016x}", w.state_hash());
         let w = play(4242, [Difficulty::Hard, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0xcdea_2d80_b5c8_07a8, "AI match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0x0bf8_1ce9_4dd4_e4a2, "AI match on the test catalog: {:016x}", w.state_hash());
         let atan: Vec<i64> = [(1, 0), (0, 1), (-7, 3), (12345, -6789), (-1, -1)]
             .iter()
             .map(|&(y, x)| crate::combat::atan2_mrad(y, x))
@@ -4394,11 +4387,7 @@ mod tests {
         for side in [0, 1] {
             let vs_hard = ends.iter().find(|e| e.0.is_some() && e.1 == side).unwrap();
             let vs_idle = ends.iter().find(|e| e.0.is_none() && e.1 == side).unwrap();
-            // Losing sides fall at nearly the same rate against hard and against an idle opponent,
-            // so their mean levels sit within a few percent of each other (rules 26: pgens packed
-            // against factories moved side 0 from 234 to 182 vs 212 idle; both end at level 0).
-            let slack = LEVEL_MAX / 20;
-            assert!(vs_hard.4 + slack >= vs_idle.4, "never softer against hard (mean level): {ends:?}");
+            assert!(vs_hard.4 >= vs_idle.4, "never softer against hard (mean level): {ends:?}");
             assert!(vs_idle.2 == 0 && vs_idle.3 < 0, "bottoms out against an idle opponent: {ends:?}");
             assert_eq!(vs_hard.2 > c.start, vs_hard.3 > 0, "ends on the side of its lead: {ends:?}");
         }
