@@ -1,0 +1,185 @@
+//! Phase 147: the main menu's playtest report list.
+//!
+//! Shows every report under `<user data dir>/playtest/` with its screenshot
+//! thumbnail, note, map and tick. A row can be opened at its moment (the
+//! match replay seeks there), marked closed / reopened, or deleted. All
+//! state lives in the report folders; this screen only reads them.
+
+use super::*;
+
+impl MenuState {
+    /// Loads report screenshots into the image store as `pthumb:<id>`.
+    pub(super) fn ensure_playtest_thumbnails(&mut self) {
+        let base = crate::playtest::playtest_dir();
+        for r in &self.playtest_reports {
+            let key = format!("pthumb:{}", r.id);
+            if self.images.contains(&key) {
+                continue;
+            }
+            if let Ok(img) = vault::load_rgba_png(&base.join(&r.id).join(crate::playtest::SHOT_FILE)) {
+                self.images.insert(&key, img);
+            }
+        }
+    }
+
+    pub(super) fn playtest_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
+        let f = Frame::new(w, h);
+        let cnt = f.content;
+        let mut out = vec![(f.footer_button(0, false, 150.0), Action::BackToMain)];
+        let list_w = (cnt.w * 0.45).clamp(350.0, 560.0);
+        let row_h = 52.0;
+        let max_rows = ((cnt.h - 60.0) / row_h).floor().max(0.0) as usize;
+        for i in 0..self.playtest_reports.len().min(max_rows) {
+            out.push((
+                Rect::new(cnt.x + 8.0, cnt.y + 48.0 + i as f32 * row_h, list_w - 16.0, row_h - 6.0),
+                Action::PlaytestSelect(i),
+            ));
+        }
+        if self.playtest_reports.get(self.playtest_selected).is_some() {
+            let rx = cnt.x + list_w + 14.0;
+            let by = cnt.bottom() - 46.0;
+            out.push((Rect::new(rx, by, 170.0, 34.0), Action::PlaytestOpen(self.playtest_selected)));
+            out.push((Rect::new(rx + 178.0, by, 170.0, 34.0), Action::PlaytestToggleClosed(self.playtest_selected)));
+            out.push((Rect::new(rx + 356.0, by, 130.0, 34.0), Action::PlaytestDelete(self.playtest_selected)));
+        }
+        out
+    }
+
+    pub(super) fn playtest_click(&mut self, act: Action) -> MenuEvent {
+        let base = crate::playtest::playtest_dir();
+        match act {
+            Action::PlaytestSelect(i) => {
+                self.playtest_selected = i;
+                MenuEvent::None
+            }
+            Action::PlaytestOpen(i) => {
+                let Some(r) = self.playtest_reports.get(i).cloned() else {
+                    return MenuEvent::None;
+                };
+                let dir = base.join(&r.id);
+                match Replay::load(&dir.join(crate::playtest::REPLAY_FILE)) {
+                    Ok(rep) => {
+                        let pos = (r.camera.target[0] * 1000.0) as i64;
+                        let posz = (r.camera.target[2] * 1000.0) as i64;
+                        MenuEvent::StartReplayAt {
+                            replay: Box::new(rep),
+                            bookmarks: Vec::new(),
+                            tick: r.tick,
+                            pos: Some((pos, posz)),
+                            label: if r.note.is_empty() { r.id.clone() } else { r.note.clone() },
+                        }
+                    }
+                    Err(e) => {
+                        self.set_status(format!("Cannot open report: {e}"), true);
+                        MenuEvent::None
+                    }
+                }
+            }
+            Action::PlaytestToggleClosed(i) => {
+                if let Some(r) = self.playtest_reports.get(i).cloned() {
+                    match crate::playtest::set_status(&base, &r.id, r.is_open(), "") {
+                        Ok(updated) => {
+                            self.playtest_reports[i] = updated;
+                            self.set_status(format!("{} is now {}", r.id, self.playtest_reports[i].status), false);
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+                MenuEvent::None
+            }
+            Action::PlaytestDelete(i) => {
+                if let Some(r) = self.playtest_reports.get(i).cloned() {
+                    match crate::playtest::delete_report(&base, &r.id) {
+                        Ok(_) => {
+                            self.playtest_reports.remove(i);
+                            self.playtest_selected =
+                                self.playtest_selected.min(self.playtest_reports.len().saturating_sub(1));
+                            self.set_status(format!("Deleted {}", r.id), false);
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+                MenuEvent::None
+            }
+            _ => MenuEvent::None,
+        }
+    }
+
+    pub(super) fn draw_playtest(&self, c: &mut Canvas) {
+        let f = Frame::new(c.w, c.h);
+        let open = self.playtest_reports.iter().filter(|r| r.is_open()).count();
+        let subtitle = format!("{} reports, {open} open", self.playtest_reports.len());
+        c.chrome(&f, &crate::loc::tr("ui.playtest", "PLAYTEST REPORTS"), &subtitle);
+        let cnt = f.content;
+        let list_w = (cnt.w * 0.45).clamp(350.0, 560.0);
+        c.titled_panel(Rect::new(cnt.x, cnt.y, list_w, cnt.h), "REPORTS");
+        if self.playtest_reports.is_empty() {
+            c.text(cnt.x + 16.0, cnt.y + 92.0, body(15.0), "No playtest reports yet.", theme::DIM);
+            c.text(
+                cnt.x + 16.0,
+                cnt.y + 118.0,
+                body(13.0),
+                &crate::loc::tr("playtest.hint", "Press F9 in a match, type one line, press Enter."),
+                theme::FAINT,
+            );
+        }
+        let row_h = 52.0;
+        let max_rows = ((cnt.h - 60.0) / row_h).floor().max(0.0) as usize;
+        for (i, r) in self.playtest_reports.iter().take(max_rows).enumerate() {
+            let rect = Rect::new(cnt.x + 8.0, cnt.y + 48.0 + i as f32 * row_h, list_w - 16.0, row_h - 6.0);
+            let st = WState { hover: c.is_hover(rect), primary: i == self.playtest_selected, ..Default::default() };
+            let label = format!(
+                "{}  {} tick {}  [{}]",
+                r.map_id,
+                r.created,
+                r.tick,
+                if r.is_open() { "open" } else { "closed" }
+            );
+            c.button(rect, &label, st);
+            let note: String = r.note.chars().take(48).collect();
+            c.text(rect.x + 10.0, rect.y + rect.h - 16.0, body(11.0), &note, theme::DIM);
+        }
+        // Detail panel: thumbnail (the saved shot), note and metadata.
+        let rx = cnt.x + list_w + 14.0;
+        let rw = (cnt.right() - rx).max(260.0);
+        let det = c.titled_panel(Rect::new(rx, cnt.y, rw, cnt.h), "REPORT");
+        if let Some(r) = self.playtest_reports.get(self.playtest_selected) {
+            let thumb_w = rw.min(320.0);
+            let thumb_h = thumb_w * 9.0 / 16.0;
+            let thumb_r = Rect::new(det.x, det.y + 4.0, thumb_w, thumb_h);
+            c.rect(thumb_r, theme::FIELD);
+            let key = format!("pthumb:{}", r.id);
+            if !c.image(&key, thumb_r.inset(1.0), [1.0; 4]) {
+                c.text_in(thumb_r, body(12.0), &r.map_id, theme::DIM, Align::Center);
+            }
+            c.outline(thumb_r, 1.5, theme::BORDER);
+            let mut my = thumb_r.bottom() + 14.0;
+            for (k, v) in [
+                ("Note", r.note.clone()),
+                ("Map", format!("{} ({})", r.map_name, r.map_id)),
+                ("Tick", format!("{}  hash {}", r.tick, r.sim_hash)),
+                ("Date", r.created.clone()),
+                ("Status", r.status.clone()),
+                ("Seed", r.seed.to_string()),
+                ("Selection", format!("{} unit(s)", r.selection.len())),
+            ] {
+                c.text(det.x, my, bold(13.0), k, theme::DIM);
+                let val_r = Rect::new(det.x + 84.0, my - 1.0, (rw - 84.0).max(60.0), 19.0);
+                c.text_in(val_r, body(13.0), &c.fonts.fit(body(13.0), &v, val_r.w), theme::TEXT, Align::Left);
+                my += 22.0;
+            }
+            let by = cnt.bottom() - 46.0;
+            let sel = self.playtest_selected;
+            let toggle_label = if r.is_open() { "MARK CLOSED" } else { "REOPEN" };
+            for (rect, label, action) in [
+                (Rect::new(rx, by, 170.0, 34.0), "OPEN AT MOMENT", Action::PlaytestOpen(sel)),
+                (Rect::new(rx + 178.0, by, 170.0, 34.0), toggle_label, Action::PlaytestToggleClosed(sel)),
+                (Rect::new(rx + 356.0, by, 130.0, 34.0), "DELETE", Action::PlaytestDelete(sel)),
+            ] {
+                let st = WState { hover: c.is_hover(rect), ..Default::default() };
+                let _ = action;
+                c.button(rect, label, st);
+            }
+        }
+    }
+}
