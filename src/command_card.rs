@@ -1089,6 +1089,132 @@ pub fn fallback_icon(t: &crate::skirmish::UnitType) -> FallbackIcon {
     FallbackIcon { monogram, tier: spec.tier, tint }
 }
 
+/// Phase 149: faction-tinted tile background (dark, so the army-coloured
+/// symbol reads on it in every theme).
+pub fn faction_tile_bg(faction_key: &str) -> [u8; 4] {
+    match faction_key {
+        "uef" => [36, 50, 76, 255],
+        "cybran" => [72, 36, 36, 255],
+        "aeon" => [34, 66, 46, 255],
+        "seraphim" => [72, 58, 30, 255],
+        "bloom" => [40, 68, 40, 255],
+        "lattice" => [38, 56, 68, 255],
+        "rustborn" => [74, 48, 32, 255],
+        _ => [50, 57, 70, 255],
+    }
+}
+
+/// Phase 149: whether `t` gets a symbol tile in the panels: always for
+/// non-FA-style (content / mod) units, and for every unit when the
+/// `panel_symbols` option is on. FA units keep their unit pictures otherwise.
+pub fn uses_symbol_tile(t: &crate::skirmish::UnitType, panel_symbols: bool) -> bool {
+    panel_symbols || !crate::strategic_icons::is_fa_style_id(&t.id)
+}
+
+/// Phase 149: tiny 3×5 glyphs for the callsign stamp (A–Z, 0–9).
+fn callsign_glyph(c: char) -> [u8; 5] {
+    match c.to_ascii_uppercase() {
+        '0' => [7, 5, 5, 5, 7],
+        '1' => [2, 6, 2, 2, 7],
+        '2' => [7, 1, 7, 4, 7],
+        '3' => [7, 1, 7, 1, 7],
+        '4' => [5, 5, 7, 1, 1],
+        '5' => [7, 4, 7, 1, 7],
+        '6' => [7, 4, 7, 5, 7],
+        '7' => [7, 1, 1, 2, 2],
+        '8' => [7, 5, 7, 5, 7],
+        '9' => [7, 5, 7, 1, 7],
+        'A' => [2, 5, 7, 5, 5],
+        'B' => [6, 5, 6, 5, 6],
+        'C' => [7, 4, 4, 4, 7],
+        'D' => [6, 5, 5, 5, 6],
+        'E' => [7, 4, 6, 4, 7],
+        'F' => [7, 4, 6, 4, 4],
+        'G' => [7, 4, 5, 5, 7],
+        'H' => [5, 5, 7, 5, 5],
+        'I' => [7, 2, 2, 2, 7],
+        'J' => [1, 1, 1, 5, 7],
+        'K' => [5, 5, 6, 5, 5],
+        'L' => [4, 4, 4, 4, 7],
+        'M' => [5, 7, 7, 5, 5],
+        'N' => [6, 5, 5, 5, 5],
+        'O' => [7, 5, 5, 5, 7],
+        'P' => [7, 5, 7, 4, 4],
+        'Q' => [7, 5, 5, 7, 3],
+        'R' => [7, 5, 6, 5, 5],
+        'S' => [7, 4, 7, 1, 7],
+        'T' => [7, 2, 2, 2, 2],
+        'U' => [5, 5, 5, 5, 7],
+        'V' => [5, 5, 5, 5, 2],
+        'W' => [5, 5, 7, 7, 5],
+        'X' => [5, 5, 2, 5, 5],
+        'Y' => [5, 5, 2, 2, 2],
+        'Z' => [7, 1, 2, 4, 7],
+        _ => [0, 0, 0, 0, 0],
+    }
+}
+
+/// Phase 149: the large panel symbol tile of a unit, rasterised at the atlas
+/// cell size (64 px): Phase 141 symbol in the army colour on the faction tile,
+/// the unit's callsign stamped below and its weapon mark at the top right, so
+/// units sharing one symbol still differ. No mesh silhouette.
+pub fn symbol_icon(
+    t: &crate::skirmish::UnitType,
+    army: [f32; 3],
+    tile_bg: [u8; 4],
+    callsign: &str,
+) -> crate::dds_decode::RgbaImage {
+    let spec = crate::strategic_icons::classify(t, None);
+    let mut img = crate::strategic_icons::render_large(spec, ICON_CELL as u32, army, tile_bg);
+    let n = ICON_CELL as i32;
+    let mut set = |x: i32, y: i32, c: [u8; 4]| {
+        if (0..n).contains(&x) && (0..n).contains(&y) {
+            let i = ((y * n + x) * 4) as usize;
+            img.pixels[i..i + 4].copy_from_slice(&c);
+        }
+    };
+    // Callsign strip (bottom centre), 3×5 glyphs at 2×.
+    let cs: Vec<char> = callsign.chars().take(3).collect();
+    let cw = cs.len() as i32 * 8 - 2;
+    let x0 = (n - cw) / 2;
+    let y0 = n - 13;
+    for yy in y0 - 2..n - 1 {
+        for xx in x0 - 3..x0 + cw + 3 {
+            set(xx, yy, [10, 12, 16, 235]);
+        }
+    }
+    for (k, ch) in cs.iter().enumerate() {
+        let g = callsign_glyph(*ch);
+        for (row, bits) in g.iter().enumerate() {
+            for col in 0..3 {
+                if (bits >> (2 - col)) & 1 == 1 {
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            set(x0 + k as i32 * 8 + col * 2 + dx, y0 + row as i32 * 2 + dy, [245, 248, 252, 255]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Weapon mark (top right), 1× on a dark plate.
+    let mark = crate::strategic_icons::weapon_mark(t);
+    for yy in 2..10 {
+        for xx in n - 10..n - 2 {
+            set(xx, yy, [10, 12, 16, 235]);
+        }
+    }
+    let g = callsign_glyph(mark);
+    for (row, bits) in g.iter().enumerate() {
+        for col in 0..3 {
+            if (bits >> (2 - col)) & 1 == 1 {
+                set(n - 8 + col, 3 + row as i32, [255, 214, 120, 255]);
+            }
+        }
+    }
+    img
+}
+
 /// Phase 142: true when `unit_type` will render a real or fallback icon
 /// (i.e. never a blank slot): an atlas icon, or a catalog unit that the
 /// procedural fallback covers.

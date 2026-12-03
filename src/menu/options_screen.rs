@@ -94,6 +94,8 @@ impl OptTab {
             Self::Network => &[R::PlayerName, R::LastHost, R::Rendezvous, R::ForceRelay, R::SteamAppId],
             Self::Accessibility => &[R::Colorblind, R::UnitOutline, R::Subtitles, R::UiScale, R::MouseSwap],
             Self::Interface => &[
+                R::PanelSymbols,
+                R::BattlefieldSymbols,
                 R::UiTheme,
                 R::Language,
                 R::DefaultFaction,
@@ -155,6 +157,9 @@ pub enum OptRow {
     /// Phase 86: Steam App ID of `steam` builds (480 / off / a custom id from the file).
     SteamAppId,
     Colorblind,
+    /// Phase 149: symbols in the panels / on the battlefield.
+    PanelSymbols,
+    BattlefieldSymbols,
     /// Phase 140: team-coloured rim on units.
     UnitOutline,
     Subtitles,
@@ -237,6 +242,8 @@ impl OptRow {
             R::SteamAppId => "steam_app_id",
             R::Colorblind => "colorblind",
             R::UnitOutline => "unit_outline",
+            R::PanelSymbols => "panel_symbols",
+            R::BattlefieldSymbols => "battlefield_symbols",
             R::Subtitles => "subtitles",
             R::UiScale => "ui_scale",
             R::MouseSwap => "mouse_swap",
@@ -268,6 +275,8 @@ impl OptRow {
             | R::ForceRelay
             | R::Colorblind
             | R::UnitOutline
+            | R::PanelSymbols
+            | R::BattlefieldSymbols
             | R::Subtitles
             | R::MouseSwap
             | R::RecordReplays
@@ -365,6 +374,8 @@ impl OptRow {
             R::SteamAppId => ("ui.opt.steam_app_id", "Steam App ID"),
             R::Colorblind => ("ui.colorblind", "Colour-blind Mode"),
             R::UnitOutline => ("ui.opt.unit_outline", "Unit Outline"),
+            R::PanelSymbols => ("ui.opt.panel_symbols", "Symbols instead of unit pictures"),
+            R::BattlefieldSymbols => ("ui.opt.battlefield_symbols", "Unit symbols on the battlefield"),
             R::Subtitles => ("ui.subtitles", "Subtitles"),
             R::UiScale => ("ui.ui_scale", "UI Scale"),
             R::MouseSwap => ("ui.mouse_swap", "Swap Mouse Buttons"),
@@ -614,6 +625,8 @@ impl MenuState {
             OptRow::SteamAppId => d.steam_app_id = crate::steam_net::next_app_id_choice(d.steam_app_id),
             OptRow::Colorblind => d.colorblind = !d.colorblind,
             OptRow::UnitOutline => d.unit_outline = !d.unit_outline,
+            OptRow::PanelSymbols => d.panel_symbols = !d.panel_symbols,
+            OptRow::BattlefieldSymbols => d.battlefield_symbols = !d.battlefield_symbols,
             OptRow::Subtitles => d.subtitles = !d.subtitles,
             OptRow::MouseSwap => d.mouse_swap = !d.mouse_swap,
             OptRow::RecordReplays => d.record_replays = !d.record_replays,
@@ -868,6 +881,8 @@ impl MenuState {
             OptRow::ForceRelay => d.force_relay,
             OptRow::Colorblind => d.colorblind,
             OptRow::UnitOutline => d.unit_outline,
+            OptRow::PanelSymbols => d.panel_symbols,
+            OptRow::BattlefieldSymbols => d.battlefield_symbols,
             OptRow::Subtitles => d.subtitles,
             OptRow::MouseSwap => d.mouse_swap,
             OptRow::RecordReplays => d.record_replays,

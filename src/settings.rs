@@ -277,6 +277,12 @@ pub struct Settings {
     /// Phase 140: team-coloured rim on units so they stand out from the terrain (accessibility;
     /// default off, `FARUST_UNIT_OUTLINE`).
     pub unit_outline: bool,
+    /// Phase 149: symbol tiles instead of unit pictures in the panels (all factions;
+    /// default off, `FARUST_PANEL_SYMBOLS`). Content factions always use symbols.
+    pub panel_symbols: bool,
+    /// Phase 149: small army-coloured symbol above each unit at close zoom
+    /// (default off, `FARUST_BATTLEFIELD_SYMBOLS`).
+    pub battlefield_symbols: bool,
     /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
     /// a key binding for an action that no longer exists), kept verbatim and written back.
     pub unknown: Vec<(String, String)>,
@@ -419,6 +425,8 @@ impl Default for Settings {
             update_check: false,
             steam_app_id: crate::steam_net::DEFAULT_APP_ID,
             unit_outline: false,
+            panel_symbols: false,
+            battlefield_symbols: false,
             unknown: Vec::new(),
         }
     }
@@ -500,7 +508,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 49] = [
+pub const KEYS: [&str; 51] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -550,6 +558,8 @@ pub const KEYS: [&str; 49] = [
     "update_check",
     "steam_app_id",
     "unit_outline",
+    "panel_symbols",
+    "battlefield_symbols",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -753,6 +763,8 @@ impl Settings {
             "update_check" => self.update_check = parse_bool(v)?,
             "steam_app_id" => self.steam_app_id = crate::steam_net::parse_app_id(v)?,
             "unit_outline" => self.unit_outline = parse_bool(v)?,
+            "panel_symbols" => self.panel_symbols = parse_bool(v)?,
+            "battlefield_symbols" => self.battlefield_symbols = parse_bool(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -819,6 +831,8 @@ impl Settings {
             "update_check" => b(self.update_check),
             "steam_app_id" => self.steam_app_id.to_string(),
             "unit_outline" => b(self.unit_outline),
+            "panel_symbols" => b(self.panel_symbols),
+            "battlefield_symbols" => b(self.battlefield_symbols),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -1088,6 +1102,8 @@ pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String
     env("FARUST_GAMMA", &mut |v| parse_gamma_x100(v).map(|g| s.gamma_x100 = g).is_ok());
     env("FARUST_COLORBLIND", &mut |v| parse_bool(v).map(|b| s.colorblind = b).is_ok());
     env("FARUST_UNIT_OUTLINE", &mut |v| parse_bool(v).map(|b| s.unit_outline = b).is_ok());
+    env("FARUST_PANEL_SYMBOLS", &mut |v| parse_bool(v).map(|b| s.panel_symbols = b).is_ok());
+    env("FARUST_BATTLEFIELD_SYMBOLS", &mut |v| parse_bool(v).map(|b| s.battlefield_symbols = b).is_ok());
     env("FARUST_CARD_HOTKEYS", &mut |v| parse_bool(v).map(|b| s.card_hotkeys = b).is_ok());
     env("FARUST_RENDEZVOUS", &mut |v| {
         let t = v.trim();
@@ -1371,7 +1387,7 @@ pub fn ui_scale_for(w: u32, h: u32) -> f32 {
 }
 
 /// Phase 39: cached accessibility flags (bit 0 = known, 1 = colour-blind, 2 = mouse swap,
-/// 3 = subtitles, 4 = Phase 140 unit outline). Read per unit per frame, so never clone the settings on the hot path.
+/// 3 = subtitles, 4 = Phase 140 unit outline, 5/6 = Phase 149 panel / battlefield symbols). Read per unit per frame, so never clone the settings on the hot path.
 static ACCESS_FLAGS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Phase 42: cached HDR post-processing settings (bit 0 = known, bit 1 = bloom,
@@ -1443,7 +1459,9 @@ fn access_flags() -> u8 {
         | u8::from(cb) << 1
         | u8::from(s.mouse_swap) << 2
         | u8::from(s.subtitles) << 3
-        | u8::from(s.unit_outline) << 4;
+        | u8::from(s.unit_outline) << 4
+        | u8::from(s.panel_symbols) << 5
+        | u8::from(s.battlefield_symbols) << 6;
     ACCESS_FLAGS.store(f, Relaxed);
     f
 }
@@ -1517,6 +1535,18 @@ pub fn colorblind() -> bool {
 /// Phase 140: team-coloured unit rim (`unit_outline`, `FARUST_UNIT_OUTLINE`).
 pub fn unit_outline() -> bool {
     access_flags() & 16 != 0
+}
+
+/// Phase 149: symbols instead of unit pictures in the panels (`panel_symbols`,
+/// `FARUST_PANEL_SYMBOLS`; content factions always use symbols).
+pub fn panel_symbols() -> bool {
+    access_flags() & 32 != 0
+}
+
+/// Phase 149: unit symbols on the battlefield (`battlefield_symbols`,
+/// `FARUST_BATTLEFIELD_SYMBOLS`).
+pub fn battlefield_symbols() -> bool {
+    access_flags() & 64 != 0
 }
 
 /// Phase 140: rim strength the unit shader gets (`0` = off).
@@ -1620,6 +1650,8 @@ mod tests {
             update_check: true,
             steam_app_id: 2_000_000,
             unit_outline: true,
+            panel_symbols: true,
+            battlefield_symbols: true,
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();

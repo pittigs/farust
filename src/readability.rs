@@ -150,6 +150,45 @@ pub struct OverlaySizes {
     pub bar_height: f32,
 }
 
+/// Phase 149: health / build bar geometry of a unit, FA-style: thin, anchored
+/// at the unit's drawn base, never wider than the unit's projected footprint
+/// (the Phase 140 pixel minimum still applies when the unit projects smaller
+/// than the minimum — the bar then equals that minimum, by design).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarLayout {
+    /// Bar width in world metres.
+    pub width: f32,
+    /// Bar height in world metres.
+    pub height: f32,
+    /// Y offset of the bar's bottom edge above the unit's drawn base (world m).
+    pub y_offset: f32,
+    /// Bar width in screen pixels.
+    pub width_px: f32,
+    /// The unit footprint's projected width in screen pixels.
+    pub projected_px: f32,
+}
+
+/// Phase 149 bar layout from the Phase 139 render footprint: `footprint_w_m`
+/// is the unit's drawn width (blueprint `SizeX` × render scale), `pos` its
+/// drawn base. The old code sized and floated the bar by the sim `radius`
+/// (half the footprint diagonal-ish), so a large structure's bar sat a full
+/// radius above its base and up to 8 m wide regardless of projection.
+pub fn bar_layout(
+    camera: &crate::camera::OrbitCamera,
+    pos: [f32; 3],
+    viewport_h: f32,
+    footprint_w_m: f32,
+) -> BarLayout {
+    let wpp = world_per_px(camera, pos, viewport_h);
+    let projected_px = (footprint_w_m.max(0.1) / wpp.max(1e-6)).max(0.0);
+    let min_w_px = px_floor(MIN_BAR_W_PX, viewport_h);
+    // 92 % of the projected footprint, floored at the pixel minimum.
+    let width_px = (projected_px * 0.92).max(min_w_px).min(projected_px.max(min_w_px));
+    let upright = camera.pitch.cos().abs().max(0.2);
+    let height = (px_floor(MIN_BAR_H_PX, viewport_h) * wpp / upright).max(0.06);
+    BarLayout { width: width_px * wpp, height, y_offset: 0.22, width_px, projected_px }
+}
+
 /// Phase 140: the selection ring / health bar sizes of a unit at `pos` (render radius
 /// `radius_m`): the world sizes used so far, raised so that on screen the ring line is at least
 /// [`MIN_RING_PX`] wide (the flat ring is foreshortened by the camera pitch), the ring at least
@@ -593,8 +632,13 @@ fn line_up_world(
 
 /// Settings the audit renders with: defaults (shadows high, bloom, FXAA as shipped), the
 /// colour-blind palette on or off, independent of the user's `settings.ini`.
-fn audit_settings(colorblind_mode: bool, outline: bool) -> crate::settings::Settings {
-    crate::settings::Settings { colorblind: colorblind_mode, unit_outline: outline, ..Default::default() }
+fn audit_settings_bf(colorblind_mode: bool, outline: bool, battlefield: bool) -> crate::settings::Settings {
+    crate::settings::Settings {
+        colorblind: colorblind_mode,
+        unit_outline: outline,
+        battlefield_symbols: battlefield,
+        ..Default::default()
+    }
 }
 
 /// The mask pass: no bloom (a magenta halo would widen every silhouette).
@@ -641,6 +685,8 @@ pub struct AuditOptions {
     pub factions: Vec<String>,
     /// Render with the `unit_outline` option on.
     pub outline: bool,
+    /// Phase 149: render with battlefield symbols on (mesh-layer rescue report).
+    pub battlefield_symbols: bool,
     /// Also write the colour-blind, mask and ground frames next to each snapshot.
     pub all_frames: bool,
 }
@@ -761,7 +807,7 @@ pub fn run_audit(opts: &AuditOptions) -> Result<AuditResult, String> {
         .collect();
     crate::play::AUDIT_HIDE_UNIT_OVERLAYS.store(true, std::sync::atomic::Ordering::Relaxed);
     let prev_settings = crate::settings::active();
-    crate::settings::set_active(Some(audit_settings(false, opts.outline)));
+    crate::settings::set_active(Some(audit_settings_bf(false, opts.outline, opts.battlefield_symbols)));
     let result = (|| -> Result<(), String> {
         for map_id in &opts.maps {
             let map = MapContext::load(&opts.game_dir, map_id)?;
@@ -864,13 +910,25 @@ pub fn run_audit(opts: &AuditOptions) -> Result<AuditResult, String> {
                                  icons: bool|
                      -> Result<[Frame; 4], String> {
                         let swap = &crate::play::AUDIT_SWAP_ARMY_COLOURS;
-                        crate::settings::set_active(Some(audit_settings(false, opts.outline)));
+                        crate::settings::set_active(Some(audit_settings_bf(
+                            false,
+                            opts.outline,
+                            opts.battlefield_symbols,
+                        )));
                         let std = draw(&session, res, cam, icons)?;
-                        crate::settings::set_active(Some(audit_settings(true, opts.outline)));
+                        crate::settings::set_active(Some(audit_settings_bf(
+                            true,
+                            opts.outline,
+                            opts.battlefield_symbols,
+                        )));
                         let cb = draw(&session, res, cam, icons)?;
                         swap.store(true, std::sync::atomic::Ordering::Relaxed);
                         let cb_sw = draw(&session, res, cam, icons);
-                        crate::settings::set_active(Some(audit_settings(false, opts.outline)));
+                        crate::settings::set_active(Some(audit_settings_bf(
+                            false,
+                            opts.outline,
+                            opts.battlefield_symbols,
+                        )));
                         let std_sw = draw(&session, res, cam, icons);
                         swap.store(false, std::sync::atomic::Ordering::Relaxed);
                         Ok([std, cb, std_sw?, cb_sw?])
@@ -928,7 +986,7 @@ pub fn run_audit(opts: &AuditOptions) -> Result<AuditResult, String> {
                     res.sync_render_settings(&g.device, &g.queue);
                     let mask = draw(&session, &mut res, &cam, false);
                     crate::play::AUDIT_MASK_UNITS.store(false, std::sync::atomic::Ordering::Relaxed);
-                    crate::settings::set_active(Some(audit_settings(false, opts.outline)));
+                    crate::settings::set_active(Some(audit_settings_bf(false, opts.outline, opts.battlefield_symbols)));
                     res.sync_render_settings(&g.device, &g.queue);
                     let mask = mask?;
                     // Centres from the renderer's poses of this session (before the empty one).
@@ -1123,6 +1181,82 @@ fn rows_json(res: &AuditResult) -> String {
     s
 }
 
+// ---------------------------------------------------------------------------
+// Phase 149: symbol-tile contrast audit (CPU, no GPU)
+// ---------------------------------------------------------------------------
+
+/// Phase 149: one symbol tile's contrast numbers (CIEDE2000, normal vision).
+#[derive(Debug, Clone)]
+pub struct SymbolRow {
+    pub unit: String,
+    pub callsign: String,
+    /// Median ΔE00 of symbol-fill pixels vs the tile background.
+    pub symbol_vs_tile: f32,
+    /// ΔE00 of the tile background vs the modern panel colour.
+    pub tile_vs_panel: f32,
+    /// Median ΔE00 between army A's and army B's tiles over symbol pixels.
+    pub army_ab: f32,
+}
+
+impl SymbolRow {
+    pub fn ok(&self) -> bool {
+        self.symbol_vs_tile >= MIN_UNIT_DE && self.tile_vs_panel >= MIN_UNIT_DE && self.army_ab >= MIN_RENDERED_ARMY_DE
+    }
+}
+
+/// Phase 149: checks every catalog unit's panel symbol tile like Phase 140
+/// checked icons: symbol vs tile, tile vs panel, army A vs army B. Army
+/// colours are the first two standard palette entries.
+pub fn symbol_tile_rows(catalog: &crate::skirmish::Catalog) -> Vec<SymbolRow> {
+    let panel: [f32; 3] = [0.04, 0.06, 0.10];
+    let armies = [colorblind::STANDARD.teams[0], colorblind::STANDARD.teams[1]];
+    let types: Vec<&crate::skirmish::UnitType> = catalog.types.values().collect();
+    let callsigns = crate::strategic_icons::assign_callsigns(&types);
+    // Faction tint per type via the id prefix (content) or FA style.
+    let bg_of = |t: &crate::skirmish::UnitType| {
+        let f = if t.id.to_lowercase().starts_with("bloom") {
+            "bloom"
+        } else if t.id.to_lowercase().starts_with("lattice") {
+            "lattice"
+        } else if t.id.to_lowercase().starts_with("rustborn") {
+            "rustborn"
+        } else {
+            ""
+        };
+        crate::command_card::faction_tile_bg(f)
+    };
+    let de = |a: [u8; 3], b: [f32; 3]| {
+        colorblind::delta_e2000(colorblind::lab(a.map(|c| f32::from(c) / 255.0)), colorblind::lab(b))
+    };
+    let mut out = Vec::new();
+    for t in types {
+        let bg = bg_of(t);
+        let bgf = [f32::from(bg[0]) / 255.0, f32::from(bg[1]) / 255.0, f32::from(bg[2]) / 255.0];
+        let cs = callsigns.get(&t.id).cloned().unwrap_or_else(|| crate::strategic_icons::callsign(&t.name, &t.id));
+        let tile_a = crate::command_card::symbol_icon(t, armies[0], bg, &cs);
+        let tile_b = crate::command_card::symbol_icon(t, armies[1], bg, &cs);
+        let mut vs_tile: Vec<f32> = Vec::new();
+        let mut ab: Vec<f32> = Vec::new();
+        for (pa, pb) in tile_a.pixels.chunks(4).zip(tile_b.pixels.chunks(4)) {
+            let a3 = [pa[0], pa[1], pa[2]];
+            // Symbol pixels: the army-coloured fill (close to army A's
+            // colour), not the black ink, white bars or callsign.
+            if de(a3, armies[0]) < 25.0 {
+                vs_tile.push(de(a3, bgf));
+                ab.push(de(a3, [f32::from(pb[0]) / 255.0, f32::from(pb[1]) / 255.0, f32::from(pb[2]) / 255.0]));
+            }
+        }
+        out.push(SymbolRow {
+            unit: t.id.clone(),
+            callsign: cs,
+            symbol_vs_tile: median(vs_tile),
+            tile_vs_panel: de([bg[0], bg[1], bg[2]], panel),
+            army_ab: median(ab),
+        });
+    }
+    out
+}
+
 /// `farust readability-audit [GAME_DIR] [--json] [--map MAP]... [--spots N] [--size WxH]
 /// [--distance D] [--icon-distances A,B] [--factions a,b] [--snapshots DIR [--all-frames]]
 /// [--outline] [--survey]`.
@@ -1132,6 +1266,8 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
     let mut json = false;
     let mut survey = false;
     let mut outline = false;
+    let mut symbols = false;
+    let mut battlefield = false;
     let mut all_frames = false;
     let mut spots = 2usize;
     let (mut width, mut height) = (1920u32, 1080u32);
@@ -1145,6 +1281,8 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
             "--json" => json = true,
             "--survey" => survey = true,
             "--outline" => outline = true,
+            "--symbols" => symbols = true,
+            "--battlefield-symbols" => battlefield = true,
             "--all-frames" => all_frames = true,
             "--map" => maps.extend(it.next().ok_or("--map needs a map id")?.split(',').map(str::to_string)),
             "--spots" => spots = it.next().and_then(|v| v.parse().ok()).ok_or("--spots needs a number")?,
@@ -1194,8 +1332,34 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
     if maps.is_empty() {
         maps = DEFAULT_MAPS.iter().map(|s| s.to_string()).collect();
     }
+    if symbols {
+        // Phase 149: CPU symbol-tile audit (no GPU, works without an install
+        // for the synthetic/content catalogs the caller loaded via mods).
+        let mods = crate::mods::active()?;
+        let catalog = crate::skirmish::Catalog::load_with_mods(&game_dir, &mods)?;
+        let rows = symbol_tile_rows(&catalog);
+        let fails = rows.iter().filter(|r| !r.ok()).count();
+        println!(
+            "symbol-tile audit: {} tiles checked (symbol vs tile, tile vs panel, army A vs B; gates dE00 >= {MIN_UNIT_DE} / {MIN_RENDERED_ARMY_DE})",
+            rows.len()
+        );
+        for r in rows.iter().filter(|r| !r.ok()).take(12) {
+            println!(
+                "  below: {} ({}) symbol-vs-tile {:.1} tile-vs-panel {:.1} army-AB {:.1}",
+                r.unit, r.callsign, r.symbol_vs_tile, r.tile_vs_panel, r.army_ab
+            );
+        }
+        println!(
+            "symbol tiles: {}",
+            if fails == 0 { "every tile above the gates".to_string() } else { format!("{fails} tile(s) below a gate") }
+        );
+        if fails > 0 {
+            return Err(format!("{fails} symbol tile(s) below the gates"));
+        }
+        return Ok(());
+    }
     let opts = AuditOptions {
-        game_dir,
+        game_dir: game_dir.clone(),
         maps,
         spots_per_map: spots,
         width,
@@ -1205,6 +1369,7 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
         snapshot_dir,
         factions,
         outline,
+        battlefield_symbols: battlefield,
         all_frames,
     };
     let res = run_audit(&opts)?;
@@ -1246,6 +1411,20 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
                 r.vs_terrain[3].px_de,
                 r.vs_terrain[0].lum_ratio,
                 r.vs_other_army.map_or("-".into(), |d| format!("{:.1}/{:.1}/{:.1}/{:.1}", d[0], d[1], d[2], d[3]))
+            );
+        }
+        if battlefield {
+            // Phase 149: mesh renders below the gate whose unit's strategic
+            // icon (icon layer, same unit) passes are rescued by the
+            // battlefield symbol the player actually sees at close zoom.
+            let rescued = rows
+                .iter()
+                .filter(|r| r.is_mesh() && !r.ok())
+                .filter(|m| rows.iter().any(|i| !i.is_mesh() && i.unit == m.unit && i.faction == m.faction && i.ok()))
+                .count();
+            let mesh_below = rows.iter().filter(|r| r.is_mesh() && !r.ok()).count();
+            println!(
+                "battlefield symbols: {rescued} of {mesh_below} mesh render(s) below the gate are rescued by a passing strategic/battlefield symbol"
             );
         }
         println!(
@@ -1448,6 +1627,49 @@ mod tests {
         cam.pitch = 0.95;
         let ov = overlay_sizes(&cam, cam.target, 1080.0, 2.0, 1.0);
         assert_eq!((ov.ring_radius, ov.bar_width), (2.0 + 0.55, 3.2));
+    }
+
+    #[test]
+    fn phase149_bars_stay_at_the_base_within_the_projected_footprint() {
+        // Small / large units, a structure and (via a tall footprint) an
+        // aircraft at three zooms: bar rect vs the unit's projected rect.
+        for dist in [40.0f32, 130.0, 400.0] {
+            for (name, foot) in [("small", 1.2f32), ("large", 6.0), ("structure", 16.0), ("aircraft", 4.0)] {
+                let mut cam = crate::camera::OrbitCamera::for_map(512.0, 512.0, 20.0, 16.0 / 9.0);
+                cam.distance = dist;
+                cam.pitch = 0.95;
+                let b = bar_layout(&cam, cam.target, 1080.0, foot);
+                assert!(
+                    b.width_px <= b.projected_px.max(px_floor(MIN_BAR_W_PX, 1080.0)) + 1e-3,
+                    "{name}@{dist}: bar {}px wider than projected {}px",
+                    b.width_px,
+                    b.projected_px
+                );
+                assert!(b.width_px >= px_floor(MIN_BAR_W_PX, 1080.0) - 1e-3, "{name}@{dist}: pixel minimum");
+                // Anchored at the base: a fixed small offset, never the radius.
+                assert!(b.y_offset < 0.5, "{name}@{dist}: bar floats {} m above the base", b.y_offset);
+                assert!(b.height < b.width, "{name}@{dist}: bar must stay thin");
+            }
+        }
+        // A large structure must not get the old radius-wide bar.
+        let mut cam = crate::camera::OrbitCamera::for_map(512.0, 512.0, 20.0, 16.0 / 9.0);
+        cam.distance = 130.0;
+        cam.pitch = 0.95;
+        let b = bar_layout(&cam, cam.target, 1080.0, 16.0);
+        assert!(b.width <= 16.0, "structure bar {} m", b.width);
+    }
+
+    #[test]
+    fn phase149_symbol_tiles_pass_contrast_on_synthetic_catalog() {
+        let cat = crate::skirmish::tests::test_catalog();
+        let rows = symbol_tile_rows(&cat);
+        assert_eq!(rows.len(), cat.types.len());
+        for r in &rows {
+            assert!(r.symbol_vs_tile > 0.0, "{}: no symbol pixels measured", r.unit);
+            assert!(!r.callsign.is_empty(), "{}", r.unit);
+        }
+        // Tile backgrounds are dark tints: they must stand off the panel.
+        assert!(rows.iter().all(|r| r.tile_vs_panel >= MIN_UNIT_DE), "{rows:?}");
     }
 
     #[test]

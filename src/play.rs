@@ -1815,11 +1815,28 @@ pub(crate) fn build_skirmish_render_frame_ex(
         let on_screen = frustum.sphere_visible([wx, wy, wz], cull_r);
         let is_sel = is_unit_selected(u.id);
 
-        if icons_on && u.carried_by.is_none() {
+        // Phase 149 (option b): with battlefield symbols on, the same single
+        // strategic icon is also shown at close zoom above the model; its
+        // anchor eases to the strategic anchor while zooming out, so it
+        // cross-fades into the Phase 141 icon with no doubling and no pop.
+        // Hidden under fog: `Hidden` returned above, `RadarBlip` returns
+        // before this point, so neither draws a symbol.
+        let battlefield = crate::settings::battlefield_symbols();
+        if (icons_on || battlefield) && u.carried_by.is_none() {
             let state = crate::strategic_icons::IconState::of(is_sel, hover_unit == Some(u.id));
-            match view.strategic_icon(u, [wx, wy + 0.5, wz], [color[0], color[1], color[2]], state) {
+            let dist = crate::mesh_lod::lod_distance(camera);
+            let unit_h =
+                world.catalog().get(&u.type_id).map(|t| (t.size[1] as f32 / scale) * render_scale).unwrap_or(1.0);
+            let anchor_y = if battlefield {
+                wy + crate::strategic_icons::battlefield_anchor_offset(unit_h, dist)
+            } else {
+                wy + 0.5
+            };
+            let alpha =
+                if battlefield { icon_alpha.max(crate::strategic_icons::battlefield_alpha(dist)) } else { icon_alpha };
+            match view.strategic_icon(u, [wx, anchor_y, wz], [color[0], color[1], color[2]], state) {
                 Some(mut icon) => {
-                    icon.2[3] *= icon_alpha;
+                    icon.2[3] *= alpha;
                     out.icons.push(icon);
                 }
                 None if !strategic_zoom => {}
@@ -1881,16 +1898,25 @@ pub(crate) fn build_skirmish_render_frame_ex(
             );
         }
 
-        // Phase 142b: FA health bars — small and thin, directly at the unit,
-        // green/yellow/red by health, only for damaged or selected units
-        // (Phase 140 screen-pixel floors still apply via `overlay_sizes`).
+        // Phase 149: FA health bars — thin, anchored at the unit's drawn
+        // base (Phase 139 footprint), never wider than its projected width
+        // (Phase 140 pixel minimum kept), green/yellow/red, only for
+        // damaged or selected units. The Phase 142b code floated the bar
+        // a full sim radius above the base and sized it from that radius,
+        // so large structures got a wide bar floating over the building.
+        let foot_w = world
+            .catalog()
+            .get(&u.type_id)
+            .map(|t| (t.size[0] as f32 / scale) * render_scale)
+            .unwrap_or_else(|| radius_m * 2.0);
+        let bar = crate::readability::bar_layout(camera, [wx, wy, wz], viewport_h, foot_w);
         if on_screen
             && u.carried_by.is_none()
             && !hide_overlays
             && ((is_sel && draw_full_hp_sel_bars) || u.hp < u.max_hp)
         {
-            let bar_y = wy + (radius_m * 1.05).max(1.5) + 0.35;
-            let (bar_w, bar_h) = (ov.bar_width, ov.bar_height);
+            let bar_y = wy + bar.y_offset;
+            let (bar_w, bar_h) = (bar.width, bar.height);
             let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
             // Phase 90: colour-blind mode swaps green / yellow / red for blue / yellow / vermillion.
             let hp = crate::colorblind::hud_palette().hp;
@@ -1918,15 +1944,16 @@ pub(crate) fn build_skirmish_render_frame_ex(
 
         if let Some(ref job) = u.build {
             let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
-            // Phase 142b: build bar sits with the health bar at the unit.
-            let bar_y = wy + (radius_m * 1.05).max(1.5) + 1.1;
-            let bar_w = ov.bar_width.max(2.4);
+            // Phase 149: build bar follows the health bar's base anchor,
+            // stacked directly above it.
+            let bar_y = wy + bar.y_offset + bar.height + 0.14;
+            let bar_w = bar.width;
             append_bar_billboard(
                 &mut out.verts,
                 &mut out.indices,
                 [wx, bar_y, wz],
                 bar_w,
-                (0.4 * zoom_boost.sqrt()).max(ov.bar_height * 0.9),
+                bar.height,
                 prog,
                 [0.20, 0.85, 1.0, 0.15],
                 bar_right,
@@ -2714,11 +2741,52 @@ pub(crate) fn upload_hud_icons(
     });
     let found: std::collections::HashSet<&str> = base.1.iter().map(String::as_str).collect();
     let mut extra = crate::command_card::order_icons(game_dir);
+    // Phase 149: symbol tiles for content factions (and for every faction
+    // with the panel-symbols option); the pale mesh silhouettes are gone.
+    // FA unit pictures stay for FA factions by default, even where the
+    // install has no icon (the mesh fallback below covers those).
+    let panel_symbols = crate::settings::panel_symbols();
+    let human_rgb = army_rgb(&session.world, session.human_army);
+    let sym_types: Vec<&crate::skirmish::UnitType> = ids
+        .iter()
+        .filter(|id| !found.contains(id.as_str()))
+        .filter_map(|id| cat.get(id))
+        .filter(|t| crate::command_card::uses_symbol_tile(t, panel_symbols))
+        .collect();
+    let callsigns = crate::strategic_icons::assign_callsigns(&sym_types);
+    // Faction key per type id (for the tile tint), from the roster lists.
+    let faction_of = |id: &str| -> &str {
+        cat.factions
+            .iter()
+            .find(|f| {
+                f.commander == id
+                    || f.factory == id
+                    || f.land_units.iter().any(|u| u == id)
+                    || f.t2_land_units.iter().any(|u| u == id)
+                    || f.t3_land_units.iter().any(|u| u == id)
+                    || f.air_units.iter().any(|u| u == id)
+            })
+            .map(|f| f.key.as_str())
+            .unwrap_or("")
+    };
     for id in &ids {
         if found.contains(id.as_str()) {
             continue;
         }
         let Some(t) = cat.get(id) else { continue };
+        if crate::command_card::uses_symbol_tile(t, panel_symbols) {
+            let cs = callsigns.get(&t.id).cloned().unwrap_or_else(|| crate::strategic_icons::callsign(&t.name, &t.id));
+            extra.push((
+                id.clone(),
+                crate::command_card::symbol_icon(
+                    t,
+                    human_rgb,
+                    crate::command_card::faction_tile_bg(faction_of(id)),
+                    &cs,
+                ),
+            ));
+            continue;
+        }
         let Some(m) = meshes.mesh(id) else { continue };
         let spec = crate::strategic_icons::classify(t, None);
         extra.push((
@@ -5705,9 +5773,15 @@ mod tests {
                 + sel_xs.iter().copied().fold(f32::NEG_INFINITY, f32::max));
         assert!((sel_cx - mid_x).abs() < 1e-2, "selection ring center {sel_cx} drifted from {mid_x}");
 
+        // Phase 149: the bar sits at the unit's base (+0.22 m), not floating
+        // a radius above it as the pre-149 code (and this filter) assumed.
         let hp_xs: Vec<f32> = unit_verts
             .iter()
-            .filter(|v| v.position[1] > expected_y + 2.5 && (v.position[2] - z_expected).abs() < 1.0)
+            .filter(|v| {
+                v.position[1] > expected_y + 0.20
+                    && v.position[1] < expected_y + 1.2
+                    && (v.position[2] - z_expected).abs() < 1.0
+            })
             .map(|v| v.position[0])
             .collect();
         assert!(!hp_xs.is_empty(), "health bar vertices must exist");
