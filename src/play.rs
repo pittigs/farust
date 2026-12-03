@@ -41,31 +41,11 @@ use crate::viewer::{self, GpuMeshTemplate, GpuSceneResources, GpuUnitInstance};
 // Terrain sampling & mouse-ray picking
 // ---------------------------------------------------------------------------
 
+/// Ground height under world `(wx, wz)` as drawn (water surface where it is higher). Phase 139:
+/// the drawn terrain mesh ([`scene::sample_terrain_mesh_height`]), not the bilinear heightmap,
+/// so everything placed with it (units, wrecks, rings, markers) touches the visible terrain.
 pub fn sample_terrain_y(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
-    let hm_w = scmap.heightmap_width;
-    let hm_h = scmap.heightmap_height;
-    if hm_w == 0 || hm_h == 0 {
-        return 0.0;
-    }
-    let mw = if scmap.map_width > 0.0 { scmap.map_width } else { hm_w as f32 };
-    let mh = if scmap.map_height > 0.0 { scmap.map_height } else { hm_h as f32 };
-    let gx = ((wx / mw) * hm_w as f32).clamp(0.0, hm_w as f32);
-    let gz = ((wz / mh) * hm_h as f32).clamp(0.0, hm_h as f32);
-    let x0 = (gx.floor() as u32).min(hm_w);
-    let z0 = (gz.floor() as u32).min(hm_h);
-    let x1 = (x0 + 1).min(hm_w);
-    let z1 = (z0 + 1).min(hm_h);
-    let tx = (gx - x0 as f32).clamp(0.0, 1.0);
-    let tz = (gz - z0 as f32).clamp(0.0, 1.0);
-
-    let h00 = scmap.height_at(x0, z0).unwrap_or(0.0);
-    let h10 = scmap.height_at(x1, z0).unwrap_or(h00);
-    let h01 = scmap.height_at(x0, z1).unwrap_or(h00);
-    let h11 = scmap.height_at(x1, z1).unwrap_or(h00);
-
-    let h0 = h00 + (h10 - h00) * tx;
-    let h1 = h01 + (h11 - h01) * tx;
-    let terrain = h0 + (h1 - h0) * tz;
+    let terrain = scene::sample_terrain_mesh_height(scmap, wx, wz);
     if scmap.water.has_water { terrain.max(scmap.water.elevation) } else { terrain }
 }
 
@@ -369,19 +349,14 @@ fn normalize_scm(scm: &ScmMesh, target_span: f32) -> Option<NormalizedMesh> {
         return None;
     }
     let bounds = scm.bounds?;
-    let cx = (bounds.min[0] + bounds.max[0]) * 0.5;
-    let cz = (bounds.min[2] + bounds.max[2]) * 0.5;
-    let min_y = bounds.min[1];
-    let ex = (bounds.max[0] - bounds.min[0]).abs();
-    let ez = (bounds.max[2] - bounds.min[2]).abs();
-    let span = ex.max(ez).max(1e-3);
-    let s = target_span / span;
+    // Phase 139: same normalization as the living rigs (the FA mesh origin on the ground).
+    let ([cx, oy, cz], s) = crate::render_prep::normalization_for_bounds(bounds.min, bounds.max, target_span);
 
     let mut positions = Vec::with_capacity(scm.vertices.len());
     let mut normals = Vec::with_capacity(scm.vertices.len());
     let mut uvs = Vec::with_capacity(scm.vertices.len());
     for v in &scm.vertices {
-        positions.push([(v.position[0] - cx) * s, (v.position[1] - min_y) * s, (v.position[2] - cz) * s]);
+        positions.push([(v.position[0] - cx) * s, (v.position[1] - oy) * s, (v.position[2] - cz) * s]);
         normals.push(normalize_or_up(v.normal));
         uvs.push(v.uv0);
     }
@@ -1519,6 +1494,33 @@ fn army_color(world: &Skirmish, army: ArmyId) -> [f32; 4] {
     [c[0], c[1], c[2], 0.45]
 }
 
+/// Wreck mesh placement `(origin, right, up, forward, scale)`: the settle / fall pose of
+/// [`crate::render_prep::WreckView::pose`] on the drawn terrain. Phase 139: the wreck lies on the
+/// terrain slope plus its resting tilt and sinks until no corner of its base hangs in the air
+/// (also used by `farust ground-audit`).
+pub(crate) fn wreck_placement(
+    scmap: &ScMap,
+    catalog: &Catalog,
+    w: &crate::skirmish::Wreck,
+    wt: &crate::render_prep::WreckTransform,
+    zoom_boost: f32,
+) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32) {
+    let scale = SCALE as f32;
+    let (wx, wz) = (w.pos.x as f32 / scale, w.pos.y as f32 / scale);
+    let wy = sample_terrain_y(scmap, wx, wz) + wt.dy;
+    let yaw =
+        wt.yaw.unwrap_or_else(|| ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU);
+    let render_scale = zoom_boost * 1.10;
+    let half = catalog.get(&w.type_id).map_or(0.8, |t| (t.size[0].max(t.size[2]) as f32 / scale).max(1.6) * 0.5)
+        * render_scale;
+    let (tp, tr) = crate::render_prep::ground_tilt(scmap, [wx, wz], yaw, [half, half]);
+    let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch + tp, wt.roll + tr);
+    // A falling air wreck (`dy > 0`) is checked against its resting height.
+    let rest_y = wy - wt.dy.max(0.0) - 0.12 * render_scale;
+    let hang = crate::render_prep::footprint_hang(scmap, [wx, rest_y, wz], l, fw, [half, half]).max(0.0);
+    ([wx, wy - 0.12 * render_scale - hang, wz], l, up, fw, render_scale)
+}
+
 pub(crate) fn build_skirmish_render_frame(
     session: &PlaySession,
     scmap: &ScMap,
@@ -1547,9 +1549,13 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let zoom_boost = (camera.distance / 320.0).clamp(1.0, 3.2);
     // Phase 77: meshes dither out and strategic icons fade in over a camera-distance band
     // (`mesh_fade` is applied by the culler to icon-faded records, `icon_alpha` to the icons).
-    let (mesh_fade, icon_alpha) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
+    // Phase 141: icons fade in at FA's `IconFadeInZoom` (130) and sit over the shrinking meshes
+    // until those dither out (FA's look), so the hand-over has no gap and no pop.
+    let (mesh_fade, _) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
+    let icon_alpha = crate::strategic_icons::icon_alpha(crate::mesh_lod::lod_distance(camera));
     let strategic_zoom = mesh_fade <= 0.0;
     let icons_on = icon_alpha > 0.0;
+    let hover_unit = session.ui.hover_unit;
     let world = &session.world;
     let selected_set = &session.selected;
     let fow_viewer = session.fog_viewer();
@@ -1658,11 +1664,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 );
             } else {
                 let use_tex = if tex_lookup.mesh_for(&w.type_id, Role::Mobile).albedo.is_some() { 1.0 } else { 0.0 };
-                let yaw = wt.yaw.unwrap_or_else(|| {
-                    ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU
-                });
-                let render_scale = zoom_boost * 1.10;
-                let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch, wt.roll);
+                // Phase 141: meshes keep their true size when zoomed out (no zoom boost).
+                let (pos, l, up, fw, render_scale) = wreck_placement(scmap, world.catalog(), w, &wt, 1.0);
                 let mut intern = |k: &str| match out.keys.iter().position(|x| x == k) {
                     Some(b) => b as u32,
                     None => {
@@ -1679,7 +1682,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 };
                 out.records.push(crate::gpu_cull::make_record(
                     GpuUnitInstance::from_basis(
-                        [wx, wy - 0.12 * render_scale, wz],
+                        pos,
                         l,
                         up,
                         fw,
@@ -1772,13 +1775,16 @@ pub(crate) fn build_skirmish_render_frame_ex(
             return;
         }
 
-        let render_scale = if u.role.is_structure() { zoom_boost.powf(0.45) } else { zoom_boost * 1.15 };
+        // Phase 141: meshes keep their true size when zooming out (they shrink on screen like
+        // FA's); the strategic icons take over readability.
+        let render_scale = if u.role.is_structure() { 1.0 } else { 1.15 };
         let cull_r = (u.radius as f32 / scale).max(1.0) * render_scale * 2.5 + 6.0;
         let on_screen = frustum.sphere_visible([wx, wy, wz], cull_r);
         let is_sel = is_unit_selected(u.id);
 
         if icons_on && u.carried_by.is_none() {
-            match view.strategic_icon(u, [wx, wy + 0.5, wz], [color[0], color[1], color[2]], is_sel) {
+            let state = crate::strategic_icons::IconState::of(is_sel, hover_unit == Some(u.id));
+            match view.strategic_icon(u, [wx, wy + 0.5, wz], [color[0], color[1], color[2]], state) {
                 Some(mut icon) => {
                     icon.2[3] *= icon_alpha;
                     out.icons.push(icon);
@@ -2399,6 +2405,8 @@ pub fn initial_army_camera(world: &Skirmish, scmap: &ScMap, army: ArmyId, aspect
     cam.pitch = 0.95;
     cam.distance = 220.0_f32.clamp(12.0, span * 1.2);
     cam.max_distance = span * 3.5;
+    // Phase 141: FA's strategic zoom tilts towards top-down as the camera zooms out.
+    cam.strategic_tilt = true;
     cam
 }
 
@@ -3665,6 +3673,14 @@ impl PlayApp {
                 self.session.toggle_transmission_log();
                 ui_changed = true;
             }
+            KA::RangeOverlay => {
+                self.session.ui.range_overlay = !self.session.ui.range_overlay;
+                self.session.status_banner = format!(
+                    "Range rings: {}",
+                    if self.session.ui.range_overlay { "all units" } else { "selected units" }
+                );
+                ui_changed = true;
+            }
             KA::EconomyOverlay => {
                 self.session.ui.econ_overlay = !self.session.ui.econ_overlay;
                 self.session.status_banner =
@@ -4776,8 +4792,16 @@ impl ApplicationHandler for PlayApp {
                     self.session
                         .latency_probe
                         .begin_input(crate::pending_orders::ProbeKind::CameraZoom, st.frame_index);
-                    // Phase 93: Options -> Camera -> Zoom speed.
-                    st.smooth_cam.add_zoom(&mut st.camera, steps * crate::settings::camera_speeds().1);
+                    // Phase 93: Options -> Camera -> Zoom speed. Phase 141: anchored on the
+                    // ground point under the cursor (FA's zoom-to-cursor).
+                    let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                    let anchor = self.session.hover_world;
+                    st.smooth_cam.add_zoom_at(
+                        &mut st.camera,
+                        steps * crate::settings::camera_speeds().1,
+                        anchor,
+                        bounds,
+                    );
                     self.session.latency_probe.end_input(self.session.selected.len());
                     st.resources.update_camera(&st.queue, &st.camera);
                     sync_hover_world(&mut self.session, st, &self.map.scmap);
@@ -5214,6 +5238,8 @@ mod tests {
         )
         .unwrap();
         w.spawn_unit(0, "RM", mex_pos).unwrap();
+        // A radar exchanges no adjacency bonus with a mass storage (no Phase 145 flush snap).
+        w.spawn_unit(0, "RRAD", (100 * SCALE + SCALE / 2, 120 * SCALE + SCALE / 2)).unwrap();
         w.step();
 
         let scmap = test_scmap();
@@ -5255,8 +5281,16 @@ mod tests {
             assert!(g.iter().all(|vx| vx.color[1] > vx.color[0]), "open / flush site is all green");
         }
 
-        // Half-overlapping the mex: the overlapping column is red, the other green.
+        // Phase 145: half-overlapping the mex (a bonus partner) pushes the ghost out flush, green.
         sess.hover_world = Some([101.6, 20.0, 100.5]);
+        let flush = ghost(&sess);
+        let cx = flush.iter().map(|vx| vx.position[0]).fold(f32::MIN, f32::max);
+        assert!((cx - 103.5).abs() < 0.3, "pushed flush east of the mex (box 101.5..103.5), max x {cx}");
+        assert!(flush.iter().all(|vx| vx.color[1] > vx.color[0]), "flush site is all green");
+
+        // Half-overlapping the radar (no bonus with storage): the overlapping column is red,
+        // the other green.
+        sess.hover_world = Some([101.6, 20.0, 120.5]);
         let part = ghost(&sess);
         assert!(part.iter().any(|vx| vx.color[0] > 0.8 && vx.color[1] < 0.4), "red cells");
         assert!(part.iter().any(|vx| vx.color[1] > 0.8 && vx.color[0] < 0.4), "green cells");
@@ -5545,31 +5579,19 @@ mod tests {
         let min_ox = pv.iter().map(|v| v.position[0]).fold(f32::INFINITY, f32::min);
         assert!((min_ox - mid_x).abs() < 0.05, "order line start {min_ox} must match mid_x {mid_x} (raw={curr_sim_x})");
 
-        // 6. Strategic zoom fallback icon/box sits at exact interpolated midpoint too.
+        // 6. Phase 141: the strategic icon (procedural without an install) is anchored at the
+        // exact interpolated midpoint too.
         let mut far_cam = cam.clone();
         far_cam.distance = 620.0;
-        let (_, far_dyn) = build_skirmish_render_frame(&sess, &scmap, &meshes, &far_cam);
-        let far_unit_verts: Vec<&GpuVertex> = far_dyn
-            .segs
+        let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &far_cam);
+        let icons = meshes.living.queued_icons();
+        let near_tank: Vec<f32> = icons
             .iter()
-            .skip(1)
-            .take(far_dyn.segs.len().saturating_sub(2))
-            .flat_map(|(v, _)| v.iter())
+            .filter(|(p, ..)| (p[0] - mid_x).abs() < 8.0 && (p[2] - z_expected).abs() < 8.0)
+            .map(|(p, ..)| p[0])
             .collect();
-        let near_tank: Vec<f32> = far_unit_verts
-            .iter()
-            .filter(|v| {
-                (v.position[0] - mid_x).abs() < 8.0
-                    && (v.position[2] - z_expected).abs() < 8.0
-                    && v.position[1] > expected_y + 0.25
-                    && v.position[1] < expected_y + 2.0
-            })
-            .map(|v| v.position[0])
-            .collect();
-        assert!(!near_tank.is_empty(), "strategic zoom box/icon must exist");
-        let icon_cx = 0.5
-            * (near_tank.iter().copied().fold(f32::INFINITY, f32::min)
-                + near_tank.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        assert!(!near_tank.is_empty(), "strategic icon must exist");
+        let icon_cx = near_tank[0];
         assert!((icon_cx - mid_x).abs() < 1e-2, "strategic icon center {icon_cx} drifted from {mid_x}");
     }
 
@@ -5828,7 +5850,9 @@ mod tests {
                 if (c1.0 - c0.0).hypot(c1.1 - c0.1) > 0.1 {
                     sess.interp.borrow_mut().set_alpha(0.5);
                     let cm = sess.unit_visual_xz(cu);
+                    sess.ui.range_overlay = true;
                     let (rings, lines) = crate::controls::field_overlay(&sess);
+                    sess.ui.range_overlay = false;
                     assert!(
                         rings.iter().any(|r| (r.0.0 - cm.0).abs() < 1e-3 && (r.0.1 - cm.1).abs() < 1e-3),
                         "moving Conduit field ring must follow interpolated position {cm:?}"

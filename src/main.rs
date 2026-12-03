@@ -1,4 +1,5 @@
 mod achievements;
+mod adjacency_view;
 mod ai_build;
 mod ai_legacy;
 mod ai_threat;
@@ -46,10 +47,12 @@ mod gpu_ctx;
 mod gpu_cull;
 mod gpu_particles;
 mod graphics_bench;
+mod ground_audit;
 mod hpath;
 mod http_fetch;
 mod hud;
 mod hud_parity;
+mod icon_audit;
 mod install_check;
 mod interp;
 mod jobs;
@@ -110,6 +113,7 @@ mod stats;
 #[cfg(feature = "steam")]
 mod steam_client;
 mod steam_net;
+mod strategic_icons;
 mod templates;
 mod terrain;
 mod transmission;
@@ -215,6 +219,9 @@ fn print_usage() {
     );
     eprintln!("  farust lod --coverage [GAME_DIR] [--map MAP]   (Phase 77 unit / prop LOD chain audit)");
     eprintln!(
+        "  farust icon-audit [GAME_DIR] [--content DIR] [--json] [--all] [--mismatches]   (Phase 141 strategic icon per unit, 7 factions)"
+    );
+    eprintln!(
         "  farust asset import SRC.glb|SRC_DIR --package DIR [--id ID] [--faction F] [--class C] [--name N] [--dry-run] [--strict]"
     );
     eprintln!(
@@ -271,6 +278,9 @@ fn print_usage() {
         "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]"
     );
     eprintln!("  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]");
+    eprintln!(
+        "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH]   (Phase 145: scripted adjacency reproduction / link snapshots)"
+    );
     eprintln!(
         "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]"
     );
@@ -397,6 +407,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "rendezvous" => cmd_rendezvous(args),
         "ai-arena" => cmd_ai_arena(args),
         "balance-parity" => balance_parity::cmd_balance_parity(args),
+        "adjacency" => adjacency_view::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
         "faction-balance" => faction_balance::cmd(args, parse_game_options(args)?),
         "inventory" => {
@@ -522,6 +533,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "gamepad" => gamepad::cmd_gamepad(args),
         "colorblind-audit" => colorblind::cmd_colorblind_audit(args),
         "readability-audit" => readability::cmd_readability_audit(args),
+        "ground-audit" => ground_audit::cmd_ground_audit(args),
         "mods" => mods::cmd_mods(args),
         "mod" => mod_index::cmd_mod(args),
         "platform" => platform::cmd_platform(),
@@ -555,6 +567,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "effects" => effects::cmd_effects(args),
         "anim" => cmd_anim(args),
         "lod" => mesh_lod::cmd_lod(args),
+        "icon-audit" => icon_audit::cmd_icon_audit(args),
         "asset" | "content" => content_pack::cmd_asset(args),
         "audio" => cmd_audio(args),
         "view-unit" => cmd_view_unit(args),

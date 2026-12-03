@@ -238,6 +238,8 @@ pub struct UiState {
     pub ping_wheel: Option<crate::ui_parity::PingWheel>,
     /// Economy overlay (per-unit income / drain over own units).
     pub econ_overlay: bool,
+    /// Phase 141: range / layer rings of every unit (`Ctrl+Shift+R`); off = selected only.
+    pub range_overlay: bool,
     /// Phase 101: transmission log viewer open (scroll offset in lines from the newest).
     pub transmission_log: Option<usize>,
 }
@@ -915,6 +917,12 @@ impl PlaySession {
     /// resource markers; structures near a free flush adjacency slot snap magnetically to it;
     /// everything else snaps to FA's odd/even build grid.
     pub fn snap_single_build_pos(&self, btype: &str, world_xz: (i64, i64)) -> (i64, i64) {
+        self.snap_single_build_pos_with(btype, world_xz, true)
+    }
+
+    /// [`Self::snap_single_build_pos`]; `flush = false` is the pre-Phase-145 behaviour (ring-slot
+    /// magnet + grid only), kept for the adjacency reproduction's before / after comparison.
+    pub fn snap_single_build_pos_with(&self, btype: &str, world_xz: (i64, i64), flush: bool) -> (i64, i64) {
         let Some(bt) = self.world.catalog().get(btype) else {
             return self.world.snap_build_pos(btype, world_xz.0, world_xz.1);
         };
@@ -951,7 +959,25 @@ impl PlaySession {
                 }
             }
         }
-        best.map(|(_, p)| p).unwrap_or_else(|| self.world.snap_build_pos(btype, world_xz.0, world_xz.1))
+        if let Some((_, p)) = best {
+            return p;
+        }
+        // Phase 145: otherwise snap flush against any own structure this one would exchange an
+        // FA adjacency bonus with (factories included), so a placement aimed "next to" the
+        // building really touches it instead of leaving a one-cell gap.
+        let grid = self.world.snap_build_pos(btype, world_xz.0, world_xz.1);
+        if !flush {
+            return grid;
+        }
+        crate::adjacency_view::flush_snap(
+            &self.world,
+            self.human_army,
+            btype,
+            world_xz,
+            grid,
+            &self.queued_build_boxes(),
+        )
+        .unwrap_or(grid)
     }
 
     /// Phase 60: flush neighbour ring slots around `anchor_id` for `btype`, marking slots
@@ -1709,18 +1735,23 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
     let visible = |u: &crate::skirmish::Unit| {
         world.are_allies(me, u.army) || world.intel_visibility(me, u) == crate::skirmish::IntelVisibility::Visible
     };
+    // Phase 141: radius rings belong to the selection (or every unit behind the range overlay
+    // toggle); drawn for every unit at once they buried the zoomed-out view.
+    let ringed = |u: &crate::skirmish::Unit| session.ui.range_overlay || session.selected.contains(&u.id);
+    // The root network (where Bloom may build) shows while placing a structure.
+    let placing = (builder_selected && session.build_mode.is_some()) || session.ui.range_overlay;
     if has_layers {
         for u in world.units().filter(|u| u.alive && u.carried_by.is_none()) {
             let c = interp.unit_visual_xz(u);
-            if u.lay.bio_r > 0 && visible(u) {
+            if u.lay.bio_r > 0 && visible(u) && ringed(u) {
                 out.push((c, u.lay.bio_r as f32 / scale, 1.0, [0.45, 0.85, 0.25, 0.30]));
             }
-            if builder_selected && u.lay.root_r > 0 && world.are_allies(me, u.army) {
+            if placing && u.lay.root_r > 0 && world.are_allies(me, u.army) {
                 out.push((c, u.lay.root_r as f32 / scale, 0.7, [0.85, 0.62, 0.30, 0.35]));
             }
             if let Some(t) = world.catalog().get(&u.type_id) {
                 let r = crate::skirmish::layers::spore_of(t, u);
-                if r > 0 && world.are_allies(me, u.army) {
+                if r > 0 && world.are_allies(me, u.army) && ringed(u) {
                     out.push((c, r as f32 / scale, 1.6, [0.32, 0.88, 0.72, 0.22]));
                 }
             }
@@ -1732,7 +1763,7 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
                 out.push((c, (u.radius as f32 / scale).max(1.0) * 1.6, 1.4, [0.95, 0.95, 0.90, 0.55]));
             }
         }
-        if let Some(l) = world.layers() {
+        if let Some(l) = world.layers().filter(|_| placing) {
             for p in &l.patches {
                 if world.are_allies(me, p.army) {
                     out.push((
@@ -1784,7 +1815,7 @@ pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
                 if carrier_selected && sv.drop_off && world.are_allies(me, u.army) {
                     out.push((c, deliv_r, 0.8, [0.87, 0.42, 0.15, 0.32]));
                 }
-                if sv.auto_reclaim_radius > 0 && world.are_allies(me, u.army) {
+                if sv.auto_reclaim_radius > 0 && world.are_allies(me, u.army) && ringed(u) {
                     out.push((c, sv.auto_reclaim_radius as f32 / scale, 1.1, [0.95, 0.56, 0.18, 0.28]));
                 }
                 if sv.prop_harvest_radius > 0 && world.are_allies(me, u.army) && session.selected.contains(&u.id) {
@@ -1813,11 +1844,19 @@ pub fn field_overlay(session: &PlaySession) -> (Vec<LayerRing>, Vec<FieldLine>) 
     let me = session.human_army;
     let interp = session.interp.borrow();
     let m = |p: (i64, i64)| (p.0 as f32 / scale, p.1 as f32 / scale);
+    // Phase 141: the network's coverage shows while field-bound units (drones) are selected,
+    // while placing a structure, or behind the range overlay toggle; never by default.
+    let coverage =
+        session.ui.range_overlay
+            || session.build_mode.is_some()
+            || session.selected.iter().filter_map(|id| world.unit(*id)).any(|u| {
+                u.army == me && world.catalog().get(&u.type_id).is_some_and(|t| t.ext.layer.field.needs_field)
+            });
     for u in world.units().filter(|u| u.alive && u.carried_by.is_none() && world.are_allies(me, u.army)) {
         let Some(t) = world.catalog().get(&u.type_id) else { continue };
         let c = interp.unit_visual_xz(u);
         let r = crate::skirmish::fields::field_radius_of(t, u);
-        if r > 0 && u.stunned == 0 {
+        if r > 0 && u.stunned == 0 && coverage {
             let over = fl.grids.get(&u.army).is_some_and(|g| g.is_overcap(u.lay.field.net_id));
             let col = if over { [1.0, 0.62, 0.20, 0.40] } else { [0.62, 0.48, 1.0, 0.32] };
             rings.push((c, r as f32 / scale, 0.9, col));
@@ -1826,7 +1865,7 @@ pub fn field_overlay(session: &PlaySession) -> (Vec<LayerRing>, Vec<FieldLine>) 
             rings.push((c, (u.radius as f32 / scale).max(1.0) * 1.5, 1.3, [1.0, 0.25, 0.25, 0.65]));
         }
     }
-    for r in fl.residuals.iter().filter(|r| world.are_allies(me, r.army)) {
+    for r in fl.residuals.iter().filter(|r| coverage && world.are_allies(me, r.army)) {
         rings.push((m(r.pos), r.r as f32 / scale, 0.45, [0.62, 0.48, 1.0, 0.18]));
     }
     for t in fl.tethers.iter().filter(|t| world.are_allies(me, t.army)) {
@@ -1874,6 +1913,15 @@ pub fn append_ui_overlays(
     // cap the number of ringed units to keep big selections readable).
     let mut ringed = 0;
     let mut seen_types: Vec<&str> = Vec::new();
+    // Phase 141: the range overlay toggle adds the weapon range of every own unit.
+    if session.ui.range_overlay {
+        for u in world.units().filter(|u| u.alive && u.carried_by.is_none() && u.army == session.human_army) {
+            if u.max_range > 0 && !session.selected.contains(&u.id) {
+                let c = interp.unit_visual_xz(u);
+                terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w * 0.8, [1.0, 0.30, 0.22, 0.18]);
+            }
+        }
+    }
     for id in &session.selected {
         let Some(u) = world.unit(*id) else { continue };
         if session.selected.len() > 12 {
@@ -1979,9 +2027,9 @@ pub fn append_ui_overlays(
     append_adjacency_overlays(session, scmap, verts, indices, zoom_boost);
 }
 
-/// Draws 3-D adjacency link beams between structures exchanging FA adjacency bonuses:
-/// during build hover (candidate site(s) -> touching neighbours) and when hovering or selecting
-/// existing structures (showing which neighbours give or receive bonuses).
+/// Draws the adjacency overlays: Phase 145's always-on FA-style link between every giver and
+/// receiver (emphasised on hover / selection), the links a build candidate would make, and
+/// outlines of the neighbours exchanging bonuses with the hovered / selected structures.
 fn append_adjacency_overlays(
     session: &PlaySession,
     scmap: &ScMap,
@@ -1991,7 +2039,6 @@ fn append_adjacency_overlays(
 ) {
     let scale = SCALE as f32;
     let world = &session.world;
-    let beam_w = (0.14 * zoom_boost.sqrt()).clamp(0.10, 0.42);
     let outline_w = (0.09 * zoom_boost.sqrt()).clamp(0.06, 0.30);
     let col_in = [0.30, 0.94, 1.0, 0.55];
     let col_out = [1.0, 0.84, 0.28, 0.55];
@@ -2005,27 +2052,29 @@ fn append_adjacency_overlays(
         RectBox { x0: b.x0 + dx, x1: b.x1 + dx, z0: b.z0 + dz, z1: b.z1 + dz }
     };
 
-    let mut draw_links = |src: (f32, f32), links: &[AdjLink]| {
-        let (sx, sz) = src;
-        let sy = sample_terrain_y(scmap, sx, sz) + 0.55;
-        for link in links {
-            let Some(nb) = world.unit(link.neighbour_id) else {
-                continue;
-            };
-            let (nx, nz) = interp.unit_visual_xz(nb);
-            let ny = sample_terrain_y(scmap, nx, nz) + 0.55;
-            let col = if link.incoming { col_in } else { col_out };
-            append_beam(verts, indices, [sx, sy, sz], [nx, ny, nz], beam_w, col);
-            append_box_outline(verts, indices, scmap, visual_box(nb), outline_w, 0.32, [col[0], col[1], col[2], 0.38]);
-        }
-    };
+    // Phase 145: FA's always-on link effect between every giver and receiver.
+    crate::adjacency_view::append_link_effects(session, scmap, verts, indices, zoom_boost);
 
     if let (Some(btype), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
         let hx = ((hover[0] * scale).round() as i64, (hover[2] * scale).round() as i64);
         let (per_site, _) = session.build_adjacency_preview(hx, btype);
-        for (pos, links) in &per_site {
-            // Candidate sites are build-grid positions, not units: drawn where they are.
-            draw_links((pos.0 as f32 / scale, pos.1 as f32 / scale), links);
+        // Candidate sites are build-grid positions, not units: hubs on the candidate box edge.
+        crate::adjacency_view::append_candidate_links(session, scmap, verts, indices, zoom_boost, btype, &per_site);
+        for (_, links) in &per_site {
+            for link in links {
+                if let Some(nb) = world.unit(link.neighbour_id) {
+                    let col = if link.incoming { col_in } else { col_out };
+                    append_box_outline(
+                        verts,
+                        indices,
+                        scmap,
+                        visual_box(nb),
+                        outline_w,
+                        0.32,
+                        [col[0], col[1], col[2], 0.38],
+                    );
+                }
+            }
         }
         return;
     }
@@ -2045,12 +2094,21 @@ fn append_adjacency_overlays(
         }
     }
     for id in subjects {
-        let Some(u) = world.unit(id) else {
-            continue;
-        };
-        let links = unit_adjacency_links(world, id);
-        if !links.is_empty() {
-            draw_links(interp.unit_visual_xz(u), &links);
+        // The links themselves are drawn emphasised by `append_link_effects`; outline the
+        // neighbours (cyan = gives to this one, amber = receives from it).
+        for link in unit_adjacency_links(world, id) {
+            if let Some(nb) = world.unit(link.neighbour_id) {
+                let col = if link.incoming { col_in } else { col_out };
+                append_box_outline(
+                    verts,
+                    indices,
+                    scmap,
+                    visual_box(nb),
+                    outline_w,
+                    0.32,
+                    [col[0], col[1], col[2], 0.38],
+                );
+            }
         }
     }
 }

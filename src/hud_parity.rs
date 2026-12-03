@@ -324,6 +324,14 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
             if !v.adj_line.is_empty() && y + 11.0 <= y0 + ph - 4.0 {
                 d.text(cx, y, 10.5, false, &v.adj_line, cw, [0.55, 0.94, 1.0, 1.0]);
                 y += 12.0;
+                // Phase 145: given / received per neighbour type and the saving per second.
+                for line in v.adj_details.iter().take(3) {
+                    if y + 11.0 > y0 + ph - 4.0 {
+                        break;
+                    }
+                    d.text(cx, y, 10.0, false, line, cw, [0.48, 0.86, 0.96, 1.0]);
+                    y += 11.0;
+                }
             }
             if let Some((kind, target, p)) = &v.progress {
                 let lbl = format!("{} {}  {}%", kind.label(), target, p / 10);

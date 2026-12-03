@@ -800,7 +800,16 @@ fn field_ui_shows_coverage_offline_drones_and_gate_orders() {
     let node = spawn(&mut w, 0, PYLON, (100 * U + gap, 400 * U));
     run(&mut w, 6);
     let mut s = crate::play::PlaySession::new(w, 0, false, 1);
+    // Phase 141: no coverage rings by default (only the offline marker and tether lines).
+    let (rings, _) = crate::controls::field_overlay(&s);
+    assert!(
+        !rings.iter().any(|r| (r.1 - radius(&s.world, PYLON) as f32 / U as f32).abs() < 0.01),
+        "coverage by default"
+    );
+    // Selecting a field-bound drone shows the network's coverage.
+    s.selected = vec![d];
     let (rings, lines) = crate::controls::field_overlay(&s);
+    s.selected.clear();
     assert!(rings.iter().filter(|r| (r.1 - radius(&s.world, PYLON) as f32 / U as f32).abs() < 0.01).count() >= 4);
     let lp = at(&s.world, lost);
     assert!(

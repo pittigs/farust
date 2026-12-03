@@ -5678,7 +5678,7 @@ None of these may change the sim: `RULES_VERSION` and all sim hashes stay as the
 
 ### Arc AA — Look and feel (139–145)
 
-### Phase 139 — Ground contact (planned)
+### Phase 139 — Ground contact (done, awaiting the owner's play check)
 - Find why every unit renders with a gap to the terrain, also on flat ground: mesh origin vs
   lowest vertex, blueprint collision / mesh offsets, unit scale, render height sampling
   (`render_prep.rs` / `play.rs` bilinear height vs the terrain mesh triangles), hover-lift or
@@ -5689,6 +5689,99 @@ None of these may change the sim: `RULES_VERSION` and all sim hashes stay as the
   units and aircraft keep their intended height; wrecks and props follow the same rule.
 - Exit: audit gap ≤ 0.02 world units for every land unit and structure of all seven
   factions; close-up snapshots of 10 units per faction show contact; owner confirms in play.
+
+**Status (2026-12-03): audit exit met for all seven factions; owner play check open.** Render
+side only: `RULES_VERSION` 26, `PROTOCOL_VERSION` 30 and `sim-run --ticks 10000 --hash`
+(`35db8f2bd7a6faf2`) are unchanged.
+
+Causes found (measured, in order of weight):
+1. **Lowest vertex instead of the FA mesh origin on the ground.** FA places a unit's mesh origin
+   (raw `y = 0`) on the terrain; structure meshes carry foundations below it (UEB0101 land
+   factory raw `y` −17 … +39, UAB2204 −5.8 … +1.3, URB0303 / UEB0303 naval factories).
+   farust normalized the lowest vertex to the ground, so every such structure stood on its own
+   foundation: 109 of 197 FA structures were lifted > 0.02, by 0.6–1.2 world units on average
+   per faction and up to 11.5 (UEB0303), 8.5 (XSB0103); ships rode on their keel (all 39 FA
+   ships, up to 2.5). This is the "floating everywhere, also on flat ground" look. Mobile land
+   units were barely affected (≤ 0.03, except Scathis 0.93).
+2. **Placement sampler ≠ drawn terrain.** Units used the bilinear full-resolution heightmap;
+   the drawn terrain mesh is decimated (`max(hm) / 512` samples per edge: 2 on 20 km, 4 on
+   40 km, 8 on 81 km maps) and split along one diagonal. Over all 62 stock maps the old
+   placement sat up to 0.65 (5 / 10 km), 6.9 (20 km), 5.1 (40 km), 7.3 (81 km) units above
+   the drawn surface (mean |Δ| 0.004 / 0.023 / 0.086 / 0.21).
+3. **No slope following.** Land units never pitched / rolled with the terrain and level
+   structures overhung falling ground: on the 15° audit slope 366 of the 391 land units and
+   structures of the seven factions hung a base corner in the air, by up to 1.1 units.
+4. **Animated poses lifting units.** Stray `*_Aidle*.sca` clips FA never plays (FA only
+   plays `Display.AnimationIdle`; farust also picks the folder file: URL0105 +0.47), walk
+   cycles (UAL0106 +0.23, UEL0106 +0.18 while walking), open / activate clips (Scathis +0.70,
+   UAB2204 +0.10).
+5. **Suspension pivot.** The cosmetic acceleration pitch rotated vehicles about their centre
+   and lifted the nose (0.06–0.38).
+6. **Wrecks** got a resting tilt about their centre (± 0.17 / 0.19 rad) and hung an edge
+   (up to 4.5 units on large structures); **props** authored on FA's full-resolution terrain
+   hang above the coarser drawn mesh (50 295 of 424 968 stock props > 0.02).
+- Not a cause: **shadow bias.** Same frame rendered with the current CSM biases and with all
+  biases 0: identical contact at the feet (the bias scales with the texel, ~1–3 screen pixels
+  at any zoom). Shadows are faint (the sun term only drops to 40 % in shadow), which reads as
+  weak grounding — a Phase 140 item (contact shadows / sun and ambient levels).
+- Not a cause: **unit scale** (scaling is about the origin). For the record, farust's
+  footprint-based mesh scale vs FA `UniformScale` has a median ratio 1.01 (p10 0.52, p90 1.87).
+
+What was done (`render_prep.rs`, `play.rs`, `scene.rs`; audit in `ground_audit.rs`):
+- `normalization_for_bounds` / `normalize_scm`: the FA mesh origin is the ground line (LODs,
+  rigs and the build-up clip height follow).
+- `sample_terrain_y` = `scene::sample_terrain_mesh_height` (exactly the drawn triangles) plus
+  water; everything placed with it (units, wrecks, rings, markers) touches the visible terrain.
+- Land units (not hover, not carried) pitch / roll with the drawn terrain under their footprint
+  (`ground_tilt`) and pivot on the base edge that stays down (`footprint_hang`, also covers
+  suspension and crests); immobile structures rest on the lowest point of their footprint
+  (`footprint_drop`, FA flattens the ground there; the sim terrain is not changed).
+- `PoseGround`: each land unit / structure rig keeps per-bone hull points; after the bone
+  palette is sampled (and for death clips) a template-space shift holds the posed lowest point
+  where the rest pose has it (mobile both ways, structures only down). The shadow pass shares
+  the palette.
+- FA hover units ride at `Physics.Elevation` (converted into the template's scale) plus the
+  existing bob; aircraft unchanged.
+- Wrecks: `play::wreck_placement` — terrain slope plus resting tilt, sunk until no corner hangs.
+  Props: never above the drawn terrain (`load_map_props`).
+- `farust ground-audit [GAME_DIR] [--json] [--faction F] [--all] [--maps ID,..|all]`: spawns the
+  whole roster per faction on a flat and a 15° synthetic map, builds real frames with
+  `build_skirmish_render_frame`, applies the frame's bone palette on the CPU like the vertex
+  shader and reports the lowest-vertex gap, base-corner hang and tilt error — idle on flat,
+  idle on the slope, and the worst of five frames driving / walking; plus each type's settled
+  wreck (via `wreck_placement` / `wreck_pose`). `--maps` compares placement with the drawn
+  terrain on real maps and counts props above it. Exit code 1 on any failure.
+
+Audit (`farust ground-audit --mod content/farust-content`, tolerance 0.02, same audit compiled
+into the pre-Phase-139 tree for "before"):
+
+| faction | land units + structures | before: max gap / max hang / failures | after: max gap / max hang / failures | wrecks failing before → after |
+|---|---|---|---|---|
+| UEF | 70 | 0.186 / 1.056 / 67 | 0.000 / 0.000 / 0 | 61 / 95 → 0 |
+| Cybran | 80 | 0.702 / 1.125 / 75 | 0.001 / 0.000 / 0 | 64 / 103 → 0 |
+| Aeon | 58 | 0.243 / 0.643 / 54 | 0.002 / 0.000 / 0 | 57 / 94 → 0 |
+| Seraphim | 55 | 0.276 / 0.840 / 52 | 0.000 / 0.000 / 0 | 47 / 82 → 0 |
+| Bloom | 46 | 0.000 / 0.938 / 42 | −0.002 / 0.000 / 0 | 44 / 62 → 0 |
+| Lattice | 44 | 0.000 / 0.938 / 40 | 0.000 / 0.000 / 0 | 47 / 71 → 0 |
+| Rustborn | 38 | 0.000 / 0.863 / 36 | 0.000 / 0.000 / 0 | 37 / 57 → 0 |
+
+The "before" gap column cannot show cause 1 (the old normalization put the lowest vertex on
+the ground by construction); the lifted-origin numbers above are its measure. FA meshes drawn
+above their own origin (FA hovers them too) are held at that height and listed, not failed:
+UAL0111, XSB0102, XSB0202, XSB0302 (XSL0305 is drawn with the hover model). Close-ups before /
+after (SCMP_009, 20 km map, same camera) for 14 units incl. two content-faction structures:
+`docs/phase139/*.png`.
+
+Left open:
+- Owner play check (exit). Only 2 of the content factions' units have close-ups (they were
+  already grounded apart from slopes); the 10-per-faction close-up set is not done.
+- Weak / faint unit shadows and missing contact darkening (Phase 140).
+- farust still plays folder `*_Aidle*.sca` clips FA does not (now grounded, but the pose is
+  not FA's); CPU-side bone lookups (muzzle flashes, build beams) do not include the pose
+  grounding shift (≤ 0.5 units on the few affected rigs).
+- Content-faction hover units declare no `Physics.Elevation` and sit on the ground (as before).
+- Landed aircraft, submarines and ships in shallow water were not audited (ships now sit at
+  their waterline, as in FA).
 
 ### Phase 140 — Unit readability (implemented; exit partly met: 3.3 % of unit renders stay under the gate in the FA look, outline default and in-play confirmation are the owner's call)
 - Units must stand out from the terrain at normal play zoom: team-colour strength and
@@ -5826,7 +5919,7 @@ frame at the start camera): `tundra_snow_uef`, `desert_seraphim`, `evergreen_cyb
   overall. Map scripts' `SetArmyColor` is parsed but not applied to the renderer. Eye of the
   Storm got no audit spot (picker needs 80 × 55 m flat dry land 70 m from both starts).
 
-### Phase 141 — Strategic zoom (planned)
+### Phase 141 — Strategic zoom (implemented; awaiting the owner's sign-off)
 - Owner request: the icons are "not right" today and should be NATO-style symbols, which is
   what FA's strategic icons are (shape = domain: land / air / naval / structure; inner glyph
   = role: direct fire, artillery, anti-air, engineer, ...; bars = tech level). Use FA's own
@@ -5839,6 +5932,56 @@ frame at the start camera): `tundra_snow_uef`, `desert_seraphim`, `evergreen_cyb
 - Zoom from ground level to the full map in one continuous motion, cursor-anchored.
 - Exit: snapshots at 5 zoom levels on 3 maps match FA's icon choice and size per unit class;
   200-unit battle stays readable at full zoom-out; owner confirms.
+
+**Findings (what was wrong, with evidence).**
+- Wrong icon per unit: FA blueprints carry `StrategicIconName` at the top level (e.g.
+  `UEA0104_unit.bp`: `StrategicIconName = 'icon_gunship2_transport'` after `SizeZ`), but
+  `UnitType::from_blueprint` read it from `Display`, so nearly every FA unit got
+  `default_strategic_icon(role, tier)`: every mobile unit `icon_land1_directfire`, T2 / T3
+  drawn as T1, aircraft / ships / subs as land diamonds. The classifier cross-check of
+  `farust icon-audit` showed it: 54 % tier and 70 % shape agreement before the fix (wrong
+  reference), 98.7 % / 96.3 % after.
+- Wrong size and blur: FA's icons are 12×12 … 24×20 px DXT5 textures meant to be drawn 1:1
+  (selected = rest + 4 px). The atlas resized every one to 32×32 (stretching 16×12 icons), and
+  they were drawn at 20 / 22 / 30 px with linear filtering at sub-pixel positions.
+- Wrong tint: the textures are greyscale (fill `0x7b`, shade `0x5a`, black outline / glyph,
+  white tech stem); multiplying by the army colour gave ~48 % dark, muddy icons, and selected
+  icons were tinted pure white (army colour lost) instead of using FA's `_selected` rim.
+- No icons at all without an install (the atlas was only built from `textures.scd`; boxes
+  were drawn instead); content factions used the role fallback names.
+- Fade: icons only appeared from camera distance 290 (FA: `IconFadeInZoom = 130` for 528 of
+  568 stock blueprints) while meshes were scaled up to 3.2× when zooming out (they should
+  shrink).
+- Rings: the content-faction layer rings (Bloom biomass / spore, root network, patches,
+  salvage auto-reclaim, Lattice field coverage) were drawn for every unit at all times; that is
+  what buried the zoomed-out view. Weapon / vision / radar rings were already selection-only.
+- Camera: zoom was centred on the screen, at a fixed pitch, so zooming out never showed the
+  whole map; the minimap frame was an axis-aligned guess (`distance × 0.45`).
+
+**What changed.** `src/strategic_icons.rs` (FA name parser, category-driven classifier,
+procedural renderer in FA's greyscale convention, FA fade, pixel scale), `src/icon_audit.rs`
+(`farust icon-audit`), atlas with native sizes and four states (`scene.rs`), overlay-tint
+pipeline with nearest sampling (`viewer.rs`), pixel-snapped quads and stack labels that never
+overlap, merge radius 0.6 icon widths instead of 1.5 (`mesh_lod.rs`), hover state and no mesh
+inflation (`play.rs`), top-level `StrategicIconName` (`skirmish.rs`, display string only),
+cursor anchor and strategic tilt (`camera.rs`), selection-only layer rings and the
+`Ctrl+Shift+R` "range rings: all units" toggle (`controls.rs`, `keymap.rs`, 11 languages),
+minimap footprint frame and rimmed dots (`hud.rs`).
+
+**Measured.** `farust icon-audit`: 570 / 570 units of UEF 97, Cybran 103, Aeon 94,
+Seraphim 82, Bloom 66, Lattice 71, Rustborn 57 resolve to a proper icon (376 FA textures,
+194 procedural; no generic). The content classifier, run on the FA units against FA's own
+icon choice: shape 96.3 %, glyph 92.6 %, tier 98.7 % (the misses are FA's naval special
+cases: frigates as intel, destroyers as anti-navy). Snapshots in `docs/phase141/`: 5 zoom
+levels (40, 130, 260, a third of max, full map) on Winter Duel (UEF vs Cybran), Finn's
+Revenge (Aeon vs Seraphim) and Seton's Clutch (Bloom vs Lattice vs Rustborn), plus the
+200-unit `bench-render` battle at 600 / 1200 / 2150.
+
+**Open.** The owner's sign-off after playing. No side-by-side FA screenshots at the same zoom
+(none exist in the repo; the icon choice and sizes are checked against the textures
+themselves). Icons are not click targets yet (Phase 143). Radar blips are still boxes, not FA's
+unknown-unit icons. `IconFadeInZoom` is FA's dominant 130 for every unit, not read per
+blueprint (the 40 exceptions are props, beacons and drones).
 
 ### Phase 142 — In-game HUD II (planned)
 - Step 1: issue list from play. Owner plays 2–3 skirmishes; every complaint goes into
@@ -5884,7 +6027,7 @@ frame at the start camera): `tundra_snow_uef`, `desert_seraphim`, `evergreen_cyb
 - Exit: frame strips for every death class and weapon family reviewed against FA; no
   placeholder or missing explosion in a full AI match; owner confirms.
 
-### Phase 145 — Adjacency made visible (planned)
+### Phase 145 — Adjacency made visible (implemented; owner confirmation in play pending)
 - Owner request after rules 26: "I would like to have these savings between the objects, like
   energy helps to improve the factory". The bonuses are in the sim since `a3449aa`, but the
   owner did not see them while playing. First reproduce in a live skirmish that a T1 generator
@@ -5897,6 +6040,83 @@ frame at the start camera): `tundra_snow_uef`, `desert_seraphim`, `evergreen_cyb
 - Exit: snapshots of each giver / receiver class pair with the link drawn; a scripted
   skirmish shows the economy-bar numbers change when the generator is added and removed;
   owner confirms in play.
+- **Reproduction** (`farust adjacency repro`, `adjacency_view::repro_faction`): a
+  `PlaySession` on SCMP_001 driven through the same calls as the mouse and the frame loop
+  (`issue_left_click_action` with the build mode set, `step_sim`; storage kept topped up so
+  nothing stalls). The ACU builds a land factory 16 m east, the factory produces engineers,
+  the ACU places a T1 generator aimed 0.7 m beyond the flush spot east of the factory
+  (0.3 m off its centre line), an extractor on the nearest mass point and a mass storage aimed
+  0.6 m beyond the extractor's east side; then generator and storage are destroyed. Identical
+  for UEF / Cybran / Aeon / Seraphim (all land factories SIZE16 8×8, T1 generators and
+  storages SIZE4 2×2):
+
+  | step | economy bar (M in / out, E in / out per s) | receiver |
+  |---|---|---|
+  | factory producing engineers | +1.00 −4.00, +20.00 −20.00 | factory −20.00 E/s |
+  | T1 generator flush | +1.00 −4.00, +40.00 **−19.68** (`ADJ+0.3`) | factory −19.68 (−1.5625 %) |
+  | extractor built | +3.00 −4.00, +40.00 −21.68 | extractor +2.00 M/s |
+  | mass storage flush | **+3.25** −4.00, +40.00 −21.68 (`ADJ+0.2`) | extractor +2.25 (+12.5 %) |
+  | generator destroyed | +3.25 −4.00, +20.00 −22.00 | factory −20.00 |
+  | storage destroyed | +3.00 −4.00, +20.00 −22.00 | extractor +2.00 |
+
+- **What was wrong.** The sim was right (rules 26 values take effect while the factory works,
+  vanish when the giver dies). Two things kept the owner from seeing it:
+  1. *Hand placement missed the contact.* Factories are deliberately not ring anchors, so
+     the 0.6 m ring-slot magnet never helped next to them, and the plain 1 m grid needs the
+     cursor inside a 1 m band to end flush. Sweeping the cursor −1 … +1 m around the flush spot
+     east of the factory (0.1 m steps): 10 flush, 6 with a **1 m gap** (no edge contact, no
+     bonus), 5 blocked (red ghost, click refused). The reproduction's own clicks (0.7 m /
+     0.6 m beyond) left a 1.0 m gap for both the generator and the storage with the old snap.
+  2. *Nothing told the player.* One T1 generator on a SIZE16 factory is FA's −1.5625 %
+     (20.0 → 19.7 E/s on the bar); the old link beams went centre to centre 0.55 m above the
+     ground, i.e. inside the factory mesh, and only on hover / selection.
+- **Changes (UI / input only; no sim change, `RULES_VERSION` stays 26).**
+  - `adjacency_view::flush_snap`, used by `PlaySession::snap_single_build_pos` (ghost, click,
+    preview): when the grid site does not already touch a bonus partner, it snaps flush
+    against the nearest own structure the new one exchanges an FA adjacency bonus with in
+    either direction (`adjacency::exchanges_adjacency`, factories included) if the grid site
+    is within 1.5 m of that side (or overlaps it by up to half its own width); the along-edge
+    coordinate stays on the grid and is pulled in by whole cells so the shared edge stays
+    positive; blocked and queued sites are skipped. Ring clicks on factories stay off. Sweep
+    after: 21 / 21 flush.
+  - Link effect (`adjacency_view::append_link_effects`, drawn every frame from the HUD
+    cache's pair list `adjacency::adjacency_pairs`, same contact rule as the sim): FA's
+    `CreateAdjacencyBeams` layout — one hub on each building's mesh edge (`SizeX/Z / 2`)
+    facing the other, in the middle of the shared edge, a beam just above the ground between
+    them and a node at each hub (receiver's larger). Colour = the receiver faction's FA beam
+    `StartColor` from `effects.scd` (`adjacency_uef/cybran/aeon_beam_01_emit.bp`), hue
+    normalised (FA blends additively over a texture at alpha 0.1–0.5); Seraphim (node
+    emitters only in FA) and content factions use original colours. Own and allied pairs,
+    every pair when spectating / in replays; brighter on hover / selection, where the
+    neighbours are also outlined. The candidate site's links use the same style.
+  - Placement ghost text (`placement_lines`): one line per direction naming the neighbour
+    type and what the receivers' current work gains: `ADJ: -1.56% E build for Land Factory
+    (+0.32 E/s now)`, `ADJ: +12.5% M output for Mass Extractor (+0.25 M/s now)`.
+  - Unit view (`unit_view_lines` → `UnitView::adj_details`, up to 3 lines under the `ADJ`
+    summary): `from 3x Power Generator: -4.69% E build`, `to Land Factory: …`,
+    `ADJ now: +0.94 E/s` (own flows for a receiver, the receivers' for a giver; from
+    `ui_parity::unit_econ_with`, the unit's flows with and without the bonus).
+  - Economy bar: `ADJ+x` after each resource's income / drain = what adjacency is worth to the
+    army per second (`army_adj_gain`); the figures themselves already included it.
+  - Strings `ui.adj.for / from / to / now` in all 11 loc tables.
+- Snapshots (`farust adjacency snapshot`, `docs/phase145/`): UEF T1 generators → land
+  factory (producing, bar shows `ADJ+0.9`), Cybran mass storages → extractor, Aeon energy
+  storages → T1 generator, Seraphim T2 generator → land factory (−12.5 %), UEF T1 generators
+  → T2 shield, and the placement ghost next to a UEF land factory.
+- Tests: `src/adjacency_view_tests.rs` (synthetic catalog, run with `FA_PATH=/nonexistent`:
+  hand placement sweep, the scripted session with bar numbers before / with / after the
+  giver, link hubs, pair list vs. sim, bar suffix and army gain; FA-gated: the four-faction
+  reproduction on SCMP_001 and the link colours from the install).
+  `play::tests::build_ghost_box_follows_cursor_every_frame_and_marks_blocked_cells` now
+  expects a half-overlap with the extractor to be pushed out flush (green) and checks the red
+  cells against a radar, which exchanges no bonus with a storage. 908 passed / 2 ignored with
+  and without `FA_PATH=/nonexistent` (7 new).
+- Knock-on: none in the sim. `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2`;
+  `challenge suite --threads 4` 15 / 15 gold (same hashes as rules 26); `coach suite` 26 / 26
+  PASS; `balance-parity` 908 ok, 1 approximation, 0 suspected bugs, adjacency checks ok.
+- Not verified: how it looks and feels in live interactive play (scripted and offscreen
+  only) — owner confirmation pending. FA's moving beam textures and node meshes are not
+  rendered (flat coloured quads in their place).
 
 ## Risks / non-goals
 
