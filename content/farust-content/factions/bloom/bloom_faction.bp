@@ -97,8 +97,10 @@ FactionBlueprint {
         Profile = { },
         React = { },
         -- Phase 127: Root Nodes grafted onto Tap Roots (+10 % mass each, see Adjacency).
-        AdjacencyFill = { { Giver = 'bloom_root_node', Receiver = 'Extractor', MinTier = 1, MaxPerReceiver = 4, MinIncome = 6 } },
-        -- Counter-battery: Mortar Bloom / Boomer Pod are built only against an artillery-heavy enemy.
-        CounterBattery = { MinDps = 25, FullDps = 170, Weight = 120, Units = { 'bloom_mortar_bloom', 'bloom_boomer_pod' } },
+        AdjacencyFill = { { Giver = 'bloom_root_node', Receiver = 'Extractor', MinTier = 1, MaxPerReceiver = 3, MinIncome = 6 } },
+        -- Counter-battery: Mortar Bloom / Boomer Pod are built only against enemy artillery,
+        -- weighted by the strongest seen (Phase 127 curve: a trickle against 14-16 DPS,
+        -- 68 at 39 DPS, 62 from 100 DPS).
+        CounterBattery = { Curve = { { 14, 2 }, { 16, 2 }, { 39, 68 }, { 100, 62 } }, Units = { 'bloom_mortar_bloom', 'bloom_boomer_pod' } },
     },
 }
