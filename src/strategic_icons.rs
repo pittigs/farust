@@ -251,7 +251,7 @@ impl Glyph {
 
     /// Original pixel-art glyph (rows top to bottom, `#` = ink), NATO-inspired: armour oval for
     /// direct fire, dot for artillery, chevron for anti-air, bridge for engineers, ...
-    fn bitmap(self) -> &'static [&'static str] {
+    pub(crate) fn bitmap(self) -> &'static [&'static str] {
         match self {
             Glyph::DirectFire | Glyph::Land => &[".###.", "#...#", ".###."],
             Glyph::Artillery => &[".#.", "###", ".#."],
