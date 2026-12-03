@@ -2054,16 +2054,21 @@ fn build_minimap_units(
             }
         }
         let (ux, uy) = at(u.pos.x, u.pos.y);
-        let dot = dot_scale
+        // Phase 141: whole-pixel dots with a dark 1 px rim, so army colours read on any
+        // terrain; commanders and structures larger than units (FA's minimap order).
+        let dot = (dot_scale
             * if u.role == Role::Commander {
-                5.0
+                6.0
             } else if u.role.is_structure() {
-                3.5
+                4.0
             } else {
-                2.5
-            };
+                3.0
+            })
+        .round();
         let rgb = rgb_of(u.army);
-        push_rect(fg_v, fg_i, ux - dot * 0.5, uy - dot * 0.5, dot, dot, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
+        let (x0, y0) = ((ux - dot * 0.5).round(), (uy - dot * 0.5).round());
+        push_rect(fg_v, fg_i, x0 - 1.0, y0 - 1.0, dot + 2.0, dot + 2.0, [0.0, 0.0, 0.0, 0.8], w, h);
+        push_rect(fg_v, fg_i, x0, y0, dot, dot, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
         if session.caster.follow == Some(u.id) {
             let r = 5.0 * dot_scale;
             push_rect_outline(fg_v, fg_i, ux - r, uy - r, 2.0 * r, 2.0 * r, 1.2, [1.0, 1.0, 1.0, 0.95], w, h);
@@ -2071,7 +2076,42 @@ fn build_minimap_units(
     }
 }
 
-/// Camera focus reticle on a minimap rectangle.
+/// Phase 141: the camera's ground footprint `[x, z]` — the four screen corners cast onto the
+/// plane at the camera target's height (rays above the horizon end at 4× the zoom distance).
+pub(crate) fn camera_footprint(camera: &OrbitCamera) -> [[f32; 2]; 4] {
+    let y0 = camera.target[1];
+    let far = camera.distance.max(1.0) * 4.0;
+    [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)].map(|(nx, ny)| {
+        let (o, d) = camera.screen_ray(nx, ny);
+        let t = if d[1] < -1e-4 { ((y0 - o[1]) / d[1]).clamp(0.0, far) } else { far };
+        [o[0] + d[0] * t, o[2] + d[2] * t]
+    })
+}
+
+/// Liang–Barsky: the part of segment `a → b` inside `[x0, y0, x0 + w, y0 + h]`.
+fn clip_segment(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<([f32; 2], [f32; 2])> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (p, q) in [(-dx, a[0] - r[0]), (dx, r[0] + r[2] - a[0]), (-dy, a[1] - r[1]), (dy, r[1] + r[3] - a[1])] {
+        if p.abs() < 1e-9 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    (t0 <= t1).then(|| ([a[0] + dx * t0, a[1] + dy * t0], [a[0] + dx * t1, a[1] + dy * t1]))
+}
+
+/// Camera frame on a minimap rectangle: FA's view outline (the real ground footprint, a
+/// trapezoid under a tilted camera), drawn dark under bright so it reads on any terrain, plus
+/// a small focus mark.
 fn push_camera_reticle(
     camera: &OrbitCamera,
     rect: [f32; 4],
@@ -2082,22 +2122,18 @@ fn push_camera_reticle(
     h: f32,
 ) {
     let [mx, my, mw, mh] = rect;
+    let to_px = |p: [f32; 2]| [mx + p[0] / map_w * mw, my + p[1] / map_h * mh];
+    let fp = camera_footprint(camera).map(to_px);
+    for (thick, col) in [(3.2, [0.0, 0.0, 0.0, 0.65]), (1.4, [1.0, 1.0, 1.0, 0.95])] {
+        for k in 0..4 {
+            if let Some((a, b)) = clip_segment(fp[k], fp[(k + 1) % 4], rect) {
+                push_line(fg_v, fg_i, a[0], a[1], b[0], b[1], thick, col, w, h);
+            }
+        }
+    }
     let cx = mx + (camera.target[0] / map_w).clamp(0.0, 1.0) * mw;
     let cy = my + (camera.target[2] / map_h).clamp(0.0, 1.0) * mh;
-    let rw = (camera.distance / map_w * mw * 0.45).clamp(10.0, mw * 0.6);
-    let rh = rw / camera.aspect.max(0.5);
-    push_rect_outline(
-        fg_v,
-        fg_i,
-        (cx - rw * 0.5).clamp(mx, mx + mw - 4.0),
-        (cy - rh * 0.5).clamp(my, my + mh - 4.0),
-        rw.min(mw),
-        rh.min(mh),
-        1.2,
-        [1.0, 1.0, 1.0, 0.9],
-        w,
-        h,
-    );
+    push_rect(fg_v, fg_i, cx - 1.5, cy - 1.5, 3.0, 3.0, [1.0, 1.0, 1.0, 0.9], w, h);
 }
 
 /// Geometry buffers of the 2D HUD pass (`bg` under icons, `ic` = unit icon atlas, `fg` on top).
@@ -3902,5 +3938,34 @@ mod tests {
         }
         errors.dedup();
         assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(40)].join("\n"));
+    }
+
+    /// Phase 141: the minimap camera frame is the real ground footprint: centred on the
+    /// target looking straight down, a trapezoid (far edge wider) under a tilted camera, and it
+    /// grows with the zoom.
+    #[test]
+    fn camera_footprint_matches_the_view() {
+        let mut cam = OrbitCamera::for_map(512.0, 512.0, 0.0, 16.0 / 9.0);
+        cam.target = [256.0, 0.0, 256.0];
+        cam.pitch = 1.5;
+        cam.distance = 100.0;
+        let fp = camera_footprint(&cam);
+        let cx = fp.iter().map(|p| p[0]).sum::<f32>() / 4.0;
+        let cz = fp.iter().map(|p| p[1]).sum::<f32>() / 4.0;
+        assert!((cx - 256.0).abs() < 3.0 && (cz - 256.0).abs() < 3.0, "{fp:?}");
+        let wide = (fp[1][0] - fp[0][0]).abs();
+        cam.distance = 200.0;
+        let fp2 = camera_footprint(&cam);
+        assert!((fp2[1][0] - fp2[0][0]).abs() > wide * 1.9);
+        cam.pitch = 0.9;
+        let t = camera_footprint(&cam);
+        let far_edge = (t[1][0] - t[0][0]).abs();
+        let near_edge = (t[2][0] - t[3][0]).abs();
+        assert!(far_edge > near_edge * 1.2, "tilted view is a trapezoid: {t:?}");
+        // Clipping keeps segments inside the minimap.
+        let r = [10.0, 10.0, 100.0, 100.0];
+        let (a, b) = clip_segment([0.0, 50.0], [200.0, 50.0], r).unwrap();
+        assert_eq!((a, b), ([10.0, 50.0], [110.0, 50.0]));
+        assert!(clip_segment([0.0, 0.0], [5.0, 5.0], r).is_none());
     }
 }

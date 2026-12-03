@@ -1,3 +1,6 @@
+/// Phase 141: top-down-ish pitch of the fully zoomed-out strategic view (~81°).
+pub const STRATEGIC_PITCH: f32 = 1.42;
+
 /// Orbit and strategic-zoom camera producing column-major matrices for WebGPU (`[0, 1]` depth).
 #[derive(Debug, Clone)]
 pub struct OrbitCamera {
@@ -11,6 +14,9 @@ pub struct OrbitCamera {
     pub aspect: f32,
     pub z_near: f32,
     pub z_far: f32,
+    /// Phase 141: FA's strategic tilt — zooming out far pitches the view towards top-down so
+    /// the whole map fits (see [`OrbitCamera::effective_pitch`]); `pitch` stays the user's.
+    pub strategic_tilt: bool,
 }
 
 impl OrbitCamera {
@@ -31,6 +37,7 @@ impl OrbitCamera {
             aspect: aspect.max(0.1),
             z_near: (radius * 0.02).max(0.01),
             z_far: (radius * 60.0).max(100.0),
+            strategic_tilt: false,
         }
     }
 
@@ -49,6 +56,7 @@ impl OrbitCamera {
             aspect: aspect.max(0.1),
             z_near: 1.0,
             z_far: span * 6.0,
+            strategic_tilt: false,
         }
     }
 
@@ -86,14 +94,38 @@ impl OrbitCamera {
         self.distance = (self.distance * 0.85_f32.powf(wheel_steps)).clamp(self.min_distance, self.max_distance);
     }
 
+    /// Pitch the view uses: `pitch`, or with [`Self::strategic_tilt`] blended towards
+    /// top-down ([`STRATEGIC_PITCH`]) between 18 % and 60 % of the zoom range (at least 250 world
+    /// units: normal play zoom keeps the user's angle), continuous in the distance.
+    pub fn effective_pitch(&self) -> f32 {
+        if !self.strategic_tilt || self.pitch >= STRATEGIC_PITCH {
+            return self.pitch;
+        }
+        let d0 = (self.max_distance * 0.18).max(250.0);
+        let d1 = (self.max_distance * 0.6).max(d0 + 1.0);
+        let t = ((self.distance - d0) / (d1 - d0)).clamp(0.0, 1.0);
+        let k = t * t * (3.0 - 2.0 * t);
+        self.pitch + (STRATEGIC_PITCH - self.pitch) * k
+    }
+
     /// Computes the world-space camera position (`+Y` up, right-handed).
     pub fn eye_position(&self) -> [f32; 3] {
-        let cp = self.pitch.cos();
+        let pitch = self.effective_pitch();
+        let cp = pitch.cos();
         [
             self.target[0] + self.distance * cp * self.yaw.sin(),
-            self.target[1] + self.distance * self.pitch.sin(),
+            self.target[1] + self.distance * pitch.sin(),
             self.target[2] + self.distance * cp * self.yaw.cos(),
         ]
+    }
+
+    /// Phase 141: NDC of world point `p` (`None` behind the camera).
+    pub fn project_ndc(&self, p: [f32; 3]) -> Option<[f32; 2]> {
+        let m = self.view_proj_matrix();
+        let x = m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0];
+        let y = m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1];
+        let w = m[0][3] * p[0] + m[1][3] * p[1] + m[2][3] * p[2] + m[3][3];
+        (w > 1e-5).then(|| [x / w, y / w])
     }
 
     /// Returns the column-major right-handed view matrix (`m[col][row]`).
@@ -199,22 +231,27 @@ pub struct SmoothCamera {
     zoom_anchor: Option<ZoomAnchor>,
 }
 
-/// See [`SmoothCamera::add_zoom_at`].
+/// See [`SmoothCamera::add_zoom_at`]: world point `p` stays at screen position `ndc`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ZoomAnchor {
-    p: [f32; 2],
-    t0: [f32; 2],
-    d0: f32,
+    p: [f32; 3],
+    ndc: [f32; 2],
     bounds: (f32, f32),
 }
 
 impl ZoomAnchor {
-    /// Target `[x, z]` at orbit distance `d` (clamped to the map like every pan).
-    fn target_at(&self, d: f32) -> [f32; 2] {
-        let k = d / self.d0.max(1e-4);
+    /// Target `[x, z]` that puts `p` back on `ndc` for `cam`'s distance and orientation: shift
+    /// the camera horizontally so the ray through `ndc` meets `p` (clamped to the map).
+    fn target_for(&self, cam: &OrbitCamera) -> [f32; 2] {
+        let (eye, r) = cam.screen_ray(self.ndc[0], self.ndc[1]);
+        if r[1].abs() < 1e-5 {
+            return [cam.target[0], cam.target[2]];
+        }
+        let s = (self.p[1] - eye[1]) / r[1];
+        let hit = [eye[0] + s * r[0], eye[2] + s * r[2]];
         [
-            (self.p[0] + k * (self.t0[0] - self.p[0])).clamp(0.0, self.bounds.0.max(1.0)),
-            (self.p[1] + k * (self.t0[1] - self.p[1])).clamp(0.0, self.bounds.1.max(1.0)),
+            (cam.target[0] + self.p[0] - hit[0]).clamp(0.0, self.bounds.0.max(1.0)),
+            (cam.target[2] + self.p[2] - hit[1]).clamp(0.0, self.bounds.1.max(1.0)),
         ]
     }
 }
@@ -287,20 +324,23 @@ impl SmoothCamera {
         &mut self,
         cam: &mut OrbitCamera,
         wheel_steps: f32,
-        anchor: Option<[f32; 2]>,
+        anchor: Option<[f32; 3]>,
         bounds: (f32, f32),
     ) {
         if wheel_steps == 0.0 {
             return;
         }
-        self.zoom_anchor =
-            anchor.map(|p| ZoomAnchor { p, t0: [cam.target[0], cam.target[2]], d0: cam.distance, bounds });
+        self.zoom_anchor = anchor.and_then(|p| cam.project_ndc(p).map(|ndc| ZoomAnchor { p, ndc, bounds }));
         self.add_zoom(cam, wheel_steps);
         if let Some(a) = self.zoom_anchor {
-            let d = a.target_at(self.desired_distance);
+            let mut end = cam.clone();
+            end.distance = self.desired_distance;
+            end.pitch = self.desired_pitch;
+            end.yaw = self.desired_yaw;
+            let d = a.target_for(&end);
             self.desired_target[0] = d[0];
             self.desired_target[2] = d[1];
-            let now = a.target_at(cam.distance);
+            let now = a.target_for(cam);
             cam.target[0] = now[0];
             cam.target[2] = now[1];
         }
@@ -468,16 +508,6 @@ impl SmoothCamera {
         } else {
             cam.distance = (ln_cur + (ln_dst - ln_cur) * a_zoom).exp().clamp(cam.min_distance, cam.max_distance);
         }
-        // Phase 141: an anchored zoom drives the target from the distance (exact every frame).
-        if let Some(a) = self.zoom_anchor {
-            let t = a.target_at(cam.distance);
-            cam.target[0] = t[0];
-            cam.target[2] = t[1];
-            if (ln_dst - ln_cur).abs() < 1e-4 {
-                self.zoom_anchor = None;
-            }
-        }
-
         let dy = self.desired_yaw - cam.yaw;
         if dy.abs() < 1e-4 {
             cam.yaw = self.desired_yaw;
@@ -490,6 +520,17 @@ impl SmoothCamera {
             cam.pitch = self.desired_pitch;
         } else {
             cam.pitch = (cam.pitch + dp * a_orb).clamp(-1.52, 1.52);
+        }
+
+        // Phase 141: an anchored zoom places the target from distance and orientation, so the
+        // anchor stays on its pixel on every frame of the glide (also through the tilt).
+        if let Some(a) = self.zoom_anchor {
+            let t = a.target_for(cam);
+            cam.target[0] = t[0];
+            cam.target[2] = t[1];
+            if (cam.distance - self.desired_distance).abs() <= 1e-4 * self.desired_distance.max(1.0) {
+                self.zoom_anchor = None;
+            }
         }
     }
 }
@@ -777,30 +818,54 @@ mod tests {
         cam.target = [500.0, 0.0, 500.0];
         cam.pitch = 0.95;
         cam.distance = 20.0;
+        cam.strategic_tilt = true;
         let mut smooth = SmoothCamera::new(&cam);
-        let p = [503.0, 0.0, 498.0];
-        let ndc = |c: &OrbitCamera| {
-            let m = c.view_proj_matrix();
-            let x = m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0];
-            let y = m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1];
-            let w = m[0][3] * p[0] + m[1][3] * p[1] + m[2][3] * p[2] + m[3][3];
-            [x / w, y / w]
-        };
+        // Near the screen centre, so the target never reaches the map edge (where the clamp
+        // intentionally wins over the anchor).
+        let p = [501.0, 0.0, 499.0];
+        let ndc = |c: &OrbitCamera| c.project_ndc(p).unwrap();
         let start = ndc(&cam);
         let bounds = (1024.0, 1024.0);
-        for _ in 0..16 {
-            smooth.add_zoom_at(&mut cam, -1.5, Some([p[0], p[2]]), bounds);
+        for _ in 0..24 {
+            let notch = ndc(&cam);
+            smooth.add_zoom_at(&mut cam, -1.5, Some(p), bounds);
             for _ in 0..20 {
                 smooth.step(&mut cam, 1.0 / 60.0, bounds, |_, _| 0.0);
                 let now = ndc(&cam);
-                assert!((now[0] - start[0]).abs() < 1e-3 && (now[1] - start[1]).abs() < 1e-3, "{now:?} vs {start:?}");
+                // Within a notch: sub-pixel (1e-3 NDC ≈ 1 px at 1920); over the whole zoom-out
+                // the f32 re-anchoring may add up to a few pixels.
+                assert!((now[0] - notch[0]).abs() < 1e-3 && (now[1] - notch[1]).abs() < 1e-3, "{now:?} vs {notch:?}");
+                assert!((now[0] - start[0]).abs() < 5e-3 && (now[1] - start[1]).abs() < 5e-3, "{now:?} vs {start:?}");
             }
         }
         assert!(cam.distance > 500.0, "zoomed out to the map: {}", cam.distance);
+        assert!(cam.effective_pitch() > cam.pitch + 0.1, "strategic tilt towards top-down");
         // A pan cancels the anchor; centre zoom (no anchor) still works.
         smooth.pan_smooth(&cam, 0.01, 0.0, bounds);
         let d = smooth.desired_distance;
         smooth.add_zoom_at(&mut cam, 1.0, None, bounds);
         assert!(smooth.desired_distance < d);
+    }
+
+    /// Phase 141: the strategic tilt leaves normal play zoom alone, reaches near top-down at
+    /// full zoom-out and is continuous.
+    #[test]
+    fn strategic_tilt_is_continuous_and_reaches_top_down() {
+        let mut cam = OrbitCamera::for_map(1024.0, 1024.0, 0.0, 1.6);
+        cam.pitch = 0.95;
+        cam.distance = 200.0;
+        assert_eq!(cam.effective_pitch(), 0.95, "off by default");
+        cam.strategic_tilt = true;
+        assert_eq!(cam.effective_pitch(), 0.95, "play zoom keeps the user's angle");
+        cam.distance = cam.max_distance;
+        assert!((cam.effective_pitch() - STRATEGIC_PITCH).abs() < 1e-5);
+        let mut prev = 0.0;
+        let n = 400;
+        for k in 0..=n {
+            cam.distance = 100.0 + (cam.max_distance - 100.0) * k as f32 / n as f32;
+            let p = cam.effective_pitch();
+            assert!(p >= prev - 1e-6 && (k == 0 || p - prev < 0.02), "jump at {k}");
+            prev = p;
+        }
     }
 }

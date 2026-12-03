@@ -2321,6 +2321,8 @@ pub fn initial_army_camera(world: &Skirmish, scmap: &ScMap, army: ArmyId, aspect
     cam.pitch = 0.95;
     cam.distance = 220.0_f32.clamp(12.0, span * 1.2);
     cam.max_distance = span * 3.5;
+    // Phase 141: FA's strategic zoom tilts towards top-down as the camera zooms out.
+    cam.strategic_tilt = true;
     cam
 }
 
@@ -4690,7 +4692,7 @@ impl ApplicationHandler for PlayApp {
                     // Phase 93: Options -> Camera -> Zoom speed. Phase 141: anchored on the
                     // ground point under the cursor (FA's zoom-to-cursor).
                     let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
-                    let anchor = self.session.hover_world.map(|p| [p[0], p[2]]);
+                    let anchor = self.session.hover_world;
                     st.smooth_cam.add_zoom_at(
                         &mut st.camera,
                         steps * crate::settings::camera_speeds().1,
