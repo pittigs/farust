@@ -5783,7 +5783,7 @@ Left open:
 - Landed aircraft, submarines and ships in shallow water were not audited (ships now sit at
   their waterline, as in FA).
 
-### Phase 140 — Unit readability (implemented; exit partly met: 3.3 % of unit renders stay under the gate in the FA look, outline default and in-play confirmation are the owner's call)
+### Phase 140 — Unit readability (implemented; on the merged roadmap (with 139 / 141 / 145) meshes at the farthest mesh zoom: 11 of 1 400 renders under the gate in the FA look, icons: 0 for normal vision; outline default and in-play confirmation are the owner's call)
 - Units must stand out from the terrain at normal play zoom: team-colour strength and
   saturation, a rim / outline option, ambient and sun levels against FA's values per map,
   contact shadows, selection rings and health bars sized in screen pixels with a minimum.
@@ -5842,82 +5842,120 @@ Left open:
 6. *Contact shadows:* units already cast and receive cascaded shadows with the default `High`
    shadows; nothing added (FA has no separate contact-shadow term). Floating units are Phase 139.
 
+**What "normal play zoom" means after Phase 141 (merged 2026-12-03).** Phase 141 draws meshes at
+their true size (no zoom boost) and fades FA's strategic icons in from camera distance 104
+(`0.8 × IconFadeInZoom 130`) to 130; FA's own blueprints end the unit LODs at `LODCutoff` 215
+(most units: LOD0 to 100, LOD1 to 215), so from the start-of-match camera (220) on, FA and now
+farust show units as icons only — meshes past 215 are not drawn. The player therefore reads
+units in two ways, and the audit measures both: **meshes** up to distance ~104 and **icons** from
+130 out. The first audit (camera 220) measured meshes there; on the merged build it found
+only 797 of 1 400 units (icons drawn over 4-px meshes, many meshes past their last LOD) and
+`army A-B 0.0` for UEF UEL0105 / UEB1101: a measurement artefact — those meshes are not drawn
+at 220 (`LODCutoff` 215), and the old nearest-centre assignment (0.55 grid steps) gave the
+empty spot stray pixels of a neighbour, unchanged by the colour swap.
+
 **`farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH]
-[--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey]`**
-(`src/readability.rs`, headless offscreen wgpu). One stock map per FA tileset (`--survey`
-lists all 62): Seton's Clutch (evergreen), Fields of Isis (desert), Syrtis Major (red
-barrens), Arctic Refuge (tundra), Varga Pass (lava), Eye of the Storm (tropical; no flat dry
-spot of 80 × 55 m away from the starts — skipped, see open points), Daroza's Sanctuary
-(geothermal), Liberiam Battles (crystalline); per map up to 2 flat dry spots with different
-dominant strata. Per faction (all seven with `--mod content/farust-content`) a mirror match of
-two allied armies with 10 units each: ACU, engineer, two T1 land combat units, T2 and T3 land,
-an aircraft, land factory, power generator, point defence. Camera = the start-of-match camera
-(distance 220, pitch 0.95, 1920 × 1080; meshes, no icons). Default settings regardless of the
-user's `settings.ini`. Frames per scene: player view (standard / colour-blind palette), the
-same with armies A / B colours swapped, a mask frame (unit meshes untextured magenta, no bloom)
-and the ground without units. Measures per unit: **px ΔE00** = median over its pixels of
-CIEDE2000(unit pixel, the ground pixel it hides) — the gate; mean-colour ΔE00 and the WCAG
-luminance ratio as columns; terrain noise (ground vs itself one unit width away); **army A vs
-B** = 95th percentile of ΔE00(pixel, same pixel with the colours swapped). Normal vision uses
-the standard palette, protan / deutan / tritan (Machado 2009) the colour-blind palette.
+[--distance D] [--icon-distances A,B] [--factions a,b] [--snapshots DIR [--all-frames]]
+[--outline] [--survey]`** (`src/readability.rs`, headless offscreen wgpu). One stock map per
+FA tileset (`--survey` lists all 62): Seton's Clutch (evergreen), Fields of Isis (desert),
+Syrtis Major (red barrens), Arctic Refuge (tundra), Varga Pass (lava), Eye of the Storm
+(tropical: no spot of 80 × 55 m flat dry land 70 m from both starts, reported as skipped),
+Daroza's Sanctuary (geothermal), Liberiam Battles (crystalline); per map up to 2 flat dry
+spots with different dominant strata (10 terrains). Per faction (all seven with `--mod
+content/farust-content`) a mirror match of two allied armies with 10 units each: ACU, engineer,
+two T1 land combat units, T2 and T3 land, an aircraft, land factory, power generator, point
+defence — 1 400 units, each measured in three layers (4 200 renders; units that cannot be
+measured are listed with the reason; on the stock run none):
+- **mesh@100** — camera distance 100 (pitch 0.95, 1920 × 1080): the farthest zoom without
+  icons, the worst case for meshes. Unit pixels from a mask frame (meshes untextured magenta,
+  no bloom, icon overlay removed), each given to the nearest projected unit centre within the
+  unit's own footprint radius.
+- **icon@220** (start camera) and **icon@400** (pure strategic view, below the de-clutter merge
+  from 450). Icon pixels = where the frame differs from the same frame without the icon overlay
+  (drawn after tone mapping, so nothing else changes), compared with the ground without units.
+Per layer and unit: **px ΔE00** = median over its pixels of CIEDE2000(pixel, the ground pixel
+it hides) — the gate; mean-colour ΔE00, WCAG luminance ratio and the ground's own
+unit-width self-difference as columns; **army A vs B** = 95th percentile of ΔE00(pixel, same
+pixel with the two armies' colours swapped). Normal vision uses the standard palette,
+protan / deutan / tritan (Machado 2009) the colour-blind palette. Default settings regardless
+of the user's `settings.ini`; shader clock pinned so frames compare 1:1.
 
-**Threshold.** Gate **px ΔE00 ≥ 10** for every unit (every vision type), and army A vs B ≥ 10
-for art with team panels (mean `SpecTeam.a` ≥ 5 %). 10 is the colour-alone minimum the project
-already uses for team colours (`colorblind::MIN_TEAM_DE`, about five just-noticeable
-differences), here demanded of half of each unit's pixels against its own ground; it is above
-the median unit-width self-difference of the stock terrains (5.9) — busy strata (Seton's dirt,
-Arctic ice) reach 10–16, which is why a stricter signal-to-noise rule (2 × ground noise) failed
-most units in every variant, including the FA-faithful one. FA itself cannot be run here, so
-the "FA reference" is FA's own shader math applied to FA's own art (items 3–4); the units still
-under the gate in that look are dark FA art on dark ground. For comparison the counts at 8 and
-12 are in the audit JSON (`--json`).
+**Threshold.** Gate **px ΔE00 ≥ 10** for every unit (every vision type) and army A vs B ≥ 10 —
+for icons always (they are tinted with the army colour), for meshes on art with team panels
+(mean `SpecTeam.a` ≥ 5 %). 10 is the colour-alone minimum the project already uses for team
+colours (`colorblind::MIN_TEAM_DE`, about five just-noticeable differences), here demanded of
+half of each unit's pixels against its own ground; it is above the median unit-width
+self-difference of the stock terrains (≈ 6) — busy strata (Seton's dirt, Arctic ice) reach
+10–16, which is why a stricter signal-to-noise rule (2 × ground noise) failed most units in
+every variant, including the FA-faithful one. FA itself cannot be run here, so the "FA
+reference" is FA's own shader math applied to FA's own art (items 3–4).
 
-**Audit before / after** (1 400 unit renders per run: 10 terrains × 7 factions × 20 units;
-before = this branch's audit on the pre-phase look; `--outline` = the new option on):
+**Audit before / after on the merged roadmap** (before = `roadmap-28-57` look — Phases 139 /
+141 / 145 in, Phase 140's colour and lighting changes out — measured with this audit; after =
+this branch; 1 400 units per layer):
 
-| | before | after (FA look, default) | after + `unit_outline` |
-|---|---|---|---|
-| unit px ΔE00 median / p5 / min (normal) | 24.8 / 7.9 / 1.5 | 25.8 / 11.6 / 5.3 | 42.9 / 22.7 / 9.6 |
-| below 10, normal vision | 111 (7.9 %) | **46 (3.3 %)** | **1 (0.1 %)** |
-| below 10, protan / deutan / tritan | 157 / 142 / 117 | 103 / 83 / 68 | 40 / 29 / 11 |
-| below any gate (all visions + army A vs B) | 308 (22.0 %) | 133 (9.5 %) | 41 (2.9 %) |
-| army A vs B, FA factions (median) | **0.0** (all four) | UEF 36, Cybran 62, Aeon 65, Seraphim 0 | 40–67 (Seraphim 40) |
-| army A vs B, every unit incl. Seraphim (min) | 0.0 | 0.0 (no team mask in FA's art) | 13.6 |
+| layer | | before | after (FA look, default) | after + `unit_outline` |
+|---|---|---|---|---|
+| mesh@100 | px ΔE00 median / p5 / min (normal) | 27.0 / 10.0 / 1.6 | 27.8 / 14.2 / 6.2 | 44.1 / 24.6 / 10.7 |
+| | below 10, normal | 73 | **11** | **0** |
+| | below 10, protan / deutan / tritan | 107 / 94 / 73 | 49 / 31 / 24 | 27 / 22 / 1 |
+| | army A vs B (team-panel art) median / min; below 10 | 30.6 / 0.0; 160 | 49.3 / 2.9; 4 (9 cvd) | 47.1 / 16.8; 0 |
+| | below any gate | 265 | 62 | 27 |
+| icon@220 | px ΔE00 median / min (normal) | 41.6 / 12.9 | 40.0 / 12.9 | 38.2 / 6.8 |
+| | below 10: normal / protan / deutan / tritan | 0 / 15 / 0 / 0 | 0 / 14 / 0 / 0 | 4 / 17 / 5 / 3 |
+| | army A vs B median / min | **0.0 / 0.0** (800 below: every FA mirror) | 44.3 / 30.8 | 44.3 / 30.8 |
+| icon@400 | below 10: normal / protan | 0 / 12 | 0 / 12 | 0 / 12 |
+| | army A vs B median / min | **0.0 / 0.0** (800 below) | 44.3 / 30.8 | 44.3 / 30.8 |
 
-Per terrain (after, FA look; unit px ΔE00 median / min, normal-vision renders below 10):
-evergreen 27.3 / 8.9 (2), desert 23.3 / 10.0 (0), red barrens 19.5 / 10.3 (0), tundra ice
-27.6 / 15.2 (0), tundra snow 42.1 / 13.8 (0), lava cracked 34.8 / 5.3 (11), lava gravel
-32.4 / 7.8 (7), geothermal 25.4 / 8.0 (7) and 25.0 / 7.1 (4), crystalline 18.7 / 5.8 (15).
-Before the same terrains had 3 / 0 / 0 / 1 / 13 / 41 / 19 / 14 / 11 / 9. Per faction (after,
-median px ΔE00): UEF 20.5, Cybran 20.9 (was 19.4), Aeon 24.1, Seraphim 21.7 (was 18.9; min
-1.7 → 5.8), Bloom 29.6, Lattice 33.1, Rustborn 32.8.
+mesh@100 per terrain (after; median px ΔE00 / min / normal renders below 10, before in
+brackets): evergreen 29.8 / 13.9 / 0 (0), desert 25.8 / 12.8 / 0 (0), red barrens 21.1 / 12.8 /
+0 (0), tundra ice 32.5 / 16.0 / 0 (0), tundra snow 43.5 / 17.0 / 0 (9), lava cracked 36.2 /
+7.6 / 2 (38), lava gravel 33.1 / 9.5 / 1 (18), geothermal 26.3 / 9.8 / 1 (3) and 25.4 / 9.0 / 1
+(4), crystalline 19.9 / 6.2 / 6 (1). Per faction (median, before → after): UEF 22.5 → 22.2,
+Cybran 21.2 → 23.3 (min 1.9 → 7.6), Aeon 24.9 → 24.9, Seraphim 21.3 → 24.3 (min 1.6 → 6.2),
+Bloom 28.5 → 33.1, Lattice 40.1 → 32.4 (its team colour is now its violet theme instead of
+the slot-1 blue), Rustborn 33.5 → 33.5.
 
-What still fails in the FA look: Cybran T1 / T2 / ACU and Seraphim / UEF small units on the dark
-lava, geothermal and crystalline strata, and army A vs B on art without team panels at the
-drawn LOD — FA's own LOD1 SpecTeam of UAL0106, URL0107, XSL0105 (and all Seraphim art) has no
-team mask, so FA shows no army colour on those meshes at this zoom either. The `unit_outline`
-option (Options → Accessibility → Unit Outline, `FARUST_UNIT_OUTLINE`, settings schema 15:
-team-coloured silhouette rim plus a faint team lift of the hull) brings normal vision to 1 /
-1 400 (a light-blue UEF bot on bluish snow, 9.6) and army A vs B ≥ 13.6 everywhere; it changes
-the look visibly, so it stays **off by default**.
+What is still below the gate (after, FA look):
+- mesh@100, normal vision (11): small Seraphim units on the crystalline wet sand (XSL0105,
+  XSL0101, XSL0201, XSL0303; 6.2–10.0), Cybran URL0107 on lava (7.6, 9.5), Aeon UAL0106 on lava
+  (8.7), UEF UEL0303 on geothermal (9.0, 9.8) — dark or silver FA art on ground of the same
+  value; the colour-blind columns add mostly the same units.
+- mesh@100, army A vs B (4 normal / 9 colour-blind): Aeon UAL0106 — at distance 100 it is at
+  its LOD0 / LOD1 switch (`LODCutoff` 100) and FA's `ual0106_lod1_specteam.dds` has almost no
+  team mask (mean alpha 1 / 255), so FA shows no army colour on it either; Lattice Kernel and
+  Rustborn Buzzard once each on geothermal under colour-blind simulation.
+- icons (14 at 220, 12 at 400): only protanopia, only on Arctic Refuge snow: army 1's
+  colour-blind blue (Okabe–Ito `0.00, 0.45, 0.70`) on the bluish snow, small icons (8.0–9.7).
+  Same before and after; a fix needs the Phase 90 colour-blind palette or the Phase 141 icon
+  renderer, so it is left for the owner.
+- With `unit_outline` the meshes pass for normal vision (0) and army A vs B everywhere; the 4
+  normal-vision icon@220 renders below 10 with the outline on are most likely icons next to
+  their own glowing 4-px meshes (not investigated further). The option stays **off by default** (owner's decision after playing).
 
-**Snapshots** (`docs/phase140/`, left = before, right = after, centre crop of the 1080p audit
-frame at the start camera): `tundra_snow_uef`, `desert_seraphim`, `evergreen_cybran`,
-`lava_cybran`, `crystalline_aeon`, `redbarrens_rustborn` (`*_before_after.png`);
-`lava_cybran_outline_off_on.png`, `geothermal_seraphim_outline_off_on.png`.
+**Army colours on the merged code.** `army_rgb` / `army_palette` feed the Phase 141 icon tint,
+the minimap dots and the score / observer rows; tested in
+`play::tests::mirror_match_icons_minimap_and_scoreboard_use_distinct_army_colours` (a UEF mirror
+match: icon tints, minimap dot colours and observer rows equal the palette, ΔE00 ≥ 20 apart).
+
+**Snapshots** (`docs/phase140/`, left = before, right = after, centre crops of the 1080p audit
+frames on the merged build): meshes at distance 100 — `tundra_snow_uef`, `desert_seraphim`,
+`evergreen_cybran`, `lava_cybran`, `crystalline_aeon`, `redbarrens_rustborn`
+(`*_mesh100_before_after.png`); icons at the start camera — `tundra_snow_uef`,
+`evergreen_cybran` (`*_icons220_before_after.png`, the mirror match's second army changes from
+the first army's colour to its own); the outline option — `lava_cybran`,
+`geothermal_seraphim` (`*_mesh100_outline_off_on.png`).
 
 **Open (owner)**
-- Exit asks for every unit above the gate: met with `unit_outline` on (normal vision; 40 / 29 /
-  11 protan / deutan / tritan renders and the snow case remain), not in the FA look (46
-  renders). Decide: outline on by default, or accept FA's own dark-on-dark cases (Phase 141's
-  icons may cover them at this zoom).
+- Exit asks for every unit above the gate: icons meet it for normal vision; meshes at their
+  farthest zoom have 11 / 1 400 renders below (FA's own dark-on-dark and team-maskless LOD1
+  art); with `unit_outline` 0. Decide whether the outline becomes the default.
+- Colour-blind icons on snow (protanopia, see above).
 - Side by side with FA screenshots at the same zoom: not done (no FA runtime here); owner
   confirmation in play pending.
 - Leads outside this phase: the terrain shader is not FA's `ComputeLight` either (constant
-  ambient terms, linear space) and its strata tile at `scale × 2.4` — busy dark blotches of unit
-  size on Seton's Clutch are a large part of the remaining noise; Varga Pass renders very dark
-  overall. Map scripts' `SetArmyColor` is parsed but not applied to the renderer. Eye of the
-  Storm got no audit spot (picker needs 80 × 55 m flat dry land 70 m from both starts).
+  ambient terms, linear space) and its strata tile at `scale × 2.4`; Varga Pass renders very
+  dark overall. Map scripts' `SetArmyColor` is parsed but not applied to the renderer.
 
 ### Phase 141 — Strategic zoom (implemented; awaiting the owner's sign-off)
 - Owner request: the icons are "not right" today and should be NATO-style symbols, which is

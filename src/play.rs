@@ -5595,6 +5595,72 @@ mod tests {
         assert!((icon_cx - mid_x).abs() < 1e-2, "strategic icon center {icon_cx} drifted from {mid_x}");
     }
 
+    /// Phase 140 on top of Phase 141: in a mirror match (both armies one faction, the case that
+    /// showed one colour twice) the strategic icons, the minimap dots and the score / observer
+    /// rows all use the per-army colours of `army_palette`, and those differ.
+    #[test]
+    fn mirror_match_icons_minimap_and_scoreboard_use_distinct_army_colours() {
+        let scmap = test_scmap();
+        let mut cat = crate::skirmish::tests::test_catalog();
+        cat.factions[0].key = "uef".into();
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 0, start: (220 * SCALE, 220 * SCALE), team: 1 },
+            ],
+            7,
+        )
+        .unwrap();
+        let a = w.spawn_unit(0, "RT", (100 * SCALE, 100 * SCALE)).unwrap();
+        let b = w.spawn_unit(1, "RT", (140 * SCALE, 100 * SCALE)).unwrap();
+        let mut sess = PlaySession::new(w, 0, true, 1);
+        sess.fog_of_war = false;
+        let pal = army_palette(&sess.world);
+        let d = crate::colorblind::distance(pal[0], pal[1], crate::colorblind::Cvd::Normal);
+        assert!(d >= crate::readability::MIN_ARMY_DE, "mirror match armies only dE00 {d:.1} apart");
+
+        // Strategic icons (Phase 141, procedural without an install), zoomed out.
+        let meshes = UnitMeshCache::load(None, sess.world.catalog());
+        let mut cam = OrbitCamera::for_map(256.0, 256.0, 25.0, 16.0 / 9.0);
+        cam.target = [120.0, 25.0, 100.0];
+        cam.distance = 400.0;
+        let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+        let icons = meshes.living.queued_icons();
+        let icon_rgb = |id: UnitId| {
+            let u = sess.world.unit(id).unwrap();
+            let x = u.pos.x as f32 / SCALE as f32;
+            icons.iter().find(|(p, ..)| (p[0] - x).abs() < 1.0).map(|(_, _, c, _)| [c[0], c[1], c[2]]).expect("icon")
+        };
+        assert_eq!(icon_rgb(a), pal[0]);
+        assert_eq!(icon_rgb(b), pal[1]);
+
+        // Minimap dots.
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        crate::hud::build_minimap_units(
+            &sess,
+            [0.0, 0.0, 200.0, 200.0],
+            (256.0, 256.0),
+            1.0,
+            &mut v,
+            &mut i,
+            1920.0,
+            1080.0,
+        );
+        for c in [pal[0], pal[1]] {
+            assert!(v.iter().any(|x| x.color == [c[0], c[1], c[2], 1.0]), "minimap dot in {c:?}");
+        }
+
+        // Score / observer rows.
+        let rows = crate::hud::observer_rows(&sess.world);
+        assert_eq!((rows[0].rgb, rows[1].rgb), (pal[0], pal[1]));
+        assert_eq!(army_rgb(&sess.world, 0), pal[0]);
+        assert_eq!(army_rgb(&sess.world, 1), pal[1]);
+    }
+
     #[test]
     fn heading_blends_smoothly_without_order_snap_and_holds_on_arrival() {
         let scmap = test_scmap();

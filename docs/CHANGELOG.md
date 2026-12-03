@@ -20,8 +20,9 @@ of every phase are in `docs/PLAN.md`.
   terms (they rendered black). Selection rings and health bars keep a minimum size in screen
   pixels; bars face the camera. New Accessibility option **Unit Outline** (`unit_outline`,
   `FARUST_UNIT_OUTLINE`, off by default; settings schema 15). New `farust readability-audit`
-  measures unit vs terrain and army A vs B contrast on every stock tileset for normal vision
-  and three colour-blind simulations (numbers and threshold: PLAN, Phase 140).
+  measures unit vs terrain and army A vs B contrast on every stock tileset — meshes at the
+  farthest zoom without strategic icons and the icons at the start camera and further out —
+  for normal vision and three colour-blind simulations (numbers and threshold: PLAN, Phase 140).
 
 - **Phase 145: adjacency made visible** (UI / input only; rules, protocol and every golden
   unchanged). A scripted reproduction through the interactive session

@@ -292,9 +292,14 @@ pub const DEFAULT_MAPS: &[&str] = &[
     "X1MP_009", // Liberiam Battles: crystalline
 ];
 
-/// Camera distance of the audit: the start-of-match camera ([`crate::play::initial_army_camera`]),
-/// below the mesh → icon fade band, so units show as meshes.
-pub const AUDIT_DISTANCE: f32 = 220.0;
+/// Mesh layer camera distance: the farthest zoom without strategic icons (Phase 141 fades FA's
+/// icons in from `0.8 × IconFadeInZoom` = 104 to 130 and draws meshes at their true size), so
+/// the worst case of unit meshes the player reads as meshes.
+pub const MESH_DISTANCE: f32 = 100.0;
+/// Icon layer camera distances: the start-of-match camera ([`crate::play::initial_army_camera`],
+/// icons fully in, true-size meshes under them) and the pure strategic view (meshes faded out
+/// from 390, still below the de-clutter merging from 450).
+pub const ICON_DISTANCES: [f32; 2] = [220.0, 400.0];
 const AUDIT_PITCH: f32 = 0.95;
 const AUDIT_YAW: f32 = 0.55;
 /// Grid spacing of the unit line-up (world units).
@@ -508,6 +513,8 @@ pub fn representative_units(f: &crate::skirmish::Faction, cat: &crate::skirmish:
 /// Measured numbers of one unit in one scene.
 #[derive(Debug, Clone)]
 pub struct UnitRow {
+    /// `mesh@100`, `icon@220`, `icon@400`: what is measured, at which camera distance.
+    pub layer: String,
     pub map: String,
     pub terrain: String,
     pub faction: String,
@@ -534,10 +541,15 @@ impl UnitRow {
         self.vs_terrain.iter().all(|c| c.px_de >= MIN_UNIT_DE)
     }
 
-    /// Army A vs B, gated only for art with team panels ([`MIN_TEAM_COVER`]).
+    /// Army A vs B: always for icons (tinted with the army colour); for meshes only on art with
+    /// team panels ([`MIN_TEAM_COVER`]).
     pub fn army_ok(&self) -> bool {
-        self.team_cover < MIN_TEAM_COVER
+        (self.is_mesh() && self.team_cover < MIN_TEAM_COVER)
             || self.vs_other_army.is_none_or(|d| d.iter().all(|&x| x >= MIN_RENDERED_ARMY_DE))
+    }
+
+    pub fn is_mesh(&self) -> bool {
+        self.layer.starts_with("mesh")
     }
 }
 
@@ -619,7 +631,10 @@ pub struct AuditOptions {
     pub spots_per_map: usize,
     pub width: u32,
     pub height: u32,
+    /// Mesh layer camera distance ([`MESH_DISTANCE`]).
     pub distance: f32,
+    /// Icon layer camera distances ([`ICON_DISTANCES`]; empty = no icon layer).
+    pub icon_distances: Vec<f32>,
     /// Writes `<dir>/<map>_<spot>_<faction>.png` (the player's view) when set.
     pub snapshot_dir: Option<PathBuf>,
     /// Only these faction keys (empty = all in the catalog).
@@ -631,7 +646,105 @@ pub struct AuditOptions {
 }
 
 /// Renders and measures every (map, spot, faction) scene.
-pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
+/// Rows for every placed unit of one measured layer; units with fewer than 4 pixels go to
+/// `skipped` with the reason.
+#[allow(clippy::too_many_arguments)] // one scene's frames and metadata
+fn layer_rows(
+    layer: &str,
+    head: (&str, &str, &str),
+    placed: &[(crate::skirmish::UnitId, u8, String)],
+    unit_px: &[Vec<usize>],
+    frames: [&Frame; 5],
+    w: u32,
+    meshes: &crate::play::UnitMeshCache,
+    skipped: &mut Vec<String>,
+) -> Vec<UnitRow> {
+    let [std, cb, std_sw, cb_sw, bg_f] = frames;
+    let (map_id, terrain, faction) = head;
+    let mut out = Vec::new();
+    for (pi, (_, army, t)) in placed.iter().enumerate() {
+        let idx = &unit_px[pi];
+        if idx.len() < 4 {
+            skipped.push(format!("{layer} {map_id} {terrain} {faction}:{t} army {army}: {} px", idx.len()));
+            continue;
+        }
+        let ua: Vec<[u8; 3]> = idx.iter().map(|&i| std.rgb(i)).collect();
+        let ucb: Vec<[u8; 3]> = idx.iter().map(|&i| cb.rgb(i)).collect();
+        let bg: Vec<[u8; 3]> = idx.iter().map(|&i| bg_f.rgb(i)).collect();
+        // Noise floor: the ground vs itself one unit width (>= 8 px) to the right.
+        let (xs, xe) = idx.iter().fold((usize::MAX, 0), |(lo, hi), &i| {
+            let x = i % w as usize;
+            (lo.min(x), hi.max(x))
+        });
+        let dx = (xe.saturating_sub(xs) + 1).max(8);
+        let bg_shift: Vec<[u8; 3]> =
+            idx.iter().map(|&i| bg_f.rgb(if i % w as usize + dx < w as usize { i + dx } else { i - dx })).collect();
+        let sw: Vec<[u8; 3]> = idx.iter().map(|&i| std_sw.rgb(i)).collect();
+        let sw_cb: Vec<[u8; 3]> = idx.iter().map(|&i| cb_sw.rgb(i)).collect();
+        out.push(UnitRow {
+            layer: layer.to_string(),
+            map: map_id.to_string(),
+            terrain: terrain.to_string(),
+            faction: faction.to_string(),
+            unit: t.clone(),
+            army: *army,
+            pixels: idx.len(),
+            team_cover: meshes.team_mask_coverage(t).unwrap_or(0.0),
+            terrain_noise: terrain_noise(&bg, &bg_shift),
+            vs_terrain: [
+                contrast(&ua, &bg, Cvd::Normal),
+                contrast(&ucb, &bg, Cvd::Protanopia),
+                contrast(&ucb, &bg, Cvd::Deuteranopia),
+                contrast(&ucb, &bg, Cvd::Tritanopia),
+            ],
+            vs_other_army: Some([
+                team_change(&ua, &sw, Cvd::Normal),
+                team_change(&ucb, &sw_cb, Cvd::Protanopia),
+                team_change(&ucb, &sw_cb, Cvd::Deuteranopia),
+                team_change(&ucb, &sw_cb, Cvd::Tritanopia),
+            ]),
+        });
+    }
+    out
+}
+
+/// Gives each pixel passing `is_unit` to the nearest projected centre `(unit, x, y, radius)`
+/// within that centre's radius (a unit that is not drawn collects nothing from its neighbours).
+fn assign_pixels(
+    w: u32,
+    h: u32,
+    centres: &[(usize, f32, f32, f32)],
+    n: usize,
+    is_unit: impl Fn(usize) -> bool,
+) -> Vec<Vec<usize>> {
+    let mut unit_px: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for i in 0..(w * h) as usize {
+        if !is_unit(i) {
+            continue;
+        }
+        let (x, y) = ((i % w as usize) as f32 + 0.5, (i / w as usize) as f32 + 0.5);
+        if let Some((pi, _, _)) = centres
+            .iter()
+            .map(|(pi, sx, sy, r)| (*pi, (sx - x).hypot(sy - y), *r))
+            .filter(|(_, d, r)| d <= r)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            unit_px[pi].push(i);
+        }
+    }
+    unit_px
+}
+
+/// Result of [`run_audit`]: measured rows and the units that could not be measured.
+pub struct AuditResult {
+    pub rows: Vec<UnitRow>,
+    pub placed: usize,
+    pub skipped: Vec<String>,
+}
+
+/// Renders and measures every (map, spot, faction) scene: the mesh layer at
+/// [`AuditOptions::distance`] and the icon layer at each [`AuditOptions::icon_distances`].
+pub fn run_audit(opts: &AuditOptions) -> Result<AuditResult, String> {
     use crate::sim::SCALE;
     use crate::skirmish::{Catalog, MapContext, Skirmish};
     let mods = crate::mods::active()?;
@@ -641,6 +754,8 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
     let (w, h) = (opts.width, opts.height);
     let scale_f = SCALE as f32;
     let mut rows = Vec::new();
+    let mut skipped = Vec::new();
+    let mut placed_total = 0usize;
     let factions: Vec<usize> = (0..catalog.factions.len())
         .filter(|&i| opts.factions.is_empty() || opts.factions.iter().any(|k| k == &catalog.factions[i].key))
         .collect();
@@ -656,6 +771,7 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
             let spots = pick_spots(&map, &starts, opts.spots_per_map);
             if spots.is_empty() {
                 eprintln!("readability-audit: {map_id}: no flat dry spot found");
+                skipped.push(format!("{map_id}: no flat dry spot (80 x 55 m, 70 m from the starts)"));
                 continue;
             }
             let aspect = w as f32 / h as f32;
@@ -665,6 +781,8 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
             let mut res =
                 crate::viewer::GpuSceneResources::new(&g.device, &g.queue, &scene, format, w, h, g.msaa4_ok, &cam0);
             res.enable_gpu_culling(&g.adapter, &g.device);
+            // Same shader clock in every frame of a scene (water, shields): frames compare 1:1.
+            res.set_fixed_time(Some(10.0));
             res.set_dynamic_decal_textures(
                 &g.device,
                 &g.queue,
@@ -675,12 +793,16 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
             for (si, spot) in spots.iter().enumerate() {
                 let (cx, cz) = spot.center;
                 let cy = crate::play::sample_terrain_y(&map.scmap, cx, cz);
-                let mut cam = cam0.clone();
-                cam.target = [cx, cy, cz];
-                cam.distance = opts.distance;
-                cam.pitch = AUDIT_PITCH;
-                cam.yaw = AUDIT_YAW;
-                cam.set_aspect(w, h);
+                let cam_at = |dist: f32| {
+                    let mut cam = cam0.clone();
+                    cam.target = [cx, cy, cz];
+                    cam.distance = dist;
+                    cam.max_distance = cam.max_distance.max(dist * 1.5);
+                    cam.pitch = AUDIT_PITCH;
+                    cam.yaw = AUDIT_YAW;
+                    cam.set_aspect(w, h);
+                    cam
+                };
                 // Background: no units, no shadows.
                 let empty = {
                     let world = line_up_world(&catalog, &map, 0)?;
@@ -701,11 +823,13 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
                             let row = (k / COLS) as f32 + 2.0 * f32::from(army) - 1.5;
                             let (x, z) = (cx + col * SPACING, cz + row * SPACING);
                             let pos = ((x * scale_f) as i64, (z * scale_f) as i64);
-                            if let Some(id) = world.spawn_unit(army, t, pos) {
-                                placed.push((id, army, t.clone()));
+                            match world.spawn_unit(army, t, pos) {
+                                Some(id) => placed.push((id, army, t.clone())),
+                                None => skipped.push(format!("{map_id} {}:{t}: spawn refused", fac.key)),
                             }
                         }
                     }
+                    placed_total += placed.len();
                     let mut session = crate::play::PlaySession::new(world, 0, true, 1);
                     session.fog_of_war = false;
                     for _ in 0..3 {
@@ -713,142 +837,172 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
                         session.world.step();
                     }
                     let m_fresh = meshes.clone();
-                    let draw = |sess: &crate::play::PlaySession, res: &mut crate::viewer::GpuSceneResources| {
+                    // `icons = false` removes the strategic icon overlay from the frame.
+                    let draw = |sess: &crate::play::PlaySession,
+                                res: &mut crate::viewer::GpuSceneResources,
+                                cam: &crate::camera::OrbitCamera,
+                                icons: bool| {
                         crate::play::upload_frame_resources(
-                            &g.device, res, &templates, sess, &map, &m_fresh, &cam, w, h,
+                            &g.device, res, &templates, sess, &map, &m_fresh, cam, w, h,
                         );
                         res.set_hud(&g.device, &[], &[], &[], &[], &[], &[], &[], &[]);
                         res.set_hud_dots(&g.device, &[]);
                         res.set_hud_ttf(&g.device, &[], &[]);
-                        res.update_camera(&g.queue, &cam);
+                        if !icons {
+                            res.set_hud_strategic_icons(&g.device, &[], &[]);
+                        }
+                        res.update_camera(&g.queue, cam);
                         // Twice: the first frame settles shadow cascades / half-rate passes.
                         let _ = crate::play::render_to_rgba(&g.device, &g.queue, res, w, h, scene.clear_color)?;
                         crate::play::render_to_rgba(&g.device, &g.queue, res, w, h, scene.clear_color)
                             .map(|px| Frame { px })
                     };
-                    // A: what the player sees (standard palette), A': colour-blind palette.
-                    crate::settings::set_active(Some(audit_settings(false, opts.outline)));
-                    let a_std = draw(&session, &mut res)?;
-                    crate::settings::set_active(Some(audit_settings(true, opts.outline)));
-                    let a_cb = draw(&session, &mut res)?;
-                    // The same two frames with army A's and army B's colours swapped: per pixel,
-                    // exactly what the team colour changes on each unit.
-                    crate::play::AUDIT_SWAP_ARMY_COLOURS.store(true, std::sync::atomic::Ordering::Relaxed);
-                    let a_cb_sw = draw(&session, &mut res)?;
-                    crate::settings::set_active(Some(audit_settings(false, opts.outline)));
-                    let a_std_sw = draw(&session, &mut res)?;
-                    crate::play::AUDIT_SWAP_ARMY_COLOURS.store(false, std::sync::atomic::Ordering::Relaxed);
-                    // B: unit meshes drawn untextured magenta (their exact pixels); C: the ground
-                    // without units. Both without shadows.
+                    // Player view in both palettes, then the same two with the army colours
+                    // swapped (per pixel exactly what the army colour changes).
+                    let views = |res: &mut crate::viewer::GpuSceneResources,
+                                 cam: &crate::camera::OrbitCamera,
+                                 icons: bool|
+                     -> Result<[Frame; 4], String> {
+                        let swap = &crate::play::AUDIT_SWAP_ARMY_COLOURS;
+                        crate::settings::set_active(Some(audit_settings(false, opts.outline)));
+                        let std = draw(&session, res, cam, icons)?;
+                        crate::settings::set_active(Some(audit_settings(true, opts.outline)));
+                        let cb = draw(&session, res, cam, icons)?;
+                        swap.store(true, std::sync::atomic::Ordering::Relaxed);
+                        let cb_sw = draw(&session, res, cam, icons);
+                        crate::settings::set_active(Some(audit_settings(false, opts.outline)));
+                        let std_sw = draw(&session, res, cam, icons);
+                        swap.store(false, std::sync::atomic::Ordering::Relaxed);
+                        Ok([std, cb, std_sw?, cb_sw?])
+                    };
+                    // `(unit, x, y, radius px)`: meshes within their footprint (+ height), icons
+                    // within 0.45 grid steps (their size is fixed in pixels).
+                    let centres_at = |cam: &crate::camera::OrbitCamera, icon_anchor: bool| {
+                        let interp = session.interp.borrow();
+                        let wpp = world_per_px(cam, [cx, cy, cz], h as f32);
+                        let mut centres: Vec<(usize, f32, f32, f32)> = Vec::new();
+                        for (pi, (id, _, t)) in placed.iter().enumerate() {
+                            let Some(u) = session.world.unit(*id) else { continue };
+                            let vis = interp.unit_visual(u);
+                            // The renderer's own placement (aircraft altitude, hover bob, ...).
+                            let living = &m_fresh.living;
+                            let (lift, pos_ovr, _) = living.unit_render_pose_override(u, vis, living.frame_time());
+                            let ht = catalog.get(t).map(|ty| ty.size[1] as f32 / scale_f).unwrap_or(1.0).min(6.0);
+                            let (x, base_y, z) = match pos_ovr {
+                                Some(p) => (p[0], p[1], p[2]),
+                                None => {
+                                    let (x, z) = (vis.xz[0], vis.xz[1]);
+                                    (x, crate::play::sample_terrain_y(&map.scmap, x, z) + lift, z)
+                                }
+                            };
+                            // Icons hang at the unit's anchor + 0.5 (`play.rs`), meshes centre higher.
+                            let y = base_y + if icon_anchor { 0.5 } else { ht * 0.5 };
+                            let foot =
+                                catalog.get(t).map(|ty| ty.size[0].max(ty.size[2]) as f32 / scale_f).unwrap_or(1.0);
+                            let r_world = if icon_anchor {
+                                SPACING * 0.45
+                            } else {
+                                (foot * 0.8 + ht * 0.6 + 1.5).min(SPACING * 0.55)
+                            };
+                            if let Some((sx, sy)) = project(cam, [x, y, z], w, h) {
+                                centres.push((pi, sx, sy, r_world / wpp));
+                            }
+                        }
+                        centres
+                    };
+                    let head = (map_id.as_str(), spot.terrain.as_str(), fac.key.as_str());
+                    let snap = |suffix: &str, f: &Frame| -> Result<(), String> {
+                        if let Some(dir) = &opts.snapshot_dir {
+                            let name = format!("{}_{}_{}{suffix}.png", map_id.to_ascii_lowercase(), si, fac.key);
+                            crate::play::write_rgba_png(&dir.join(name), w, h, &f.px)?;
+                        }
+                        Ok(())
+                    };
+
+                    // 1. Mesh layer: no icons at this zoom (also removed from the frame).
+                    let cam = cam_at(opts.distance);
+                    let [m_std, m_cb, m_std_sw, m_cb_sw] = views(&mut res, &cam, false)?;
                     res.set_shadow_quality(&g.device, crate::settings::ShadowQuality::Off);
                     crate::play::AUDIT_MASK_UNITS.store(true, std::sync::atomic::Ordering::Relaxed);
                     crate::settings::set_active(Some(mask_settings()));
                     res.sync_render_settings(&g.device, &g.queue);
-                    let b = draw(&session, &mut res);
+                    let mask = draw(&session, &mut res, &cam, false);
                     crate::play::AUDIT_MASK_UNITS.store(false, std::sync::atomic::Ordering::Relaxed);
                     crate::settings::set_active(Some(audit_settings(false, opts.outline)));
                     res.sync_render_settings(&g.device, &g.queue);
-                    let b = b?;
-                    let c = draw(&empty, &mut res)?;
+                    let mask = mask?;
+                    // Centres from the renderer's poses of this session (before the empty one).
+                    let centres = centres_at(&cam, false);
+                    let ground = draw(&empty, &mut res, &cam, false)?;
                     res.set_shadow_quality(&g.device, shadows);
-                    if let Some(dir) = &opts.snapshot_dir {
-                        let name = format!("{}_{}_{}.png", map_id.to_ascii_lowercase(), si, fac.key);
-                        crate::play::write_rgba_png(&dir.join(&name), w, h, &a_std.px)?;
-                        if opts.all_frames {
-                            for (suffix, f) in [("cb", &a_cb), ("mask", &b), ("bg", &c)] {
-                                let n = name.replace(".png", &format!("_{suffix}.png"));
-                                crate::play::write_rgba_png(&dir.join(n), w, h, &f.px)?;
-                            }
-                        }
+                    snap("", &m_std)?;
+                    if opts.all_frames {
+                        snap("_cb", &m_cb)?;
+                        snap("_mask", &mask)?;
+                        snap("_bg", &ground)?;
                     }
-                    // Projected centres.
-                    let interp = session.interp.borrow();
-                    let mut centres: Vec<(usize, f32, f32)> = Vec::new();
-                    for (pi, (id, _, t)) in placed.iter().enumerate() {
-                        let Some(u) = session.world.unit(*id) else { continue };
-                        let vis = interp.unit_visual(u);
-                        let lift = crate::render_prep::LivingBattlefield::unit_lift_visual(u, vis, 0.0);
-                        let ht = catalog.get(t).map(|ty| ty.size[1] as f32 / scale_f).unwrap_or(1.0).min(6.0);
-                        let (x, z) = (vis.xz[0], vis.xz[1]);
-                        let y = crate::play::sample_terrain_y(&map.scmap, x, z) + lift + ht * 0.5;
-                        if let Some((sx, sy)) = project(&cam, [x, y, z], w, h) {
-                            centres.push((pi, sx, sy));
-                        }
-                    }
-                    drop(interp);
-                    let wpp = world_per_px(&cam, [cx, cy, cz], h as f32);
-                    let max_r = SPACING * 0.55 / wpp;
-                    let mut unit_px: Vec<Vec<usize>> = vec![Vec::new(); placed.len()];
-                    for i in 0..(w * h) as usize {
-                        let pb = b.rgb(i).map(i32::from);
+                    let unit_px = assign_pixels(w, h, &centres, placed.len(), |i| {
                         // Magenta: red and blue well above green (no terrain or effect is).
-                        if pb[0] - pb[1] < 60 || pb[2] - pb[1] < 60 {
-                            continue;
-                        }
-                        let (x, y) = ((i % w as usize) as f32 + 0.5, (i / w as usize) as f32 + 0.5);
-                        if let Some(&(pi, d)) = centres
-                            .iter()
-                            .map(|(pi, sx, sy)| (pi, (sx - x).hypot(sy - y)))
-                            .min_by(|a, b| a.1.total_cmp(&b.1))
-                            .as_ref()
-                            .filter(|(_, d)| *d <= max_r)
-                        {
-                            let _ = d;
-                            unit_px[*pi].push(i);
-                        }
-                    }
-                    let mut fac_rows: Vec<UnitRow> = Vec::new();
-                    for (pi, (_, army, t)) in placed.iter().enumerate() {
-                        let idx = &unit_px[pi];
-                        if idx.len() < 4 {
-                            continue;
-                        }
-                        let ua: Vec<[u8; 3]> = idx.iter().map(|&i| a_std.rgb(i)).collect();
-                        let ucb: Vec<[u8; 3]> = idx.iter().map(|&i| a_cb.rgb(i)).collect();
-                        let bg: Vec<[u8; 3]> = idx.iter().map(|&i| c.rgb(i)).collect();
-                        // Noise floor: the ground vs itself one unit width (>= 8 px) to the right.
-                        let (xs, xe) = idx.iter().fold((usize::MAX, 0), |(lo, hi), &i| {
-                            let x = i % w as usize;
-                            (lo.min(x), hi.max(x))
-                        });
-                        let dx = (xe.saturating_sub(xs) + 1).max(8);
-                        let bg_shift: Vec<[u8; 3]> = idx
-                            .iter()
-                            .map(|&i| c.rgb(if i % w as usize + dx < w as usize { i + dx } else { i - dx }))
-                            .collect();
-                        let vs_terrain = [
-                            contrast(&ua, &bg, Cvd::Normal),
-                            contrast(&ucb, &bg, Cvd::Protanopia),
-                            contrast(&ucb, &bg, Cvd::Deuteranopia),
-                            contrast(&ucb, &bg, Cvd::Tritanopia),
-                        ];
-                        let sw: Vec<[u8; 3]> = idx.iter().map(|&i| a_std_sw.rgb(i)).collect();
-                        let sw_cb: Vec<[u8; 3]> = idx.iter().map(|&i| a_cb_sw.rgb(i)).collect();
-                        fac_rows.push(UnitRow {
-                            map: map_id.clone(),
-                            terrain: spot.terrain.clone(),
-                            faction: fac.key.clone(),
-                            unit: t.clone(),
-                            army: *army,
-                            pixels: idx.len(),
-                            team_cover: meshes.team_mask_coverage(t).unwrap_or(0.0),
-                            terrain_noise: terrain_noise(&bg, &bg_shift),
-                            vs_terrain,
-                            vs_other_army: Some([
-                                team_change(&ua, &sw, Cvd::Normal),
-                                team_change(&ucb, &sw_cb, Cvd::Protanopia),
-                                team_change(&ucb, &sw_cb, Cvd::Deuteranopia),
-                                team_change(&ucb, &sw_cb, Cvd::Tritanopia),
-                            ]),
-                        });
-                    }
+                        let p = mask.rgb(i).map(i32::from);
+                        p[0] - p[1] >= 60 && p[2] - p[1] >= 60
+                    });
+                    let layer = format!("mesh@{}", opts.distance);
+                    let mesh_rows = layer_rows(
+                        &layer,
+                        head,
+                        &placed,
+                        &unit_px,
+                        [&m_std, &m_cb, &m_std_sw, &m_cb_sw, &ground],
+                        w,
+                        &meshes,
+                        &mut skipped,
+                    );
                     eprintln!(
-                        "readability-audit: {map_id} spot {si} ({}) {}: {} units measured",
+                        "readability-audit: {map_id} spot {si} ({}) {} {layer}: {} of {} units measured",
                         spot.terrain,
                         fac.key,
-                        fac_rows.len()
+                        mesh_rows.len(),
+                        placed.len()
                     );
-                    rows.extend(fac_rows);
+                    rows.extend(mesh_rows);
+
+                    // 2. Icon layer: icon pixels = where the frame differs from the same frame
+                    // without the icon overlay (drawn after tone mapping, so nothing else moves);
+                    // compared with the ground without units.
+                    for &dist in &opts.icon_distances {
+                        let cam = cam_at(dist);
+                        let [i_std, i_cb, i_std_sw, i_cb_sw] = views(&mut res, &cam, true)?;
+                        let no_icons = draw(&session, &mut res, &cam, false)?;
+                        let centres = centres_at(&cam, true);
+                        // An icon is read against the ground around it (its own mesh is under it).
+                        let ground_i = draw(&empty, &mut res, &cam, false)?;
+                        if dist == opts.icon_distances[0] {
+                            snap(&format!("_icons{dist}"), &i_std)?;
+                        }
+                        let unit_px = assign_pixels(w, h, &centres, placed.len(), |i| {
+                            let (a, b) = (i_std.rgb(i), no_icons.rgb(i));
+                            (0..3).any(|k| a[k].abs_diff(b[k]) > 24)
+                        });
+                        let layer = format!("icon@{dist}");
+                        let icon_rows = layer_rows(
+                            &layer,
+                            head,
+                            &placed,
+                            &unit_px,
+                            [&i_std, &i_cb, &i_std_sw, &i_cb_sw, &ground_i],
+                            w,
+                            &meshes,
+                            &mut skipped,
+                        );
+                        eprintln!(
+                            "readability-audit: {map_id} spot {si} ({}) {} {layer}: {} of {} units measured",
+                            spot.terrain,
+                            fac.key,
+                            icon_rows.len(),
+                            placed.len()
+                        );
+                        rows.extend(icon_rows);
+                    }
                 }
             }
         }
@@ -856,18 +1010,19 @@ pub fn run_audit(opts: &AuditOptions) -> Result<Vec<UnitRow>, String> {
     })();
     crate::settings::set_active(prev_settings);
     crate::play::AUDIT_HIDE_UNIT_OVERLAYS.store(false, std::sync::atomic::Ordering::Relaxed);
-    result.map(|()| rows)
+    result.map(|()| AuditResult { rows, placed: placed_total, skipped })
 }
 
 /// Per-terrain worst case summary lines.
 fn summarize(rows: &[UnitRow]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut terrains: Vec<(String, String)> = rows.iter().map(|r| (r.map.clone(), r.terrain.clone())).collect();
-    terrains.dedup();
+    let mut terrains: Vec<(String, String, String)> =
+        rows.iter().map(|r| (r.layer.clone(), r.map.clone(), r.terrain.clone())).collect();
     terrains.sort();
     terrains.dedup();
-    for (map, terrain) in terrains {
-        let rs: Vec<&UnitRow> = rows.iter().filter(|r| r.map == map && r.terrain == terrain).collect();
+    for (layer, map, terrain) in terrains {
+        let rs: Vec<&UnitRow> =
+            rows.iter().filter(|r| r.layer == layer && r.map == map && r.terrain == terrain).collect();
         let worst = |k: usize| {
             rs.iter()
                 .min_by(|a, b| a.vs_terrain[k].px_de.total_cmp(&b.vs_terrain[k].px_de))
@@ -886,19 +1041,19 @@ fn summarize(rows: &[UnitRow]) -> Vec<String> {
         };
         let army_min = rs
             .iter()
-            .filter(|r| r.team_cover >= MIN_TEAM_COVER)
+            .filter(|r| !r.is_mesh() || r.team_cover >= MIN_TEAM_COVER)
             .filter_map(|r| r.vs_other_army.map(|d| (d, format!("{}:{}", r.faction, r.unit))))
             .min_by(|a, b| a.0[0].total_cmp(&b.0[0]));
         let army_min_cb = rs
             .iter()
-            .filter(|r| r.team_cover >= MIN_TEAM_COVER)
+            .filter(|r| !r.is_mesh() || r.team_cover >= MIN_TEAM_COVER)
             .filter_map(|r| r.vs_other_army.map(|d| d[1..].iter().copied().fold(f32::MAX, f32::min)))
             .fold(f32::MAX, f32::min);
         let fails = rs.iter().filter(|r| !r.ok()).count();
         let (w0, w0u) = worst(0);
         let cb_min = (1..4).map(|k| worst(k).0).fold(f32::MAX, f32::min);
         out.push(format!(
-            "  {map:<9} {terrain:<28} units {:>3}  unit-vs-terrain dE00 median {:>5.1} min {:>5.1} ({w0u})  cvd min {:>5.1}  lum-ratio median {:>4.2}  army A-B min {:>5.1}{} cvd {:>5.1}  {}",
+            "  {layer:<9} {map:<9} {terrain:<28} units {:>3}  vs-terrain dE00 median {:>5.1} min {:>5.1} ({w0u})  cvd min {:>5.1}  lum-ratio median {:>4.2}  army A-B min {:>5.1}{} cvd {:>5.1}  {}",
             rs.len(),
             med(0),
             w0,
@@ -913,8 +1068,10 @@ fn summarize(rows: &[UnitRow]) -> Vec<String> {
     out
 }
 
-fn rows_json(rows: &[UnitRow]) -> String {
-    let mut s = String::from("{\"format\":\"farust-readability-audit-1\",");
+fn rows_json(res: &AuditResult) -> String {
+    let rows = &res.rows;
+    let mut s = String::from("{\"format\":\"farust-readability-audit-2\",");
+    s.push_str(&format!("\"placed\":{},\"skipped\":{:?},", res.placed, res.skipped));
     s.push_str(&format!(
         "\"thresholds\":{{\"unit_vs_terrain_de00\":{MIN_UNIT_DE},\"army_vs_army_de00\":{MIN_RENDERED_ARMY_DE},\"palette_army_de00\":{MIN_ARMY_DE}}},\"rows\":["
     ));
@@ -947,7 +1104,8 @@ fn rows_json(rows: &[UnitRow]) -> String {
             )
         });
         s.push_str(&format!(
-            "{{\"map\":\"{}\",\"terrain\":\"{}\",\"faction\":\"{}\",\"unit\":\"{}\",\"army\":{},\"pixels\":{},\"team_cover\":{:.3},\"terrain_noise\":{:.2},\"vs_terrain\":{{{}}},\"vs_other_army\":{},\"ok\":{}}}",
+            "{{\"layer\":\"{}\",\"map\":\"{}\",\"terrain\":\"{}\",\"faction\":\"{}\",\"unit\":\"{}\",\"army\":{},\"pixels\":{},\"team_cover\":{:.3},\"terrain_noise\":{:.2},\"vs_terrain\":{{{}}},\"vs_other_army\":{},\"ok\":{}}}",
+            r.layer,
             r.map,
             r.terrain,
             r.faction,
@@ -966,7 +1124,8 @@ fn rows_json(rows: &[UnitRow]) -> String {
 }
 
 /// `farust readability-audit [GAME_DIR] [--json] [--map MAP]... [--spots N] [--size WxH]
-/// [--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey]`.
+/// [--distance D] [--icon-distances A,B] [--factions a,b] [--snapshots DIR [--all-frames]]
+/// [--outline] [--survey]`.
 pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
     let mut game_dir: Option<PathBuf> = None;
     let mut maps: Vec<String> = Vec::new();
@@ -976,7 +1135,8 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
     let mut all_frames = false;
     let mut spots = 2usize;
     let (mut width, mut height) = (1920u32, 1080u32);
-    let mut distance = AUDIT_DISTANCE;
+    let mut distance = MESH_DISTANCE;
+    let mut icon_distances = ICON_DISTANCES.to_vec();
     let mut snapshot_dir = None;
     let mut factions = Vec::new();
     let mut it = args.iter().skip(2);
@@ -989,6 +1149,15 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
             "--map" => maps.extend(it.next().ok_or("--map needs a map id")?.split(',').map(str::to_string)),
             "--spots" => spots = it.next().and_then(|v| v.parse().ok()).ok_or("--spots needs a number")?,
             "--distance" => distance = it.next().and_then(|v| v.parse().ok()).ok_or("--distance needs a number")?,
+            "--icon-distances" => {
+                icon_distances = it
+                    .next()
+                    .ok_or("--icon-distances needs a list")?
+                    .split(',')
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| v.trim().parse::<f32>().map_err(|_| format!("bad distance {v}")))
+                    .collect::<Result<_, _>>()?
+            }
             "--snapshots" => snapshot_dir = Some(PathBuf::from(it.next().ok_or("--snapshots needs a directory")?)),
             "--factions" => {
                 factions = it.next().ok_or("--factions needs a list")?.split(',').map(str::to_string).collect()
@@ -1032,23 +1201,31 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
         width,
         height,
         distance,
+        icon_distances,
         snapshot_dir,
         factions,
         outline,
         all_frames,
     };
-    let rows = run_audit(&opts)?;
+    let res = run_audit(&opts)?;
+    let rows = &res.rows;
     let fails = rows.iter().filter(|r| !r.ok()).count();
     if json {
-        println!("{}", rows_json(&rows));
+        println!("{}", rows_json(&res));
     } else {
+        let layers = 1 + opts.icon_distances.len();
         println!(
-            "readability audit: {} unit renders, camera distance {}, {}x{}; gates: unit vs terrain dE00 >= {MIN_UNIT_DE}, army A vs B dE00 >= {MIN_RENDERED_ARMY_DE} (normal: standard palette; protan / deutan / tritan: colour-blind palette)",
-            rows.len(),
+            "readability audit: {} units placed x {layers} layers (meshes at camera distance {}, icons at {:?}), {} measured, {}x{}; gates: vs terrain dE00 >= {MIN_UNIT_DE}, army A vs B dE00 >= {MIN_RENDERED_ARMY_DE} (normal: standard palette; protan / deutan / tritan: colour-blind palette)",
+            res.placed,
             opts.distance,
+            opts.icon_distances,
+            rows.len(),
             opts.width,
             opts.height
         );
+        for s in &res.skipped {
+            println!("  skipped: {s}");
+        }
         for l in summarize(&rows) {
             println!("{l}");
         }
@@ -1056,7 +1233,8 @@ pub fn cmd_readability_audit(args: &[String]) -> Result<(), String> {
         worst.sort_by(|a, b| a.vs_terrain[0].px_de.total_cmp(&b.vs_terrain[0].px_de));
         for r in worst.iter().take(12) {
             println!(
-                "  below: {} {} {}:{} army {} dE00 normal {:.1} protan {:.1} deutan {:.1} tritan {:.1} lum {:.2} army-AB {}",
+                "  below: {} {} {} {}:{} army {} dE00 normal {:.1} protan {:.1} deutan {:.1} tritan {:.1} lum {:.2} army-AB {}",
+                r.layer,
                 r.map,
                 r.terrain,
                 r.faction,
@@ -1319,6 +1497,44 @@ mod tests {
         // The rim is gated on the setting (0 = off) and on team-masked meshes.
         assert!(inst.contains("if (u.unit_light.w > 0.0 && in.flags.w > 0.5 && in.flags.z < 0.5)"));
         assert_eq!(crate::settings::unit_outline_strength(), 0.0, "off by default");
+    }
+
+    #[test]
+    fn layers_gate_army_colour_and_pixels_stay_with_their_unit() {
+        let c = Contrast { px_de: 20.0, de: 20.0, lum_ratio: 2.0 };
+        let mut r = UnitRow {
+            layer: format!("mesh@{MESH_DISTANCE}"),
+            map: "M".into(),
+            terrain: "t".into(),
+            faction: "seraphim".into(),
+            unit: "XSL0201".into(),
+            army: 0,
+            pixels: 50,
+            team_cover: 0.0,
+            terrain_noise: 3.0,
+            vs_terrain: [c; 4],
+            vs_other_army: Some([0.0; 4]),
+        };
+        // A mesh without team panels (FA's Seraphim art) is not gated on army colour ...
+        assert!(r.is_mesh() && r.ok());
+        // ... its strategic icon always is (icons are tinted with the army colour).
+        r.layer = format!("icon@{}", ICON_DISTANCES[0]);
+        assert!(!r.is_mesh() && !r.ok());
+        r.vs_other_army = Some([30.0; 4]);
+        assert!(r.ok());
+        // The icon layer starts where Phase 141's icons are fully in; the mesh layer is below
+        // their fade-in.
+        assert!(crate::strategic_icons::icon_alpha(MESH_DISTANCE) == 0.0);
+        assert!(ICON_DISTANCES.iter().all(|&d| crate::strategic_icons::icon_alpha(d) == 1.0));
+        assert!(ICON_DISTANCES[1] < crate::mesh_lod::DECLUTTER_START, "no icon stacking in the audit");
+
+        // Pixel assignment: a unit that is not drawn (past its LOD cutoff) collects nothing
+        // from a neighbour's pixels; each pixel goes to the nearest centre within its radius.
+        let (w, h) = (40u32, 1u32);
+        let drawn = |i: usize| (20..30).contains(&i);
+        let px = assign_pixels(w, h, &[(0, 5.5, 0.5, 6.0), (1, 25.5, 0.5, 6.0)], 2, drawn);
+        assert!(px[0].is_empty(), "{:?}", px[0]);
+        assert_eq!(px[1], (20..30).collect::<Vec<_>>());
     }
 
     #[test]
