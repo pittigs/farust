@@ -36,9 +36,10 @@ pub(crate) const ICON_FADE_END: f32 = 390.0;
 pub(crate) const DECLUTTER_START: f32 = 450.0;
 pub(crate) const DECLUTTER_FULL: f32 = 900.0;
 
-/// Merge radius at full de-clutter, in icon widths (stacks end up ~1.5 icons apart, so their
-/// count labels have room).
-const DECLUTTER_MAX_RADIUS: f32 = 1.5;
+/// Merge radius at full de-clutter, in icon widths. Phase 141: only icons that mostly cover
+/// each other merge (FA itself never merges, it lets icons overlap): a formation keeps its
+/// shape at full zoom-out and only true stacks turn into one icon with a count.
+const DECLUTTER_MAX_RADIUS: f32 = 0.6;
 
 /// `bench-render --sweep` hook: the camera `(eye, distance)` that LOD selection, the icon fade
 /// and de-cluttering follow instead of the rendering camera (`None` = the rendering camera).
@@ -270,6 +271,7 @@ pub(crate) fn icon_quads(
     let mut v = Vec::with_capacity(icons.len() * 4);
     let mut idx = Vec::with_capacity(icons.len() * 6);
     let (w, h) = (width.max(1.0), height.max(1.0));
+    let mut labels: Vec<[f32; 4]> = Vec::new();
     // Pixel-space rect (left, top, width, height) → NDC quad.
     let mut quad = |l: f32, t: f32, qw: f32, qh: f32, uv: [f32; 4], color: [f32; 4]| {
         let base = v.len() as u32;
@@ -302,7 +304,18 @@ pub(crate) fn icon_quads(
         let text = ic.count.min(9999).to_string();
         let label = [1.0, 1.0, 1.0, ic.color[3]];
         let right = l + iw + (0.3 * s).round();
-        let top = t + ih - (0.55 * s).round();
+        let mut top = t + ih - (0.55 * s).round();
+        // Phase 141: stacks of two armies in melee sit on top of each other; nudge a label
+        // down until it clears the labels already placed.
+        let width = text.len() as f32 * adv + (s - adv);
+        for _ in 0..4 {
+            let r = [right - width, top, right, top + s * 0.8];
+            if !labels.iter().any(|o: &[f32; 4]| r[0] < o[2] && o[0] < r[2] && r[1] < o[3] && o[1] < r[3]) {
+                break;
+            }
+            top += (s * 0.8).round();
+        }
+        labels.push([right - width, top, right, top + s * 0.8]);
         for (k, ch) in text.bytes().rev().enumerate() {
             let d = usize::from(ch - b'0');
             let left = right - (k as f32 + 1.0) * adv - (s - adv) * 0.5;
@@ -727,6 +740,37 @@ mod tests {
         stack.count = 12;
         let (v, i) = icon_quads(&[stack, icons[5]], w, h, Some(&digits));
         assert_eq!((v.len(), i.len()), (4 * 4, 6 * 4));
+    }
+
+    /// Phase 141: icon quads land on whole pixels at their native size, and the count labels
+    /// of two overlapping stacks (two armies in melee) do not overlap.
+    #[test]
+    fn icon_quads_snap_to_pixels_and_keep_stack_labels_apart() {
+        let (w, h) = (800.0, 600.0);
+        let mut a = sicon(0.0013, 0.0021, 0.1, 1.0);
+        a.size = [16.0, 12.0];
+        a.count = 95;
+        let mut b = a;
+        b.color = [0.0, 0.0, 1.0, 1.0];
+        b.ndc = [a.ndc[0] + 4.0 / w * 2.0, a.ndc[1]];
+        b.count = 97;
+        let digits = [[0.0, 0.0, 1.0, 1.0]; 10];
+        let (v, i) = icon_quads(&[a, b], w, h, Some(&digits));
+        assert_eq!((v.len(), i.len()), (6 * 4, 6 * 6));
+        let px = |k: usize| ((v[k].pos[0] + 1.0) * 0.5 * w, (1.0 - v[k].pos[1]) * 0.5 * h);
+        for q in [0usize, 12] {
+            let (x0, y0) = px(q);
+            let (x1, y1) = px(q + 2);
+            assert!((x0 - x0.round()).abs() < 1e-3 && (y0 - y0.round()).abs() < 1e-3, "{x0} {y0}");
+            assert!(((x1 - x0) - 16.0).abs() < 1e-3 && ((y1 - y0) - 12.0).abs() < 1e-3);
+        }
+        let span = |r: std::ops::Range<usize>| {
+            let ys: Vec<f32> = r.map(|k| px(k).1).collect();
+            (ys.iter().copied().fold(f32::INFINITY, f32::min), ys.iter().copied().fold(f32::NEG_INFINITY, f32::max))
+        };
+        let (a0, a1) = span(4..12);
+        let (b0, b1) = span(16..24);
+        assert!(b0 >= a0 + (a1 - a0) * 0.75 || a0 >= b0 + (b1 - b0) * 0.75, "labels overlap: {a0}..{a1} vs {b0}..{b1}");
     }
 
     #[test]
