@@ -210,7 +210,7 @@ fn print_usage() {
     eprintln!("  farust textures [FILE.scd] [--limit N] [--check]");
     eprintln!("  farust dds <PATH> [FILE.scd] [--png OUT.png]");
     eprintln!(
-        "  farust effects [GAME_DIR] [--check] [--coverage]  (FA emitter/beam/trail blueprints & weapon coverage)"
+        "  farust effects [GAME_DIR] [--check] [--coverage] | effects strip <UNIT_ID|impact:UNIT_ID|NUKE> [--out FILE.png]  (FA blueprints, coverage, Phase 144 frame strips)"
     );
     eprintln!(
         "  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]"

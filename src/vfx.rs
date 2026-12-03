@@ -725,7 +725,12 @@ impl VfxSystem {
             fwd[0] * right[1] - fwd[1] * right[0],
         ];
 
-        let count = em.burst_count.clamp(1, 5);
+        // Phase 144: bursts (deaths, impacts, nukes) keep up to 14 authored particles per
+        // emitter; weapon / trail / ambient spawns stay at the old budget.
+        let count = match class {
+            FxClass::Burst => em.burst_count.clamp(1, 14),
+            _ => em.burst_count.clamp(1, 5),
+        };
         let x_span = bp.repeat_time.max(bp.lifetime.max(0.1));
         let strips = bp.texture_strip_count.max(1);
         let frames = bp.texture_frame_count.max(1);
@@ -744,7 +749,15 @@ impl VfxSystem {
             let sample_x = if count == 1 { x_span * 0.5 } else { x_span * (idx as f32 / (count - 1) as f32) };
 
             let life_ticks = bp.lifetime_curve.sample(sample_x, self.rand_signed()).abs();
-            let lifetime = (life_ticks / MOHO_TICK_HZ).clamp(0.18, 3.2);
+            // Phase 144: FA's long smoke / plume curves (85–390 ticks = 8.5–39 s) were
+            // truncated to 3.2 s, so every explosion vanished at once. Bursts keep 15 s,
+            // trails 6 s; the pool budgets + distance thinning bound the cost.
+            let max_life = match class {
+                FxClass::Burst => 15.0,
+                FxClass::Trail => 6.0,
+                _ => 3.2,
+            };
+            let lifetime = (life_ticks / MOHO_TICK_HZ).clamp(0.18, max_life);
 
             let speed_ticks = bp.velocity.sample(sample_x, self.rand_signed());
             let speed = (speed_ticks * MOHO_TICK_HZ * 0.5).clamp(-40.0, 40.0);
@@ -798,8 +811,11 @@ impl VfxSystem {
                 (0.7, 0.25)
             };
             // FA units are ~0.7m wide while FARust renders normalized units ~2.2x larger.
-            let size_start = (sz0 * s * 2.4).clamp(0.45 * s, 24.0);
-            let size_end = (sz1 * s * 2.4).clamp(0.15 * s, 38.0);
+            // Phase 144: burst effects (FA nuke rings end at 76–90) keep a 96-unit ceiling
+            // instead of being clamped to a third of FA's size.
+            let (cap0, cap1) = if class == FxClass::Burst { (48.0, 96.0) } else { (24.0, 38.0) };
+            let size_start = (sz0 * s * 2.4).clamp(0.45 * s, cap0);
+            let size_end = (sz1 * s * 2.4).clamp(0.15 * s, cap1);
 
             let init_rot = bp.init_rot.sample(sample_x, self.rand_signed()).to_radians();
             let rot_rate = (bp.rot_rate.sample(sample_x, self.rand_signed()) * MOHO_TICK_HZ * 0.25).to_radians();
@@ -863,7 +879,10 @@ impl VfxSystem {
         tint: Option<[f32; 3]>,
         class: FxClass,
     ) {
-        for em in emitters.iter().take(4) {
+        // Phase 144: a death / nuke template layers 5+ emitters (flash, fire, smoke,
+        // sparks, ring); the old 4-emitter cut dropped the last layer(s).
+        let cap = if class == FxClass::Burst { 8 } else { 4 };
+        for em in emitters.iter().take(cap) {
             self.spawn_emitter(em, pos, dir, scale, tint, class);
         }
     }
@@ -893,10 +912,45 @@ impl VfxSystem {
         );
     }
 
+    /// Phase 144: brief additive ground glow (the terrain light flash of an impact / death).
+    pub fn spawn_ground_flash(&mut self, pos: [f32; 3], radius: f32) {
+        self.class = FxClass::Burst;
+        let r = radius.clamp(1.0, 45.0);
+        self.push_particle(
+            Particle::from_two_colors(
+                [pos[0], pos[1] + 0.22, pos[2]],
+                [0.0, 0.0, 0.0],
+                0.0,
+                r * 0.8,
+                r * 2.6,
+                [1.0, 0.86, 0.55, 0.85],
+                [1.0, 0.50, 0.16, 0.0],
+                0.55 + r * 0.012,
+                2.0,
+            ),
+            true,
+        );
+    }
+
     /// Emits a multi-layered explosion: flash core, radial hot sparks, smoke plume, and ground ring.
     pub fn spawn_explosion(&mut self, pos: [f32; 3], radius: f32) {
         self.class = FxClass::Burst;
         let r = radius.clamp(1.0, 18.0);
+        // Phase 144: white-hot first frame (FA's flash emitters), then the fireball.
+        self.push_particle(
+            Particle::from_two_colors(
+                pos,
+                [0.0, 0.4, 0.0],
+                0.0,
+                r * 0.7,
+                r * 1.9,
+                [1.0, 1.0, 0.96, 1.0],
+                [1.0, 0.72, 0.30, 0.0],
+                0.22,
+                0.0,
+            ),
+            true,
+        );
         self.push_particle(
             Particle::from_two_colors(
                 pos,
@@ -950,12 +1004,37 @@ impl VfxSystem {
             );
         }
 
+        // Phase 144: dark debris chunks arc out of big explosions (FA debris emitters).
+        if r >= 5.0 {
+            for _ in 0..((r * 0.9) as usize).clamp(3, 9) {
+                let vx = self.rand_signed() * r * 2.6;
+                let vy = (0.7 + self.rand01() * 1.3) * r * 1.9;
+                let vz = self.rand_signed() * r * 2.6;
+                let life = 0.9 + self.rand01() * 0.8;
+                self.push_particle(
+                    Particle::from_two_colors(
+                        pos,
+                        [vx, vy, vz],
+                        -9.8,
+                        0.30 + r * 0.05,
+                        0.10,
+                        [0.16, 0.14, 0.13, 0.95],
+                        [0.08, 0.07, 0.07, 0.0],
+                        life,
+                        1.0,
+                    ),
+                    false,
+                );
+            }
+        }
+
         let smoke_count = ((r * 1.4) as usize).clamp(3, 8);
         for _ in 0..smoke_count {
             let ox = self.rand_signed() * r * 0.45;
             let oz = self.rand_signed() * r * 0.45;
             let vy = 1.4 + self.rand01() * 1.6;
-            let life = 1.1 + self.rand01() * 0.6;
+            // Phase 144: smoke outlives the flash by seconds on big deaths, not 1.7 s flat.
+            let life = (1.1 + self.rand01() * 0.6) * (1.0 + r * 0.16);
             self.push_particle(
                 Particle::from_two_colors(
                     [pos[0] + ox, pos[1] + 0.3, pos[2] + oz],
@@ -973,32 +1052,51 @@ impl VfxSystem {
         }
     }
 
-    /// Emits a massive Forged Alliance style nuclear / ACU detonation effect.
+    /// Phase 144: FA's commander-death / strategic-nuke sequence at FA scale. The Death
+    /// Nuke's outer ring reaches 40 m (FA `nuke_concussion_ring_*` end sizes 76–90), the
+    /// fireball and mushroom plume (`nuke_plume_01`, 390-tick particle life) climb and
+    /// linger for many seconds — the old version ended at 48 units / 3.7 s.
     pub fn spawn_acu_nuke(&mut self, pos: [f32; 3]) {
         self.class = FxClass::Burst;
+        // White flash (first frames), then the expanding fireball.
         self.push_particle(
             Particle::from_two_colors(
-                [pos[0], pos[1] + 1.5, pos[2]],
-                [0.0, 2.0, 0.0],
+                [pos[0], pos[1] + 2.0, pos[2]],
+                [0.0, 1.0, 0.0],
                 0.0,
-                6.0,
-                26.0,
-                [1.0, 0.98, 0.82, 1.0],
-                [1.0, 0.40, 0.06, 0.0],
-                1.35,
+                7.0,
+                34.0,
+                [1.0, 1.0, 0.97, 1.0],
+                [1.0, 0.78, 0.38, 0.0],
+                0.55,
                 0.0,
             ),
             true,
         );
+        self.push_particle(
+            Particle::from_two_colors(
+                [pos[0], pos[1] + 2.5, pos[2]],
+                [0.0, 2.2, 0.0],
+                0.0,
+                9.0,
+                56.0,
+                [1.0, 0.96, 0.78, 1.0],
+                [1.0, 0.38, 0.05, 0.0],
+                2.6,
+                0.0,
+            ),
+            true,
+        );
+        self.spawn_ground_flash(pos, 34.0);
 
-        // Dual concentric ground shockwaves
-        for (size_end, life, col) in [(48.0, 1.8, [1.0, 0.88, 0.58, 0.95]), (32.0, 1.2, [0.85, 0.94, 1.0, 0.78])] {
+        // Dual concentric ground shockwaves out to the outer ring (76–90 in FA).
+        for (size_end, life, col) in [(88.0, 2.3, [1.0, 0.88, 0.58, 0.92]), (72.0, 1.7, [0.85, 0.94, 1.0, 0.72])] {
             self.push_particle(
                 Particle::from_two_colors(
                     [pos[0], pos[1] + 0.35, pos[2]],
                     [0.0, 0.0, 0.0],
                     0.0,
-                    2.0,
+                    3.0,
                     size_end,
                     col,
                     [col[0], col[1], col[2], 0.0],
@@ -1009,27 +1107,89 @@ impl VfxSystem {
             );
         }
 
-        // Rising fireball stem & mushroom cap smoke
-        for i in 0..24 {
-            let frac = i as f32 / 24.0;
-            let angle = frac * std::f32::consts::TAU;
+        // Fire stem climbing into the cap.
+        for i in 0..10 {
+            let frac = i as f32 / 10.0;
+            let angle = frac * std::f32::consts::TAU + self.rand01();
             let (s, c) = angle.sin_cos();
-            let is_fire = i % 3 == 0;
-            let v_out_1 = 2.5 + self.rand01() * 3.0;
-            let v_up = 4.5 + self.rand01() * 4.5;
-            let v_out_2 = 2.5 + self.rand01() * 3.0;
-            let life = if is_fire { 1.8 } else { 2.8 + self.rand01() * 0.9 };
+            let v_up = 5.0 + self.rand01() * 3.5;
+            let life = 2.4 + self.rand01();
             self.push_particle(
                 Particle::from_two_colors(
-                    [pos[0] + c * 1.8, pos[1] + 1.0 + frac * 6.0, pos[2] + s * 1.8],
-                    [c * v_out_1, v_up, s * v_out_2],
-                    0.3,
-                    if is_fire { 4.2 } else { 5.0 },
-                    if is_fire { 10.5 } else { 15.0 },
-                    if is_fire { [1.0, 0.65, 0.16, 0.92] } else { [0.24, 0.21, 0.19, 0.78] },
-                    [0.10, 0.09, 0.09, 0.0],
+                    [pos[0] + c * 2.2, pos[1] + 1.2 + frac * 7.0, pos[2] + s * 2.2],
+                    [c * 2.4, v_up, s * 2.4],
+                    0.25,
+                    4.6,
+                    12.0,
+                    [1.0, 0.62, 0.15, 0.92],
+                    [0.30, 0.12, 0.05, 0.0],
                     life,
-                    if is_fire { 0.0 } else { 1.0 },
+                    0.0,
+                ),
+                true,
+            );
+        }
+        // Mushroom cap + long smoke (the part that must still be there at t = 10 s).
+        for i in 0..22 {
+            let frac = i as f32 / 22.0;
+            let angle = frac * std::f32::consts::TAU + self.rand01() * 0.6;
+            let (s, c) = angle.sin_cos();
+            let cap_r = 3.0 + frac * 9.0;
+            let v_out = 2.0 + self.rand01() * 2.5;
+            let v_up = 1.1 + self.rand01() * 1.4;
+            let life = 8.5 + self.rand01() * 4.5;
+            self.push_particle(
+                Particle::from_two_colors(
+                    [pos[0] + c * cap_r, pos[1] + 8.5 + frac * 4.0, pos[2] + s * cap_r],
+                    [c * v_out, v_up, s * v_out],
+                    0.12,
+                    6.0,
+                    21.0,
+                    [0.26, 0.23, 0.21, 0.80],
+                    [0.11, 0.10, 0.10, 0.0],
+                    life,
+                    1.0,
+                ),
+                true,
+            );
+        }
+        // Ground dust rolling outward, low and slow.
+        for i in 0..10 {
+            let angle = (i as f32 / 10.0) * std::f32::consts::TAU + self.rand01() * 0.5;
+            let (s, c) = angle.sin_cos();
+            let life = 5.5 + self.rand01() * 2.5;
+            self.push_particle(
+                Particle::from_two_colors(
+                    [pos[0] + c * 3.0, pos[1] + 0.7, pos[2] + s * 3.0],
+                    [c * 7.5, 0.5, s * 7.5],
+                    0.0,
+                    5.0,
+                    17.0,
+                    [0.32, 0.28, 0.24, 0.62],
+                    [0.14, 0.13, 0.12, 0.0],
+                    life,
+                    1.0,
+                ),
+                true,
+            );
+        }
+        // Hot debris on ballistic arcs.
+        for _ in 0..14 {
+            let vx = self.rand_signed() * 15.0;
+            let vy = 9.0 + self.rand01() * 13.0;
+            let vz = self.rand_signed() * 15.0;
+            let life = 1.6 + self.rand01() * 1.1;
+            self.push_particle(
+                Particle::from_two_colors(
+                    pos,
+                    [vx, vy, vz],
+                    -9.8,
+                    0.42,
+                    0.08,
+                    [1.0, 0.82, 0.30, 0.98],
+                    [0.90, 0.20, 0.02, 0.0],
+                    life,
+                    0.0,
                 ),
                 true,
             );
@@ -1645,6 +1805,27 @@ mod tests {
         assert_eq!(fr.steps, vec![(0, 0.3), (1, 0.0)]);
         assert_eq!(vfx.active_count(), 1);
         assert!(vfx.take_gpu_frame().entries.is_empty());
+    }
+
+    #[test]
+    fn acu_nuke_reaches_fa_scale_and_smoke_lingers() {
+        // Phase 144: FA's rings end at 76–90 and its plume lives ~39 s; the sequence must
+        // still have smoke in the air at t = 6 s (it used to end at 48 units / 3.7 s).
+        let mut vfx = VfxSystem::new();
+        vfx.spawn_acu_nuke([0.0, 1.0, 0.0]);
+        assert!(vfx.active_count() >= 55, "layered nuke particle count ({})", vfx.active_count());
+        let mut max_end = 0.0f32;
+        let mut max_life = 0.0f32;
+        for slot in 0..vfx.slot_count() {
+            if let Some(p) = vfx.particle(slot) {
+                max_end = max_end.max(p.size_end);
+                max_life = max_life.max(p.lifetime);
+            }
+        }
+        assert!(max_end >= 80.0, "shockwave reaches FA's outer ring ({max_end})");
+        assert!(max_life >= 8.0, "smoke lifetime ({max_life})");
+        vfx.step(6.0);
+        assert!(vfx.active_count() >= 8, "mushroom smoke still alive at 6 s ({})", vfx.active_count());
     }
 
     #[test]

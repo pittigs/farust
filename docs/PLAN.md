@@ -5961,7 +5961,7 @@ offscreen only). Wreck/props hover cursor (reclaim-over-wreck with no order mode
 FA's plain-letter order keys remain farust's documented divergences above; the
 `Ctrl+Shift+digit` factory-group recall of FA has no farust equivalent.
 
-### Phase 144 — Explosions & effects II (planned)
+### Phase 144 — Explosions & effects II (implemented; awaiting the owner's sign-off)
 - Weapon impacts, unit deaths and building collapses use FA's emitter blueprints with the
   right scale, colour, duration and layering: flash, fireball, smoke, sparks, debris,
   shockwave ring, scorch decal, wreck left behind; big deaths (experimentals, ACU, nukes)
@@ -5979,6 +5979,62 @@ FA's plain-letter order keys remain farust's documented divergences above; the
   LOD when zoomed out.
 - Exit: frame strips for every death class and weapon family reviewed against FA; no
   placeholder or missing explosion in a full AI match; owner confirms.
+
+**Findings (what was wrong, with evidence).** Strips before the fix
+(`docs/phase144/before/`, `farust effects strip`): the ACU death peaked at 32 live
+particles and was gone after frame 2 of 8 (12 s strip); T1–T3 deaths peaked at 8–16
+particles with several byte-identical strips across tech levels and domains; the
+building and the experimental peaked at 11. Root causes: `vfx::spawn_emitter` clamped
+particle life to 3.2 s (FA `LifetimeCurve` smoke runs 85–390 ticks = 8.5–39 s, e.g.
+`nuke_plume_01`) and sizes to 38 (FA `nuke_concussion_ring_*` end sizes 76–90);
+`effects::emitter_burst_count` clamped FA's authored emit rates (sparks 30/s, gate
+bursts 65/s) to 5 particles; `spawn_emitters` dropped every emitter after the 4th, so
+5+-layer templates lost their last layers; the ACU sequence was a single 27-particle
+procedural burst ending at 48 units / 3.7 s; a dead commander stamped no ground mark
+(the sim leaves it no wreck and `DecalTracker` only watched wrecks and splash shells);
+no terrain light flash and no camera shake existed. Sound was already in sync
+(`AcuDied` → the faction's nuke cue at 1.6×, nuke `Explosion` → `UEF_Nuke_Impact`).
+
+**ACU death weapon (sim checked, not changed).** All four FA ACU blueprints carry
+`DeathWeapon` ("Death Nuke") with `NukeInnerRingDamage = 45000`,
+`NukeInnerRingRadius = 30`, `NukeOuterRingDamage = 5000`, `NukeOuterRingRadius = 40`.
+The catalog loads exactly the inner ring (test
+`fa_acu_death_weapons_match_blueprints` prints `UEL0001/UAL0001/URL0001/XSL0001:
+loaded death_damage=45000 death_radius=30`), applied flat to friend and foe
+(`splash_damage(..., friendly_fire = true)`). FA's outer ring (5000 out to 40 m) is
+not modelled — noted, not fixed, so no rules bump: `RULES_VERSION` stays 26 and
+`sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`.
+
+**What changed (render / audio side only).** `vfx.rs`: burst spawns keep up to 14
+particles per emitter and 8 emitters per template, FA lifetimes up to 15 s (bursts) /
+6 s (trails) and burst sizes up to 96; `spawn_acu_nuke` rebuilt at FA scale (white
+flash, 56-unit fireball, twin shockwaves to 88/72, fire stem, 22-particle mushroom
+cap with 8.5–13 s lives, ground dust, ballistic debris — 61 particles before FA's own
+`TNuke*` emitters on top); `spawn_explosion` gained a white first frame, debris for
+large radii and smoke that outlives the flash; new `spawn_ground_flash` (the terrain
+light flash, called for every death in `render_prep.rs`). `effects.rs`: burst counts
+keep FA's rate up to 16; new `farust effects strip <UNIT_ID|impact:UNIT_ID|NUKE>
+[--out FILE]` (8 frames over the lifetime, CPU particles, 216-colour PNG; works
+without an install via the procedural fallbacks). `decals.rs`: large wrecks also
+scorch; a vanished commander stamps scorch 30 + crater 22 at its last position.
+`camera.rs` / `play.rs`: ACU death kicks a decaying camera shake that never moves the
+desired target. Content-faction units keep the generic FA explosion templates /
+layered procedural fallback (strip `death-content-bloom_bulwark.png`).
+
+**Measured.** After: ACU death peaks at 68 particles with smoke alive in frame 8;
+deaths 19–41 and impacts 8–28 by class (`docs/phase144/after/`). Tests: 924 passed /
+2 ignored with and without `FA_PATH=/nonexistent` (5 new). `bench-render --units 500
+--frames 60` (RTX 5080, density 1.5): frame p50 5.42 ms before vs 5.61/6.11 ms after
+(run-to-run spread 9 %), GPU p50 2.45 vs 2.32/2.36 ms, live particles 19 718 →
+23 166 max of the 131 072 pool, 0 dropped — within the Phase 120 regression noise;
+zoomed-out cost stays bounded by the per-class budgets, density/budget scaling and
+eye-distance thinning.
+
+**Open.** The owner's sign-off after playing. Not verified interactively (scripted
+strips and offscreen benches only). FA's outer death ring (5000 / 40 m) is not in the
+sim; emitter `LODCutoff` values are parsed but only the pool's distance thinning
+enforces them; the strip is a side-view particle plot, not the textured in-game
+render, and the nuke plume is capped at 15 s (FA: ~39 s) by the pool budget.
 
 ### Phase 145 — Adjacency made visible (implemented; owner confirmation in play pending)
 - Owner request after rules 26: "I would like to have these savings between the objects, like

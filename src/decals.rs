@@ -54,6 +54,8 @@ pub struct DecalTracker {
     pub marks: [VecDeque<Mark>; KINDS],
     last_tick: u64,
     wrecks_seen: BTreeSet<UnitId>,
+    /// Phase 144: last seen commander position per army (for the death-nuke scorch).
+    cmdr_last: BTreeMap<crate::skirmish::ArmyId, (f32, f32)>,
     /// Splash shells in flight: id → (target x, z, splash radius).
     shells: BTreeMap<u32, (f32, f32, f32)>,
     tread_last: BTreeMap<UnitId, (f32, f32)>,
@@ -97,6 +99,34 @@ impl DecalTracker {
         for &(id, x, z, r) in &wrecks {
             if self.wrecks_seen.insert(id) && !first {
                 self.push(CRATER, Mark { x, z, radius: r, yaw: (id % 628) as f32 / 100.0, born: tick });
+                // Phase 144: large wrecks (structures, experimentals) also burn a scorch
+                // mark into the ground; small mobiles only crater.
+                if r >= 6.0 {
+                    self.push(
+                        SCORCH,
+                        Mark { x, z, radius: (r * 1.25).clamp(4.0, 34.0), yaw: (id % 628) as f32 / 100.0, born: tick },
+                    );
+                }
+                changed = true;
+            }
+        }
+
+        // Phase 144: a commander leaves no wreck in the sim, so without this its death
+        // nuke left no ground mark at all. Track each army's ACU while it lives; when it
+        // vanishes, stamp the large scorch + crater of the Death Nuke at its last spot.
+        for a in w.armies() {
+            if let Some(c) = w.commander_of(a.id) {
+                self.cmdr_last.insert(a.id, (c.pos.x as f32 / s, c.pos.y as f32 / s));
+            }
+        }
+        let gone_cmdrs: Vec<crate::skirmish::ArmyId> =
+            self.cmdr_last.keys().filter(|a| w.commander_of(**a).is_none()).copied().collect();
+        for a in gone_cmdrs {
+            if let Some((x, z)) = self.cmdr_last.remove(&a)
+                && !first
+            {
+                self.push(SCORCH, Mark { x, z, radius: 30.0, yaw: 0.4, born: tick });
+                self.push(CRATER, Mark { x, z, radius: 22.0, yaw: 0.4, born: tick });
                 changed = true;
             }
         }
