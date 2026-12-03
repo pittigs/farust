@@ -38,6 +38,9 @@ pub struct TerrainSplatData {
     pub normal_scales: [f32; 9],
     pub normal_active: [u32; 9],
     pub lighting: ScMapLighting,
+    /// Phase 146: FA technique family of the map's `TerrainShader` (see
+    /// [`crate::terrain_audit::technique_for`]).
+    pub technique: crate::terrain_audit::TerrainTechnique,
     pub map_size: [f32; 2],
     pub water_elevation: f32,
     pub water_deep: f32,
@@ -1220,9 +1223,11 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
 
     let size = out_size.max(64);
     let map_span = scmap.map_width.max(scmap.map_height).max(256.0);
+    // Phase 146: one tile spans `scale` world units, as in `effects/terrain.fx`
+    // (`position * TerrainScale * Tile` with the `.scmap` scale as the tile size).
     let tile_repeat = |idx: usize| -> f32 {
         let raw = tt.strata_albedo.get(idx).map(|s| s.scale).unwrap_or(4.0);
-        if raw.is_finite() && raw > 0.05 { (map_span / (raw.max(1.5) * 3.0)).clamp(16.0, 96.0) } else { 32.0 }
+        if raw.is_finite() && raw > 0.05 { (map_span / raw).clamp(1.0, 512.0) } else { 32.0 }
     };
     let repeats: Vec<f32> = (0..10).map(tile_repeat).collect();
     let row_indices: Vec<u32> = (0..size).collect();
@@ -1243,9 +1248,10 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
                 let s = sample_rgba_bilinear(base, u * repeats_ref[0], v * repeats_ref[0]);
                 rgb = [s[0], s[1], s[2]];
             }
+            // Phase 146: FA weights are `saturate(mask * 2 - 1)` (`effects/terrain.fx`).
             for ch in 0..4 {
                 if let Some(ref layer) = layers_ref[1 + ch] {
-                    let w = b0[ch];
+                    let w = crate::terrain_audit::fa_mask(b0[ch]);
                     if w > 0.002 {
                         let s = sample_rgba_bilinear(layer, u * repeats_ref[1 + ch], v * repeats_ref[1 + ch]);
                         for k in 0..3 {
@@ -1256,7 +1262,7 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
             }
             for ch in 0..4 {
                 if let Some(ref layer) = layers_ref[5 + ch] {
-                    let w = b1[ch];
+                    let w = crate::terrain_audit::fa_mask(b1[ch]);
                     if w > 0.002 {
                         let s = sample_rgba_bilinear(layer, u * repeats_ref[5 + ch], v * repeats_ref[5 + ch]);
                         for k in 0..3 {
@@ -1266,9 +1272,10 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
                 }
             }
             if let Some(ref mac) = layers_ref[9] {
-                let s = sample_rgba_bilinear(mac, u * 1.5, v * 1.5);
+                // FA's upper layer: `lerp(albedo.rgb, upper.rgb, upper.a)` at its own scale.
+                let s = sample_rgba_bilinear(mac, u * repeats_ref[9], v * repeats_ref[9]);
                 for k in 0..3 {
-                    rgb[k] = (rgb[k] * (0.78 + 0.44 * s[k])).clamp(0.0, 1.0);
+                    rgb[k] = rgb[k] + (s[k] - rgb[k]) * s[3];
                 }
             }
 
@@ -1514,6 +1521,7 @@ pub fn load_terrain_splat_data(game_dir: &Path, scmap: &ScMap) -> Option<Terrain
         normal_scales,
         normal_active,
         lighting: scmap.lighting.clone(),
+        technique: crate::terrain_audit::technique_for(&scmap.terrain_shader),
         map_size: [mw, mh],
         water_elevation: if scmap.water.has_water { scmap.water.elevation } else { -1000.0 },
         water_deep: scmap.water.elevation_deep,
