@@ -10,6 +10,17 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v26 — current (protocol v30, replay header v9, settings schema 14)
 
+- **Units touch the ground** (Phase 139, render only; bug fix: units floated slightly above
+  the terrain everywhere). Meshes are placed by their FA origin like the original game, so
+  structure foundations stay underground instead of lifting the building (up to 11 units)
+  and ships sit at their waterline; units, wrecks and markers are placed on the terrain as it
+  is drawn (the old height sampler sat up to 7 units above it on large maps); land units tilt
+  with the slope and pivot on the edge that stays down; structures rest on the low side of
+  uneven ground; walk / idle / open animations no longer lift units; FA hover units ride at
+  their blueprint hover height; wrecks lie on the slope without a hanging corner; map props
+  never float above the terrain. New `farust ground-audit` measures every unit of every
+  faction on flat and sloped ground, moving, and as a wreck (0 failures for all seven
+  factions, 723 before).
 - **FA structure adjacency parity** (bug fix: building power generators next to a factory did
   nothing). Adjacency now comes from the install's own data: each structure blueprint's
   `Adjacency` buff set and the 95 buff blueprints in `lua/sim/AdjacencyBuffs.lua`

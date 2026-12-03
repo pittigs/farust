@@ -5678,7 +5678,7 @@ None of these may change the sim: `RULES_VERSION` and all sim hashes stay as the
 
 ### Arc AA — Look and feel (139–145)
 
-### Phase 139 — Ground contact (planned)
+### Phase 139 — Ground contact (done, awaiting the owner's play check)
 - Find why every unit renders with a gap to the terrain, also on flat ground: mesh origin vs
   lowest vertex, blueprint collision / mesh offsets, unit scale, render height sampling
   (`render_prep.rs` / `play.rs` bilinear height vs the terrain mesh triangles), hover-lift or
@@ -5689,6 +5689,99 @@ None of these may change the sim: `RULES_VERSION` and all sim hashes stay as the
   units and aircraft keep their intended height; wrecks and props follow the same rule.
 - Exit: audit gap ≤ 0.02 world units for every land unit and structure of all seven
   factions; close-up snapshots of 10 units per faction show contact; owner confirms in play.
+
+**Status (2026-12-03): audit exit met for all seven factions; owner play check open.** Render
+side only: `RULES_VERSION` 26, `PROTOCOL_VERSION` 30 and `sim-run --ticks 10000 --hash`
+(`35db8f2bd7a6faf2`) are unchanged.
+
+Causes found (measured, in order of weight):
+1. **Lowest vertex instead of the FA mesh origin on the ground.** FA places a unit's mesh origin
+   (raw `y = 0`) on the terrain; structure meshes carry foundations below it (UEB0101 land
+   factory raw `y` −17 … +39, UAB2204 −5.8 … +1.3, URB0303 / UEB0303 naval factories).
+   farust normalized the lowest vertex to the ground, so every such structure stood on its own
+   foundation: 109 of 197 FA structures were lifted > 0.02, by 0.6–1.2 world units on average
+   per faction and up to 11.5 (UEB0303), 8.5 (XSB0103); ships rode on their keel (all 39 FA
+   ships, up to 2.5). This is the "floating everywhere, also on flat ground" look. Mobile land
+   units were barely affected (≤ 0.03, except Scathis 0.93).
+2. **Placement sampler ≠ drawn terrain.** Units used the bilinear full-resolution heightmap;
+   the drawn terrain mesh is decimated (`max(hm) / 512` samples per edge: 2 on 20 km, 4 on
+   40 km, 8 on 81 km maps) and split along one diagonal. Over all 62 stock maps the old
+   placement sat up to 0.65 (5 / 10 km), 6.9 (20 km), 5.1 (40 km), 7.3 (81 km) units above
+   the drawn surface (mean |Δ| 0.004 / 0.023 / 0.086 / 0.21).
+3. **No slope following.** Land units never pitched / rolled with the terrain and level
+   structures overhung falling ground: on the 15° audit slope 366 of the 391 land units and
+   structures of the seven factions hung a base corner in the air, by up to 1.1 units.
+4. **Animated poses lifting units.** Stray `*_Aidle*.sca` clips FA never plays (FA only
+   plays `Display.AnimationIdle`; farust also picks the folder file: URL0105 +0.47), walk
+   cycles (UAL0106 +0.23, UEL0106 +0.18 while walking), open / activate clips (Scathis +0.70,
+   UAB2204 +0.10).
+5. **Suspension pivot.** The cosmetic acceleration pitch rotated vehicles about their centre
+   and lifted the nose (0.06–0.38).
+6. **Wrecks** got a resting tilt about their centre (± 0.17 / 0.19 rad) and hung an edge
+   (up to 4.5 units on large structures); **props** authored on FA's full-resolution terrain
+   hang above the coarser drawn mesh (50 295 of 424 968 stock props > 0.02).
+- Not a cause: **shadow bias.** Same frame rendered with the current CSM biases and with all
+  biases 0: identical contact at the feet (the bias scales with the texel, ~1–3 screen pixels
+  at any zoom). Shadows are faint (the sun term only drops to 40 % in shadow), which reads as
+  weak grounding — a Phase 140 item (contact shadows / sun and ambient levels).
+- Not a cause: **unit scale** (scaling is about the origin). For the record, farust's
+  footprint-based mesh scale vs FA `UniformScale` has a median ratio 1.01 (p10 0.52, p90 1.87).
+
+What was done (`render_prep.rs`, `play.rs`, `scene.rs`; audit in `ground_audit.rs`):
+- `normalization_for_bounds` / `normalize_scm`: the FA mesh origin is the ground line (LODs,
+  rigs and the build-up clip height follow).
+- `sample_terrain_y` = `scene::sample_terrain_mesh_height` (exactly the drawn triangles) plus
+  water; everything placed with it (units, wrecks, rings, markers) touches the visible terrain.
+- Land units (not hover, not carried) pitch / roll with the drawn terrain under their footprint
+  (`ground_tilt`) and pivot on the base edge that stays down (`footprint_hang`, also covers
+  suspension and crests); immobile structures rest on the lowest point of their footprint
+  (`footprint_drop`, FA flattens the ground there; the sim terrain is not changed).
+- `PoseGround`: each land unit / structure rig keeps per-bone hull points; after the bone
+  palette is sampled (and for death clips) a template-space shift holds the posed lowest point
+  where the rest pose has it (mobile both ways, structures only down). The shadow pass shares
+  the palette.
+- FA hover units ride at `Physics.Elevation` (converted into the template's scale) plus the
+  existing bob; aircraft unchanged.
+- Wrecks: `play::wreck_placement` — terrain slope plus resting tilt, sunk until no corner hangs.
+  Props: never above the drawn terrain (`load_map_props`).
+- `farust ground-audit [GAME_DIR] [--json] [--faction F] [--all] [--maps ID,..|all]`: spawns the
+  whole roster per faction on a flat and a 15° synthetic map, builds real frames with
+  `build_skirmish_render_frame`, applies the frame's bone palette on the CPU like the vertex
+  shader and reports the lowest-vertex gap, base-corner hang and tilt error — idle on flat,
+  idle on the slope, and the worst of five frames driving / walking; plus each type's settled
+  wreck (via `wreck_placement` / `wreck_pose`). `--maps` compares placement with the drawn
+  terrain on real maps and counts props above it. Exit code 1 on any failure.
+
+Audit (`farust ground-audit --mod content/farust-content`, tolerance 0.02, same audit compiled
+into the pre-Phase-139 tree for "before"):
+
+| faction | land units + structures | before: max gap / max hang / failures | after: max gap / max hang / failures | wrecks failing before → after |
+|---|---|---|---|---|
+| UEF | 70 | 0.186 / 1.056 / 67 | 0.000 / 0.000 / 0 | 61 / 95 → 0 |
+| Cybran | 80 | 0.702 / 1.125 / 75 | 0.001 / 0.000 / 0 | 64 / 103 → 0 |
+| Aeon | 58 | 0.243 / 0.643 / 54 | 0.002 / 0.000 / 0 | 57 / 94 → 0 |
+| Seraphim | 55 | 0.276 / 0.840 / 52 | 0.000 / 0.000 / 0 | 47 / 82 → 0 |
+| Bloom | 46 | 0.000 / 0.938 / 42 | −0.002 / 0.000 / 0 | 44 / 62 → 0 |
+| Lattice | 44 | 0.000 / 0.938 / 40 | 0.000 / 0.000 / 0 | 47 / 71 → 0 |
+| Rustborn | 38 | 0.000 / 0.863 / 36 | 0.000 / 0.000 / 0 | 37 / 57 → 0 |
+
+The "before" gap column cannot show cause 1 (the old normalization put the lowest vertex on
+the ground by construction); the lifted-origin numbers above are its measure. FA meshes drawn
+above their own origin (FA hovers them too) are held at that height and listed, not failed:
+UAL0111, XSB0102, XSB0202, XSB0302 (XSL0305 is drawn with the hover model). Close-ups before /
+after (SCMP_009, 20 km map, same camera) for 14 units incl. two content-faction structures:
+`docs/phase139/*.png`.
+
+Left open:
+- Owner play check (exit). Only 2 of the content factions' units have close-ups (they were
+  already grounded apart from slopes); the 10-per-faction close-up set is not done.
+- Weak / faint unit shadows and missing contact darkening (Phase 140).
+- farust still plays folder `*_Aidle*.sca` clips FA does not (now grounded, but the pose is
+  not FA's); CPU-side bone lookups (muzzle flashes, build beams) do not include the pose
+  grounding shift (≤ 0.5 units on the few affected rigs).
+- Content-faction hover units declare no `Physics.Elevation` and sit on the ground (as before).
+- Landed aircraft, submarines and ships in shallow water were not audited (ships now sit at
+  their waterline, as in FA).
 
 ### Phase 140 — Unit readability (planned)
 - Units must stand out from the terrain at normal play zoom: team-colour strength and
